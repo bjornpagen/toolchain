@@ -18,10 +18,12 @@ const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/ru
  * The consumer's property, `cases` cases: each opens a session of its own on a clone of an empty template (a backend
  * of its own, which ends with the case's scope), counts twenty million rows on it, reads the backend's own CPU off
  * /proc/<pid>/stat (its user and system ticks, at 100 a second) just before the session closes, and appends it to
- * spent.txt in ms: a backend that lives a second or two inside one case, under any reading the budget meter takes.
+ * spent.txt in ms beside the case's value: a backend that lives a second or two inside one case, under any reading the
+ * budget meter takes. A worker runs the first case it ran again as the property retires (runner/protocol.ts Rerun), so
+ * one value's line comes twice, the first its search's case.
  */
 const propertyOf = (cases: number) =>
-	`import { appendFileSync, readFileSync } from "node:fs"\nimport { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { pgOwnerSession } from "@bjornpagen/testing/pg-session"\nimport { property } from "@bjornpagen/testing/property"\nimport { Database, Template } from "@bjornpagen/testing/resources"\n\nconst empty = Template.database({ declaredIn: import.meta, name: "empty", content: {}, from: Template.cluster, budget: ${String(plantedBudget)}, build: () => Effect.void })\n\nexport const short = property.exhaust(finite((source) => source.draw(int(1, ${String(cases)}))), {\n\tneeds: { db: Database.fresh(empty) },\n\tsituations: [],\n\tcheck: ({ db }) => () => Effect.scoped(Effect.gen(function* () {\n\t\tconst clone = yield* db\n\t\tconst session = yield* pgOwnerSession("short")(clone.member, clone.name)\n\t\tconst [[pid]] = yield* session.query("SELECT pg_catalog.pg_backend_pid()::text", [])\n\t\tyield* session.query("SELECT count(*)::text FROM pg_catalog.generate_series(1, 20000000)", [])\n\t\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\t\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\t\tappendFileSync(new URL("../spent.txt", import.meta.url), \`\${(Number(fields[11]) + Number(fields[12])) * 10}\\n\`)\n\t})),\n\toracle: { kind: "specification", name: "a backend of its own counts twenty million rows" },\n\tkept: [],\n\tkills: []\n})\n`
+	`import { appendFileSync, readFileSync } from "node:fs"\nimport { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { pgOwnerSession } from "@bjornpagen/testing/pg-session"\nimport { property } from "@bjornpagen/testing/property"\nimport { Database, Template } from "@bjornpagen/testing/resources"\n\nconst empty = Template.database({ declaredIn: import.meta, name: "empty", content: {}, from: Template.cluster, budget: ${String(plantedBudget)}, build: () => Effect.void })\n\nexport const short = property.exhaust(finite((source) => source.draw(int(1, ${String(cases)}))), {\n\tneeds: { db: Database.fresh(empty) },\n\tsituations: [],\n\tcheck: ({ db }) => (value) => Effect.scoped(Effect.gen(function* () {\n\t\tconst clone = yield* db\n\t\tconst session = yield* pgOwnerSession("short")(clone.member, clone.name)\n\t\tconst [[pid]] = yield* session.query("SELECT pg_catalog.pg_backend_pid()::text", [])\n\t\tyield* session.query("SELECT count(*)::text FROM pg_catalog.generate_series(1, 20000000)", [])\n\t\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\t\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\t\tappendFileSync(new URL("../spent.txt", import.meta.url), \`\${value} \${(Number(fields[11]) + Number(fields[12])) * 10}\\n\`)\n\t})),\n\toracle: { kind: "specification", name: "a backend of its own counts twenty million rows" },\n\tkept: [],\n\tkills: []\n})\n`
 
 /**
  * The run's backends' CPU, its run part and of it the parent's and its run needs' opens, and each property's imports, as
@@ -34,6 +36,7 @@ const Recorded = Schema.fromJsonString(
 			run: Schema.Finite,
 			parent: Schema.Finite,
 			runNeeds: Schema.Finite,
+			pooled: Schema.Finite,
 			rows: Schema.Array(
 				Schema.Struct({ label: Schema.String, imports: Schema.Array(Schema.Finite) })
 			)
@@ -41,16 +44,20 @@ const Recorded = Schema.fromJsonString(
 	})
 )
 
-/** One line of spent.txt: a backend's CPU in ms. */
+/** A number a consumer's case wrote, one to a line or to a field: a backend's CPU in ms, or a case's value. */
 const SpentLine = Schema.FiniteFromString
+
+/** One line of spent.txt, its fields split at the space: the case's value, and its backend's CPU in ms. */
+const CaseSpent = Schema.Tuple([SpentLine, SpentLine])
 
 /**
  * Writes the consumer of `cases` cases into `directory` from the library at `library` (Checkout.dir, so a kill's
  * mutant is in it), its cluster under a case cluster's unit name removed at the scope's end, settles its family and
  * runs `toolchain-test run` in it (reuse.fixtures.ts unitIn); answers the backends' CPU its run's JSON record counts,
- * what of its run part (usage.ts UsageReport run) its cases spent, the parent's outside its run needs' opens taken out,
- * what the record says it spent of each part of its budget (budget.fixtures.ts Spent), the lines the run printed that
- * say it went past a part, and each case's backend's own CPU, as the cases read them.
+ * what of its run part (usage.ts UsageReport run) its cases spent, the parent's outside its run needs' opens and its
+ * pools' span taken out, what the record says it spent of each part of its budget (budget.fixtures.ts Spent), the lines
+ * the run printed that say it went past a part, and each run of a case's backend's own CPU, as the cases read them, by
+ * the case's value, in the order they ran.
  */
 export const shortBackendsRun = (directory: string, library: string, cases: number) =>
 	Effect.scoped(
@@ -84,12 +91,14 @@ export const shortBackendsRun = (directory: string, library: string, cases: numb
 			const spent = yield* Effect.flatMap(fs.readFileString(`${consumer}/spent.txt`), (text) =>
 				Effect.forEach(
 					Arr.filter(Str.split("\n")(text), (line) => line !== ""),
-					(line) => Schema.decodeEffect(SpentLine)(line)
+					(line) => Schema.decodeUnknownEffect(CaseSpent)(Str.split(" ")(line))
 				)
 			)
 			return {
 				backends: recorded.report.backends,
-				casesPart: recorded.report.run - (recorded.report.parent - recorded.report.runNeeds),
+				casesPart:
+					recorded.report.run -
+					(recorded.report.parent - recorded.report.runNeeds - recorded.report.pooled),
 				recorded: { run: recorded.report.run, rows: recorded.report.rows },
 				budgetLines: budgetLinesOf(`${stdout}${stderr}`),
 				spent

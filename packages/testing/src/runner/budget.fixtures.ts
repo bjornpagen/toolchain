@@ -10,6 +10,7 @@ import {
 	runnerConfigOf,
 	runnerFilesOf
 } from "#runner/consumer.fixtures.ts"
+import { allowanceVariable } from "#workers.ts"
 
 /**
  * What the budget property (budget.test.ts) runs: the consumer's `toolchain-test run` under its runner config's measured
@@ -36,6 +37,7 @@ const Recorded = Schema.fromJsonString(
 	Schema.Struct({
 		report: Schema.Struct({
 			run: Schema.Finite,
+			metered: Schema.Finite,
 			workerStarts: Schema.Array(Schema.Finite),
 			rows: Schema.Array(
 				Schema.Struct({ label: Schema.String, imports: Schema.Array(Schema.Finite) })
@@ -77,7 +79,7 @@ export const overLinesOf = (
 ): ReadonlyArray<string> => [
 	...(spent.run > budget.run
 		? [
-				`over its run budget: the run spent ${seconds(spent.run)} of CPU beyond its workers' starts and readyings and its run needs' opens (its parent's and its cases', their children's and backends' among it), its test.config.ts's run budget ${seconds(budget.run)}`
+				`over its run budget: the run spent ${seconds(spent.run)} of CPU beyond its workers' starts and readyings, its run needs' opens and its pools' span (its parent's and its cases', their children's and backends' among it), its test.config.ts's run budget ${seconds(budget.run)}`
 			]
 		: []),
 	...Arr.flatMap(spent.rows, (row) =>
@@ -188,8 +190,14 @@ const readyingFiles = (burn: number): ReadonlyArray<readonly [string, string]> =
 	]
 ]
 
-/** The run need's spend of the run-need property: four or eight seconds of CPU. */
-export const runNeedBurns = finite((source) => 4000 * source.draw(int(1, 2)))
+/**
+ * The lighter of the two burns a run-need case compares, in milliseconds of the run parent's CPU: none or four seconds;
+ * its heavier burn is RUN_NEED_STEP more.
+ */
+export const runNeedBurns = finite((source) => RUN_NEED_STEP * source.draw(int(0, 1)))
+
+/** How much more the heavier run need of a case spends opening than the lighter, in milliseconds: four seconds. */
+export const RUN_NEED_STEP = 4000
 
 /**
  * The run-need consumer's files: its manifest, its runner config (unjudgedConfig), a run need whose open spends
@@ -216,30 +224,29 @@ const runNeedFiles = (burn: number): ReadonlyArray<readonly [string, string]> =>
 ]
 
 /**
- * Runs `toolchain-test run` in the consumer at `consumer` on `workers` workers, its cache under `directory`: in a systemd
- * scope of the account's manager whose CPU quota is two CPUs a worker, the allowance a run takes a worker of for every
- * two (runner/config.ts defineRunner), and no part of this process's own cgroup, so the run's width is the case's
- * whatever this process's own allowance is. It answers what the run's record says it spent.
+ * Runs `toolchain-test run` in the consumer at `consumer` on `workers` workers, its cache under `directory`: its CPU
+ * allowance stated to it as the runner states one to every process it starts (workers.ts allowanceVariable), two CPUs
+ * a worker, the share a run takes a worker of for every two (workersOf), so the run's width is the case's whatever this
+ * process's own allowance is, and no cgroup caps its CPU (a CPU quota on the run, as this ran under, changes the very
+ * machine the run part claims to be independent of). It answers what the run's record says it spent.
  */
 const recordOn = (directory: string, consumer: string, workers: number) =>
 	Effect.andThen(
-		ran(
-			consumer,
-			"systemd-run",
-			[
-				"--user",
-				"--scope",
-				"--quiet",
-				"--collect",
-				"-p",
-				`CPUQuota=${String(200 * workers)}%`,
-				"--",
-				...runCommand
-			],
-			{ XDG_CACHE_HOME: `${directory}/cache`, GIT_CEILING_DIRECTORIES: directory, NO_COLOR: "1" }
-		),
+		ran(consumer, runCommand[0], Arr.drop(runCommand, 1), {
+			XDG_CACHE_HOME: `${directory}/cache`,
+			GIT_CEILING_DIRECTORIES: directory,
+			NO_COLOR: "1",
+			[allowanceVariable]: String(CPUS_A_WORKER * workers)
+		}),
 		Effect.map(recordIn(directory), (recorded) => recorded.report)
 	)
+
+/**
+ * The CPUs a run's allowance holds for each worker it takes (workers.ts workersOf: its allowance halved).
+ *
+ * @formatConstant workers.ts workersOf, a worker for every two CPUs of a run's allowance
+ */
+const CPUS_A_WORKER = 2
 
 /**
  * Writes the readying consumer, its need spending `burn` ms opening, into `directory` from the library at `library` and
@@ -300,6 +307,123 @@ export const startsRun = (directory: string, library: string, workers: number) =
 		yield* consumerIn(consumer, layout, library, runnerFilesOf(layout))
 		const spent = yield* recordOn(directory, consumer, workers)
 		return spent.workerStarts
+	})
+
+/**
+ * The share of what a wider run spends beside its run part (its workers' starts and readyings, its parent's CPU while
+ * its pools run), or of what a costly first case spends cold, by which its run part may grow: a partition's midpoint.
+ * The run part of a correct partition grows by about none of it, and either defect, the parent's per-worker machinery or
+ * each worker's first cases counted cold as the run's, grows it by about all of it, so the midpoint tells the two apart
+ * however the spend's size falls. The side spend of each case is at least its extra workers' starts, about 0.8 s each (the
+ * median of 60 starts, WORKER_START_BUDGET's evidence).
+ *
+ * @limitKind derived
+ * @owner the testing library's budget properties (budget.test.ts aRunsPartHoldsNoWidth and aRunsPartHoldsNoWarmUp)
+ * @unit a fraction of the side spend, or of the first case's cold cost
+ * @scope each width case of the one, against its side spend, and each warm-up case of the other, against its first case's
+ *   cold cost
+ * @from the two outcomes each property tells apart, a growth of about none of the spend and one of about all of it
+ * @derivation their midpoint, a half
+ */
+export const WIDTH_PARTITION_SHARE = 1 / 2
+
+/** A width a run is made at beside one worker, and the shape of the cases each of its properties runs. */
+export type WidthRun = Readonly<{ workers: number; shape: "many short cases" | "few long cases" }>
+
+/** Two or four workers, and each shape: xp's many short cases, mastery-narration's few long ones. */
+export const widthRuns = finite((source): WidthRun => ({
+	workers: source.draw(element([2, 4] as const)),
+	shape: source.draw(element(["many short cases", "few long cases"] as const))
+}))
+
+/**
+ * A case's body that runs code cold on a worker the first time (an array built, sorted and summed, its functions
+ * interpreted and then compiled by V8 on each worker that runs them), `rounds` times.
+ */
+const workText = (rounds: number): string =>
+	`let total = 0; for (let round = 0; round < ${String(rounds)}; round++) { const items = Array.from({ length: 2000 }, (_, at) => (at * 7919) % 1009); items.sort((a, b) => a - b); total += items.reduce((sum, item) => sum + item, 0) }; if (total < 0) throw new Error("negative")`
+
+/**
+ * The width consumer's files: its manifest, its runner config (unjudgedConfig), and four test modules of one property
+ * each, so a run of more workers spreads them (runner/schedule.ts keeps a module's properties together): many short
+ * cases each (explore's), or few long ones (an exhaustion of three).
+ */
+const widthFiles = (shape: WidthRun["shape"]): ReadonlyArray<readonly [string, string]> => [
+	["package.json", manifestOf(layout)],
+	["test.config.ts", unjudgedConfig],
+	...Array.from({ length: 4 }, (_, at): readonly [string, string] => [
+		`test/part${String(at)}.test.ts`,
+		shape === "many short cases"
+			? `import { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nexport const part${String(at)} = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => () => Effect.sync(() => { ${workText(4)} }),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
+			: `import { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nexport const part${String(at)} = property.exhaust(finite((source) => source.draw(int(0, 2))), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => () => Effect.sync(() => { ${workText(400)} }),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
+	])
+]
+
+/**
+ * What the width consumer's runs at one worker and at `workers` spent, as their records say: each run's run part, and
+ * everything else it spent (its workers' starts and readyings, its parent's CPU while its pools ran and its run needs'
+ * opens).
+ */
+type WidthSeen = Readonly<{
+	narrow: number
+	wide: number
+	narrowRest: number
+	wideRest: number
+}>
+
+/**
+ * Writes the width consumer of `shape` into `narrowDirectory` and `wideDirectory` from the library at `library`, runs
+ * it on one worker in the first and on `workers` in the second (recordOn), and answers what each record says.
+ */
+export const widthSeen = (
+	narrowDirectory: string,
+	wideDirectory: string,
+	library: string,
+	run: WidthRun
+) =>
+	Effect.gen(function* () {
+		const narrowConsumer = `${narrowDirectory}/consumer`
+		const wideConsumer = `${wideDirectory}/consumer`
+		yield* consumerIn(narrowConsumer, layout, library, widthFiles(run.shape))
+		yield* consumerIn(wideConsumer, layout, library, widthFiles(run.shape))
+		const narrow = yield* recordOn(narrowDirectory, narrowConsumer, 1)
+		const wide = yield* recordOn(wideDirectory, wideConsumer, run.workers)
+		return {
+			narrow: narrow.run,
+			wide: wide.run,
+			narrowRest: narrow.metered - narrow.run,
+			wideRest: wide.metered - wide.run
+		} satisfies WidthSeen
+	})
+
+/** The CPU the warm-up consumer's costly property spends in its first case on a worker, once: two or four seconds. */
+export const warmUpBurns = finite((source) => 2000 * source.draw(int(1, 2)))
+
+/**
+ * The warm-up consumer's files: its manifest, its runner config (unjudgedConfig), and a test module of one property
+ * whose first case on a worker builds a table the module keeps, spending `burn` ms of the worker's CPU once, every later
+ * case reading it: what a worker's cold first case costs beyond a warm one, as a module's caches, V8's compiles of its
+ * code and the library's own first steps cost it.
+ */
+const warmUpFiles = (burn: number): ReadonlyArray<readonly [string, string]> => [
+	["package.json", manifestOf(layout)],
+	["test.config.ts", unjudgedConfig],
+	[
+		"test/warm.test.ts",
+		`import { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nlet table: ReadonlyArray<number> | undefined\n\nconst tableOf = (): ReadonlyArray<number> => {\n\tif (table === undefined) {\n\t\t${burnText(burn)}\n\t\ttable = Array.from({ length: 10 }, (_, at) => 9 - at)\n\t}\n\treturn table\n}\n\nexport const warm = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => (a) => (a + (tableOf()[a] ?? 0) === 9 ? Effect.void : Effect.die("not nine")),\n\toracle: { kind: "specification", name: "a + (9 - a) is 9" },\n\tkept: [],\n\tkills: []\n})\n`
+	]
+]
+
+/**
+ * Writes the warm-up consumer, its first case on a worker spending `burn` ms, into `directory` from the library at
+ * `library` and runs it on one worker (recordOn), answering what its record says it spent beyond its readyings.
+ */
+export const warmUpRun = (directory: string, library: string, burn: number) =>
+	Effect.gen(function* () {
+		const consumer = `${directory}/consumer`
+		yield* consumerIn(consumer, layout, library, warmUpFiles(burn))
+		const spent = yield* recordOn(directory, consumer, 1)
+		return spent.run
 	})
 
 /** Where a consumer's runner that states its budget by hand stands: beside its package.json, or in a nested directory. */

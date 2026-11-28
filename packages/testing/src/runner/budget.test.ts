@@ -11,11 +11,17 @@ import {
 	handRun,
 	readyingBurns,
 	readyingRun,
+	RUN_NEED_STEP,
 	runNeedBurns,
 	runNeedRun,
 	startsRun,
 	startWorkers,
-	WORKER_START_BUDGET
+	warmUpBurns,
+	warmUpRun,
+	WIDTH_PARTITION_SHARE,
+	WORKER_START_BUDGET,
+	widthRuns,
+	widthSeen
 } from "#runner/budget.fixtures.ts"
 
 /**
@@ -114,7 +120,7 @@ export const aRunsPartHoldsNoReadying = property.exhaust(readyingBurns, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/usage.ts",
-			original: "\t\trun: usage.parent - usage.runNeeds + casesSpent,\n",
+			original: "\t\trun: usage.parent - usage.runNeeds - usage.pooled + casesSpent,\n",
 			replacement: "\t\trun: usage.parent + workers + children + backends,\n",
 			why: "The run part counts every worker's start and readyings again, so a run on more workers, or one whose needs cost more to open, spends more, and a budget measured at one width is refused at another; the property fails."
 		}
@@ -123,36 +129,46 @@ export const aRunsPartHoldsNoReadying = property.exhaust(readyingBurns, {
 
 /**
  * A run's part beyond its readyings holds none of its run needs' opens, which their own budgets hold: the run-need
- * consumer's run need spends four or eight seconds of the run parent's CPU opening, and the run's run part is less than
- * that, its parent's work beside it and its cases being a second or two. Each case writes the consumer from the
- * checkout's own library (Checkout.dir) and runs it on one worker. Oracle: the specification, over the run's own record.
+ * consumer is run twice on one worker, its run need spending none or four seconds of the run parent's CPU opening and
+ * then four seconds more, and its run part grows by less than half of what the heavier open spent beyond the lighter,
+ * whatever the rest of the run costs (it measured the run part against the open alone, which the parent's own work
+ * passed under load: 4.9 and 5.3 s against a 4 s open on lane TEARDOWN's gates of 85d1c95b and of car 8, 2026-11-29).
+ * Each run writes the consumer from the checkout's own library (Checkout.dir). Oracle: the specification, over each
+ * run's own record.
  */
 export const aRunNeedsOpenIsNoneOfTheRunPart = property.exhaust(runNeedBurns, {
-	box: "a consumer of two light properties over a run need that spends 4 or 8 s of CPU opening, run on one worker",
-	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	box: "a consumer of two light properties over a run need that spends none or 4 s of CPU opening, and 4 s more, run on one worker",
+	needs: { lighter: Scratch.dir, heavier: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
-		({ directory, checkout }) =>
+		({ lighter, heavier, checkout }) =>
 		(burn) =>
 			Effect.gen(function* () {
-				const scratch = yield* directory
 				const library = yield* checkout
-				const run = yield* runNeedRun(scratch, library, burn)
+				const lighterDirectory = yield* lighter
+				const heavierDirectory = yield* heavier
+				const light = yield* runNeedRun(lighterDirectory, library, burn)
+				const heavy = yield* runNeedRun(heavierDirectory, library, burn + RUN_NEED_STEP)
 				assert.deepEqual(
-					{ run: run < burn ? "less than its run need's open" : `${String(run)} ms` },
-					{ run: "less than its run need's open" }
+					{
+						run:
+							heavy - light < RUN_NEED_STEP * WIDTH_PARTITION_SHARE
+								? "grown by less than half of the heavier open's more"
+								: `${String(light)} ms beside a ${String(burn)} ms open, ${String(heavy)} ms beside ${String(burn + RUN_NEED_STEP)} ms`
+					},
+					{ run: "grown by less than half of the heavier open's more" }
 				)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "the run part holds the parent's CPU outside its run needs' opens, so a run need's open of more than the rest of the run is no part of it"
+		name: "the run part holds the parent's CPU outside its run needs' opens, so a run whose run need spends more opening spends no more of it"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/usage.ts",
-			original: "\t\trun: usage.parent - usage.runNeeds + casesSpent,\n",
-			replacement: "\t\trun: usage.parent + casesSpent,\n",
+			original: "\t\trun: usage.parent - usage.runNeeds - usage.pooled + casesSpent,\n",
+			replacement: "\t\trun: usage.parent - usage.pooled + casesSpent,\n",
 			why: "The run part counts the run needs' opens, which their own budgets hold, so a run whose run need found its work done spends less than one that did it, and a budget measured warm is refused cold; the property fails."
 		}
 	]
@@ -199,6 +215,103 @@ export const aWorkerStartsWithinItsBudget = property.exhaust(startWorkers, {
 			replacement:
 				"{\n\tconst cpu = () => process.cpuUsage().user / 1000\n\tconst until = cpu() + 3_960\n\twhile (cpu() < until) {}\n}\nawait worker()\n",
 			why: "A worker entry that does more before it runs the worker spends past the toolchain's budget for a start at every worker of every run, which no package's budget holds; the property fails."
+		}
+	]
+})
+
+/**
+ * A run's run part holds none of what more workers cost: the width consumer's four properties, each in a module of its
+ * own so a wider run spreads them, run on one worker and on two or four, each property's cases many and short (xp's
+ * shape) or few and long (mastery-narration's). A wider run forks, feeds and watches more workers, which its parent's
+ * CPU while its pools run holds (runner/usage.ts RunUsage `pooled`), so its run part grows by less than half of what it
+ * spends beyond the narrower run's in all. Its properties stay one on each worker however wide (a module's cases keep to
+ * one), so the first cases each worker runs cold are as many at each width; aRunsPartHoldsNoWarmUp states their part.
+ * Each run writes the consumer from the checkout's own library (Checkout.dir). Oracle: the specification, over each
+ * run's own record.
+ */
+export const aRunsPartHoldsNoWidth = property.exhaust(widthRuns, {
+	box: "a consumer of four properties in four modules, many short cases each or few long ones, run on one worker and on two or four",
+	needs: { narrow: Scratch.dir, wide: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ narrow, wide, checkout }) =>
+		(run) =>
+			Effect.gen(function* () {
+				const library = yield* checkout
+				const narrowDirectory = yield* narrow
+				const wideDirectory = yield* wide
+				const seen = yield* widthSeen(narrowDirectory, wideDirectory, library, run)
+				const grown = seen.wide - seen.narrow
+				const beside = seen.wideRest - seen.narrowRest
+				assert.deepEqual(
+					{
+						run:
+							grown < beside * WIDTH_PARTITION_SHARE
+								? "grown by less than half of what the wider run spent beside it"
+								: `${String(seen.narrow)} ms on one worker, ${String(seen.wide)} ms on ${String(run.workers)}, ${String(beside)} ms more beside it`
+					},
+					{ run: "grown by less than half of what the wider run spent beside it" }
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the run part leaves out the parent's CPU while its pools run, so a run on more workers spends what forking, feeding and watching them costs outside it"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/usage.ts",
+			original: "\t\trun: usage.parent - usage.runNeeds - usage.pooled + casesSpent,\n",
+			replacement: "\t\trun: usage.parent - usage.runNeeds + casesSpent,\n",
+			why: "The run part counts the parent's CPU while its pools run, forking, feeding and watching each worker, so a run on more workers spends more of it (metis's xp, 14.2 s on one worker, 39.9 s on nine, RED's review of d3138259); the property fails."
+		}
+	]
+})
+
+/**
+ * A run's part holds each worker's first case of each property at what it costs warm: the warm-up consumer's property
+ * spends none, or two or four seconds of CPU in its first case on a worker, once, every later case reading what that
+ * built, and its run on one worker with a costly first case spends within half that cost of its run with a free one. A
+ * run on more workers runs more first cases cold, one on each worker a property's cases spread to, so the cold cost,
+ * varied at one width, is what states the part's independence of every width outright, as aRunsPartHoldsNoReadying
+ * states it of a readying (each worker runs the first evaluation it ran of a property again as the property retires,
+ * runner/protocol.ts Rerun, and its readying holds what the first case spent cold beyond warm). Each run writes the
+ * consumer from the checkout's own library (Checkout.dir). Oracle: the specification, over each run's own record.
+ */
+export const aRunsPartHoldsNoWarmUp = property.exhaust(warmUpBurns, {
+	box: "a consumer of one property whose first case on a worker spends 2 or 4 s once, beside one whose first case spends none, each run on one worker",
+	needs: { free: Scratch.dir, costly: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ free, costly, checkout }) =>
+		(burn) =>
+			Effect.gen(function* () {
+				const library = yield* checkout
+				const freeDirectory = yield* free
+				const costlyDirectory = yield* costly
+				const none = yield* warmUpRun(freeDirectory, library, 0)
+				const some = yield* warmUpRun(costlyDirectory, library, burn)
+				assert.deepEqual(
+					{
+						run:
+							Math.abs(some - none) < burn * WIDTH_PARTITION_SHARE
+								? "the same whatever its first case spent cold"
+								: `${String(none)} ms with a free first case, ${String(some)} ms with one of ${String(burn)} ms`
+					},
+					{ run: "the same whatever its first case spent cold" }
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the run part holds each worker's first case of each property at what it spends warm, so a first case of any cold cost on any number of workers moves it by none of that cost"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\t\t\t\t\t\t\tcasesCpu: -rerun.warmUp,\n",
+			replacement: "",
+			why: "Each worker's first case of each property counts as the run's at what it spent cold, so a run on more workers runs more cases cold in its run part (metis's mastery-narration, 13.6 s on one worker, 57.4 s on fourteen); the property fails on a first case of 2 or 4 s."
 		}
 	]
 })

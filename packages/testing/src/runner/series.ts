@@ -132,6 +132,10 @@ const summaryOf = (
 		measures: Arr.fromIterable(measures.entries()),
 		millis: spent.millis,
 		cpu: spent.cpu,
+		first: Option.match(Arr.head(passed), {
+			onNone: () => Option.match(stopped, { onNone: () => 0, onSome: (result) => result.cpu }),
+			onSome: (result) => result.cpu
+		}),
 		stopped: Option.match(stopped, {
 			onNone: () => ({ kind: "none" }) as const,
 			onSome: (result) => ({ kind: "stopped", result }) as const

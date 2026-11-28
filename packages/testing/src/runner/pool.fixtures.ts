@@ -1,4 +1,4 @@
-import { Array as Arr, Config, Duration, Effect, FileSystem } from "effect"
+import { Array as Arr, Config, Duration, Effect, FileSystem, Ref } from "effect"
 import { boolean, element, finite, type Gen, int, map } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep, waitingOn, watchdogGraceMillis } from "#live.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
@@ -477,6 +477,104 @@ export const sendsAnUnreadMessage = property.exhaust(finite(int(0, 1)), {
 	kept: [],
 	kills: []
 })
+
+/**
+ * How a planted property silences its worker when its first evaluation runs again at its retire (runner/worker.ts
+ * retire): `stops`, its process stopped (SIGSTOP), its watchdog's thread with it, which only the pool's watch of the
+ * retire ends, on its stall leg; or `spins`, its main thread held in a loop inside the case, which its watchdog ends.
+ */
+export type RunAgain = "stops" | "spins"
+
+/**
+ * The count of a planted property's cases its worker has run, opened once a worker (so the property's first
+ * evaluation run again at its retire reads the count its first run left), its key `silence`'s own.
+ */
+const runsCounted = (silence: RunAgain): Need<Ref.Ref<number>> => ({
+	key: `pool.fixtures.ts runs counted, ${silence}`,
+	budget: plantedBudget,
+	runNeeds: [],
+	open: Effect.map(Ref.make(0), (count) => Effect.succeed(count))
+})
+
+/** A case that passes its first time on its worker and silences the worker, as `silence` says, every time after. */
+const silencedAgain = <E, R>(silence: RunAgain, counted: Effect.Effect<Ref.Ref<number>, E, R>) =>
+	Effect.flatMap(counted, (count) =>
+		Effect.flatMap(
+			Ref.updateAndGet(count, (runs) => runs + 1),
+			(runs) => (runs > 1 ? silenced(silence) : Effect.void)
+		)
+	)
+
+/** A worker silenced as `silence` says: its process stopped, or its main thread held in a loop. */
+const silenced = (silence: RunAgain) =>
+	Effect.sync(() => {
+		switch (silence) {
+			case "stops":
+				process.kill(process.pid, "SIGSTOP")
+				return
+			case "spins":
+				for (;;) {
+					Atomics.add(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0)
+				}
+		}
+	})
+
+/** A property planted to stop its worker's process when its first evaluation runs again. */
+export const stopsItsWorkerRunAgain = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: { counted: runsCounted("stops") },
+	situations: [],
+	check:
+		({ counted }) =>
+		() =>
+			silencedAgain("stops", counted),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to stop its worker's process when its first evaluation runs again"
+	},
+	kept: [],
+	kills: []
+})
+
+/** A property planted to hold its worker's main thread in a loop when its first evaluation runs again. */
+export const spinsItsWorkerRunAgain = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: { counted: runsCounted("spins") },
+	situations: [],
+	check:
+		({ counted }) =>
+		() =>
+			silencedAgain("spins", counted),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to hold its worker's main thread when its first evaluation runs again"
+	},
+	kept: [],
+	kills: []
+})
+
+/** The identity of the planted property that silences its worker as `silence` says when run again. */
+export const runAgainOf = (silence: RunAgain): string => {
+	switch (silence) {
+		case "stops":
+			return "src/runner/pool.fixtures.ts#stopsItsWorkerRunAgain"
+		case "spins":
+			return "src/runner/pool.fixtures.ts#spinsItsWorkerRunAgain"
+	}
+}
+
+/**
+ * What the report of a worker lost while it ran a planted property's first evaluation again says of its end, by
+ * silence: the pool's stall leg, for a stopped process; its own watchdog's SIGKILL, for a held main thread.
+ */
+export const endOfRunAgain = (silence: RunAgain): string => {
+	switch (silence) {
+		case "stops":
+			return legSaid("blocks")
+		case "spins":
+			return "ended (SIGKILL) by a crash or a signal the pool did not send"
+	}
+}
 
 /** A property planted to pass at once, with no need: the next unit a silenced worker is sent. */
 export const passesAtOnce = property.exhaust(finite(int(0, 1)), {

@@ -124,7 +124,15 @@ export const noMutation: MutationLoad = () => Promise.resolve({ families: [], eq
  * one number over the whole run's CPU did. A worker's start is the toolchain's own work, which its own suite holds. A
  * package states both as measured limits (the indefensible-numbers skill): twice what a whole run's report states,
  * every property run and none answered from the verdict cache, so a change that makes its suite spend more fails the
- * run that pays for it. A runner no gate runs states `by hand` and why instead: a package's nested runner (a directory
+ * run that pays for it. The margin holds what the run part still moves with the width, none of it the runner's: the
+ * parent's CPU while its pools run is outside it by construction, and each worker's first case of each property counts
+ * at what it costs warm (runner/protocol.ts Rerun), but a property's cases spread over more workers warm the library's
+ * code over fewer cases each and contend for the machine. Measured by lane TEARDOWN's probe of budget.test.ts's
+ * consumers at one, two and four workers (Node 26.13.1, cassowary's 64 arm64 CPUs): four modules of 188 cases of about
+ * 5 ms each, a run part of 5.1 s on one worker, 4% more on two and 24% more on four (load 400, 2026-11-29); four modules
+ * of three cases of about 200 ms each, 3.66 s on one worker, 2% and 1% less (load 150, 2026-11-30); a module's
+ * properties kept on one worker however wide the run, so a one-module suite's run part moved by none of it. Each is
+ * well inside the twice. A runner no gate runs states `by hand` and why instead: a package's nested runner (a directory
  * of its own with no package.json, which only `cd <dir> && toolchain-test run` reaches, as a differential suite that
  * opens sandboxes or stages no gate stands up), whose run reports its CPU and judges none of it. A package's own runner,
  * beside its package.json, which every gate runs (`pnpm test`, `toolchain-test affected`), may not state it

@@ -40,9 +40,14 @@ import {
 } from "#runner/observe.ts"
 import { Perception, perceptionOf } from "#runner/perceive.ts"
 import {
+	type Done,
 	FromWorker,
+	firstCaseCpuOf,
+	firstEvaluationOf,
 	lostOtherwise,
 	lostResult,
+	type Printed,
+	type Rerun,
 	ToWorker,
 	type Work,
 	workOf
@@ -65,7 +70,9 @@ import { startProcessCoverage } from "#sense.ts"
  * run's run need values from the parent's first message (runs), which the runner opened once before it forked any
  * worker. A property that could not be readied (its module did not load, a
  * need did not open) gives every case of it here that one outcome. When the parent retires a property (its search
- * ended), after the units of it sent before, the needs no other property readied here uses are released. When its run guides a search by blocks, it starts
+ * ended), after the units of it sent before, the worker runs the first evaluation it ran of it again, warm, and tells
+ * the parent what its first case spent cold beyond what it spends warm (protocol.ts Rerun), then releases the needs no
+ * other property readied here uses. When its run guides a search by blocks, it starts
  * V8's precise coverage before it loads any module.
  *
  *   node runner/worker-entry.ts <package root> <index> <workers> <notes | blocks>
@@ -73,6 +80,12 @@ import { startProcessCoverage } from "#sense.ts"
 
 /** One unit the parent sent: its id, and the batch it evaluates. */
 type Unit = Readonly<{ unit: number; work: Work }>
+
+/**
+ * A property's first evaluation here, as its retire runs it again (protocol.ts firstEvaluationOf): the unit it was of,
+ * its work, the property as readied here, and the CPU its first case spent then, cold (protocol.ts firstCaseCpuOf).
+ */
+type First = Readonly<{ unit: number; work: Work; readied: Readied; cold: number }>
 
 /**
  * What the worker does next, in the order the parent sent it: evaluate a unit, or retire a property whose search ended
@@ -202,6 +215,7 @@ const main = Effect.gen(function* () {
 	})
 
 	const readied = new Map<string, Readied>()
+	const firsts = new Map<string, First>()
 
 	/**
 	 * A property readied here for `unit`, its module imported (this process's own CPU in it, `importedCpu`, the
@@ -238,12 +252,85 @@ const main = Effect.gen(function* () {
 			return { readied: opened, imported, importedCpu }
 		}).pipe(Effect.provideContext(platform))
 
-	/** Retires a property: no unit of it comes again, so the needs only it held here are released. */
+	/**
+	 * `given` run as the property `made` readied it, a late use of one of its cases reported by `report` (the case's
+	 * place in the unit's batch).
+	 */
+	const doneFor = (made: Readied, given: Work, report: (at: number, printed: Printed) => void) =>
+		doneOf(made, given).pipe(
+			Effect.provideService(NeedCache, cache),
+			Effect.provideService(Perception, perception),
+			Effect.provideService(Stopped, stopped),
+			Effect.provideService(LateUses, {
+				report: (order, printed) => {
+					Option.map(
+						Arr.findFirstIndex(given.kind === "cases" ? given.batch : [], (sent) => sent === order),
+						(at) => report(at, printed)
+					)
+				}
+			}),
+			Effect.provideContext(platform)
+		)
+
+	/**
+	 * A property's first evaluation here run again, warm, inside its unit's window (so what it observes is the
+	 * property's): what its first case spent cold beyond what it spends now, and the run again's own cost. Its verdict
+	 * is no one's (the first run's was its search's), so a late use of its cases goes unreported.
+	 */
+	const rerunOf = (first: First): Effect.Effect<Rerun> =>
+		Effect.acquireUseRelease(
+			Effect.sync(() => guardWindow({ kind: "open", unit: first.unit })),
+			() =>
+				Effect.gen(function* () {
+					const cpu = process.cpuUsage()
+					const children = childrenCpuNow()
+					const [took, done] = yield* Effect.timed(
+						doneFor(first.readied, first.work, () => undefined)
+					)
+					return {
+						warmUp: first.cold - firstCaseCpuOf(done),
+						millis: Duration.toMillis(took),
+						cpu: millisOf(process.cpuUsage(cpu)),
+						children: childrenSince(children),
+						backends: sessionsSpent(),
+						drained: guardDrain()
+					}
+				}),
+			() => Effect.sync(() => guardWindow({ kind: "closed" }))
+		)
+
+	/**
+	 * Retires a property: no unit of it comes again, so its first evaluation here, where it ran a case of it, is run again
+	 * warm and the parent told what it found (protocol.ts Rerun), and the needs only it held here are released.
+	 */
 	const retire = (label: string) =>
-		Effect.suspend(() => {
+		Effect.gen(function* () {
+			yield* Option.match(Option.fromUndefinedOr(firsts.get(label)), {
+				onNone: () => Effect.void,
+				onSome: (first) =>
+					Effect.flatMap(rerunOf(first), (rerun) =>
+						send({ kind: "retired", property: label, rerun })
+					)
+			})
 			readied.delete(label)
-			return cache.release(holdings.retired(label))
+			firsts.delete(label)
+			yield* cache.release(holdings.retired(label))
 		})
+
+	/** Notes a unit's work as its property's first evaluation here, when it is the first that ran a case of it. */
+	const noteFirst = (unit: Unit, made: Readied, done: Done) => {
+		const property = workOf(unit.work).property
+		if (!firsts.has(property)) {
+			Option.map(firstEvaluationOf(unit.work), (again) =>
+				firsts.set(property, {
+					unit: unit.unit,
+					work: again,
+					readied: made,
+					cold: firstCaseCpuOf(done)
+				})
+			)
+		}
+	}
 
 	/**
 	 * The unit's property as this worker readied it, readying it first when it is new here: the parent is told when
@@ -292,23 +379,10 @@ const main = Effect.gen(function* () {
 			const made = yield* readiedFor(unit)
 			yield* send({ kind: "started", unit: unit.unit })
 			const children = childrenCpuNow()
-			const done = yield* doneOf(made, unit.work).pipe(
-				Effect.provideService(NeedCache, cache),
-				Effect.provideService(Perception, perception),
-				Effect.provideService(Stopped, stopped),
-				Effect.provideService(LateUses, {
-					report: (order, printed) => {
-						Option.map(
-							Arr.findFirstIndex(
-								unit.work.kind === "cases" ? unit.work.batch : [],
-								(sent) => sent === order
-							),
-							(at) => sendNow({ kind: "misused", unit: unit.unit, at, printed })
-						)
-					}
-				}),
-				Effect.provideContext(platform)
+			const done = yield* doneFor(made, unit.work, (at, printed) =>
+				sendNow({ kind: "misused", unit: unit.unit, at, printed })
 			)
+			noteFirst(unit, made, done)
 			yield* send({
 				kind: "done",
 				unit: unit.unit,

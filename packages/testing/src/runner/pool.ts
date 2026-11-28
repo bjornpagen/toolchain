@@ -36,6 +36,7 @@ import {
 	doneWith,
 	type Evaluator,
 	FromWorker,
+	firstEvaluationOf,
 	longestDeadlineOf,
 	type LostBy,
 	lostOtherwise,
@@ -156,6 +157,20 @@ type Ending =
  */
 type Running = Readonly<{ unit: Unit; phase: Phase; silence: Fiber.Fiber<void>; work: TreeWork }>
 
+/**
+ * A property's retire on a worker that ran a case of it (Pool `retire`): the first evaluation it ran of it, which it
+ * runs again warm (protocol.ts firstEvaluationOf), and the retire's wait for its end: answered, or not run, none; or
+ * the report of the worker's end while it ran it.
+ */
+type Retiring = Readonly<{
+	property: string
+	again: Work
+	retired: Deferred.Deferred<Option.Option<string>>
+}>
+
+/** A retire a worker was sent and runs, under the watch of its silence. */
+type Rerunning = Readonly<{ retiring: Retiring; silence: Fiber.Fiber<void> }>
+
 type Worker = {
 	readonly index: number
 	child: ChildProcess
@@ -174,6 +189,9 @@ type Worker = {
 	readyingMillis: number
 	observed: Option.Option<Observation>
 	traces: Array<KeyedRead>
+	ran: Map<string, Work>
+	retiring: Array<Retiring>
+	rerunning: Option.Option<Rerunning>
 }
 
 /** How much of what a worker wrote the parent keeps, to report a lost case with: the end of it. */
@@ -295,13 +313,16 @@ export type Bounding = "summed" | "per case"
 
 /**
  * The pool as a run uses it: the evaluator every search shares; `retire`, which tells every worker a property's search
- * ended, so a worker releases the needs only that property held there; how many cases each worker finished, how many
+ * ended and waits until each that ran a case of it has answered or ended, a worker running the first evaluation it ran
+ * of the property again warm, so the property's readying there holds what its first case spent cold beyond that
+ * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
+ * worker that ended while it ran it again; how many cases each worker finished, how many
  * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); and
  * what each property observed (runner/observe.ts), by its label (Observed).
  */
 export type Pool = Readonly<{
 	evaluator: Evaluator
-	retire: (property: string) => Effect.Effect<void>
+	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>
 	cases: Effect.Effect<ReadonlyArray<number>>
 	held: Effect.Effect<ReadonlyArray<number>>
 	usage: Effect.Effect<PoolUsage>
@@ -401,7 +422,13 @@ type Event =
 	| Readonly<{ kind: "message"; worker: Worker; message: unknown }>
 	| Readonly<{ kind: "exit"; worker: Worker; code: number | null; signal: string | null }>
 	| Readonly<{ kind: "error"; worker: Worker; error: string }>
-	| Readonly<{ kind: "silent"; worker: Worker; unit: number; phase: Phase; overrun: Overrun }>
+	| Readonly<{ kind: "silent"; worker: Worker; watched: Watched; overrun: Overrun }>
+	| Readonly<{ kind: "retiring"; worker: Worker }>
+
+/** What a watch of a worker watches: a phase of one of its units, or its retire of a property (Rerunning). */
+type Watched =
+	| Readonly<{ kind: "unit"; unit: number; phase: Phase }>
+	| Readonly<{ kind: "rerun"; property: string }>
 
 /**
  * How long past a phase's bound the parent waits before it kills a worker that has not answered: the watchdog's grace
@@ -644,8 +671,80 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			}
 		}
 
-		const idle = (worker: Worker) =>
-			worker.ready && worker.sent.length === 0 && Option.isNone(worker.awaiting)
+		/** Whether a worker's watch that fired still watches what it was for: the unit's phase, or the retire. */
+		const watching = (worker: Worker, watched: Watched): boolean => {
+			switch (watched.kind) {
+				case "unit":
+					return Option.exists(
+						worker.running,
+						(running) => running.unit.id === watched.unit && running.phase === watched.phase
+					)
+				case "rerun":
+					return Option.exists(
+						worker.rerunning,
+						(rerunning) => rerunning.retiring.property === watched.property
+					)
+			}
+		}
+
+		/** Whether a worker holds no unit and no retire: ready, sent none, waiting for no revocation, running no retire. */
+		const free = (worker: Worker) =>
+			worker.ready &&
+			worker.sent.length === 0 &&
+			Option.isNone(worker.awaiting) &&
+			Option.isNone(worker.rerunning)
+
+		/**
+		 * Whether a worker takes units now: free, with no retire waiting for it to be (its first evaluation of the property
+		 * run again before any unit, so no unit's watch counts that run).
+		 */
+		const idle = (worker: Worker) => free(worker) && worker.retiring.length === 0
+
+		/**
+		 * Sends a free worker the first retire waiting for it, and watches it run that property's first evaluation again,
+		 * under that evaluation's bound and the grace, as it watches a unit's evaluation: a worker silent past it (a
+		 * property's code holding its main thread after its cases, a rerun that hangs) is ended, and its retire with it.
+		 * Only the pool's handling of its events runs it, after each event (a retire queued, a unit done or given back, a
+		 * retire answered), so no two retires of one worker are ever sent at once.
+		 */
+		const rerunNext = (worker: Worker): Effect.Effect<void> =>
+			Option.match(free(worker) ? Arr.head(worker.retiring) : Option.none(), {
+				onNone: () => Effect.void,
+				onSome: (retiring) =>
+					Effect.gen(function* () {
+						worker.retiring = Arr.drop(worker.retiring, 1)
+						send(worker, { kind: "retire", property: retiring.property })
+						const work = yield* watchedWork(worker)
+						const silence = yield* Effect.forkIn(
+							Effect.flatMap(
+								overrun(work, graced(evaluationBound(retiring.again, spec.bounding))),
+								(verdict) =>
+									Queue.offer(events, {
+										kind: "silent",
+										worker,
+										watched: { kind: "rerun", property: retiring.property },
+										overrun: verdict
+									})
+							).pipe(Effect.asVoid),
+							scope
+						)
+						worker.rerunning = Option.some({ retiring, silence })
+					})
+			})
+
+		/** Ends the retire a worker runs, as `ended` says: answered, none; or the report of the worker's end. */
+		const unwatchRerun = (worker: Worker, ended: Option.Option<string>) =>
+			Option.match(worker.rerunning, {
+				onNone: () => Effect.void,
+				onSome: (rerunning) =>
+					Effect.andThen(
+						Effect.sync(() => {
+							worker.rerunning = Option.none()
+							Deferred.doneUnsafe(rerunning.retiring.retired, Effect.succeed(ended))
+						}),
+						Fiber.interrupt(rerunning.silence)
+					)
+			})
 
 		/** The units a worker was sent that it has not started: all but the one it runs. */
 		const unstartedOf = (worker: Worker) =>
@@ -778,6 +877,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			counts[worker.index] = (counts[worker.index] ?? 0) + ran.cases
 			scheduler.finished(unit.property, ran.cases, ran.millis, ran.cpu)
 			spent(unit.property, { cases: ran.cases, casesCpu: ran.cpu })
+			if (!worker.ran.has(unit.property)) {
+				Option.map(firstEvaluationOf(unit.work), (again) => worker.ran.set(unit.property, again))
+			}
 			Deferred.doneUnsafe(unit.done, Effect.succeed(done))
 		}
 
@@ -818,7 +920,10 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				occupiedSince: now,
 				readyingMillis: 0,
 				observed: Option.none(),
-				traces: []
+				traces: [],
+				ran: new Map(),
+				retiring: [],
+				rerunning: Option.none()
 			}
 			processes.push(worker.usage)
 			const keep = (chunk: unknown) => {
@@ -900,7 +1005,12 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					Effect.flatMap(
 						overrun(work, graced(boundOf(unit.value, phase, spec.stall, spec.bounding))),
 						(verdict) =>
-							Queue.offer(events, { kind: "silent", worker, unit: id, phase, overrun: verdict })
+							Queue.offer(events, {
+								kind: "silent",
+								worker,
+								watched: { kind: "unit", unit: id, phase },
+								overrun: verdict
+							})
 					).pipe(Effect.asVoid),
 					scope
 				)
@@ -981,15 +1091,13 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						}
 						return
 					case "silent":
-						if (
-							Option.exists(
-								worker.running,
-								(running) => running.unit.id === event.unit && running.phase === event.phase
-							)
-						) {
+						if (watching(worker, event.watched)) {
 							worker.ended = Option.some({ kind: "silent", overrun: event.overrun })
 							yield* endGroup(worker.child)
 						}
+						return
+					case "retiring":
+						yield* rerunNext(worker)
 						return
 					case "exit": {
 						yield* startJudged(worker)
@@ -1004,9 +1112,19 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						)
 						worker.sent = []
 						worker.ready = false
+						const how = event.signal ?? `exit ${event.code}`
+						yield* unwatchRerun(
+							worker,
+							Option.some(
+								`its first evaluation on a worker, run again warm to measure its warm-up (runner/protocol.ts Rerun), was lost with the worker, which ended (${how}) ${endedBy(worker.ended)}; ${heardText(worker.heard, now)}; what it last wrote:\n${worker.output}`
+							)
+						)
+						for (const retiring of worker.retiring) {
+							Deferred.doneUnsafe(retiring.retired, Effect.succeedNone)
+						}
+						worker.retiring = []
 						Option.map(lost, ({ unit, phase }) => {
 							spent(unit.property, { casesWall: heldBy(worker) })
-							const how = event.signal ?? `exit ${event.code}`
 							const report = `${lostIn(phase, spec.stall)} ended (${how}) ${endedBy(worker.ended)}; ${heardText(worker.heard, now)}; what it last wrote:\n${worker.output}`
 							finish(worker, unit, doneWith(unit.work, lostResult(report, lostByOf(worker.ended))))
 						})
@@ -1143,6 +1261,20 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							case "waited":
 								yield* worker.waits.left
 								return
+							case "retired": {
+								const rerun = received.rerun
+								answeredOn(worker, received.property, rerun.drained)
+								spent(received.property, {
+									casesCpu: -rerun.warmUp,
+									readyingCpu: rerun.warmUp + rerun.cpu,
+									childrenCpu: childrenMillis(rerun.children),
+									readyingWall: rerun.millis,
+									backends: rerun.backends
+								})
+								yield* unwatchRerun(worker, Option.none())
+								feedAll()
+								return
+							}
 							case "closure": {
 								const module = received.module
 								yield* Effect.forkIn(
@@ -1175,7 +1307,14 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}
 			})
 
-		yield* Effect.forkIn(Effect.forever(Effect.flatMap(Queue.take(events), handle)), scope)
+		yield* Effect.forkIn(
+			Effect.forever(
+				Effect.flatMap(Queue.take(events), (event) =>
+					Effect.andThen(handle(event), Effect.forEach(workers, rerunNext, { discard: true }))
+				)
+			),
+			scope
+		)
 		yield* Effect.addFinalizer(() =>
 			Effect.andThen(
 				Effect.sync(() => {
@@ -1305,13 +1444,28 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		return {
 			evaluator,
 			retire: (property) =>
-				Effect.sync(() => {
-					for (const worker of workers) {
-						if (worker.ready && worker.child.connected) {
-							send(worker, { kind: "retire", property })
-						}
-					}
-				}),
+				Effect.flatMap(
+					Effect.forEach(
+						Arr.filter(workers, (worker) => worker.ready && worker.child.connected),
+						(worker) =>
+							Option.match(Option.fromUndefinedOr(worker.ran.get(property)), {
+								onNone: () =>
+									Effect.sync(() => {
+										send(worker, { kind: "retire", property })
+										return Option.none<Deferred.Deferred<Option.Option<string>>>()
+									}),
+								onSome: (again) => {
+									const retired = Deferred.makeUnsafe<Option.Option<string>>()
+									worker.retiring = [...worker.retiring, { property, again, retired }]
+									return Effect.as(
+										Queue.offer(events, { kind: "retiring", worker }),
+										Option.some(retired)
+									)
+								}
+							})
+					),
+					(waits) => Effect.map(Effect.forEach(Arr.getSomes(waits), Deferred.await), Arr.getSomes)
+				),
 			cases: Effect.sync(() => Arr.take(counts, workers.length)),
 			held: Effect.sync(() => Arr.take(scheduler.held(), workers.length)),
 			usage: Effect.sync((): PoolUsage => ({

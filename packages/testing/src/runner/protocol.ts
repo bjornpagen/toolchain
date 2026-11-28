@@ -297,6 +297,7 @@ const SeriesRan = Schema.Struct({
 	measures: Schema.Array(Schema.Tuple([Schema.String, Schema.Finite])),
 	millis: Schema.Finite,
 	cpu: Schema.Finite,
+	first: Schema.Finite,
 	stopped: Schema.Union([
 		Schema.Struct({ kind: Schema.Literal("none") }),
 		Schema.Struct({ kind: Schema.Literal("stopped"), result: CaseResult })
@@ -412,6 +413,56 @@ export const longestDeadlineOf = (work: Work): number => {
 	}
 }
 
+/**
+ * A unit's first evaluation, as a worker runs it again warm when it retires the unit's property (runner/worker.ts
+ * retire): a batch is one evaluation, so a batch's unit is its own; a series', its source's first `group` cases (a
+ * batched property's batch, one case otherwise); a count runs no case, none.
+ */
+export const firstEvaluationOf = (work: Work): Option.Option<Work> => {
+	switch (work.kind) {
+		case "cases":
+			return Option.some(work)
+		case "series":
+			return Option.some({
+				kind: "series",
+				series: { ...work.series, from: firstGroupOf(work.series.from, work.series.group) }
+			})
+		case "count":
+			return Option.none()
+	}
+}
+
+/** A series' source cut to its first `group` cases: its first `group` sketches, or its stream's first `group` seeds. */
+const firstGroupOf = (from: SeriesFrom, group: number): SeriesFrom => {
+	switch (from.kind) {
+		case "sketches":
+			return { ...from, count: Math.min(from.count, group) }
+		case "stream":
+			return { ...from, seeds: from.seeds.slice(0, group) }
+	}
+}
+
+/**
+ * The CPU (ms) of the first case a unit's answer says its worker ran: a batch's first result's, a series' first case's,
+ * none for a count. A worker's first case of a property runs its code cold (V8 interprets and compiles it on that
+ * worker, each worker's pools sized to its share), so a run on more workers runs more cases cold: the worker runs the
+ * unit's first evaluation again as it retires the property (firstEvaluationOf), and what that first case spent cold
+ * beyond what it spends warm is the property's readying on that worker, never its cases' work (runner/worker.ts retire).
+ */
+export const firstCaseCpuOf = (done: Done): number => {
+	switch (done.kind) {
+		case "cases":
+			return Option.match(Arr.head(done.results), {
+				onNone: () => 0,
+				onSome: (result) => result.cpu
+			})
+		case "series":
+			return done.ran.first
+		case "count":
+			return 0
+	}
+}
+
 /** How many cases a unit's answer says its worker ran, and their milliseconds and CPU. */
 export const ranOf = (done: Done): Readonly<{ cases: number; millis: number; cpu: number }> => {
 	switch (done.kind) {
@@ -456,6 +507,7 @@ export const seriesRanOf = (done: Done): SeriesRan => {
 				measures: [],
 				millis: 0,
 				cpu: 0,
+				first: 0,
 				stopped: { kind: "stopped", result: lostResult(misanswered, lostOtherwise) }
 			}
 	}
@@ -507,6 +559,7 @@ export const doneWith = (work: Work, result: CaseResult): Done => {
 					measures: [],
 					millis: 0,
 					cpu: 0,
+					first: 0,
 					stopped: { kind: "stopped", result }
 				}
 			}
@@ -656,7 +709,8 @@ export type RunValue = typeof RunValue.Type
  * A message from the parent to a worker: its run's run need values and the helpers those needs left running in the
  * parent (runner/work.ts helpersKnown), the first message a worker is sent once it is ready, before any unit; evaluate these units, each a batch under its id; give back these unstarted units; the
  * closure hash of a module it asked for (runner/closure-requests.ts); or a property retired, its search ended, so no
- * unit of it comes after the ones already sent.
+ * unit of it comes after the ones already sent, which a worker that ran a case of it answers (FromWorker `retired`)
+ * once it ran the first evaluation it ran of it again, warm, before any unit sent after.
  */
 export const ToWorker = Schema.Union([
 	Schema.Struct({
@@ -710,6 +764,24 @@ export const ObservationWire = Schema.Union([
 ])
 
 /**
+ * What a worker's retire of a property it ran a case of found (runner/worker.ts retire), running the first evaluation
+ * it ran of it (firstEvaluationOf) again, warm: what that evaluation's first case spent cold beyond what it spent now
+ * (`warmUp`, ms of CPU, which the property's readying on the worker holds and its cases' work does not), and the run
+ * again's own wall time and CPU, its children's and its session backends' since the worker's last count, and its reads,
+ * all the property's readying on the worker.
+ */
+const Rerun = Schema.Struct({
+	warmUp: Schema.Finite,
+	millis: Schema.Finite,
+	cpu: Schema.Finite,
+	children: ChildrenCpu,
+	backends: Schema.Finite,
+	drained: DrainedWire
+})
+
+export type Rerun = typeof Rerun.Type
+
+/**
  * A message from a worker to the parent: it is ready, and how many milliseconds it took to start, and of CPU; it is readying
  * a unit's property, the first unit of it the worker took (importing its module, then opening its needs); it imported
  * the module and opens the needs not yet open on it, at once, within `budget`, their budgets summed (ms of CPU); it
@@ -723,7 +795,7 @@ export const ObservationWire = Schema.Union([
  * unit it ran is lost with this as the last it wrote); it asks for a module's closure hash, which the parent
  * computes once for the whole pool; or it began waiting on work other processes do (`waiting`: its first declared
  * wait on work opened, runner/work.ts Waits) or stopped (`waited`: its last one closed), whose wall time the parent's
- * watch of it counts as no stall.
+ * watch of it counts as no stall; or it retired a property it ran a case of (Rerun).
  */
 export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("ready"), cpu: Schema.Finite, millis: Schema.Finite }),
@@ -765,7 +837,8 @@ export const FromWorker = Schema.Union([
 		observation: ObservationWire
 	}),
 	Schema.Struct({ kind: Schema.Literal("waiting") }),
-	Schema.Struct({ kind: Schema.Literal("waited") })
+	Schema.Struct({ kind: Schema.Literal("waited") }),
+	Schema.Struct({ kind: Schema.Literal("retired"), property: Schema.String, rerun: Rerun })
 ])
 
 export type FromWorker = typeof FromWorker.Type

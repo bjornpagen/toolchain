@@ -78,6 +78,7 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 					measures: [],
 					millis: 0,
 					cpu: 0,
+					first: 0,
 					stopped: { kind: "none" }
 				} as const),
 			count: () => Effect.succeed({ kind: "uncountable" } as const)

@@ -164,9 +164,11 @@ export type PoolUsage = Readonly<{
 
 /**
  * What a run measured: the parent's CPU, and of it what it spent opening the run's run needs (runner/runs.ts
- * openedRuns), which their own budgets bound (ms); and every pool's.
+ * openedRuns), which their own budgets bound, and what it spent while its pools ran (`pooled`, from the first pool's
+ * fork to the last property's end: forking, feeding and watching each worker, and steering each search, whose cases
+ * the workers run), which grows with the workers the run forks and is none of its work (ms); and every pool's.
  */
-export type RunUsage = Readonly<{ parent: number; runNeeds: number } & PoolUsage>
+export type RunUsage = Readonly<{ parent: number; runNeeds: number; pooled: number } & PoolUsage>
 
 /**
  * One line of the report, every time in ms: a property's label and cases; its CPU (its cases', its readyings' and
@@ -201,12 +203,13 @@ const UsageRow = Schema.Struct({
 
 /**
  * The report a run's usage gives: its CPU in all (ms), by where it was spent (the parent, and of it its run needs'
- * opens; the workers', in starting (and each worker's start, what the toolchain's own suite holds to its budget),
- * readying, cases and the rest; the children the workers waited for, and whether
+ * opens and its pools' span; the workers', in starting (and each worker's start, what the toolchain's own suite holds to
+ * its budget), readying, cases and the rest; the children the workers waited for, and whether
  * every reading of them was stated); the CPU of the PostgreSQL backends its workers' sessions opened (`backends`), each
  * read off its process by the worker that holds it, which no process of the run holds; its CPU with theirs
  * (`metered`); the part of it no width of the run changes (`run`, what its run budget bounds): the parent's outside its
- * run needs' opens, and the cases', their children's and their backends' as the workers counted them; every
+ * run needs' opens and its pools' span, and the cases', their children's and their backends' as the workers counted
+ * them, each worker's first case of each property at what it spends warm (protocol.ts Rerun); every
  * property's wall time on the workers, summed (ms); and each property's row, the longest on the workers first.
  */
 const UsageReport = Schema.Struct({
@@ -216,6 +219,7 @@ const UsageReport = Schema.Struct({
 	backends: Schema.Finite,
 	parent: Schema.Finite,
 	runNeeds: Schema.Finite,
+	pooled: Schema.Finite,
 	workers: Schema.Finite,
 	workersStarted: Schema.Finite,
 	workerStarts: Schema.Array(Schema.Finite),
@@ -322,10 +326,11 @@ export const reportOf = (usage: RunUsage, landed: ReadonlyArray<Landed>): UsageR
 	return {
 		total: usage.parent + workers + children,
 		metered: usage.parent + workers + children + backends,
-		run: usage.parent - usage.runNeeds + casesSpent,
+		run: usage.parent - usage.runNeeds - usage.pooled + casesSpent,
 		backends,
 		parent: usage.parent,
 		runNeeds: usage.runNeeds,
+		pooled: usage.pooled,
 		workersStarted,
 		workerStarts: Arr.map(usage.workers, (worker) => worker.started),
 		readying,
@@ -367,7 +372,7 @@ const PRINTED_LONGEST = 20
  * above it too, its cases and its units' wall time per case, its CPU and its time to its verdict.
  */
 export const usageLines = (report: UsageReport): ReadonlyArray<string> => [
-	`CPU ${seconds(report.total)}: parent ${seconds(report.parent)}, workers ${seconds(report.workers)} (starting ${seconds(report.workersStarted)}, readying ${seconds(report.readying)}, cases ${seconds(report.cases)}, the rest ${seconds(report.workersOther)}), ${childrenText(report)}; its backends ${seconds(report.backends)}, ${seconds(report.metered)} with them, ${seconds(report.run)} of it beyond the workers' starts and readyings and the run needs' opens, what its run budget bounds`,
+	`CPU ${seconds(report.total)}: parent ${seconds(report.parent)}, workers ${seconds(report.workers)} (starting ${seconds(report.workersStarted)}, readying ${seconds(report.readying)}, cases ${seconds(report.cases)}, the rest ${seconds(report.workersOther)}), ${childrenText(report)}; its backends ${seconds(report.backends)}, ${seconds(report.metered)} with them, ${seconds(report.run)} of it beyond the workers' starts and readyings, the run needs' opens and the pools' span, what its run budget bounds`,
 	`wall time on the workers ${seconds(report.wall)}, the ${Math.min(PRINTED_LONGEST, report.rows.length)} longest of ${report.rows.length} properties:`,
 	...Arr.map(
 		Arr.take(report.rows, PRINTED_LONGEST),
@@ -396,7 +401,7 @@ export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 	const lines = [
 		...(report.run > budget.run
 			? [
-					`over its run budget: the run spent ${seconds(report.run)} of CPU beyond its workers' starts and readyings and its run needs' opens (its parent's and its cases', their children's and backends' among it), its test.config.ts's run budget ${seconds(budget.run)}`
+					`over its run budget: the run spent ${seconds(report.run)} of CPU beyond its workers' starts and readyings, its run needs' opens and its pools' span (its parent's and its cases', their children's and backends' among it), its test.config.ts's run budget ${seconds(budget.run)}`
 				]
 			: []),
 		...Arr.flatMap(report.rows, (row) => {

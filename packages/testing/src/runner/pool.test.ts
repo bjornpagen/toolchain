@@ -47,6 +47,8 @@ import {
 	runHelperStarted,
 	SLOW_START_PROPERTY,
 	SLOW_WORKER_DEADLINE,
+	endOfRunAgain,
+	runAgainOf,
 	shortCase,
 	declaredWaitDeadlines,
 	legSaid,
@@ -366,7 +368,7 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 					[true]
 				)
 				assert.deepEqual(
-					Arr.map(lost, (report) => Str.includes('its last message "done"')(report)),
+					Arr.map(lost, (report) => Str.includes('its last message "retired"')(report)),
 					[true]
 				)
 			}),
@@ -399,6 +401,80 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 		}
 	]
 })
+
+/**
+ * A retire runs the first evaluation its worker ran of the property again, warm (runner/worker.ts retire), under the
+ * pool's watch: a worker silenced as it does is ended, and the retire answers with the report of its end, never waiting
+ * on it. The planted property passes its first case and, run again, stops its worker's process, its watchdog's thread
+ * with it, which only the pool's watch ends, on its stall leg; or holds its main thread in a loop, which its watchdog
+ * ends. The retire returns that one report, and the next unit passes on the worker that replaced it. Oracle: the
+ * specification, over the retire's reports and the units' outcomes.
+ */
+export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.exhaust(
+	finite(boolean),
+	{
+		box: "a property whose case, run again at its retire, stops its worker's process, and one whose case holds its main thread",
+		needs: { checkout: Checkout.dir },
+		situations: [],
+		check:
+			({ checkout }) =>
+			(stops) =>
+				Effect.gen(function* () {
+					const root = yield* checkout
+					const silence = stops ? "stops" : "spins"
+					const seen = yield* Effect.scoped(
+						Effect.gen(function* () {
+							const pool = yield* poolOf({
+								entry: WORKER_ENTRY,
+								root,
+								cwd: root,
+								env: workerEnvironmentOf([], process.env),
+								compile: sharedStore,
+								places: placesOf(widthOf(1)),
+								execArgv: process.execArgv,
+								served: Option.none(),
+								guide: "notes",
+								runs: [],
+								stall: 1000,
+								bounding: "summed"
+							})
+							const ran = yield* pool.evaluator.evaluate(
+								[shortCase(runAgainOf(silence), SLOW_WORKER_DEADLINE)],
+								() => true
+							)
+							const reports = yield* pool.retire(runAgainOf(silence))
+							const next = yield* pool.evaluator.evaluate(
+								[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
+								() => true
+							)
+							return { outcomes: Arr.flatten([...ran, ...next]), reports }
+						})
+					)
+					assert.deepEqual(
+						{
+							outcomes: Arr.map(seen.outcomes, (result) => result.outcome.kind),
+							reports: Arr.map(seen.reports, Str.includes(endOfRunAgain(silence)))
+						},
+						{ outcomes: ["passed", "passed"], reports: [true] }
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a worker silenced while it runs a property's first evaluation again at its retire is ended, the retire answering with the report of its end, and the next unit runs on its replacement"
+		},
+		budget: { runs: 2, steered: 0 },
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original:
+					"\t\t\t\t\t\t\t\toverrun(work, graced(evaluationBound(retiring.again, spec.bounding))),\n",
+				replacement: "\t\t\t\t\t\t\t\tEffect.never,\n",
+				why: "The pool does not watch a worker as it runs a property again at its retire, so a worker stopped there is never ended and the retire waits on it for good, and the run with it; the stopped worker's case hangs."
+			}
+		]
+	}
+)
 
 export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 	box: "a worker whose case sends its parent a message the pool's protocol does not read, then waits for nothing, and one whose case passes at once",

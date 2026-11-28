@@ -11,8 +11,9 @@ import { runsAtOnce, shortBackendsRun } from "#runner/session-backends.fixtures.
  * A run counts every backend its sessions opened, however briefly it lived (runner/work.ts sessionsSpent): a consumer whose
  * one to three cases each open a backend of their own, spend a second or two of its CPU and close it, all inside one
  * window of the budget meter's, so no reading of the meter's sees it, runs `toolchain-test run` under budget parts of
- * 0 ms, and its JSON record's backends, and the part of its run part its cases spent, each hold at least what each
- * backend read of itself just before it closed, and the lines it fails on name what it recorded. Each case writes the consumer from
+ * 0 ms, and its JSON record's backends hold at least what each backend read of itself just before it closed, the
+ * backend of the first case a worker runs again at the property's retire among them (runner/protocol.ts Rerun), and the
+ * part of its run part its cases spent at least what each case's first run's did, and the lines it fails on name what it recorded. Each case writes the consumer from
  * the checkout's own library (Checkout.dir, so a kill's mutant is in it), with a cluster of its own, and runs it in a
  * unit of systemd's. Oracle: each backend's own CPU, read off /proc/<pid>/stat by the case that opened it.
  */
@@ -33,11 +34,13 @@ export const shortBackendsAreCounted = property.exhaust(
 						library,
 						cases
 					)
-					const own = Arr.reduce(spent, 0, (sum, one) => sum + one)
+					const all = Arr.reduce(spent, 0, (sum, [, one]) => sum + one)
+					const searched = Arr.dedupeWith(spent, ([one], [other]) => one === other)
+					const own = Arr.reduce(searched, 0, (sum, [, one]) => sum + one)
 					assert.deepEqual(
 						{
-							cases: spent.length,
-							counted: backends >= own ? "every backend's CPU" : `${String(backends)} ms`,
+							cases: searched.length,
+							counted: backends >= all ? "every backend's CPU" : `${String(backends)} ms`,
 							casesPart: casesPart >= own ? "every backend's CPU" : `${String(casesPart)} ms`,
 							budgetLines
 						},
@@ -47,7 +50,7 @@ export const shortBackendsAreCounted = property.exhaust(
 							casesPart: "every backend's CPU",
 							budgetLines: overLinesOf(recorded, { kind: "cpu", run: 0, import: 0 })
 						},
-						`the run counted ${String(backends)} ms of its backends' CPU, its cases' backends ${String(own)} ms`
+						`the run counted ${String(backends)} ms of its backends' CPU, its cases' backends ${String(own)} ms, run again ${String(all - own)} ms more`
 					)
 				}),
 		oracle: {

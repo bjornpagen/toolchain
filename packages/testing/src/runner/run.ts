@@ -96,7 +96,7 @@ export const emptyOutcome: RunOutcome = {
 	millis: 0,
 	workers: [],
 	held: [],
-	usage: { parent: 0, runNeeds: 0, properties: [], workers: [], children: "stated" }
+	usage: { parent: 0, runNeeds: 0, pooled: 0, properties: [], workers: [], children: "stated" }
 }
 
 /** Whether every run of a property (on every stack it ran on) passed its search, and it ran at all. */
@@ -432,6 +432,7 @@ export const runPackage = (
 								Arr.map(weighed, ({ properties }) => properties)
 							)
 						: []
+					const pooling = yield* Effect.sync(() => process.cpuUsage())
 					const pools = new Map<string, Pool>()
 					for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
 						const [stack, guide] = kind
@@ -475,8 +476,8 @@ export const runPackage = (
 									evaluator,
 									reach: request.reach
 								})
-								yield* pool.retire(label)
 								const landed = yield* propertyTimed.elapsed
+								const reruns = yield* pool.retire(label)
 								const usage = yield* pool.usage
 								const observed = yield* pool.observed(label)
 								const wall = Arr.reduce(
@@ -501,7 +502,8 @@ export const runPackage = (
 													`  observed past its key, so its verdict is never cached: ${observationText(observation)}`
 												]
 											}),
-											...failureLines(verdict)
+											...failureLines(verdict),
+											...Arr.map(reruns, (report) => `  ${report}`)
 										],
 										"\n"
 									)
@@ -529,6 +531,7 @@ export const runPackage = (
 						Arr.fromIterable(pools.values()),
 						(pool) => pool.usage
 					)
+					const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
 					const parent = yield* Effect.sync(() => process.cpuUsage())
 					const ran = yield* runTimed.elapsed
 					return {
@@ -539,6 +542,7 @@ export const runPackage = (
 						usage: {
 							parent: (parent.user + parent.system) / 1000,
 							runNeeds: (opened.user + opened.system) / 1000,
+							pooled: (pooled.user + pooled.system) / 1000,
 							properties: Arr.flatMap(usages, (usage) => usage.properties),
 							workers: Arr.flatMap(usages, (usage) => usage.workers),
 							children: Arr.every(usages, (usage) => usage.children === "stated")
