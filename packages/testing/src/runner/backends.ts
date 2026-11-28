@@ -293,7 +293,7 @@ export type Carriers = (
  */
 export type BackendLedger = {
 	readonly root: string
-	helper: Option.Option<Readonly<{ pid: string; ask: Effect.Effect<string> }>>
+	helper: Option.Option<Helper>
 	postmasters: ReadonlyArray<string>
 	clients: Map<string, Client>
 	served: Map<string, Backend>
@@ -499,16 +499,119 @@ export const carriersOf = (backend: Backend): ReadonlyArray<string> =>
 	ledgerOf().carried.get(backend.pid) ?? []
 
 /**
- * The helper that prints the Unix socket table when asked, started once for the process and never reaped (observerPids):
- * a helper that ended (no `ss` on the machine, killed) answers every ask with an empty table, and the next ask starts
- * another, so no reading waits on a helper that is gone. The helper holds its process open only while an ask waits on
- * its answer: the child, its standard input and its standard output are unreferenced, the output referenced again for
- * each ask until its table comes, so a process that read its backends ends when its own work does, where the helper's
- * pipes held every `toolchain-test run` and replay open after its last verdict (the toolchain merge's gate, 2026-11-26:
- * runner/reuse.test.ts aRunAnswersFromItsKeyAlone's consumer runs held 90 minutes past their reports). It ends as its
+ * The readings of the Unix socket table one helper serves, as the guards of a process wait on them (askOf): a guard's
+ * refresh asks for a table read after its ask, so a socket it holds is in it. At most one reading is out at once: an ask
+ * with none out requests one; an ask while one is out waits on the next, which is requested as that one answers, for
+ * every ask that came meanwhile at once. An ask cut short (its guard interrupted) is withdrawn, from the reading out or
+ * the next, and a next no ask waits on any longer is never requested. So the helper reads the table only for an ask
+ * that still waits, a guard is answered by the first reading requested after its ask or the one after it however many
+ * guards came and went, and the process is held open (`hold`) exactly while an ask waits.
+ *
+ * Every ask was a reading of its own, a line written to the helper and an answer queued for it, and an interrupted ask
+ * stayed queued: grizzle's pool interrupts a worker's watch at each phase, each watch having asked once as it began, so
+ * the helper's queue grew faster than `ss -x` answered under load, no watch got past its first refresh, and the queue
+ * held the process open past its summary until the helper had read the table once for every stale ask (lane TEARDOWN,
+ * 2026-11-28: test/unit/lower/shapes, 30 properties on 15 workers, 1,193 asks, 1,103 of them waiting at the summary, the
+ * process ending 240 s after it; REDS4's tests21, 241 properties, stopped by hand 8 minutes past its summary).
+ */
+export type TableReader<A> = Readonly<{
+	/** Waits `asker` on the first reading requested after now, or the next once one is out; gives its withdrawal. */
+	enter: (asker: (table: A) => void) => () => void
+	/** The reading out answered, its table read by `read` only where some ask waits on it. */
+	answered: (read: () => A) => void
+	/** The helper gone: every ask answered with `none`, and every ask after it at once. */
+	ended: () => void
+}>
+
+/**
+ * What a TableReader drives, the helper's side: `request` asks it for one reading (a line on its standard input), and
+ * `hold` keeps this process open while an ask waits (its standard output referenced) or lets it go.
+ */
+export type TablePort = Readonly<{ request: () => void; hold: (held: boolean) => void }>
+
+/** The readings over `port` (TableReader), `none` the table an ask is answered with once the helper has ended. */
+export const tableReaderOver = <A>(port: TablePort, none: A): TableReader<A> => {
+	let out: Option.Option<Set<(table: A) => void>> = Option.none()
+	let next = new Set<(table: A) => void>()
+	let over = false
+	const held = () => {
+		port.hold(Option.exists(out, (askers) => askers.size > 0) || next.size > 0)
+	}
+	const requested = (askers: Set<(table: A) => void>) => {
+		out = Option.some(askers)
+		port.request()
+	}
+	return {
+		enter: (asker) => {
+			if (over) {
+				asker(none)
+				return () => undefined
+			}
+			Option.match(out, {
+				onNone: () => requested(new Set([asker])),
+				onSome: () => {
+					next.add(asker)
+				}
+			})
+			held()
+			return () => {
+				Option.map(out, (askers) => askers.delete(asker))
+				next.delete(asker)
+				held()
+			}
+		},
+		answered: (read) => {
+			const answering = Option.getOrElse(out, () => new Set<(table: A) => void>())
+			out = Option.none()
+			if (next.size > 0) {
+				requested(next)
+				next = new Set()
+			}
+			held()
+			if (answering.size > 0) {
+				const table = read()
+				for (const asker of answering) {
+					asker(table)
+				}
+			}
+		},
+		ended: () => {
+			over = true
+			const answering = [...Option.getOrElse(out, () => new Set<(table: A) => void>()), ...next]
+			out = Option.none()
+			next = new Set()
+			held()
+			for (const asker of answering) {
+				asker(none)
+			}
+		}
+	}
+}
+
+/** An ask of `reader` as a guard's refresh makes it: the table, its ask withdrawn if the guard is interrupted first. */
+const askOf = <A>(reader: TableReader<A>): Effect.Effect<A> =>
+	Effect.callback<A>((resume) => {
+		const withdraw = reader.enter((table) => resume(Effect.succeed(table)))
+		return Effect.sync(withdraw)
+	})
+
+/** The Unix socket table as a reading parsed it (unixSocketsOf), by inode. */
+type UnixTable = ReadonlyMap<string, UnixSocket>
+
+/** The helper of a process (helperOf): its pid, and an ask of its readings. */
+type Helper = Readonly<{ pid: string; ask: Effect.Effect<UnixTable> }>
+
+/**
+ * The helper that prints the Unix socket table when asked, started once for the process and never reaped (observerPids),
+ * its readings a TableReader: a helper that ended (no `ss` on the machine, killed) answers every ask with an empty table,
+ * and the next ask starts another, so no reading waits on a helper that is gone. The child, its standard input and its
+ * standard output are unreferenced, the output referenced only while an ask waits (TablePort hold), so a process that
+ * read its backends ends when its own work does, where the helper's pipes held every `toolchain-test run` and replay
+ * open after its last verdict (the toolchain merge's gate, 2026-11-26: runner/reuse.test.ts aRunAnswersFromItsKeyAlone's
+ * consumer runs held 90 minutes past their reports). Each table is parsed once, for every ask it answers. It ends as its
  * process does, its standard input closed.
  */
-const helperOf = (ledger: BackendLedger): Readonly<{ pid: string; ask: Effect.Effect<string> }> =>
+const helperOf = (ledger: BackendLedger): Helper =>
 	Option.getOrElse(ledger.helper, () => {
 		const child = spawn("sh", ["-c", "while read -r _; do ss -x -H -n; echo .; done"], {
 			stdio: ["pipe", "pipe", "ignore"]
@@ -516,13 +619,22 @@ const helperOf = (ledger: BackendLedger): Readonly<{ pid: string; ask: Effect.Ef
 		child.unref()
 		unreferenced(child.stdin)
 		unreferenced(child.stdout)
-		const waiting: Array<(table: string) => void> = []
+		const reader = tableReaderOver<UnixTable>(
+			{
+				request: () => {
+					child.stdin.write("\n")
+				},
+				hold: (held) => (held ? referenced(child.stdout) : unreferenced(child.stdout))
+			},
+			new Map()
+		)
+		const helper: Helper = { pid: String(child.pid ?? ""), ask: askOf(reader) }
 		let buffered = ""
 		const ended = () => {
-			ledger.helper = Option.none()
-			for (const answer of waiting.splice(0)) {
-				answer("")
+			if (Option.exists(ledger.helper, (current) => current === helper)) {
+				ledger.helper = Option.none()
 			}
+			reader.ended()
 		}
 		child.on("exit", ended)
 		child.on("error", ended)
@@ -537,24 +649,9 @@ const helperOf = (ledger: BackendLedger): Readonly<{ pid: string; ask: Effect.Ef
 				}
 				const table = Str.slice(0, end.value)(buffered)
 				buffered = Str.slice(end.value + 3)(buffered)
-				waiting.shift()?.(table)
-				if (waiting.length === 0) {
-					unreferenced(child.stdout)
-				}
+				reader.answered(() => observed(ledger, () => unixSocketsOf(table)))
 			}
 		})
-		const helper = {
-			pid: String(child.pid ?? ""),
-			ask: Effect.callback<string>((resume) => {
-				if (child.exitCode !== null || child.signalCode !== null) {
-					resume(Effect.succeed(""))
-					return
-				}
-				waiting.push((table) => resume(Effect.succeed(table)))
-				referenced(child.stdout)
-				child.stdin.write("\n")
-			})
-		}
 		ledger.helper = Option.some(helper)
 		return helper
 	})
@@ -573,10 +670,15 @@ const referenced = (pipe: unknown): void => {
 	}
 }
 
-/** The machine's socket tables, read for `ledger`: the Unix table its helper prints, and this network's TCP sockets. */
+/**
+ * The machine's socket tables, read for `ledger` once a reading needs them: the Unix table its helper prints, and this
+ * network's TCP sockets.
+ */
 const tablesOf = (ledger: BackendLedger): Effect.Effect<SocketTables> =>
-	Effect.map(helperOf(ledger).ask, (table) =>
-		observed(ledger, () => ({ unix: unixSocketsOf(table), tcp: tcpSocketsAt(ledger.root) }))
+	Effect.suspend(() =>
+		Effect.map(helperOf(ledger).ask, (unix) =>
+			observed(ledger, () => ({ unix, tcp: tcpSocketsAt(ledger.root) }))
+		)
 	)
 
 /** The ledger brought up to the sockets `pids` hold (scanned), and each of their backends asked of its server (Carriers). */
@@ -606,7 +708,8 @@ const refreshed = (ledger: BackendLedger, pids: () => ReadonlyArray<string>): Ef
 /**
  * The work's backends found again and each asked of its server, before a guard's reading, so the reading judges what
  * its tree's backends did up to it: the socket tables are read only for a socket the tree opened since (scanned), the
- * Unix table the helper's, which answers at once or, gone, with nothing; each server is asked on its bounded monitor
+ * Unix table by the helper's next reading, shared with every guard waiting then (TableReader), or, the helper gone, with
+ * nothing; each server is asked on its bounded monitor
  * (pg/session.ts monitorBoundMillis), and one that does not answer within its bound carries nothing, so no guard waits on
  * a server past that bound (trunk@toolchain at e8b7ecec, 2026-11-22: a guard waited 69 minutes on an unbounded connect
  * a busy member never answered, and judged nothing).

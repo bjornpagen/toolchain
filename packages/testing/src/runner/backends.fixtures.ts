@@ -2,11 +2,17 @@
  * What backends.test.ts reads: a /proc made to stand for the machine's (a temporary directory a ledger reads as its
  * root, runner/backends.ts ledgerAt), holding a postmaster, its children (a backend, its parallel workers, another
  * leader's worker) and the case's own process, each with its stat, its title and the sockets it holds; and the kernel's
- * Unix socket table those sockets stand in.
+ * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (Step), and
+ * a program of its own, run as a child, whose guards are cut short while their reading is out (cutShortAsProgram).
  */
-import { Array as Arr, Effect, Order, type Scope } from "effect"
-import { array, boolean, type Gen, int } from "#gen.ts"
+import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
+import { array, boolean, element, type Gen, int } from "#gen.ts"
+import { overrun, ownWorkNow } from "#live.ts"
+import type { CheckoutDir } from "#mutate/checkout.ts"
 import { type BackendLedger, backendsIn, type SocketTables } from "#runner/backends.ts"
+import { HARDENED_FLAGS } from "#runner/config.ts"
+import { unwatched } from "#runner/observe.ts"
+import { deadlineBound } from "#runner/work.ts"
 
 const fs = process.getBuiltinModule("node:fs")
 const os = process.getBuiltinModule("node:os")
@@ -168,3 +174,178 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
 
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const
+
+/**
+ * One step of a script a socket table's readings are driven by (runner/backends.ts TableReader): a guard asks; the
+ * oldest or the newest guard still waiting is interrupted, its ask withdrawn; or the helper answers the reading out, a
+ * step that does nothing when none is out.
+ */
+export type Step = "ask" | "answer" | "withdraw the oldest" | "withdraw the newest"
+
+/** A script of one to five steps, every step any of the four (Step). */
+export const scriptsGen: Gen<ReadonlyArray<Step>> = array(
+	element(["ask", "answer", "withdraw the oldest", "withdraw the newest"]),
+	{ min: 1, max: 5 }
+)
+
+/** How many guards a program cuts short while their reading is out, one to three (cutShortAsProgram). */
+export const guardsGen: Gen<number> = int(1, 3)
+
+/** The program's path in a checkout of the testing package (this module, run). */
+export const cutShortProgram = (checkout: CheckoutDir): string =>
+	`${checkout}/src/runner/backends.fixtures.ts`
+
+/**
+ * The `ss` a cut-short program's helper runs, in `directory`'s `bin`: it writes `started` and never answers, a reading
+ * that is out for good, as one is while the machine is too loaded to answer it before the guards that asked are done.
+ * It waits on a FIFO no process ever opens to write, so it spends no CPU and its case's guard sees a program held open
+ * as idle (`tail -f /dev/null` polls). Gives the program's environment: this
+ * process's, that folder first on its PATH (`searchPath`, this process's own).
+ */
+export const neverAnsweringSs = (
+	directory: string,
+	started: string,
+	searchPath: string
+): NodeJS.ProcessEnv => {
+	const bin = path.join(directory, "bin")
+	fs.mkdirSync(bin, { recursive: true })
+	const never = path.join(directory, "never")
+	fs.writeFileSync(
+		path.join(bin, "ss"),
+		`#!/bin/sh\nmkfifo '${never}'\n: > '${started}'\nexec cat '${never}'\n`,
+		{ mode: 0o755 }
+	)
+	return { ...process.env, PATH: `${bin}:${searchPath}` }
+}
+
+/** How a program ended: its exit code, the signal that ended it, and what it reported (endsWithItsWork). */
+export type Ended = Readonly<{ code: number | null; signal: string | null; said: string }>
+
+/**
+ * The program `args` run by Node with the hardened flags, in `env`, with `report` as its last argument, the file it
+ * reports to (endsWithItsWork), its standard input a socket it holds (which no reading has classified, so a guard's
+ * first refresh asks for a table) and its other standard streams discarded, so neither is a handle of its own: how it
+ * ended, once it has ended on its own, its process group ended as the enclosing scope closes (whatever it left, a
+ * helper and an `ss` that never answers among them). A program that ends with its work ends; one held open past it
+ * names what holds it and kills itself, so no clock decides and no case waits on a program that never ends.
+ */
+export const programEnded = (
+	args: ReadonlyArray<string>,
+	env: NodeJS.ProcessEnv,
+	report: string
+): Effect.Effect<Ended, never, Scope.Scope> =>
+	Effect.flatMap(
+		Effect.acquireRelease(
+			Effect.sync(() =>
+				unwatched.spawn(process.execPath, [...HARDENED_FLAGS, ...args, report], {
+					stdio: ["pipe", "ignore", "ignore"],
+					detached: true,
+					env
+				})
+			),
+			(child) =>
+				Option.match(Option.fromUndefinedOr(child.pid), {
+					onNone: () => Effect.void,
+					onSome: (pid) =>
+						Effect.ignore(
+							Effect.try({
+								try: () => process.kill(-pid, "SIGKILL"),
+								catch: () => "no process left in the group" as const
+							})
+						)
+				})
+		),
+		(child) =>
+			Effect.callback<Ended>((resume) => {
+				const ended = (code: number | null, signal: string | null) =>
+					resume(
+						Effect.sync(() => ({
+							code,
+							signal,
+							said: fs.existsSync(report) ? fs.readFileSync(report, "utf8") : ""
+						}))
+					)
+				if (child.exitCode !== null || child.signalCode !== null) {
+					ended(child.exitCode, child.signalCode)
+					return
+				}
+				child.once("exit", ended)
+			})
+	)
+
+/**
+ * What still holds this process open once its work has returned and the closes its scopes began have run (the turn of
+ * the event loop after the one its work returned in, whose close callbacks run last): every referenced handle and timer
+ * Node lists, by kind, none where the process ends now. A pending immediate is the check's own turn. Node lists a
+ * referenced handle whether or not it is active, so a program run this way has no standard stream that is a handle of
+ * its own but its input, which it never reads (programEnded).
+ */
+const heldOpen: Effect.Effect<ReadonlyArray<string>> = Effect.callback((resume) => {
+	setImmediate(() => {
+		setImmediate(() => {
+			resume(
+				Effect.succeed(Arr.filter(process.getActiveResourcesInfo(), (kind) => kind !== "Immediate"))
+			)
+		})
+	})
+})
+
+/**
+ * A program's end: `work` run to its end, then, where anything still holds the process open (heldOpen), its kinds
+ * written to `report` and the process killed, so its starter sees it held at once; otherwise the process ends on its own.
+ */
+const endsWithItsWork = <E>(
+	work: Effect.Effect<void, E>,
+	report: string
+): Effect.Effect<void, E> =>
+	Effect.andThen(
+		work,
+		Effect.flatMap(heldOpen, (held) =>
+			Arr.isReadonlyArrayNonEmpty(held)
+				? Effect.sync(() => {
+						fs.writeFileSync(report, `held open past its work by ${Arr.join(held, ", ")}\n`)
+						process.kill(process.pid, "SIGKILL")
+					})
+				: Effect.void
+		)
+	)
+
+/** Once `file` exists: watched for, never polled. */
+const createdAt = (file: string): Effect.Effect<void> =>
+	Effect.callback<void>((resume) => {
+		const watcher = fs.watch(path.dirname(file), () => {
+			if (fs.existsSync(file)) {
+				watcher.close()
+				resume(Effect.void)
+			}
+		})
+		if (fs.existsSync(file)) {
+			watcher.close()
+			resume(Effect.void)
+		}
+		return Effect.sync(() => watcher.close())
+	})
+
+/**
+ * The program: `guards` guards of its own work begun (live.ts overrun), each asking for the socket table as its first
+ * refresh does; once the helper has begun the reading they wait on (its `ss` wrote `started`), every guard interrupted,
+ * as the pool interrupts its watches when it closes; then it returns, and its process ends when nothing holds it open.
+ */
+const cutShortAsProgram = (guards: number, started: string): Effect.Effect<void> =>
+	Effect.gen(function* () {
+		const begun = yield* Effect.forEach(Array.from({ length: guards }), () =>
+			Effect.forkChild(
+				Effect.flatMap(ownWorkNow, (work) => overrun(work, deadlineBound(3_600_000))),
+				{ startImmediately: true }
+			)
+		)
+		yield* createdAt(started)
+		yield* Fiber.interruptAll(begun)
+	})
+
+if (import.meta.main) {
+	const [guards, started, report] = process.argv.slice(2)
+	if (guards !== undefined && started !== undefined && report !== undefined) {
+		await Effect.runPromise(endsWithItsWork(cutShortAsProgram(Number(guards), started), report))
+	}
+}

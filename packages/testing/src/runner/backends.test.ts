@@ -2,28 +2,37 @@
  * How a process tree's backends are found (runner/backends.ts), over a /proc made to stand for the machine's
  * (backends.fixtures.ts procOf): a backend's parallel workers are the case's work, another backend's are not; and the
  * kernel's socket tables are read only at a reading that meets a socket the tree opened since its last, each socket
- * classified once for its life.
+ * classified once for its life. The Unix socket table's readings (TableReader) are shared by every guard waiting on
+ * them, one out at once, and hold the process open only while a guard waits: a process whose guards were cut short
+ * while their reading was out ends with its own work (backends.fixtures.ts cutShortAsProgram).
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Effect } from "effect"
+import { Array as Arr, Config, Effect } from "effect"
 import { assert } from "#assert.ts"
 import { finite } from "#gen.ts"
+import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
+import { Scratch } from "#resources/scratch.ts"
 import {
 	backendPids,
 	CASE,
+	cutShortProgram,
 	FOREIGN,
+	guardsGen,
 	LEADER,
 	machineOf,
+	neverAnsweringSs,
 	opens,
 	procOf,
+	programEnded,
 	readingsGen,
+	scriptsGen,
 	tablesOf,
 	workerPid,
 	workersGen
 } from "#runner/backends.fixtures.ts"
-import { ledgerAt, scanned } from "#runner/backends.ts"
+import { ledgerAt, scanned, tableReaderOver } from "#runner/backends.ts"
 
 export const aParallelWorkerIsItsLeadersWork = property.exhaust(finite(workersGen), {
 	box: "a case's backend beside none to two parallel workers under its postmaster, each the case's backend's or another backend's",
@@ -131,3 +140,185 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 		]
 	}
 )
+
+/** A guard of a script (backends.fixtures.ts Step): what had happened when it asked, its withdrawal, and where it is. */
+type Asked = {
+	readonly requestsBefore: number
+	readonly answersBefore: number
+	readonly withdraw: () => void
+	state: "waiting" | "withdrawn" | Readonly<{ reading: number }>
+}
+
+export const everyGuardIsAnsweredByTheNextReadingOfTheSocketTableWhichHoldsTheProcessOnlyWhileAGuardWaits =
+	property.exhaust(finite(scriptsGen), {
+		box: "every script of one to five steps, each a guard's ask of the Unix socket table, the helper's answer to the reading out, or the oldest or the newest guard still waiting interrupted",
+		needs: {},
+		situations: [
+			"a guard asked while a reading was out",
+			"a guard withdrawn from the reading out",
+			"a guard withdrawn from the next reading",
+			"a reading answered no guard"
+		],
+		check: (_, c) => (script) =>
+			Effect.sync(() => {
+				let requests = 0
+				let answers = 0
+				let held = false
+				const reader = tableReaderOver<number>(
+					{
+						request: () => {
+							requests += 1
+						},
+						hold: (holding) => {
+							held = holding
+						}
+					},
+					0
+				)
+				const guards: Array<Asked> = []
+				const waiting = () => Arr.filter(guards, (guard) => guard.state === "waiting")
+				for (const [index, step] of script.entries()) {
+					switch (step) {
+						case "ask": {
+							if (requests > answers) {
+								c.note("a guard asked while a reading was out")
+							}
+							const before = { requestsBefore: requests, answersBefore: answers }
+							const guard: Asked = {
+								...before,
+								withdraw: reader.enter((reading) => {
+									guard.state = { reading }
+								}),
+								state: "waiting"
+							}
+							if (typeof guard.state !== "string") {
+								assert.fail(`step ${index + 1}: an ask was answered as it asked, by no reading`)
+							}
+							guards.push(guard)
+							break
+						}
+						case "answer": {
+							if (requests > answers) {
+								const before = waiting().length
+								answers += 1
+								reader.answered(() => answers)
+								if (waiting().length === before) {
+									c.note("a reading answered no guard")
+								}
+							}
+							break
+						}
+						case "withdraw the oldest":
+						case "withdraw the newest": {
+							const still = waiting()
+							const guard = step === "withdraw the oldest" ? Arr.head(still) : Arr.last(still)
+							if (guard._tag === "Some") {
+								c.note(
+									guard.value.requestsBefore < requests
+										? "a guard withdrawn from the reading out"
+										: "a guard withdrawn from the next reading"
+								)
+								guard.value.state = "withdrawn"
+								guard.value.withdraw()
+							}
+							break
+						}
+					}
+					const at = `after step ${index + 1} of ${Arr.join(script, ", ")}`
+					assert.ok(
+						requests - answers <= 1,
+						`${at}: at most one reading is out, where ${requests - answers} are: the helper reads the table once for each`
+					)
+					assert.equal(
+						held,
+						waiting().length > 0,
+						`${at}: the process is held exactly while a guard waits (${waiting().length} waiting)`
+					)
+					if (waiting().length > 0) {
+						assert.equal(
+							requests - answers,
+							1,
+							`${at}: a guard waits only on a reading that is out or comes next`
+						)
+					}
+					for (const guard of guards) {
+						if (typeof guard.state === "string") {
+							if (guard.state === "waiting") {
+								assert.ok(
+									answers - guard.answersBefore <= 1,
+									`${at}: a guard still waits through ${answers - guard.answersBefore} answers since its ask, where the second reading answered after it is its own`
+								)
+							}
+						} else {
+							assert.ok(
+								guard.state.reading > guard.requestsBefore,
+								`${at}: a guard was answered by reading ${guard.state.reading}, requested before its ask (after ${guard.requestsBefore})`
+							)
+						}
+					}
+				}
+			}),
+		oracle: {
+			kind: "specification",
+			name: "at most one reading of the table is out; a guard is answered by the first reading requested after its ask, the reading out when it asked or the one after it, so it waits through at most one answer; a reading is out whenever a guard waits; and the process is held exactly while a guard waits"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original: "\t\t\t\tonSome: () => {\n\t\t\t\t\tnext.add(asker)\n\t\t\t\t}\n",
+				replacement:
+					"\t\t\t\tonSome: (askers) => {\n\t\t\t\t\taskers.add(asker)\n\t\t\t\t\tport.request()\n\t\t\t\t}\n",
+				why: "Each ask is a reading of its own, a line to the helper, as before lane TEARDOWN: the helper's queue grows with every guard that asks while one is out, faster than `ss -x` answers under load, so a guard waits behind every stale reading (grizzle's pool: 1,193 asks, 1,103 waiting at its summary, no watch past its first refresh); at most one reading out fails."
+			},
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					"\t\t\treturn () => {\n\t\t\t\tOption.map(out, (askers) => askers.delete(asker))\n\t\t\t\tnext.delete(asker)\n\t\t\t\theld()\n\t\t\t}\n",
+				replacement: "\t\t\treturn () => undefined\n",
+				why: "A withdrawn ask stays on its reading: the process stays held for a guard that is gone, and a next reading is requested for no one; the process held exactly while a guard waits fails."
+			}
+		]
+	})
+
+export const aProcessWhoseGuardsWereCutShortWhileTheirReadingWasOutEndsWithItsWork =
+	property.exhaust(finite(guardsGen), {
+		box: "a program of one to three guards of its own work, each asking for the Unix socket table, all interrupted while the helper's reading is out, its `ss` never answering",
+		needs: { checkout: Checkout.dir, directory: Scratch.dir },
+		situations: [],
+		check:
+			({ checkout, directory }) =>
+			(guards) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const dir = yield* checkout
+						const scratch = yield* directory
+						const started = `${scratch}/started`
+						const searchPath = yield* Effect.orDie(Config.String("PATH"))
+						const ended = yield* programEnded(
+							[cutShortProgram(dir), String(guards), started],
+							neverAnsweringSs(scratch, started, searchPath),
+							`${scratch}/report`
+						)
+						assert.deepEqual(
+							ended,
+							{ code: 0, signal: null, said: "" },
+							"the program ends on its own with its work, nothing holding it open, its status 0"
+						)
+					})
+				),
+		oracle: {
+			kind: "specification",
+			name: "a process ends once its own work has, whatever reading of the socket table its interrupted guards asked for is still out: once its work has returned and its closes have run, no referenced handle holds it open (its end, waited on, never timed)"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					"\t\tconst withdraw = reader.enter((table) => resume(Effect.succeed(table)))\n\t\treturn Effect.sync(withdraw)\n",
+				replacement: "\t\treader.enter((table) => resume(Effect.succeed(table)))\n",
+				why: "An ask whose guard is interrupted is never withdrawn, as before lane TEARDOWN: its reading holds the process open until the helper answers it, so a run's process outlives its summary for as long as the helper takes over the stale asks (grizzle main, test/unit/lower/shapes: 240 s; REDS4's tests21 stopped by hand past 8 minutes), and here, with an `ss` that never answers, for ever; the program is held open past its work by the helper's pipe (PipeWrap), which it names."
+			}
+		]
+	})
