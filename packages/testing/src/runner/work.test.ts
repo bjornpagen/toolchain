@@ -304,7 +304,7 @@ export const declaredWaitIsNoStall = property.exhaust(finite(deadlocks), {
 })
 
 export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
-	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child did the least storage work, or a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it",
+	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child did the least storage work, or a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, or its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU",
 	needs: {},
 	situations: [],
 	check: () => (move) =>
@@ -321,10 +321,17 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with its CPU, and the CPU carrying its backends' waits (runner/backends.ts), short of progress and none of its processes doing storage work: a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, and a backend behind a lock whose holder spent progress is working"
+		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with its CPU, and the CPU carrying its backends' waits (runner/backends.ts), short of progress and none of its processes doing storage work: a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, and its runtime's own threads, which follow its work and are none of it, move nothing"
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original:
+				"\tconst moved = now.cpu - now.runtime + now.carried - (window.cpu - window.runtime + window.carried)\n",
+			replacement: "\tconst moved = now.cpu + now.carried - (window.cpu + window.carried)\n",
+			why: "The runtime's own threads move a case's window: a case blocked for good is read as working while V8's garbage collector runs at 1.3 ms a second under load (a kill trial of workersLeaveNoChild sat 26 minutes on toolchain 182542c0); the property fails on its runtime's threads."
+		},
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original: "\tif (whole && moved < progress && !storedBetween(window, now)) {",
@@ -354,8 +361,9 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst moved = now.cpu + now.carried - (window.cpu + window.carried)\n",
-			replacement: "\tconst moved = now.cpu - window.cpu\n",
+			original:
+				"\tconst moved = now.cpu - now.runtime + now.carried - (window.cpu - window.runtime + window.carried)\n",
+			replacement: "\tconst moved = now.cpu - now.runtime - (window.cpu - window.runtime)\n",
 			why: "The CPU carrying a backend's wait is no move, as a statement was its client's silence: a case whose statement waits behind a lock another session holds while it works is stalled, as RECORDS-ATTACH's live cases were judged hung behind SSI waits (2026-11-21: 25 ms of CPU over 60 s); the property fails on the holder that worked."
 		},
 		{
@@ -617,8 +625,8 @@ export const aWorkersHelperMovesItsWatch = property.exhaust(finite(helperBurns),
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "served.stir), helped.stir),\n\t\t\tcarried: served.carried + helped.carried\n",
-			replacement: "served.stir), helped.stir),\n\t\t\tcarried: served.carried\n",
+			original: "served.stir), helped.stir),\n\t\t\t\tcarried: served.carried + helped.carried\n",
+			replacement: "served.stir), helped.stir),\n\t\t\t\tcarried: served.carried\n",
 			why: "The pool's watch of a worker reads none of its needs' helpers' work, so it ends a worker whose case waits on its stage's server as silent; the property fails."
 		},
 		{

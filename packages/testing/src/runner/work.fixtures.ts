@@ -381,6 +381,7 @@ export type OtherMove =
 	| "a child stored"
 	| "a holder of its backend's lock worked"
 	| "a holder of its backend's lock worked short of progress"
+	| "its runtime's threads worked"
 
 /** Every move, one case each. */
 export const otherMoves: Gen<OtherMove> = (source) =>
@@ -392,7 +393,8 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"a child waited to run all the window",
 			"a child stored",
 			"a holder of its backend's lock worked",
-			"a holder of its backend's lock worked short of progress"
+			"a holder of its backend's lock worked short of progress",
+			"its runtime's threads worked"
 		] as const)
 	)
 
@@ -414,7 +416,15 @@ export const windowOf = (
 	move: OtherMove
 ): Readonly<{ window: Reading; now: Reading; bound: Bound }> => {
 	const quiet: Stir = { queued: 10, stored: 10 }
-	const window: Reading = { wall: 0, cpu: 5, waited: 0, holding: [], stir: quiet, carried: 3 }
+	const window: Reading = {
+		wall: 0,
+		cpu: 5,
+		waited: 0,
+		holding: [],
+		stir: quiet,
+		carried: 3,
+		runtime: 0
+	}
 	const later: Reading = { ...window, wall: WINDOW_WALL }
 	const stirred = (stir: Stir): Readonly<{ window: Reading; now: Reading; bound: Bound }> => ({
 		window,
@@ -436,6 +446,15 @@ export const windowOf = (
 			return { ...stirred(quiet), now: { ...later, carried: window.carried + WINDOW_PROGRESS } }
 		case "a holder of its backend's lock worked short of progress":
 			return { ...stirred(quiet), now: { ...later, carried: window.carried + WINDOW_PROGRESS - 1 } }
+		case "its runtime's threads worked":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					cpu: window.cpu + 4 * WINDOW_PROGRESS,
+					runtime: window.runtime + 4 * WINDOW_PROGRESS
+				}
+			}
 	}
 }
 
@@ -483,7 +502,8 @@ export const waitingWindowOf = (
 		waited: 0,
 		holding: [],
 		stir: { queued: 3, stored: 4 },
-		carried: 0
+		carried: 0,
+		runtime: 0
 	}
 	return {
 		window,
@@ -493,7 +513,8 @@ export const waitingWindowOf = (
 			waited: thread.waited,
 			holding: [],
 			stir: { queued: window.stir.queued + thread.queued, stored: window.stir.stored },
-			carried: window.carried
+			carried: window.carried,
+			runtime: window.runtime
 		},
 		bound: deadlineBound(thread.deadline)
 	}

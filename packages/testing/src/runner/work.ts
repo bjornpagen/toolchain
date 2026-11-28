@@ -24,6 +24,12 @@ import { unwatched } from "#runner/observe.ts"
  */
 
 /**
+ * @formatConstant Node's names for the threads of V8's platform (src/node_platform.cc: `node-V8Worker`, written to
+ * /proc/<pid>/task/<tid>/comm by uv_thread_setname), the threads its garbage collector and its compiler run on.
+ */
+const RUNTIME_THREAD = "node-V8Worker"
+
+/**
  * @formatConstant Linux's /proc/<pid>/stat (proc(5)): its fields after the command's closing parenthesis, from the third
  * (the state); the parent's pid the 4th; its major page faults (each a page read from storage or swap) the 12th; the
  * process's user and system time the 14th and 15th, those of the children it
@@ -91,6 +97,42 @@ const childrenOf = (pid: string): ReadonlyArray<string> =>
 			onSome: (text) => Arr.filter(Str.split(" ")(Str.trim(text)), Str.isNonEmpty)
 		})
 	)
+
+/**
+ * The CPU (ms) a process's runtime spent on its own helper threads (V8's platform workers, named `node-V8Worker`: its
+ * garbage collector's and its compiler's), which follow the work of the process's own threads and are none of a case's:
+ * an idle worker's spent 1.3 ms a second under load (a kill trial of pool.test.ts#workersLeaveNoChild on toolchain
+ * 182542c0, 2026-11-28, 40 ms over 30 s), past the 1 ms a second that shows a case's progress (runner/limits.ts
+ * stalledShareOfCpu), so a case blocked for good read as working. None for a process gone or a system without /proc.
+ */
+const runtimeOf = (pid: string): number =>
+	Arr.reduce(entriesOf(`/proc/${pid}/task`), 0, (total, thread) =>
+		Option.match(textOf(`/proc/${pid}/task/${thread}/comm`), {
+			onNone: () => total,
+			onSome: (name) =>
+				Str.startsWith(RUNTIME_THREAD)(name)
+					? total +
+						Option.match(statOf(`${pid}/task/${thread}`), {
+							onNone: () => 0,
+							onSome: (field) => field(PROC.user) + field(PROC.system)
+						})
+					: total
+		})
+	)
+
+/**
+ * `read`'s answer, the CPU this thread spent reading it reported to the process's watchdog as observation (live.ts
+ * Watchdog observing), so no guard counts its own reading of /proc as the work it reads.
+ */
+const observedRead = <A>(read: () => A): A => {
+	const before = process.threadCpuUsage()
+	const answer = read()
+	const spent = process.threadCpuUsage(before)
+	Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
+		watchdog.observing(spent.user + spent.system)
+	)
+	return answer
+}
 
 /**
  * A process's live descendants started at or after `since` (ms since the machine booted): a descendant started earlier
@@ -253,6 +295,15 @@ const effortOfProcess = (pid: string): Effort =>
 		onNone: () => noEffort,
 		onSome: (field) => effortOfFields(pid, field)
 	})
+
+/**
+ * A judged process's own stir as its work counts it: its waits to run, and none of its storage work. A process its case
+ * judges (the case's own, or the worker its pool watches) reads storage only to fault its own pages back, as its timers
+ * and its guard's readings wake it under memory pressure: an idle kill trial's case process took 72 major faults and
+ * read 0.9 MB in a minute on cassowary (toolchain 182542c0, 2026-11-28), which read as a move in every window, so a case
+ * blocked for good was never judged. Storage work its descendants and its backends do still moves it.
+ */
+const queuedOnly = (stir: Stir): Stir => ({ queued: stir.queued, stored: 0 })
 
 /** Two stirs summed. */
 const stirPlus = (one: Stir, other: Stir): Stir => ({
@@ -644,6 +695,7 @@ export type TreeWork = Readonly<{
 	waited: (wall: number) => number
 	holding: () => ReadonlyArray<string>
 	effort: () => Effort
+	runtime: () => number
 	refresh: Effect.Effect<void>
 }>
 
@@ -656,7 +708,8 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
 		waited: work.waited(wall),
 		holding: work.holding(),
 		stir: effort.stir,
-		carried: effort.carried
+		carried: effort.carried,
+		runtime: work.runtime()
 	}
 }
 
@@ -672,7 +725,7 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
  * counts alone.
  */
 export const ownWork = (wall: number, own: number): TreeWork => {
-	const stirOwn = () => effortOfProcess("self").stir
+	const stirOwn = () => queuedOnly(effortOfProcess("self").stir)
 	const self = statOf("self")
 	const since = bootMillisNow()
 	const reaped = (stat: Option.Option<(field: number) => number>) =>
@@ -692,10 +745,12 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 			waited: ownWaited(wall),
 			holding: waitsHolding(),
 			stir: stirOwn(),
-			carried: 0
+			carried: 0,
+			runtime: runtimeOf("self")
 		},
 		waited: ownWaited,
 		holding: waitsHolding,
+		runtime: () => observedRead(() => runtimeOf("self")),
 		effort: () => {
 			const reading = process.threadCpuUsage()
 			const cpu = ownCpu() + reaped(statOf("self"))
@@ -768,21 +823,26 @@ export const processWork = (
 		),
 		...helpersLive()
 	]
-	const effort = (): Effort => {
-		const members = tree()
-		const theirs = kept(Arr.drop(members, Option.isSome(pid) ? 1 : 0))
-		const served = backends(members)
-		const helped = helping(helpersApart(helpers(), members))
-		const its = Option.match(pid, {
-			onNone: () => noStir,
-			onSome: (id) => effortOfProcess(String(id)).stir
+	const runtime = (): number =>
+		observedRead(() =>
+			Option.match(pid, { onNone: () => 0, onSome: (id) => runtimeOf(String(id)) })
+		)
+	const effort = (): Effort =>
+		observedRead(() => {
+			const members = tree()
+			const theirs = kept(Arr.drop(members, Option.isSome(pid) ? 1 : 0))
+			const served = backends(members)
+			const helped = helping(helpersApart(helpers(), members))
+			const its = Option.match(pid, {
+				onNone: () => noStir,
+				onSome: (id) => queuedOnly(effortOfProcess(String(id)).stir)
+			})
+			return {
+				cpu: own() + theirs.cpu + served.cpu,
+				stir: stirPlus(stirPlus(stirPlus(its, theirs.stir), served.stir), helped.stir),
+				carried: served.carried + helped.carried
+			}
 		})
-		return {
-			cpu: own() + theirs.cpu + served.cpu,
-			stir: stirPlus(stirPlus(stirPlus(its, theirs.stir), served.stir), helped.stir),
-			carried: served.carried + helped.carried
-		}
-	}
 	const began = effort()
 	return {
 		began: {
@@ -791,9 +851,11 @@ export const processWork = (
 			waited: waited(wall),
 			holding: [],
 			stir: began.stir,
-			carried: began.carried
+			carried: began.carried,
+			runtime: runtime()
 		},
 		waited,
+		runtime,
 		holding: () => [],
 		effort,
 		refresh: Effect.andThen(
@@ -865,6 +927,7 @@ export type Reading = Readonly<{
 	holding: ReadonlyArray<string>
 	stir: Stir
 	carried: number
+	runtime: number
 }>
 
 /**
@@ -991,7 +1054,7 @@ export const standingOf = (
 	const queued = queuedBetween(window, now)
 	const over = now.wall - window.wall - waited - queued
 	const progress = progressOver(bound.stall)
-	const moved = now.cpu + now.carried - (window.cpu + window.carried)
+	const moved = now.cpu - now.runtime + now.carried - (window.cpu - window.runtime + window.carried)
 	const whole = over >= bound.stall
 	if (whole && moved < progress && !storedBetween(window, now)) {
 		return judged({ kind: "stalled", moved, queued, over, waited, progress, window: bound.stall })
