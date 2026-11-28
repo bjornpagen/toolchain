@@ -25,9 +25,10 @@ another name, and every re-export of an entry. Its fix rewrites a module's impor
 every use of an imported name to `gX.name` in one run of `oxlint --fix`; a binding of an entry's name that is no import
 of the entry, a parameter `g` or a local `gRuntime`, is renamed apart first to the first `g1`, `g2`, … the module names
 nowhere. Only a re-export, a default import, a name exported again or read as JSX, or a module reading an undeclared
-global of the name is left reported. Before you move `vendor/toolchain` past
-this section, run grizzle's migration at its repin (`scripts/starcut.ts` in grizzle), which applies this fix with
-grizzle's renames; a re-export it reports alone is yours to replace with an import where it is read.
+global of the name is left reported. When you move `vendor/toolchain` past this section, move `vendor/grizzle` to its
+pin and run grizzle's migration from the repository's root, `pnpm exec bash vendor/grizzle/scripts/dev/star-imports.sh
+<paths…>`, which applies this fix and then grizzle's renames; a re-export it reports alone is yours to replace with an
+import where it is read.
 
 ## Consumer migration: the jsdoc and promise plugins load, and no named rule is silent (2026-11-27)
 
