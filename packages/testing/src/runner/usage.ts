@@ -390,6 +390,9 @@ export type Spent =
  * the import part, a line for the run part past it and one for each property whose most costly import went past.
  */
 export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
+	if (budget.kind === "by hand") {
+		return { kind: "within" }
+	}
 	const lines = [
 		...(report.run > budget.run
 			? [

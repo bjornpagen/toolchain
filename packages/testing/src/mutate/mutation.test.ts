@@ -68,7 +68,7 @@ export const mutationLoadsOnlyForMutate = property.explore(writtenGen, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/load.ts",
-			original: "? Effect.succeed(config)",
+			original: "? Effect.as(gatedByHandRefused(root, config), config)",
 			replacement: "? Effect.as(Effect.promise(config.mutation), config)",
 			why: "Loading a runner config loads its Mutation, so the launcher, a run's parent and every worker import what a repository's families read, and a module that throws as it loads breaks every run, not only mutate."
 		},

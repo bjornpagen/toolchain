@@ -56,12 +56,18 @@ const exportsOf = (namespace: object): ReadonlyArray<readonly [string, unknown]>
 		return [[key, value] as const]
 	})
 
-/** The runner config of the package at `root`: its test.config.ts's default export. */
-export const configOf = (root: string): Effect.Effect<RunnerConfig, LoadFailed, Path.Path> =>
+/**
+ * The runner config of the package at `root`: its test.config.ts's default export. A config beside a package.json is
+ * the package's own runner, which every gate runs, so its budget is measured: one stating `by hand` there fails
+ * (config.ts RunBudget).
+ */
+export const configOf = (
+	root: string
+): Effect.Effect<RunnerConfig, LoadFailed, FileSystem.FileSystem | Path.Path> =>
 	Effect.flatMap(imported(root, CONFIG_FILE), (namespace) => {
 		const config: unknown = Reflect.get(namespace, "default")
 		return config instanceof RunnerConfig
-			? Effect.succeed(config)
+			? Effect.as(gatedByHandRefused(root, config), config)
 			: Effect.fail(
 					LoadFailed.make({
 						path: CONFIG_FILE,
@@ -69,6 +75,25 @@ export const configOf = (root: string): Effect.Effect<RunnerConfig, LoadFailed, 
 					})
 				)
 	})
+
+/** Fails where `config`, at `root`, states its budget `by hand` beside a package.json: a runner every gate runs. */
+const gatedByHandRefused = (root: string, config: RunnerConfig) =>
+	config.budget.kind === "cpu"
+		? Effect.void
+		: Effect.flatMap(Effect.all([FileSystem.FileSystem, Path.Path]), ([fs, paths]) =>
+				Effect.flatMap(
+					Effect.orElseSucceed(fs.exists(paths.join(root, "package.json")), () => false),
+					(gated) =>
+						gated
+							? Effect.fail(
+									LoadFailed.make({
+										path: CONFIG_FILE,
+										message: `${CONFIG_FILE} states its budget by hand beside package.json, the package's own runner, which every gate runs (pnpm test, toolchain-test affected): it states a measured CPU budget, and by hand is for a nested runner no gate reaches`
+									})
+								)
+							: Effect.void
+				)
+			)
 
 /**
  * The runner config of the package at `root` where it states one (a test.config.ts), or none: a package whose tests

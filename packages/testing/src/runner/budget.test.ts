@@ -7,6 +7,8 @@ import {
 	budgetedRun,
 	budgetEndOf,
 	budgets,
+	handPlaces,
+	handRun,
 	readyingBurns,
 	readyingRun,
 	runNeedBurns,
@@ -197,6 +199,46 @@ export const aWorkerStartsWithinItsBudget = property.exhaust(startWorkers, {
 			replacement:
 				"{\n\tconst cpu = () => process.cpuUsage().user / 1000\n\tconst until = cpu() + 3_960\n\twhile (cpu() < until) {}\n}\nawait worker()\n",
 			why: "A worker entry that does more before it runs the worker spends past the toolchain's budget for a start at every worker of every run, which no package's budget holds; the property fails."
+		}
+	]
+})
+
+/**
+ * A runner states its budget by hand only where no gate runs it: a consumer whose runner states `by hand` beside its
+ * package.json, the package's own runner, which `pnpm test` and `toolchain-test affected` run, fails to load, naming why
+ * (load.ts configOf); one whose runner states it in a nested directory, which only a person's `toolchain-test run`
+ * there reaches, runs, its CPU reported and judged by no number. Each case writes the consumer from the checkout's own
+ * library (Checkout.dir) and runs it in a child process. Oracle: the specification, over the run's exit and output.
+ */
+export const aGatedRunnerStatesNoBudgetByHand = property.exhaust(handPlaces, {
+	box: "a consumer whose runner states its budget by hand beside its package.json, and one whose runner does so in a nested directory",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(place) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const ended = yield* handRun(scratch, library, place)
+				assert.deepEqual(
+					ended,
+					place === "beside its package.json"
+						? { exitCode: 2, refused: true }
+						: { exitCode: 0, refused: false }
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a runner a gate runs states a measured budget; by hand stands only where no gate reaches, and judges no number there"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/load.ts",
+			original: "\t\t\t? Effect.as(gatedByHandRefused(root, config), config)\n",
+			replacement: "\t\t\t? Effect.succeed(config)\n",
+			why: "A runner every gate runs states its budget by hand, so a gated suite's CPU is judged by no number; the property fails on the runner beside its package.json."
 		}
 	]
 })

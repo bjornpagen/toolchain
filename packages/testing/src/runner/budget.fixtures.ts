@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, FileSystem, Schema, String as Str } from "effect"
 import { element, finite, int } from "#gen.ts"
-import type { RunBudget } from "#runner/config.ts"
+import type { CpuBudget } from "#runner/config.ts"
 import {
 	CONSUMER_BUDGET,
 	consumerIn,
@@ -48,7 +48,7 @@ const Recorded = Schema.fromJsonString(
 export type Spent = (typeof Recorded.Type)["report"]
 
 /** The budget `budgeted` names. */
-const budgetOf = (budgeted: Budgeted): RunBudget => {
+const budgetOf = (budgeted: Budgeted): CpuBudget => {
 	switch (budgeted) {
 		case "its measured budget":
 			return CONSUMER_BUDGET
@@ -73,7 +73,7 @@ const mostOf = (imports: ReadonlyArray<number>): number =>
  */
 export const overLinesOf = (
 	spent: Pick<Spent, "run" | "rows">,
-	budget: RunBudget
+	budget: CpuBudget
 ): ReadonlyArray<string> => [
 	...(spent.run > budget.run
 		? [
@@ -300,4 +300,51 @@ export const startsRun = (directory: string, library: string, workers: number) =
 		yield* consumerIn(consumer, layout, library, runnerFilesOf(layout))
 		const spent = yield* recordOn(directory, consumer, workers)
 		return spent.workerStarts
+	})
+
+/** Where a consumer's runner that states its budget by hand stands: beside its package.json, or in a nested directory. */
+export type HandPlace = "beside its package.json" | "in a nested directory"
+
+/** Each place, one case each. */
+export const handPlaces = finite((source): HandPlace =>
+	source.draw(element(["beside its package.json", "in a nested directory"] as const))
+)
+
+/** A runner config whose budget is stated by hand. */
+const byHandConfig = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { kind: "by hand", why: "a suite run by hand alone" }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
+
+/** A test module of one passing property. */
+const sumsModule = `import { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nexport const sums = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => (a) => (a + (9 - a) === 9 ? Effect.void : Effect.die("not nine")),\n\toracle: { kind: "specification", name: "a + (9 - a) is 9" },\n\tkept: [],\n\tkills: []\n})\n`
+
+/** How a run of a by-hand runner ended: its exit code, and whether it said its config was refused for its place. */
+type HandEnded = Readonly<{ exitCode: number; refused: boolean }>
+
+/**
+ * Writes a consumer into `directory` from the library at `library` whose runner states its budget by hand at `place`,
+ * and runs `toolchain-test run` where that runner is: in the consumer, or in its nested `hand` directory, which holds no
+ * package.json. Answers how the run ended.
+ */
+export const handRun = (directory: string, library: string, place: HandPlace) =>
+	Effect.gen(function* () {
+		const consumer = `${directory}/consumer`
+		const at = place === "beside its package.json" ? "" : "hand/"
+		yield* consumerIn(consumer, layout, library, [
+			["package.json", manifestOf(layout)],
+			[`${at}test.config.ts`, byHandConfig],
+			[`${at}test/sums.test.ts`, sumsModule]
+		])
+		const [exitCode, stdout, stderr] = yield* ran(
+			place === "beside its package.json" ? consumer : `${consumer}/hand`,
+			process.execPath,
+			[
+				"--disable-warning=ExperimentalWarning",
+				`${consumer}/vendor/testing/src/runner/cli-entry.ts`,
+				"run"
+			],
+			{ XDG_CACHE_HOME: `${directory}/cache`, GIT_CEILING_DIRECTORIES: directory, NO_COLOR: "1" }
+		)
+		return {
+			exitCode: Number(exitCode),
+			refused: Str.includes("states its budget by hand beside package.json")(`${stdout}${stderr}`)
+		} satisfies HandEnded
 	})

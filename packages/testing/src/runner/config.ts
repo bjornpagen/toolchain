@@ -124,9 +124,16 @@ export const noMutation: MutationLoad = () => Promise.resolve({ families: [], eq
  * one number over the whole run's CPU did. A worker's start is the toolchain's own work, which its own suite holds. A
  * package states both as measured limits (the indefensible-numbers skill): twice what a whole run's report states,
  * every property run and none answered from the verdict cache, so a change that makes its suite spend more fails the
- * run that pays for it.
+ * run that pays for it. A runner no gate runs states `by hand` and why instead: a package's nested runner (a directory
+ * of its own with no package.json, which only `cd <dir> && toolchain-test run` reaches, as a differential suite that
+ * opens sandboxes or stages no gate stands up), whose run reports its CPU and judges none of it. A package's own runner,
+ * beside its package.json, which every gate runs (`pnpm test`, `toolchain-test affected`), may not state it
+ * (load.ts configOf), so `by hand` never stands where a gated runner's measured budget belongs.
  */
-export type RunBudget = Readonly<{ kind: "cpu"; run: number; import: number }>
+export type RunBudget = CpuBudget | Readonly<{ kind: "by hand"; why: string }>
+
+/** A measured RunBudget: its run part and its import part, in ms of CPU. */
+export type CpuBudget = Readonly<{ kind: "cpu"; run: number; import: number }>
 
 /**
  * What a package states in its test.config.ts: its run's CPU budget, its test modules, those that run on a small stack instead, its export
