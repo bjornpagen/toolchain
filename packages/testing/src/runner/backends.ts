@@ -288,8 +288,8 @@ export type Carriers = (
 /**
  * A process's view of the backends around it, kept between readings: the /proc it reads, the helper that reads the Unix
  * socket table, the postmasters found, each socket the tree held classified (Client, by inode), each backend's socket
- * by inode, each parallel worker by its leader, the servers' children read, the servers it may ask (by postmaster pid),
- * and the carriers each backend's server last named.
+ * by inode, each parallel worker by its leader, the servers' children read, the servers it may ask (by postmaster pid,
+ * each one's registrations stacked), and the carriers each backend's server last named.
  */
 export type BackendLedger = {
 	readonly root: string
@@ -299,7 +299,7 @@ export type BackendLedger = {
 	served: Map<string, Backend>
 	workers: Map<string, Readonly<{ worker: Backend; leader: string }>>
 	known: Set<string>
-	servers: Map<string, Carriers>
+	servers: Map<string, ReadonlyArray<Carriers>>
 	carried: ReadonlyMap<string, ReadonlyArray<string>>
 	observers: Set<string>
 	observed: number
@@ -338,15 +338,47 @@ export const observerPids = (): ReadonlySet<string> =>
 
 /**
  * A server this process may ask what its backends wait on, by the socket it listens on: its postmaster's pid is the
- * first line of the socket's lock file (`<dir>/.s.PGSQL.<port>.lock`, PostgreSQL's), none where it cannot be read.
+ * first line of the socket's lock file (`<dir>/.s.PGSQL.<port>.lock`, PostgreSQL's), none where it cannot be read. One
+ * server's registrations stack, each its registrant's until it lets it go (serverLetGo), and a guard asks the newest
+ * still held: a case's own cluster layer registers the member its worker's layer registered too, and its close leaves
+ * the worker's registration standing. Gives the postmaster it registered.
  */
-export const registerServerAt = (socket: string, port: number, carriers: Carriers): void => {
+export const registerServerAt = (
+	socket: string,
+	port: number,
+	carriers: Carriers
+): Option.Option<string> =>
 	Option.map(
 		Option.flatMap(textOf(`${socket}/.s.PGSQL.${String(port)}.lock`), (text) =>
 			Arr.head(Str.split("\n")(Str.trim(text)))
 		),
-		(postmaster) => ledgerOf().servers.set(Str.trim(postmaster), carriers)
+		(line) => {
+			const postmaster = Str.trim(line)
+			const servers = ledgerOf().servers
+			servers.set(postmaster, [...(servers.get(postmaster) ?? []), carriers])
+			return postmaster
+		}
 	)
+
+/** What a guard asks `postmaster`'s server through: its newest registration `ledger` still holds, none where none is. */
+const newestOf = (ledger: BackendLedger, postmaster: string): Option.Option<Carriers> =>
+	Option.flatMap(Option.fromUndefinedOr(ledger.servers.get(postmaster)), Arr.last)
+
+/** What a guard of this process asks `postmaster`'s server through (newestOf). */
+export const carriersAt = (postmaster: string): Option.Option<Carriers> =>
+	newestOf(ledgerOf(), postmaster)
+
+/** The registration of `postmaster` with `carriers` let go (registerServerAt), every other registration of it left. */
+export const serverLetGo = (postmaster: Option.Option<string>, carriers: Carriers): void => {
+	Option.map(postmaster, (registered) => {
+		const servers = ledgerOf().servers
+		const left = Arr.filter(servers.get(registered) ?? [], (held) => held !== carriers)
+		if (Arr.isReadonlyArrayNonEmpty(left)) {
+			servers.set(registered, left)
+		} else {
+			servers.delete(registered)
+		}
+	})
 }
 
 /** A backend no work counts: the one a monitor of this process asks its server through (pg/session.ts monitorOf). */
@@ -690,7 +722,7 @@ const refreshed = (ledger: BackendLedger, pids: () => ReadonlyArray<string>): Ef
 		const answers = yield* Effect.forEach(
 			Rec.toEntries(Arr.groupBy(backends, (backend) => backend.postmaster)),
 			([postmaster, served]) =>
-				Option.match(Option.fromUndefinedOr(ledger.servers.get(postmaster)), {
+				Option.match(newestOf(ledger, postmaster), {
 					onNone: () => Effect.succeed(new Map<string, ReadonlyArray<string>>()),
 					onSome: (ask) =>
 						Effect.orElseSucceed(

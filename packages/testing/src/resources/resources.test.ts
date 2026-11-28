@@ -1649,8 +1649,8 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 		},
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tmemberRegistered(member)\n",
-			replacement: "",
+			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tScope.provide(memberRegistered(member), scope)\n",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tEffect.void\n",
 			why: "The cluster registers no member it brings up, so only a client that registers its own server is asked what its backends wait on, and a repository's own sessions never are (grizzle's, 2026-11-26): a case behind an outside holder that works is judged stalled; the property fails, the locked read judged."
 		}
 	]

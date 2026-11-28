@@ -62,7 +62,7 @@ import {
 	slowStartRoot,
 	unreadyRoot
 } from "#runner/pool.fixtures.ts"
-import { placesOf, placesShared, poolOf } from "#runner/pool.ts"
+import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { widthOf } from "#workers.ts"
 
@@ -144,8 +144,9 @@ export const workersLeaveNoChild = property.exhaust(finite(leavings), {
 		},
 		{
 			file: "packages/testing/src/runner/pool.ts",
-			original: "\t\t\t\t\t\t\tendGroup(worker.child)\n\t\t\t\t\t\t),",
-			replacement: "\t\t\t\t\t\t\tEffect.void\n\t\t\t\t\t\t),",
+			original:
+				"\t\t\t\t\t(worker) => Effect.andThen(workerClosed(worker), endGroup(worker.child)),\n",
+			replacement: "\t\t\t\t\t(worker) => workerClosed(worker),\n",
 			why: "A closing pool waits for each worker to exit and leaves its process group as it is: what a worker started outside its own scopes runs on past the run; this property fails."
 		},
 		{
@@ -752,7 +753,7 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 			Effect.gen(function* () {
 				const fs = yield* FileSystem.FileSystem
 				const scratch = yield* directory
-				const root = yield* releasingRoot(scratch)
+				const root = yield* releasingRoot(scratch, { millis: 0, yielding: false })
 				const released = yield* Effect.scoped(
 					Effect.gen(function* () {
 						const outcome = yield* runPackage({
@@ -787,6 +788,56 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 			replacement:
 				"\t\t\t(<A>(effect: A) => effect)(\n\t\t\t\tEffect.gen(function* () {\n\t\t\t\t\tconst opening = yield* Effect.sync(() => process.cpuUsage())\n",
 			why: "A run's pool stays open in its caller's scope past its properties, as before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
+		}
+	]
+})
+
+export const aWorkerStillClosingIsWaitedForNeverEndedByAClock = property.exhaust(finite(boolean), {
+	box: "a run of the planted package whose services' release works the pool's former close grace of CPU, SILENCE_GRACE_MILLIS, in one stretch of its main thread or in steps between which it yields",
+	needs: { directory: Scratch.dir },
+	situations: [],
+	check:
+		({ directory }) =>
+		(yielding) =>
+			Effect.gen(function* () {
+				const fs = yield* FileSystem.FileSystem
+				const scratch = yield* directory
+				const root = yield* releasingRoot(scratch, { millis: SILENCE_GRACE_MILLIS, yielding })
+				const released = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const outcome = yield* runPackage({
+							root,
+							seedOf: () => 1,
+							conductOf: () => "clean",
+							reach: "full",
+							selected: []
+						})
+						const files = yield* fs.readDirectory(root)
+						return {
+							failed: Arr.filter(outcome.properties, (ran) => ran.verdict.kind === "failed").length,
+							released: Arr.filter(files, (file) => Str.startsWith(RELEASED)(file)).length
+						}
+					})
+				)
+				assert.deepEqual(
+					{ failed: released.failed, released: released.released > 0 },
+					{ failed: 0, released: true },
+					"every worker's release ran to its end before its pool's close returned: none ended while it worked"
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a pool's close waits for each worker to exit on its own while its close works, however long (runner/pool.ts workerClosed), so a release longer than any fixed grace runs to its end: its file is written"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original:
+				"\t\t\t\tEffect.flatMap(\n\t\t\t\t\tEffect.flatMap(watchedWork(worker), (work) => overrun(work, loadBoundOf(spec.stall))),\n",
+			replacement:
+				"\t\t\t\tEffect.flatMap(\n\t\t\t\t\tEffect.sleep(Duration.millis(SILENCE_GRACE_MILLIS)),\n",
+			why: "The pool's close ends a worker at a fixed grace, as before lane TEARDOWN: a worker whose release works longer than SILENCE_GRACE_MILLIS is killed mid-finalizer by SIGKILL on the normal path, what its services held never released; this property fails, no file written."
 		}
 	]
 })

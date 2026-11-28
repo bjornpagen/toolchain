@@ -408,13 +408,15 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 													clusterFailed
 												),
 												(member) =>
-													Effect.sync(() => {
-														guardServers({
-															addresses: serverAddressesOf(member),
-															holds: heldPathsOf(member)
-														})
-														memberRegistered(member)
-													})
+													Effect.andThen(
+														Effect.sync(() =>
+															guardServers({
+																addresses: serverAddressesOf(member),
+																holds: heldPathsOf(member)
+															})
+														),
+														Scope.provide(memberRegistered(member), scope)
+													)
 											),
 											bringing
 										),

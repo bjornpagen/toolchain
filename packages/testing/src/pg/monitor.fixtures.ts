@@ -1,9 +1,15 @@
-import { Effect, Option, Redacted, type Scope } from "effect"
+import { Effect, Redacted, type Scope } from "effect"
+import type { CheckoutDir } from "#mutate/checkout.ts"
+import { bootstrapSuperuser } from "#pg/server.ts"
+import { memberRegistered, pgSuperuserSession } from "#pg/session.ts"
 import type { PgMember } from "#pg/settle.ts"
+import { single } from "#resources/cluster.ts"
+import { endsWithItsWork } from "#runner/backends.fixtures.ts"
 
 /**
  * A member that takes every connection and never answers, for the carrier asks' monitor (pg/session.ts monitorOf): a
- * socket at a member's path in a directory of the scope's own, whose server accepts and writes nothing.
+ * socket at a member's path in a directory of the scope's own, whose server accepts and writes nothing. Beside it, a
+ * program of its own, run as a child, that registers a member, asks its carriers and lets it go (askedAsProgram).
  *
  * @module
  */
@@ -51,10 +57,49 @@ export const silentMember: Effect.Effect<PgMember, never, Scope.Scope> = Effect.
 	(opened) => Effect.sync(() => opened.close())
 ).pipe(Effect.map((opened) => opened.member))
 
-/** Whether this process holds a monitor connection to `member` now. */
-export const monitored = (member: PgMember): boolean =>
-	Option.isSome(
-		Option.fromUndefinedOr(
-			globalThis.bjornpagenTestingMonitors?.get(`${member.socket}:${String(member.port)}`)
-		)
+/** The program's path in a checkout of the testing package (this module, run). */
+export const askingProgram = (checkout: CheckoutDir): string =>
+	`${checkout}/src/pg/monitor.fixtures.ts`
+
+/** The member at `socket` and `port` as its bootstrap superuser reaches it over the socket, all a program is told. */
+const memberAtSocket = (socket: string, port: number): PgMember => ({
+	name: `member-at-${String(port)}`,
+	socket,
+	port,
+	owner: bootstrapSuperuser(),
+	password: Redacted.make(""),
+	passwordFile: "",
+	tls: { kind: "socket" }
+})
+
+/**
+ * The program: `member` registered with the process for a scope (pg/session.ts memberRegistered), as a worker's cluster
+ * registers each member it brings up, and asked `asks` times what carries its own session's backend, which its monitor
+ * answers (the program fails where it does not); then the scope closed, as a worker's services close after its
+ * disconnect, and it returns: its process ends when nothing holds it open.
+ */
+const askedAsProgram = (member: PgMember, asks: number) =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const carriers = yield* memberRegistered(member)
+			const session = yield* pgSuperuserSession("toolchain monitor program")(member, "postgres")
+			const pid = (yield* single(session, "SELECT pg_catalog.pg_backend_pid()::text", [])) ?? ""
+			for (const _ of Array.from({ length: asks })) {
+				const answered = yield* Effect.promise(() => carriers([pid]))
+				if (!answered.has(pid)) {
+					return yield* Effect.die(
+						`member ${member.name}'s monitor did not answer for backend ${pid}`
+					)
+				}
+			}
+		})
 	)
+
+if (import.meta.main) {
+	const [socket, port, asks, report] = process.argv.slice(2)
+	if (socket !== undefined && port !== undefined && asks !== undefined && report !== undefined) {
+		await Effect.runPromise(
+			endsWithItsWork(askedAsProgram(memberAtSocket(socket, Number(port)), Number(asks)), report)
+		)
+	}
+}

@@ -2,7 +2,7 @@
  * What backends.test.ts reads: a /proc made to stand for the machine's (a temporary directory a ledger reads as its
  * root, runner/backends.ts ledgerAt), holding a postmaster, its children (a backend, its parallel workers, another
  * leader's worker) and the case's own process, each with its stat, its title and the sockets it holds; and the kernel's
- * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (Step), and
+ * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (ReadingStep), and
  * a program of its own, run as a child, whose guards are cut short while their reading is out (cutShortAsProgram).
  */
 import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
@@ -180,10 +180,10 @@ export const FOREIGN = { socket: "101", peer: "300" } as const
  * oldest or the newest guard still waiting is interrupted, its ask withdrawn; or the helper answers the reading out, a
  * step that does nothing when none is out.
  */
-export type Step = "ask" | "answer" | "withdraw the oldest" | "withdraw the newest"
+export type ReadingStep = "ask" | "answer" | "withdraw the oldest" | "withdraw the newest"
 
-/** A script of one to five steps, every step any of the four (Step). */
-export const scriptsGen: Gen<ReadonlyArray<Step>> = array(
+/** A script of one to five steps, every step any of the four (ReadingStep). */
+export const scriptsGen: Gen<ReadonlyArray<ReadingStep>> = array(
 	element(["ask", "answer", "withdraw the oldest", "withdraw the newest"]),
 	{ min: 1, max: 5 }
 )
@@ -294,7 +294,10 @@ const heldOpen: Effect.Effect<ReadonlyArray<string>> = Effect.callback((resume) 
  * A program's end: `work` run to its end, then, where anything still holds the process open (heldOpen), its kinds
  * written to `report` and the process killed, so its starter sees it held at once; otherwise the process ends on its own.
  */
-const endsWithItsWork = <E>(work: Effect.Effect<void, E>, report: string): Effect.Effect<void, E> =>
+export const endsWithItsWork = <E>(
+	work: Effect.Effect<void, E>,
+	report: string
+): Effect.Effect<void, E> =>
 	Effect.andThen(
 		work,
 		Effect.flatMap(heldOpen, (held) =>
@@ -346,3 +349,41 @@ if (import.meta.main) {
 		await Effect.runPromise(endsWithItsWork(cutShortAsProgram(Number(guards), started), report))
 	}
 }
+
+/**
+ * One step of a script a server's registrations are driven by (runner/backends.ts registerServerAt, serverLetGo): a
+ * registrant registers it, or the oldest or the newest registrant still holding it lets it go, a step that does nothing
+ * when none holds it.
+ */
+export type Registration = "register" | "let the oldest go" | "let the newest go"
+
+/** A script of one to five steps, every step any of the three (Registration). */
+export const registrationsGen: Gen<ReadonlyArray<Registration>> = array(
+	element(["register", "let the oldest go", "let the newest go"]),
+	{ min: 1, max: 5 }
+)
+
+/**
+ * A server of its own for a registration script: a directory holding the lock file a postmaster writes beside its
+ * socket (`.s.PGSQL.<port>.lock`, its pid the first line), a pid no process of the machine has (one past Linux's
+ * PID_MAX_LIMIT, 2^22), removed with the scope; gives its socket directory, port and postmaster.
+ *
+ * @formatConstant PostgreSQL's socket lock file `<dir>/.s.PGSQL.<port>.lock`, the postmaster's pid its first line
+ */
+export const lockedServer: Effect.Effect<
+	Readonly<{ socket: string; port: number; postmaster: string }>,
+	never,
+	Scope.Scope
+> = Effect.acquireRelease(
+	Effect.sync(() => {
+		const socket = fs.mkdtempSync(path.join(os.tmpdir(), "toolchain-server-"))
+		const port = 5999
+		const postmaster = String(2 ** 22 + 1)
+		fs.writeFileSync(
+			path.join(socket, `.s.PGSQL.${String(port)}.lock`),
+			`${postmaster}\n${socket}\n`
+		)
+		return { socket, port, postmaster }
+	}),
+	(server) => Effect.sync(() => fs.rmSync(server.socket, { recursive: true, force: true }))
+)

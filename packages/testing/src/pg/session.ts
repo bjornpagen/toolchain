@@ -1,9 +1,9 @@
-import { Array as Arr, Effect, Redacted, type Scope, String as Str } from "effect"
+import { Array as Arr, Effect, Option, Redacted, type Scope, String as Str } from "effect"
 import pg from "pg"
 import { bootstrapSuperuser } from "#pg/server.ts"
 import type { PgMember } from "#pg/settle.ts"
 import type { PgSession, Statements } from "#resources/cluster.ts"
-import { observeBackend, registerServerAt } from "#runner/backends.ts"
+import { type Carriers, observeBackend, registerServerAt, serverLetGo } from "#runner/backends.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { NeedFailed } from "#runner/services.ts"
 import { sessionClosed, sessionOpened } from "#runner/work.ts"
@@ -73,51 +73,52 @@ SELECT asked.pid::text, pg_catalog.array_to_string(
 FROM asked`
 
 /**
- * What `member` says carries each of `backends`' waits (CARRIERS), on this process's monitor connection to it
- * (monitorOf), the bootstrap superuser's over the member's socket, opened once and asked again and again, one
- * statement at a time: a fresh connection each reading cost its process milliseconds of CPU at every reading
- * (lockedStatementIsDeclared spent its 150 ms case's budget so under trunk's load at da272aeb, 2026-11-22), and a
- * connect a busy member never answered held a guard 69 minutes, so the monitor is bounded (monitorBoundMillis) and a
- * member that cannot be asked carries nothing.
- */
-const carriersOn =
-	(member: PgMember) =>
-	(backends: ReadonlyArray<string>): Promise<ReadonlyMap<string, ReadonlyArray<string>>> =>
-		Effect.runPromise(carriersWithin(member, backends, monitorBoundMillis))
-
-/**
- * Registers `member` with this process (runner/backends.ts registerServerAt), so a guard asks it what carries its
- * backends' waits (carriersOn): what the cluster does for each member it brings up in a worker (resources/cluster.ts
- * PgCluster.layer), so every client of every repository reaches a registered member, the repository's own as the
+ * Registers `member` with this process for the scope (runner/backends.ts registerServerAt), so a guard asks it what
+ * carries its backends' waits, on the scope's own monitor connection to it (monitorOf, bounded by monitorBoundMillis):
+ * what the cluster does for each member it brings up in a worker (resources/cluster.ts PgCluster.layer), in the
+ * layer's scope, so every client of every repository reaches a registered member, the repository's own as the
  * toolchain's sessions, and none can forget it (grizzle passed its own sessions, which never registered: a lock wait
- * behind an outside holder that worked, and an I/O worker's, counted as nothing until a stall window passed).
+ * behind an outside holder that worked, and an I/O worker's, counted as nothing until a stall window passed). As the
+ * scope closes the member is let go and its monitor ended, so a worker whose guards asked a carrier ends on its own once
+ * its services have closed, where a monitor kept for the process's life held every such worker open past its pool's
+ * close until the pool's grace ran out and it was killed (lane TEARDOWN, 2026-11-28). Gives what the member is asked
+ * with (Carriers): a member that cannot be asked carries nothing.
  */
-export const memberRegistered = (member: PgMember): void => {
-	registerServerAt(member.socket, member.port, carriersOn(member))
-}
+export const memberRegistered = (member: PgMember): Effect.Effect<Carriers, never, Scope.Scope> =>
+	Effect.flatMap(monitorOf(member, monitorBoundMillis), (monitor) => {
+		const carriers: Carriers = (backends) => Effect.runPromise(carriersWithin(monitor, backends))
+		return Effect.as(
+			Effect.acquireRelease(
+				Effect.sync(() => registerServerAt(member.socket, member.port, carriers)),
+				(postmaster) => Effect.sync(() => serverLetGo(postmaster, carriers))
+			),
+			carriers
+		)
+	})
 
 /**
- * carriersOn with the monitor bounded by `bound` milliseconds (monitorBoundMillis in production; a test's own): what
- * `member` says carries each of `backends`' waits, or nothing where it cannot be asked (its connection fails or
- * overruns the bound, and is made again at the next ask).
+ * What `monitor`'s member says carries each of `backends`' waits (CARRIERS), one statement at a time on the monitor: a
+ * fresh connection each reading cost its process milliseconds of CPU at every reading (lockedStatementIsDeclared spent
+ * its 150 ms case's budget so under trunk's load at da272aeb, 2026-11-22), and a connect a busy member never answered
+ * held a guard 69 minutes, so the monitor is bounded and a member that cannot be asked carries nothing: its connection
+ * failed or overran its bound (and is opened again at the next ask), or its scope has ended.
  */
 export const carriersWithin = (
-	member: PgMember,
-	backends: ReadonlyArray<string>,
-	bound: number
+	monitor: Monitor,
+	backends: ReadonlyArray<string>
 ): Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>> =>
 	Effect.orElseSucceed(
 		Effect.tryPromise({
-			try: () => monitorOf(member, bound).ask(backends),
+			try: () => monitor.ask(backends),
 			catch: () => "unasked" as const
 		}),
 		(): ReadonlyMap<string, ReadonlyArray<string>> => new Map()
 	)
 
 /**
- * How long this process's monitor connection to a member may take to open, or to answer one ask, before it is dropped
- * and the ask answers as one that cannot be made: a member that takes the connection and never answers would hold the
- * monitor, and every later ask of every case on that member, for good.
+ * How long a monitor connection to a member may take to open, or to answer one ask, before it is dropped and the ask
+ * answers as one that cannot be made: a member that takes the connection and never answers would hold the monitor, and
+ * every later ask of every case on that member, for good.
  *
  * @limitKind derived
  * @owner the testing library's carrier asks (pg/session.ts monitorOf)
@@ -129,81 +130,117 @@ export const carriersWithin = (
  */
 const monitorBoundMillis = needStallMillis
 
-/** This process's monitor connection to a member: what it asks, and the turn its next statement waits for. */
-type Monitor = Readonly<{
+/**
+ * A monitor connection to one member, its scope's (monitorOf): what it asks, and whether it holds a connection now.
+ */
+export type Monitor = Readonly<{
 	ask: (backends: ReadonlyArray<string>) => Promise<ReadonlyMap<string, ReadonlyArray<string>>>
+	held: () => boolean
 }>
 
-declare global {
-	var bjornpagenTestingMonitors: Map<string, Monitor> | undefined
-}
+/** A monitor's connection while it is open: its client, and the turn its next statement waits for. */
+type Opened = { readonly client: pg.Client; turn: Promise<unknown> }
 
 /**
- * This process's one monitor connection to `member`, made the first time a check asks it and kept for the process's
- * life, its statements one at a time (pg 8 refuses a statement sent while another runs, and the hardened flags make
- * that fatal); its open and each statement bounded by `bound` (node-postgres's connectionTimeoutMillis and
- * query_timeout), and a connection that fails or overruns is forgotten and ended, so the next check makes it again.
+ * A monitor connection to `member` for the scope, made the first time a check asks it and kept until the scope closes,
+ * as the bootstrap superuser over the member's socket, its statements one at a time (pg 8 refuses a statement sent while
+ * another runs, and the hardened flags make that fatal); its open and each statement bounded by `bound` (node-postgres's
+ * connectionTimeoutMillis and query_timeout), and a connection that fails or overruns is dropped and ended, so the next
+ * check makes it again. As the scope closes the connection is ended, the close waiting for its end, and every ask after
+ * it answers as one that cannot be made, so nothing of the monitor holds the process open past its scope.
  */
-const monitorOf = (member: PgMember, bound: number): Monitor => {
-	globalThis.bjornpagenTestingMonitors ??= new Map()
-	const monitors = globalThis.bjornpagenTestingMonitors
-	const key = `${member.socket}:${String(member.port)}`
-	const known = monitors.get(key)
-	if (known !== undefined) {
-		return known
-	}
-	const client = new pg.Client({
-		host: member.socket,
-		port: member.port,
-		user: bootstrapSuperuser(),
-		database: "postgres",
-		application_name: "toolchain carrier ask",
-		connectionTimeoutMillis: bound,
-		query_timeout: bound
-	})
-	const forget = () => {
-		if (monitors.get(key) === monitor) {
-			monitors.delete(key)
+export const monitorOf = (
+	member: PgMember,
+	bound: number
+): Effect.Effect<Monitor, never, Scope.Scope> =>
+	Effect.map(
+		Effect.acquireRelease(
+			Effect.sync(() => monitorOver(member, bound)),
+			(made) => Effect.promise(made.end)
+		),
+		(made) => made.monitor
+	)
+
+/** A monitor of `member` bounded by `bound` (monitorOf), and its end. */
+const monitorOver = (
+	member: PgMember,
+	bound: number
+): Readonly<{ monitor: Monitor; end: () => Promise<void> }> => {
+	let open: Option.Option<Opened> = Option.none()
+	let ended = false
+	const dropped = (client: pg.Client) => {
+		if (Option.exists(open, (opened) => opened.client === client)) {
+			open = Option.none()
 			void client.end().catch(() => undefined)
 		}
 	}
-	client.on("error", forget)
-	const connected = client
-		.connect()
-		.then(() =>
-			client.query<[number]>({ text: "SELECT pg_catalog.pg_backend_pid()", rowMode: "array" })
-		)
-		.then((own) => {
-			observeBackend(String(own.rows[0]?.[0] ?? ""))
+	const opening = (): Opened => {
+		const client = new pg.Client({
+			host: member.socket,
+			port: member.port,
+			user: bootstrapSuperuser(),
+			database: "postgres",
+			application_name: "toolchain carrier ask",
+			connectionTimeoutMillis: bound,
+			query_timeout: bound
 		})
-	let turn: Promise<unknown> = connected
-	const monitor: Monitor = {
-		ask: (backends) => {
-			const asked = turn.then(() =>
-				client.query<[string, string]>({
-					text: CARRIERS,
-					values: [Arr.map(backends, Number)],
-					rowMode: "array"
-				})
+		client.on("error", () => dropped(client))
+		const turn = client
+			.connect()
+			.then(() =>
+				client.query<[number]>({ text: "SELECT pg_catalog.pg_backend_pid()", rowMode: "array" })
 			)
-			turn = asked.catch(() => undefined)
-			return asked.then(
-				(result) =>
-					new Map(
-						Arr.map(result.rows, ([pid, carriers]) => [
-							pid,
-							Arr.filter(Str.split(" ")(carriers), Str.isNonEmpty)
-						])
-					),
-				(cause: unknown) => {
-					forget()
-					throw cause
+			.then((own) => {
+				observeBackend(String(own.rows[0]?.[0] ?? ""))
+			})
+		const opened: Opened = { client, turn }
+		open = Option.some(opened)
+		return opened
+	}
+	return {
+		monitor: {
+			ask: (backends) => {
+				if (ended) {
+					return Promise.reject(
+						new Error(`the monitor of member ${member.name} has ended with its scope`)
+					)
 				}
-			)
+				const opened = Option.getOrElse(open, opening)
+				const asked = opened.turn.then(() =>
+					opened.client.query<[string, string]>({
+						text: CARRIERS,
+						values: [Arr.map(backends, Number)],
+						rowMode: "array"
+					})
+				)
+				opened.turn = asked.catch(() => undefined)
+				return asked.then(
+					(result) =>
+						new Map(
+							Arr.map(result.rows, ([pid, carriers]) => [
+								pid,
+								Arr.filter(Str.split(" ")(carriers), Str.isNonEmpty)
+							])
+						),
+					(cause: unknown) => {
+						dropped(opened.client)
+						throw cause
+					}
+				)
+			},
+			held: () => Option.isSome(open)
+		},
+		end: () => {
+			ended = true
+			return Option.match(open, {
+				onNone: () => Promise.resolve(),
+				onSome: (opened) => {
+					open = Option.none()
+					return opened.client.end().catch(() => undefined)
+				}
+			})
 		}
 	}
-	monitors.set(key, monitor)
-	return monitor
 }
 
 /**

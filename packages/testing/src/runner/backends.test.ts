@@ -8,7 +8,7 @@
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Config, Effect } from "effect"
+import { Array as Arr, Config, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
 import { finite } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
@@ -21,18 +21,28 @@ import {
 	FOREIGN,
 	guardsGen,
 	LEADER,
+	lockedServer,
 	machineOf,
 	neverAnsweringSs,
 	opens,
 	procOf,
 	programEnded,
 	readingsGen,
+	registrationsGen,
 	scriptsGen,
 	tablesOf,
 	workerPid,
 	workersGen
 } from "#runner/backends.fixtures.ts"
-import { ledgerAt, scanned, tableReaderOver } from "#runner/backends.ts"
+import {
+	type Carriers,
+	carriersAt,
+	ledgerAt,
+	registerServerAt,
+	scanned,
+	serverLetGo,
+	tableReaderOver
+} from "#runner/backends.ts"
 
 export const aParallelWorkerIsItsLeadersWork = property.exhaust(finite(workersGen), {
 	box: "a case's backend beside none to two parallel workers under its postmaster, each the case's backend's or another backend's",
@@ -141,7 +151,7 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 	}
 )
 
-/** A guard of a script (backends.fixtures.ts Step): what had happened when it asked, its withdrawal, and where it is. */
+/** A guard of a script (backends.fixtures.ts ReadingStep): what had happened when it asked, its withdrawal, and where it is. */
 type Asked = {
 	readonly requestsBefore: number
 	readonly answersBefore: number
@@ -322,3 +332,88 @@ export const aProcessWhoseGuardsWereCutShortWhileTheirReadingWasOutEndsWithItsWo
 			}
 		]
 	})
+
+export const aServersRegistrationsStackSoLettingOneGoLeavesTheOthersStanding = property.exhaust(
+	finite(registrationsGen),
+	{
+		box: "every script of one to five steps over one server, each a registrant registering it, or the oldest or the newest registrant still holding it letting it go",
+		needs: {},
+		situations: [
+			"a registration let go under a newer one",
+			"the newest registration let go over an older one"
+		],
+		check: (_, c) => (script) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const server = yield* lockedServer
+					const held: Array<
+						Readonly<{ carriers: Carriers; postmaster: ReturnType<typeof registerServerAt> }>
+					> = []
+					yield* Effect.addFinalizer(() =>
+						Effect.sync(() => {
+							for (const one of held) {
+								serverLetGo(one.postmaster, one.carriers)
+							}
+						})
+					)
+					for (const [index, step] of script.entries()) {
+						switch (step) {
+							case "register": {
+								const carriers: Carriers = () => Promise.resolve(new Map())
+								held.push({
+									carriers,
+									postmaster: registerServerAt(server.socket, server.port, carriers)
+								})
+								break
+							}
+							case "let the oldest go":
+							case "let the newest go": {
+								const at = step === "let the oldest go" ? 0 : held.length - 1
+								const going = held[at]
+								if (going !== undefined) {
+									if (held.length > 1) {
+										c.note(
+											at === 0
+												? "a registration let go under a newer one"
+												: "the newest registration let go over an older one"
+										)
+									}
+									held.splice(at, 1)
+									serverLetGo(going.postmaster, going.carriers)
+								}
+								break
+							}
+						}
+						const newest = held[held.length - 1]
+						const asked = carriersAt(server.postmaster)
+						assert.ok(
+							newest === undefined
+								? Option.isNone(asked)
+								: Option.exists(asked, (carriers) => carriers === newest.carriers),
+							`after step ${index + 1} of ${Arr.join(script, ", ")}: a guard asks the newest registration still held (${held.length} held), none where none is`
+						)
+					}
+				})
+			),
+		oracle: {
+			kind: "specification",
+			name: "a server's registrations stack: a guard asks the newest one still held, so letting one go, whichever, leaves every other standing, and none is asked once all are let go"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original: "\t\t\tservers.set(postmaster, [...(servers.get(postmaster) ?? []), carriers])\n",
+				replacement: "\t\t\tservers.set(postmaster, [carriers])\n",
+				why: "A server's registration replaces its others, as one did in this lane's first scoped monitors: a property's own cluster layer, registering the member its worker's layer registered, lets the server go as it closes, and every property after it on that worker asks no carrier (resources.test.ts carriedFromItsNaming read 0 ms carried in a whole run of the module); letting the newest go leaves none asked."
+			},
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					"\t\tconst left = Arr.filter(servers.get(registered) ?? [], (held) => held !== carriers)\n",
+				replacement: "\t\tconst left: ReadonlyArray<Carriers> = []\n",
+				why: "Letting one registration go lets every registration of the server go: a property's own layer, closing, takes the worker's registration with it; letting the oldest go under a newer one leaves none asked."
+			}
+		]
+	}
+)

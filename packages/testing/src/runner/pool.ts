@@ -1,5 +1,6 @@
 import {
 	Array as Arr,
+	Console,
 	Deferred,
 	Duration,
 	Effect,
@@ -547,9 +548,9 @@ const compilingOf = (spec: PoolSpec) =>
 /**
  * A pool in the run's scope, which forks its workers as its queue wants them, none before a unit is queued (a run with
  * nothing to run boots no worker): closing it disconnects each worker and waits for it to exit on its own (its
- * finalizers run, a coverage dump is written), then ends its process group (endGroup), which kills a worker still alive
- * past SILENCE_GRACE_MILLIS, a finalizer that hangs, and whatever it left running. A worker that ends while the pool is
- * open, however it ends, has its group ended too.
+ * finalizers run, a coverage dump is written), a close that stalls ended and said (workerClosed), then ends its process
+ * group (endGroup), which kills whatever the worker left running. A worker that ends while the pool is open, however it
+ * ends, has its group ended too.
  */
 export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Scope> =>
 	Effect.gen(function* () {
@@ -1291,6 +1292,34 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			),
 			scope
 		)
+		/**
+		 * A worker's close as the pool's own close makes it: the worker disconnected and waited for, as it exits on its own
+		 * once its finalizers have run (its services released, a coverage dump written), judged meanwhile as a load is
+		 * (loadBoundOf): a close that keeps working is waited for however long it takes, and one whose process tree does
+		 * not move over a whole stall window is ended, its stall said with what it last wrote. No clock ends a worker: a
+		 * fixed grace (SILENCE_GRACE_MILLIS) ended every worker still closing at it by SIGKILL, mid-finalizer whenever its
+		 * release took longer than the grace (lane TEARDOWN, 2026-11-28).
+		 */
+		const workerClosed = (worker: Worker): Effect.Effect<void> =>
+			Effect.raceFirst(
+				Effect.callback<void>((resume) => {
+					if (worker.child.exitCode !== null || worker.child.signalCode !== null) {
+						resume(Effect.void)
+						return
+					}
+					worker.child.once("exit", () => resume(Effect.void))
+					if (worker.child.connected) {
+						worker.child.disconnect()
+					}
+				}),
+				Effect.flatMap(
+					Effect.flatMap(watchedWork(worker), (work) => overrun(work, loadBoundOf(spec.stall))),
+					(verdict) =>
+						Console.error(
+							`toolchain-test: worker ${String(worker.index)} did not end as its pool closed, its close stalled, so it is ended: ${overrunText(verdict)}; what it last wrote:\n${worker.output}`
+						)
+				)
+			)
 		yield* Effect.addFinalizer(() =>
 			Effect.andThen(
 				Effect.sync(() => {
@@ -1298,23 +1327,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}),
 				Effect.forEach(
 					workers,
-					(worker) =>
-						Effect.andThen(
-							Effect.raceFirst(
-								Effect.callback<void>((resume) => {
-									if (worker.child.exitCode !== null || worker.child.signalCode !== null) {
-										resume(Effect.void)
-										return
-									}
-									worker.child.once("exit", () => resume(Effect.void))
-									if (worker.child.connected) {
-										worker.child.disconnect()
-									}
-								}),
-								Effect.sleep(Duration.millis(SILENCE_GRACE_MILLIS))
-							),
-							endGroup(worker.child)
-						),
+					(worker) => Effect.andThen(workerClosed(worker), endGroup(worker.child)),
 					{ concurrency: "unbounded", discard: true }
 				)
 			).pipe(Effect.uninterruptible)

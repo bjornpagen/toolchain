@@ -750,12 +750,16 @@ export const RELEASED = "released-"
 
 /**
  * Writes into `directory` a package a run can load (a runner config and one test module) and gives the directory: its
- * runner config's services, which a worker builds the first time a need of its opens, write a file named RELEASED and
- * the worker's process id into the root when the worker's scope closes, as the lease a repository's services draw is
- * released only when its worker ends; its one property needs a need, so every worker that runs a case builds them.
- * Each import is the file URL this module resolves, as unreadyRoot's are.
+ * runner config's services, which a worker builds the first time a need of its opens, work `release.millis` of their
+ * process's CPU, in one stretch of its main thread or in steps between which it yields (`release.yielding`), and then
+ * write a file named RELEASED and the worker's process id into the root when the worker's scope closes, as the lease a
+ * repository's services draw is released only when its worker ends; its one property needs a need, so every worker
+ * that runs a case builds them. Each import is the file URL this module resolves, as unreadyRoot's are.
  */
-export const releasingRoot = (directory: string) =>
+export const releasingRoot = (
+	directory: string,
+	release: Readonly<{ millis: number; yielding: boolean }>
+) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		yield* fs.writeFileString(
@@ -765,13 +769,19 @@ export const releasingRoot = (directory: string) =>
 					`import { Effect, Layer } from "${import.meta.resolve("effect")}"`,
 					`import { defineRunner, noMutation } from "${import.meta.resolve("#runner/config.ts")}"`,
 					'const { writeFileSync } = process.getBuiltinModule("node:fs")',
+					"const spentMillis = (since) => { const spent = process.cpuUsage(since); return (spent.user + spent.system) / 1000 }",
+					`const releaseMillis = ${String(release.millis)}`,
+					`const written = () => writeFileSync(\`\${import.meta.dirname}/${RELEASED}\${process.pid}\`, "")`,
+					release.yielding
+						? "const released = Effect.gen(function* () { const since = process.cpuUsage(); while (spentMillis(since) < releaseMillis) { const step = process.cpuUsage(); while (spentMillis(step) < 1) {} yield* Effect.yieldNow } written() })"
+						: "const released = Effect.sync(() => { const since = process.cpuUsage(); while (spentMillis(since) < releaseMillis) {} written() })",
 					"export default defineRunner({",
 					`\tbudget: { kind: "cpu", run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} },`,
 					'\tinclude: ["held.test.ts"],',
 					"\tsmallStack: [],",
 					"\tconditions: [],",
 					"\tenvironment: [],",
-					`\tlayer: Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(() => writeFileSync(\`\${import.meta.dirname}/${RELEASED}\${process.pid}\`, "")))),`,
+					"\tlayer: Layer.effectDiscard(Effect.addFinalizer(() => released)),",
 					"\tmutation: noMutation",
 					"})",
 					""
