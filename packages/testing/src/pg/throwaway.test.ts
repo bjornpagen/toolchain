@@ -10,8 +10,8 @@ import { Scratch } from "#resources/scratch.ts"
  * a throwaway cluster of its own on disk, whose property clones a template whose build counts itself and leaves a
  * database of its own behind. Once each run's member has stopped, its folder is a link naming nothing (the workbench's
  * postgres@ unit took it as it stopped: settle.ts markedThrowaway), its family holds one image, the folder it took
- * (resources/cluster.ts templatesListed), each run's property passed, finding nothing an earlier run left (settle.ts
- * leftoversDropped), and the template was built once in all, every later run's member made from the image (settle.ts
+ * (resources/cluster.ts templatesListed), each run's property passed, finding nothing an earlier run left (the
+ * postgres@ unit's stop dropped it before the image was taken: its ExecStop, postgres-cluster --stopping), and the template was built once in all, every later run's member made from the image (settle.ts
  * seededFromImage). Each case writes the consumer from the checkout's own library (Checkout.dir, so a kill's mutant is
  * in it) and runs it in units of systemd's. Oracle: the specification, over the member's folder and the family's images
  * as the machine holds them, and the build's own count of itself.
@@ -58,16 +58,9 @@ export const noMemberOutlivesItsUnit = property.exhaust(runsOfIt, {
 		},
 		{
 			file: "packages/testing/src/pg/settle.ts",
-			original: "\t\t\tconst seeded = yield* seededFromImage(family, name, at)\n",
-			replacement: "\t\t\tconst seeded = false\n",
-			why: "A member made fresh in place of its family's image builds every template again at every run; the property fails."
-		},
-		{
-			file: "packages/testing/src/pg/settle.ts",
-			original:
-				"\t\t\tif (seeded) {\n\t\t\t\tyield* leftoversDropped(family, bin, socket, at)\n\t\t\t}\n",
+			original: "\t\t\tyield* seededFromImage(family, name, at)\n",
 			replacement: "",
-			why: "A member made from an image keeps what its runs left, so a member grows by every run's leftovers across runs; the property fails."
+			why: "A member made fresh in place of its family's image builds every template again at every run; the property fails."
 		}
 	]
 })

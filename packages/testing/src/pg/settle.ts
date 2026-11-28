@@ -580,44 +580,6 @@ const seededFromImage = (family: CheckoutFamily, name: string, step: Step) =>
 		})
 	})
 
-/**
- * What a member made from an image (seededFromImage) holds that no run may use again, dropped as it starts and before
- * any worker reaches it: every database but `postgres`, its owner's and those marked templates (the cluster's own and
- * each one a run built), so a clone a case left (its run ended before its collection, or its drop was refused) or a
- * build its builder left outlives the run it was made in by no run, and no member grows across runs by what they
- * left (one of metis's held 592 databases, 823 clones in its catalog, past 140 GB, its collections having run only on
- * members up at a run's start or end). Each database's replication slots go first, under which DROP DATABASE refuses it
- * (dbcommands.c dropdb, 55006), none of them active on a member that has only just started.
- */
-const leftoversDropped = (family: CheckoutFamily, bin: string, socket: SocketAt, step: Step) =>
-	Effect.gen(function* () {
-		const names = yield* adminSql(
-			bin,
-			socket,
-			"postgres",
-			[
-				`SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres', ${literal(family.cluster.owner)}) ORDER BY datname`
-			],
-			{ ...step, doing: `${step.doing}: reading what its image held of runs before` }
-		)
-		yield* Arr.match(names, {
-			onEmpty: () => Effect.void,
-			onNonEmpty: (left) =>
-				Effect.asVoid(
-					adminSql(
-						bin,
-						socket,
-						"postgres",
-						Arr.flatMap(left, (database) => [
-							`SELECT pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots WHERE database = ${literal(database)}`,
-							`DROP DATABASE ${ident(database)} WITH (FORCE)`
-						]),
-						{ ...step, doing: `${step.doing}: dropping what its image held of runs before` }
-					)
-				)
-		})
-	})
-
 /** Member `name` of a throwaway family marked so (throwawayFile), once its unit made its folder; a kept family's is not. */
 const markedThrowaway = (family: CheckoutFamily, name: string, step: Step) =>
 	family.cluster.durability === "throwaway"
@@ -868,9 +830,7 @@ export const familySettled = (
  * another listener holds it (portFree), a freed member's link to nothing removed (freedForgotten), a throwaway
  * member whose folder is not there made from its family's newest image (seededFromImage), its unit started by its lease
  * (hold.ts leaseStarted: systemd makes it on its first start, and again after it was freed), a throwaway member marked
- * so (markedThrowaway), what a member made from an image held of runs before dropped (leftoversDropped), every setting
- * its
- * spec states written by ALTER SYSTEM and read again (pg_reload_conf), what the bootstrap superuser makes in it (owned),
+ * so (markedThrowaway), every setting its spec states written by ALTER SYSTEM and read again (pg_reload_conf), what the bootstrap superuser makes in it (owned),
  * and its unit restarted when a setting it changed waits for a restart (pg_settings' pending_restart), which only a
  * fresh member, a change of the spec or of the machine's memory makes, while its lease holds it (hold.ts
  * leaseRestarted); then it is read as a run reads it (memberRead),
@@ -894,14 +854,11 @@ export const memberSettled = (
 			}
 			yield* familyHeld(family)
 			yield* freedForgotten(family.homes.data, name, at)
-			const seeded = yield* seededFromImage(family, name, at)
+			yield* seededFromImage(family, name, at)
 			const ranBefore = yield* Effect.isSuccess(socketNow(name, at))
 			yield* leaseStarted(family, name, at)
 			yield* markedThrowaway(family, name, at)
 			const socket = yield* socketNow(name, at)
-			if (seeded) {
-				yield* leftoversDropped(family, bin, socket, at)
-			}
 			const blockSize = yield* blockSizeOf(bin, socket, at)
 			const expected = expectedSettings(family, port, files.hba, blockSize)
 			const changed = yield* differing(bin, socket, expected, at)

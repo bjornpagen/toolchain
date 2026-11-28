@@ -10,6 +10,7 @@ import {
 } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { element, finite } from "#gen.ts"
+import { waitingOn } from "#live.ts"
 import { accountStatesOf, caseUnit, unitRemovedAtEnd } from "#pg/settle.fixtures.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import {
@@ -451,7 +452,9 @@ const SUMMARY = regex("([0-9]+) properties: ([0-9]+) cached, ([0-9]+) run")
  * verdicts and its cluster's family state are the case's own): its exit code and what it printed. It runs as a transient
  * unit of systemd's (`systemd-run --user --wait --pipe`), no descendant of this process, so the guard of the worker that
  * runs this case (runner/observe.ts) traces none of it, and the consumer's own workers trace their children as a lane's
- * do: a process has one tracer.
+ * do: a process has one tracer. Since its work is no process this one can read, the case declares its wait on it
+ * (live.ts waitingOn), so the case's guard judges the consumer's run by the waited leg, never by a stall of a tree it
+ * leaves idle.
  */
 export const unitIn = (
 	directory: string,
@@ -484,7 +487,7 @@ export const unitIn = (
 			...args
 		],
 		{}
-	)
+	).pipe(waitingOn(`a consumer's ${entry} in a unit of its own`))
 
 /** `toolchain-test run` in the consumer at `directory` (unitIn): how it went (Reused), or none when it printed no summary. */
 const runIn = (directory: string, env: Readonly<Record<string, string>>) =>
