@@ -141,11 +141,15 @@ const turnedOn = (entry: unknown): boolean => {
 
 /**
  * The prefixes a configuration may name a built-in plugin's rule by that oxlint's resolution spells otherwise: eslint's
- * rules unprefixed, typescript-eslint's under typescript.
+ * rules unprefixed, typescript-eslint's under typescript, and jsx-a11y's under jsx_a11y, the one built-in plugin whose
+ * name oxlint's `plugins` and its rules' prefix spell apart (oxlint 1.94.0; bjornpagen.com, 2026-11-28, the first
+ * repository of the web part under this check, was refused for the preset's own jsx-a11y/anchor-ambiguous-text, which
+ * its configuration loads and runs).
  */
 const RESOLVED_PREFIXES: ReadonlyArray<readonly [string, string]> = [
 	["eslint/", ""],
-	["@typescript-eslint/", "typescript/"]
+	["@typescript-eslint/", "typescript/"],
+	["jsx-a11y/", "jsx_a11y/"]
 ]
 
 /** A rule's name as oxlint's resolution spells it (RESOLVED_PREFIXES). */

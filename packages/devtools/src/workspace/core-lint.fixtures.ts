@@ -10,8 +10,16 @@ import type { CoreFaults } from "#workspace/core-lint.ts"
 /** A configuration of the box: one on another preset, one that loads the plugin and holds two core rules, one that
  * loads it under a name of its own beside a plugin named by its package (each form of oxlint's plugin entry) and holds
  * the same two, one that names the plugin and the core rules by hand as they stood before the newest, one that holds
- * the same two and turns on rules of built-in plugins it does not load, and one the preset's standard builds. */
-export type CoreConfiguration = "bare" | "partial" | "aliased" | "hand-wired" | "silent" | "preset"
+ * the same two and turns on rules of built-in plugins it does not load, one that holds the same two and turns on a rule
+ * of a built-in plugin it loads, which oxlint's resolution spells otherwise, and one the preset's standard builds. */
+export type CoreConfiguration =
+	| "bare"
+	| "partial"
+	| "aliased"
+	| "hand-wired"
+	| "silent"
+	| "respelled"
+	| "preset"
 
 const CONFIGURATIONS = [
 	"bare",
@@ -19,6 +27,7 @@ const CONFIGURATIONS = [
 	"aliased",
 	"hand-wired",
 	"silent",
+	"respelled",
 	"preset"
 ] as const satisfies ReadonlyArray<CoreConfiguration>
 
@@ -43,6 +52,7 @@ const heldOf = (configuration: CoreConfiguration): ReadonlyArray<string> => {
 		case "partial":
 		case "aliased":
 		case "silent":
+		case "respelled":
 			return ["devtools/no-comment", "devtools/no-raw-regexp"]
 		case "hand-wired":
 			return Arr.filter(CORE_RULES, (rule) => !Arr.contains(ADDED_SINCE_HAND_WIRING, rule))
@@ -54,7 +64,7 @@ const heldOf = (configuration: CoreConfiguration): ReadonlyArray<string> => {
 /**
  * The rules a configuration turns on that no plugin it loads runs, in name order: the silent one's jsdoc and promise
  * rules at its top and react's in its override, never its react rule turned off or its override's vitest rule, which
- * the override loads; none for any other.
+ * the override loads; none for any other, the respelled one's jsx-a11y rule among them, which its plugin runs.
  */
 const silentOf = (configuration: CoreConfiguration): ReadonlyArray<string> =>
 	configuration === "silent"

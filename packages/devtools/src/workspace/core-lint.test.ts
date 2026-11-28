@@ -7,8 +7,10 @@
  * toolchain while the reader took plugin entries for texts alone, 2026-11-26); one that names the plugin and the core
  * rules by hand as they stood before the toolchain added no-variadic-callback; one that turns on rules of built-in
  * plugins it does not load, jsdoc's and promise's at its top and react's in an override that loads vitest (edullm-bd,
- * 2026-11-27: jsdoc/check-tag-names and promise/prefer-await-to-then named on a preset that loaded neither); and one the
- * preset's standard builds. Each is resolved by oxlint itself (`--print-config`), and the rule must find exactly what it
+ * 2026-11-27: jsdoc/check-tag-names and promise/prefer-await-to-then named on a preset that loaded neither); one that
+ * turns on a rule of jsx-a11y, which it loads and whose rules oxlint's resolution spells under jsx_a11y (bjornpagen.com,
+ * 2026-11-28: the preset's own jsx-a11y/anchor-ambiguous-text read as a rule that never runs); and one the preset's
+ * standard builds. Each is resolved by oxlint itself (`--print-config`), and the rule must find exactly what it
  * lacks of the core set: the plugin where it loads none, every core rule it holds at less than error, and every rule it
  * turns on that no plugin it loads runs; the preset's nothing.
  *
@@ -23,7 +25,7 @@ import { coreFaults, coreLintFindings, judgedConfiguration } from "#workspace/co
 
 /** The core lint set holds a configuration exactly where oxlint resolves it to load the plugin and every core rule. */
 export const coreLintSetHeld = property.exhaust(coreConfigurations, {
-	box: "a configuration on another preset, a partial one, one loading the plugin under a name of its own beside a plugin named by its package, a hand-wired one missing the newest core rule, one turning on rules of built-in plugins it does not load, and the preset's",
+	box: "a configuration on another preset, a partial one, one loading the plugin under a name of its own beside a plugin named by its package, a hand-wired one missing the newest core rule, one turning on rules of built-in plugins it does not load, one turning on a rule of a built-in plugin it loads that oxlint's resolution spells otherwise, and the preset's",
 	needs: {},
 	situations: [],
 	check: () => (configuration) =>
@@ -84,6 +86,12 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 			original: "\t...Arr.flatMap(stated.overrides ?? [], (override) => onIn(override.rules)),\n",
 			replacement: "",
 			why: "A configuration's overrides state no rule to the check: the silent configuration's override's react rule, which oxlint drops as its top's, is no fault."
+		},
+		{
+			file: "packages/devtools/src/workspace/core-lint.ts",
+			original: '\t["@typescript-eslint/", "typescript/"],\n\t["jsx-a11y/", "jsx_a11y/"]\n',
+			replacement: '\t["@typescript-eslint/", "typescript/"]\n',
+			why: "A rule oxlint's resolution spells under another prefix than the configuration names it by reads as one no plugin runs: the respelled configuration's jsx-a11y rule, which its plugin runs, is a fault."
 		}
 	]
 })
