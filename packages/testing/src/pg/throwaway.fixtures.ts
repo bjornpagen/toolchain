@@ -31,14 +31,14 @@ const PROPERTY = `import { appendFileSync } from "node:fs"\nimport { Effect } fr
  * What one run of the consumer came to: whether its property passed (or what the run said, where it did not), its
  * member's folder once it stopped, and its family's images.
  */
-export type RunSeen = Readonly<{
+type RunSeen = Readonly<{
 	passed: string
 	folder: "a link to nothing" | "there" | "gone"
 	images: number
 }>
 
 /** What the consumer's runs came to: each run's, and how many times its template was built in all. */
-export type RunsSeen = Readonly<{ runs: ReadonlyArray<RunSeen>; builds: number }>
+type RunsSeen = Readonly<{ runs: ReadonlyArray<RunSeen>; builds: number }>
 
 /**
  * Writes the consumer into `directory` from the library at `library` (Checkout.dir), its cluster a throwaway case

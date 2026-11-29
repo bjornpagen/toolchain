@@ -743,7 +743,7 @@ export const heldFor = (millis: number) => liveSleep(Duration.millis(millis))
  * process, at most 0.012 % of a CPU (runner/limits.ts stalledShareOfCpu's evidence), spends about a tenth of the
  * millisecond that shows progress in one.
  */
-export const HELPER_STALL_MILLIS = 1000
+const HELPER_STALL_MILLIS = 1000
 
 /**
  * The CPU (ms) a worker's helper burns for its case: two and a half or four stall windows, longer than a window, so a

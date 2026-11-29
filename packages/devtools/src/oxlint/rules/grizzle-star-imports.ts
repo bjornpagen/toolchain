@@ -24,7 +24,7 @@ const isLowercaseWord = (text: string): boolean =>
  * `@bjornpagen/grizzle/<entry>` of one lowercase word, imported as `g` and the entry capitalized: gRuntime, gCompile,
  * gClient. The name follows from the entry, so a new entry has its name without the rule changing.
  */
-export const entryOf = (source: string): Option.Option<Entry> => {
+const entryOf = (source: string): Option.Option<Entry> => {
 	if (source === PACKAGE) {
 		return Option.some({ source, alias: "g" })
 	}
