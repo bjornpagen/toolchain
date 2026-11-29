@@ -20,10 +20,10 @@ import {
 	familiesCollected,
 	familyOf,
 	type Homes,
-	holderText,
+	foreignListenerText,
+	foreignListeners,
 	imagesOf,
 	memberNames,
-	portHolders,
 	portsClaimed,
 	portsHeld,
 	sliceOf,
@@ -479,7 +479,7 @@ const portsOf = (family: CheckoutFamily, count: number, step: Step) => {
 
 /**
  * Member `name`'s port, `port`, held by nothing but the member's own unit, else its settle refused, naming each other
- * holder (family.ts portHolders): its unit, a run's, a terminal's scope, by its pid. A family's members listen only at
+ * listener (family.ts foreignListeners) by its socket and its owner's uid. A family's members listen only at
  * the ports it claims, and a claim is made only where no family claims and nothing listens, so another listener there
  * took it outside the claims (a cluster made before families at a port of its own, a test's family claiming in homes of
  * its own, a listener a person started) while the member was stopped; started there, the member's server would fail to
@@ -487,15 +487,12 @@ const portsOf = (family: CheckoutFamily, count: number, step: Step) => {
  */
 const portFree = (name: string, port: number, step: Step) =>
 	Effect.gen(function* () {
-		const holders = yield* portHolders(port, step)
-		const others = Arr.filter(
-			holders,
-			(holder) => holder.kind === "unseen" || holder.unit !== unitOf(name)
-		)
+		const unit = unitOf(name)
+		const others = yield* foreignListeners(unit, port, step)
 		if (Arr.isReadonlyArrayNonEmpty(others)) {
 			return yield* failed(
 				step,
-				`its port ${port}, its family's claim, is held by ${Arr.join(Arr.map(others, holderText), " and ")}: stop that listener, then settle again`
+				`its port ${port}, its family's claim, is held by ${Arr.join(Arr.map(others, foreignListenerText(unit)), " and ")}: stop that listener, then settle again`
 			)
 		}
 	})

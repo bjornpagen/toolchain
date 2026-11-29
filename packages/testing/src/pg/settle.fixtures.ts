@@ -20,6 +20,7 @@ import {
 	homesHere,
 	imagesHomeOf,
 	imagesOf,
+	machineReader,
 	memberNames,
 	unitOf
 } from "#pg/family.ts"
@@ -44,6 +45,7 @@ import {
 	type SessionsSizing,
 	type WorkerSizing
 } from "#pg/spec.ts"
+import { socketOf } from "#runner/backends.ts"
 import { allowanceVariable, testWorkers } from "#workers.ts"
 
 /**
@@ -613,6 +615,12 @@ export const memberStopped = (name: string) =>
 				ChildProcess.make("systemctl", ["--user", "stop", leaseOf(name), unitOf(name)])
 			)
 		)
+	)
+
+/** The inodes of the sockets this process holds now (/proc/self/fd), as a refusal names a listener's socket. */
+export const ownSocketInodes = (): ReadonlyArray<string> =>
+	Arr.flatMap(machineReader.entries("/proc/self/fd"), (fd) =>
+		Option.toArray(Option.flatMap(machineReader.link(`/proc/self/fd/${fd}`), socketOf))
 	)
 
 /**

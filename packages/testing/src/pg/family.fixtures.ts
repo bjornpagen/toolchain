@@ -1,10 +1,14 @@
-import { Effect, FileSystem } from "effect"
+import { Array as Arr, Effect, FileSystem, type Scope } from "effect"
+import { boolean, type Gen } from "#gen.ts"
 import {
 	type CheckoutFamily,
 	checkoutAt,
 	checkoutRecorded,
 	familyOf,
 	type Homes,
+	machineReader,
+	type ProcReader,
+	type ProcRoots,
 	portsClaimed,
 	portsHeld,
 	stateOf
@@ -173,3 +177,110 @@ export const checkoutPlaces = [
 	["repo/packages/x", "repo"],
 	["plain/pkg", "plain/pkg"]
 ] as const
+
+/** A machine a port's check reads: whether a listener foreign to the member's unit holds the port, whether its unit runs. */
+export type PortMachine = Readonly<{ foreignListens: boolean; unitRuns: boolean }>
+
+/** Every port machine, one case each. */
+export const portMachines: Gen<PortMachine> = (source) => ({
+	foreignListens: source.draw(boolean),
+	unitRuns: source.draw(boolean)
+})
+
+/** The port a synthetic machine's listeners are at, and its four hex digits as /proc/net/tcp writes a local port. */
+export const MACHINE_PORT = 6987
+const MACHINE_PORT_HEX = "1B4B"
+
+/** The inode of the member's own listener at the port, and of a foreign one. */
+export const OWN_LISTENER = "111"
+export const FOREIGN_LISTENER = "222"
+
+/** The cgroup path of the synthetic member's unit, and the pids of its processes: its postmaster and one child. */
+export const UNIT_CGROUP = "/user.slice/postgres@member-0.service"
+const UNIT_PIDS = ["10", "11"] as const
+
+/**
+ * A synthetic machine under a directory of its own, removed with the scope: /proc/self/net/tcp holding the member's
+ * listener at MACHINE_PORT (and a foreign one where `foreignListens`) beside a socket of each foreign process at another
+ * port; the member's unit's processes (UNIT_PIDS, the postmaster holding OWN_LISTENER) and `foreign` processes of the
+ * machine, each holding three sockets (the first foreign one FOREIGN_LISTENER); and the unit's cgroup.procs. Gives its
+ * roots.
+ */
+export const portMachineAt = (
+	machine: PortMachine,
+	foreign: number
+): Effect.Effect<ProcRoots, never, Scope.Scope> =>
+	Effect.acquireRelease(
+		Effect.sync(() => {
+			const fs = process.getBuiltinModule("node:fs")
+			const os = process.getBuiltinModule("node:os")
+			const path = process.getBuiltinModule("node:path")
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "toolchain-port-"))
+			const proc = path.join(root, "proc")
+			const cgroups = path.join(root, "cgroup")
+			const header =
+				"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+			const listener = (inode: string, uid: string) =>
+				`   0: 0100007F:${MACHINE_PORT_HEX} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  ${uid}        0 ${inode}\n`
+			const foreignPids = Array.from({ length: foreign }, (_, at) => String(1000 + at))
+			const connected = Arr.map(
+				foreignPids,
+				(pid) =>
+					`   1: 0100007F:2710 0100007F:2711 01 00000000:00000000 00:00000000 00000000  1001        0 ${pid}0\n`
+			)
+			fs.mkdirSync(path.join(proc, "self", "net"), { recursive: true })
+			fs.writeFileSync(
+				path.join(proc, "self", "net", "tcp"),
+				header +
+					listener(OWN_LISTENER, "1000") +
+					(machine.foreignListens ? listener(FOREIGN_LISTENER, "1001") : "") +
+					Arr.join(connected, "")
+			)
+			fs.writeFileSync(path.join(proc, "self", "net", "tcp6"), header)
+			const holds = (pid: string, inodes: ReadonlyArray<string>) => {
+				fs.mkdirSync(path.join(proc, pid, "fd"), { recursive: true })
+				Arr.forEach(inodes, (inode, fd) => {
+					fs.symlinkSync(`socket:[${inode}]`, path.join(proc, pid, "fd", String(fd)))
+				})
+			}
+			holds("10", [OWN_LISTENER, "500"])
+			holds("11", ["501"])
+			Arr.forEach(foreignPids, (pid, at) =>
+				holds(pid, [at === 0 ? FOREIGN_LISTENER : `${pid}0`, `${pid}1`, `${pid}2`])
+			)
+			if (machine.unitRuns) {
+				fs.mkdirSync(path.join(cgroups, UNIT_CGROUP), { recursive: true })
+				fs.writeFileSync(
+					path.join(cgroups, UNIT_CGROUP, "cgroup.procs"),
+					`${Arr.join(UNIT_PIDS, "\n")}\n`
+				)
+			}
+			return { root, roots: { proc, cgroups } }
+		}),
+		({ root }) =>
+			Effect.sync(() =>
+				process.getBuiltinModule("node:fs").rmSync(root, { recursive: true, force: true })
+			)
+	).pipe(Effect.map(({ roots }) => roots))
+
+/** A ProcReader over the machine that counts every read it makes: the reader, and how many reads it has made. */
+export const countingReader = (): Readonly<{ read: ProcReader; reads: () => number }> => {
+	let reads = 0
+	return {
+		read: {
+			text: (path) => {
+				reads += 1
+				return machineReader.text(path)
+			},
+			entries: (path) => {
+				reads += 1
+				return machineReader.entries(path)
+			},
+			link: (path) => {
+				reads += 1
+				return machineReader.link(path)
+			}
+		},
+		reads: () => reads
+	}
+}

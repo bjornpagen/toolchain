@@ -10,19 +10,26 @@
  * family in homes it was not given whole (a second scratch home standing in for the account's). Each case's families
  * are of a case cluster's unit. Oracle: the specification, stated in the checks.
  */
-import { Array as Arr, Effect, Order } from "effect"
+import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { element, finite, int } from "#gen.ts"
 import {
 	checkoutLayout,
 	checkoutPlaces,
 	type CheckoutKind,
+	countingReader,
+	FOREIGN_LISTENER,
 	familyOfKind,
 	kinds,
 	leftOf,
+	MACHINE_PORT,
+	OWN_LISTENER,
+	portMachineAt,
+	portMachines,
 	scratchCheckout,
 	scratchHomes,
-	step
+	step,
+	UNIT_CGROUP
 } from "#pg/family.fixtures.ts"
 import {
 	checkoutAt,
@@ -30,8 +37,10 @@ import {
 	checkoutRecorded,
 	familiesCollected,
 	familyOf,
+	listenersIn,
 	portsClaimed,
-	portsHeld
+	portsHeld,
+	unitSocketsIn
 } from "#pg/family.ts"
 import { clusterOf, removedAtEnd } from "#pg/settle.fixtures.ts"
 import { property } from "#property.ts"
@@ -279,6 +288,65 @@ export const checkoutsAreWorkspaces = property.exhaust(
 				original: "\t\tconst repository = yield* nearestHolding(path, repositoryMarker)\n",
 				replacement: "\t\tconst repository = Option.none<string>()\n",
 				why: "A repository with no workspace file is a checkout at each package, so its packages reach families of their own; the property fails."
+			}
+		]
+	}
+)
+
+export const aPortsCheckReadsItsUnitsProcessesNeverTheMachines = property.exhaust(
+	finite(portMachines),
+	{
+		box: "a machine of the member's own listener at its port, a foreign listener there or none, its unit running or not, beside ten or two hundred foreign processes of three sockets each",
+		needs: {},
+		situations: [],
+		check: () => (machine) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const seen = yield* Effect.forEach([10, 200], (foreign) =>
+						Effect.map(portMachineAt(machine, foreign), (roots) => {
+							const counted = countingReader()
+							const listening = listenersIn(counted.read, roots, MACHINE_PORT)
+							const held = unitSocketsIn(
+								counted.read,
+								roots,
+								machine.unitRuns ? Option.some(UNIT_CGROUP) : Option.none()
+							)
+							return {
+								foreign: Arr.map(
+									Arr.filter(listening, (listener) => !held.has(listener.inode)),
+									(listener) => listener.inode
+								),
+								reads: counted.reads()
+							}
+						})
+					)
+					const [few, many] = seen
+					assert.deepEqual(
+						{ foreign: few?.foreign, same: few?.foreign, reads: few?.reads },
+						{
+							foreign: [
+								...(machine.unitRuns ? [] : [OWN_LISTENER]),
+								...(machine.foreignListens ? [FOREIGN_LISTENER] : [])
+							],
+							same: many?.foreign,
+							reads: many?.reads
+						},
+						"the listeners outside the unit are the foreign one, and its own where its unit runs not, read in as many reads beside two hundred foreign processes as beside ten"
+					)
+				})
+			),
+		oracle: {
+			kind: "specification",
+			name: "a port's check reads the network's TCP tables, the member's unit's cgroup.procs and its processes' fds: the listeners no process of the unit holds are exactly the foreign ones (and its own where the unit runs not), and its reads grow with the unit's processes, never the machine's"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\treturn new Set(\n\t\tArr.flatMap(pids, (pid) =>\n",
+				replacement:
+					"\treturn new Set(\n\t\tArr.flatMap([...pids, ...read.entries(roots.proc)], (pid) =>\n",
+				why: "A port's holder is found by walking every process of the machine, as `ss -Hltnp` did: a settle reads every process's fds (one call sat over twelve minutes under a worker's strace at 85d1c95b) and a foreign holder reads as the unit's; the property fails, the reads growing with the machine."
 			}
 		]
 	}

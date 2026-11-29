@@ -45,6 +45,7 @@ import {
 	leftCluster,
 	lefts,
 	memberStopped,
+	ownSocketInodes,
 	portHeldHere,
 	postmasterOf,
 	presenceOf,
@@ -536,16 +537,23 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 				const claims = yield* portsHeld(family)
 				const port = Arr.getUnsafe(claims, last)
 				yield* memberStopped(name)
-				const refusal = yield* Effect.scoped(
-					Effect.andThen(portHeldHere(port), Effect.flip(memberSettled(family, last)))
+				const held = yield* Effect.scoped(
+					Effect.gen(function* () {
+						yield* portHeldHere(port)
+						const refusal = yield* Effect.flip(memberSettled(family, last))
+						return { refusal, own: ownSocketInodes() }
+					})
 				)
+				const refusal = held.refusal
 				const startedUnder = yield* unitActive(name)
 				const read = yield* settledWhole(family)
 				const ownPortSettles = yield* Effect.isSuccess(memberSettled(family, 0))
 				assert.deepEqual(
 					{
 						namesThePort: Str.includes(`its port ${port}`)(refusal.message),
-						namesTheHolder: Str.includes(`(pid ${process.pid})`)(refusal.message),
+						namesTheHolder: Arr.some(held.own, (inode) =>
+							Str.includes(`socket ${inode}`)(refusal.message)
+						),
 						startedUnder,
 						ownPortSettles,
 						settledOnceGone: Arr.map(read, (member) => [member.name, member.port])
@@ -570,15 +578,15 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/pg/settle.ts",
-			original: '\t\t\t(holder) => holder.kind === "unseen" || holder.unit !== unitOf(name)\n',
-			replacement: "\t\t\t() => false\n",
+			file: "packages/testing/src/pg/family.ts",
+			original: "\t\treturn Arr.filter(listening, (listener) => !held.has(listener.inode))\n",
+			replacement: "\t\treturn []\n",
 			why: "A settle starts a member whatever holds its port, as before families' claims were checked, so its server fails to bind the port another listener took and the settle reports only that its unit failed to start, naming no holder; the property fails, the holder unnamed."
 		},
 		{
-			file: "packages/testing/src/pg/settle.ts",
-			original: '\t\t\t(holder) => holder.kind === "unseen" || holder.unit !== unitOf(name)\n',
-			replacement: "\t\t\t() => true\n",
+			file: "packages/testing/src/pg/family.ts",
+			original: "\t\treturn Arr.filter(listening, (listener) => !held.has(listener.inode))\n",
+			replacement: "\t\treturn listening\n",
 			why: "A settle counts its member's own server as another holder, so every settle of a running family refuses it; the property fails, the family never settled again once the listener is gone."
 		},
 		{

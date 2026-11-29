@@ -8,12 +8,15 @@ import {
 	Formatter,
 	Option,
 	Order,
+	Result,
 	String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ClusterFailed, failed, type Step, succeeded } from "#pg/server.ts"
 import { membersOf } from "#pg/settings.ts"
 import { type LocalCluster, UnitName } from "#pg/spec.ts"
+import { LISTENING, portOf, socketOf, tcpSocketsOf, tcpTablesAt } from "#runner/backends.ts"
+import { unwatched } from "#runner/observe.ts"
 
 /**
  * A repository's cluster at one checkout: its family. Every run of a checkout, and every command and script run from
@@ -466,84 +469,129 @@ export const portsClaimed = (family: CheckoutFamily, count: number, from: number
 /** The ports `family` claims now, member i's the i-th: what a run reads, claiming nothing. */
 export const portsHeld = (family: CheckoutFamily) => claimsOf(family.homes, family.name)
 
-/**
- * A listener at a port, as the kernel's socket table shows it: a `process` of this account's, by its pid and the
- * systemd unit its cgroup is (a member's `postgres@<member>.service`, a run's unit, a terminal's scope); or `unseen`,
- * a listener whose process this account may not read (another account's).
- */
-export type PortHolder =
-	| Readonly<{ kind: "process"; pid: number; unit: string }>
-	| Readonly<{ kind: "unseen" }>
+/** A listener at a port that no process of a member's unit holds: its socket's inode and its owner's uid. */
+export type ForeignListener = Readonly<{ inode: string; uid: string }>
 
-/** A holder as a refusal names it. */
-export const holderText = (holder: PortHolder): string =>
-	holder.kind === "process"
-		? `${holder.unit} (pid ${holder.pid})`
-		: "a process of another account, which this one may not read"
-
-/** A process's pid in `ss -p`'s users column: `pid=<n>`, each of a socket's processes. */
-const socketPid = regex("pid=([0-9]+)", "g")
-
-/** The systemd unit a cgroup path ends in: its last `.service` or `.scope` part. */
-const unitPart = regex("\\.(service|scope)$")
-
-/** What precedes a process's cgroup path in /proc/<pid>/cgroup: cgroup v2's hierarchy 0, with no controllers. */
-const cgroupLine = regex("^0::")
+/** A foreign listener as a refusal names it, outside `unit`. */
+export const foreignListenerText =
+	(unit: string) =>
+	(listener: ForeignListener): string =>
+		`a listener outside ${unit}: socket ${listener.inode}, of uid ${listener.uid}`
 
 /**
- * The unit of process `pid`: the last `.service` or `.scope` of its cgroup's path (/proc/<pid>/cgroup, cgroup v2's one
- * line `0::<path>`), else the path itself; none for a process gone since the socket table was read.
+ * What a check of a port reads of the machine, so a test counts it: a file's text, a directory's entries and a link's
+ * text, each none where it cannot be read.
  */
-const unitOfProcess = (pid: number) =>
-	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		Effect.option(
-			Effect.map(fs.readFileString(`/proc/${pid}/cgroup`), (text) => {
-				const path = Str.replace(cgroupLine, "")(Str.trim(text))
-				return Option.getOrElse(
-					Arr.findLast(Str.split(path, "/"), (part) => unitPart.test(part)),
-					() => path
-				)
+export type ProcReader = Readonly<{
+	text: (path: string) => Option.Option<string>
+	entries: (path: string) => ReadonlyArray<string>
+	link: (path: string) => Option.Option<string>
+}>
+
+/** The machine as a ProcReader reads it: node:fs's reads as they were before any guard (runner/observe.ts). */
+export const machineReader: ProcReader = {
+	text: (path) => Result.getSuccess(Result.try(() => unwatched.readFileSync(path, "utf8"))),
+	entries: (path) =>
+		Option.getOrElse(Result.getSuccess(Result.try(() => unwatched.readdirSync(path))), () => []),
+	link: (path) => Result.getSuccess(Result.try(() => unwatched.readlinkSync(path)))
+}
+
+/** Where a check of a port reads: the /proc of this process's network, and the cgroup tree a unit's processes are in. */
+export type ProcRoots = Readonly<{ proc: string; cgroups: string }>
+
+/** The machine's roots: /proc and cgroup v2's /sys/fs/cgroup. */
+const machineRoots: ProcRoots = { proc: "/proc", cgroups: "/sys/fs/cgroup" }
+
+/**
+ * @formatConstant /proc/net/tcp's local address `<hex address>:<hex port>`, the port four uppercase hex digits, and
+ * cgroup v2's cgroup.procs, a pid a line
+ */
+const PORT_FORMAT = { radix: 16, digits: 4 } as const
+
+/** The TCP listeners at `port` in this process's network (/proc/net/tcp, tcp6, through `read`): each its inode and uid. */
+export const listenersIn = (
+	read: ProcReader,
+	roots: ProcRoots,
+	port: number
+): ReadonlyArray<ForeignListener> => {
+	const hex = Str.padStart(
+		PORT_FORMAT.digits,
+		"0"
+	)(Str.toUpperCase(port.toString(PORT_FORMAT.radix)))
+	return Arr.dedupeWith(
+		Arr.flatMap(tcpTablesAt(roots.proc), (path) =>
+			Arr.flatMap(
+				Option.match(read.text(path), { onNone: () => [], onSome: tcpSocketsOf }),
+				(socket) =>
+					socket.state === LISTENING && portOf(socket.local) === hex
+						? [{ inode: socket.inode, uid: socket.uid }]
+						: []
+			)
+		),
+		(one, other) => one.inode === other.inode
+	)
+}
+
+/**
+ * The sockets the processes of the unit whose cgroup is `cgroup` hold (its cgroup.procs, then each process's fds,
+ * through `read`), so what a check reads grows with the unit's processes, never the machine's; none for a unit not
+ * running (no cgroup).
+ */
+export const unitSocketsIn = (
+	read: ProcReader,
+	roots: ProcRoots,
+	cgroup: Option.Option<string>
+): ReadonlySet<string> => {
+	const pids = Option.match(cgroup, {
+		onNone: (): ReadonlyArray<string> => [],
+		onSome: (path) =>
+			Option.match(read.text(`${roots.cgroups}${path}/cgroup.procs`), {
+				onNone: () => [],
+				onSome: (text) => Arr.filter(Str.split("\n")(Str.trim(text)), Str.isNonEmpty)
 			})
+	})
+	return new Set(
+		Arr.flatMap(pids, (pid) =>
+			Arr.flatMap(read.entries(`${roots.proc}/${pid}/fd`), (fd) =>
+				Option.toArray(Option.flatMap(read.link(`${roots.proc}/${pid}/fd/${fd}`), socketOf))
+			)
 		)
 	)
+}
 
 /**
- * Every listener at TCP `port` on this machine now (PortHolder), read from the kernel's socket table by
- * `ss -Hltnp sport = :<port>`, which reads it and binds nothing, so a member starting at that port at that moment is
- * never refused by the reading: none where nothing listens there.
+ * The listeners at TCP `port` that no process of `unit` holds (ForeignListener): the network's listeners at the port
+ * (listenersIn) and, only where one is there, the unit's sockets (unitSocketsIn), its cgroup read off systemd
+ * (`systemctl --user show --property=ControlGroup`), so a member's settle reads its own unit's processes and nothing of
+ * the machine's: `ss -Hltnp`, which this read replaced, walked every process's fds on the machine to name a holder,
+ * and under a worker's strace of its children one call of it sat over twelve minutes in uninterruptible sleep (settle
+ * properties of the toolchain's gate at 85d1c95b, 2026-11-29). A listener none of them holds is named by its socket and
+ * its owner's uid. None where nothing listens there.
  */
-export const portHolders = (
+export const foreignListeners = (
+	unit: string,
 	port: number,
 	step: Step
 ): Effect.Effect<
-	ReadonlyArray<PortHolder>,
+	ReadonlyArray<ForeignListener>,
 	ClusterFailed,
-	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+	ChildProcessSpawner.ChildProcessSpawner
 > =>
 	Effect.gen(function* () {
-		const listed = yield* succeeded(
-			{ ...step, doing: `${step.doing}: reading who listens at its port ${port}` },
-			ChildProcess.make("ss", ["-Hltnp", "sport", "=", `:${port}`])
+		const listening = listenersIn(machineReader, machineRoots, port)
+		if (!Arr.isReadonlyArrayNonEmpty(listening)) {
+			return []
+		}
+		const shown = yield* succeeded(
+			{ ...step, doing: `${step.doing}: reading ${unit}'s cgroup` },
+			ChildProcess.make("systemctl", ["--user", "show", "--property=ControlGroup", "--value", unit])
 		)
-		const lines = Arr.filter(Str.split(listed, "\n"), Str.isNonEmpty)
-		const held = yield* Effect.forEach(lines, (line) =>
-			Arr.match(
-				Arr.map(Array.from(Str.matchAll(socketPid)(line)), ([, pid]) => Number(pid)),
-				{
-					onEmpty: () => Effect.succeed<ReadonlyArray<PortHolder>>([{ kind: "unseen" }]),
-					onNonEmpty: (pids) =>
-						Effect.map(
-							Effect.forEach(pids, (pid) =>
-								Effect.map(unitOfProcess(pid), (unit) =>
-									Option.map(unit, (named): PortHolder => ({ kind: "process", pid, unit: named }))
-								)
-							),
-							Arr.getSomes
-						)
-				}
-			)
+		const held = unitSocketsIn(
+			machineReader,
+			machineRoots,
+			Option.filter(Option.some(Str.trim(shown)), Str.isNonEmpty)
 		)
-		return Arr.dedupeWith(Arr.flatten(held), (a, b) => holderText(a) === holderText(b))
+		return Arr.filter(listening, (listener) => !held.has(listener.inode))
 	})
 
 /** A `.git` file's line naming its git directory: `gitdir: <path>`, the path relative to the file's folder or absolute. */

@@ -50,8 +50,8 @@ const { Socket } = process.getBuiltinModule("node:net")
  * parentheses, then, from the third field, the state, the parent's pid (the 4th) and the start time (the 22nd);
  * /proc/<pid>/cmdline holds the title a process set over its arguments, NUL-padded; /proc/net/tcp and tcp6 hold one
  * socket a line after a header, its local and remote `<hex address>:<hex port>` the 2nd and 3rd fields, its state the
- * 4th (`01` established, `0A` listening, `02` a connect sent) and its inode the 10th (0 for a connection no process
- * accepted yet). ss(8) -x -H -n prints a Unix socket a line: its kind, its state, its queues, then its address and
+ * 4th (`01` established, `0A` listening, `02` a connect sent), its owner's uid the 8th and its inode the 10th (0 for a
+ * connection no process accepted yet). ss(8) -x -H -n prints a Unix socket a line: its kind, its state, its queues, then its address and
  * inode, and its peer's address and inode (0 for none). PostgreSQL's Unix socket is `<dir>/.s.PGSQL.<port>`, and its
  * parallel worker's title ends `parallel worker for PID <leader>` (access/transam/parallel.c).
  */
@@ -66,6 +66,7 @@ const FORMAT = {
 	tcpLocal: 1,
 	tcpRemote: 2,
 	tcpState: 3,
+	tcpUid: 7,
 	tcpInode: 9,
 	ssAddress: 4,
 	ssInode: 5,
@@ -87,16 +88,16 @@ const entriesOf = (path: string): ReadonlyArray<string> =>
 const linkOf = (path: string): Option.Option<string> =>
 	Result.getSuccess(Result.try(() => readlinkSync(path)))
 
+/** The inode of the socket an fd's link names (`socket:[<inode>]`), none for an fd of anything else. */
+export const socketOf = (link: string): Option.Option<string> =>
+	Str.startsWith(FORMAT.socketPrefix)(link) && Str.endsWith(FORMAT.socketSuffix)(link)
+		? Option.some(Str.slice(FORMAT.socketPrefix.length, -FORMAT.socketSuffix.length)(link))
+		: Option.none()
+
 /** The inodes of the sockets a process holds. */
 const socketsAt = (root: string, pid: string): ReadonlyArray<string> =>
 	Arr.flatMap(entriesOf(`${root}/${pid}/fd`), (fd) =>
-		Option.match(linkOf(`${root}/${pid}/fd/${fd}`), {
-			onNone: () => [],
-			onSome: (link) =>
-				Str.startsWith(FORMAT.socketPrefix)(link) && Str.endsWith(FORMAT.socketSuffix)(link)
-					? [Str.slice(FORMAT.socketPrefix.length, -FORMAT.socketSuffix.length)(link)]
-					: []
-		})
+		Option.toArray(Option.flatMap(linkOf(`${root}/${pid}/fd/${fd}`), socketOf))
 	)
 
 /** A process's command, parent and start, none for a process gone. */
@@ -136,29 +137,46 @@ const childrenAt = (root: string, pid: string): ReadonlyArray<string> =>
 		})
 	)
 
-/** A TCP socket of this process's network: its inode, its state and its two ends. */
-type TcpSocket = Readonly<{ inode: string; state: string; local: string; remote: string }>
+/** A TCP socket of this process's network: its inode, its state, its two ends and its owner's uid. */
+export type TcpSocket = Readonly<{
+	inode: string
+	state: string
+	local: string
+	remote: string
+	uid: string
+}>
+
+/** The files of this process's network's TCP sockets, IPv4's and IPv6's, under the /proc at `root`. */
+export const tcpTablesAt = (root: string): ReadonlyArray<string> => [
+	`${root}/self/net/tcp`,
+	`${root}/self/net/tcp6`
+]
+
+/** The TCP sockets a table of /proc/net/tcp's form holds (`text`), every state's. */
+export const tcpSocketsOf = (text: string): ReadonlyArray<TcpSocket> =>
+	Arr.flatMap(Arr.drop(Str.split("\n")(text), 1), (line) => {
+		const fields = Arr.filter(Str.split(" ")(Str.trim(line)), Str.isNonEmpty)
+		const inode = fields[FORMAT.tcpInode]
+		const state = fields[FORMAT.tcpState]
+		const local = fields[FORMAT.tcpLocal]
+		const remote = fields[FORMAT.tcpRemote]
+		const uid = fields[FORMAT.tcpUid]
+		return inode !== undefined &&
+			state !== undefined &&
+			local !== undefined &&
+			remote !== undefined &&
+			uid !== undefined
+			? [{ inode, state, local, remote, uid }]
+			: []
+	})
+
+/** A TCP socket's state as /proc/net/tcp states a listener's. */
+export const LISTENING = FORMAT.listening
 
 /** The TCP sockets of this process's network, every state's. */
 const tcpSocketsAt = (root: string): ReadonlyArray<TcpSocket> =>
-	Arr.flatMap([`${root}/self/net/tcp`, `${root}/self/net/tcp6`], (path) =>
-		Option.match(textOf(path), {
-			onNone: () => [],
-			onSome: (text) =>
-				Arr.flatMap(Arr.drop(Str.split("\n")(text), 1), (line) => {
-					const fields = Arr.filter(Str.split(" ")(Str.trim(line)), Str.isNonEmpty)
-					const inode = fields[FORMAT.tcpInode]
-					const state = fields[FORMAT.tcpState]
-					const local = fields[FORMAT.tcpLocal]
-					const remote = fields[FORMAT.tcpRemote]
-					return inode !== undefined &&
-						state !== undefined &&
-						local !== undefined &&
-						remote !== undefined
-						? [{ inode, state, local, remote }]
-						: []
-				})
-		})
+	Arr.flatMap(tcpTablesAt(root), (path) =>
+		Option.match(textOf(path), { onNone: () => [], onSome: tcpSocketsOf })
 	)
 
 /** A Unix socket of the kernel's table: its own address and its peer's inode (FORMAT.noPeer for none). */
@@ -191,7 +209,8 @@ export type SocketTables = Readonly<{
 }>
 
 /** A TCP end's port, `<hex address>:<hex port>`'s last field. */
-const portOf = (end: string): string => Option.getOrElse(Arr.last(Str.split(":")(end)), () => "")
+export const portOf = (end: string): string =>
+	Option.getOrElse(Arr.last(Str.split(":")(end)), () => "")
 
 /**
  * The servers as one scan of the tables sees them: the ports a postmaster listens on (`ports`, hex, a LISTEN socket a
