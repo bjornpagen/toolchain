@@ -294,10 +294,7 @@ const heldOpen: Effect.Effect<ReadonlyArray<string>> = Effect.callback((resume) 
  * A program's end: `work` run to its end, then, where anything still holds the process open (heldOpen), its kinds
  * written to `report` and the process killed, so its starter sees it held at once; otherwise the process ends on its own.
  */
-const endsWithItsWork = <E>(
-	work: Effect.Effect<void, E>,
-	report: string
-): Effect.Effect<void, E> =>
+const endsWithItsWork = <E>(work: Effect.Effect<void, E>, report: string): Effect.Effect<void, E> =>
 	Effect.andThen(
 		work,
 		Effect.flatMap(heldOpen, (held) =>
