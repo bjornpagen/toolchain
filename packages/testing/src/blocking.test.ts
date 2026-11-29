@@ -5,11 +5,12 @@
  * it), started from the checkout (Checkout.dir, so a mutant of live.ts reaches it on disk), every other one
  * in the case's own process: a body that loops or backtracks forever from a drawn threshold must end its process with
  * the hang report, naming the first case at the threshold in a replay token, once its case deadline and the watchdog's
- * grace have passed and before a grace more of the time the watchdog's thread could run (its waits to run, which its
- * report states, taken out), the latest bound that still tells a watchdog waiting twice its grace
- * apart (measured on cassowary, 2026-11-16, load average 300 to 400 on 64 cores: 64 runaways ended 41 to 5,248 ms past
- * their moment, median 156, 90th percentile 249), and a body that waits in Atomics.wait ends with its thread's answer
- * to the inspector, which no grace bounds (blocking.fixtures.ts gracesOfBody), judged by the CPU its case spent, the
+ * grace have passed, its report stating what the watchdog decided by: the grace it waited past the moment, which is
+ * the watchdog's own, and the CPU the main thread spent in each grace more it waited on a silent thread, each short of
+ * progress (a thread the machine kept from running, never one the watchdog chose to wait on longer), judged by those
+ * causes, never by how late the machine let the watchdog run (a wall-clock bound on its end, which this property held
+ * before, failed at load 380 to 600 whatever the watchdog did: gate1 and gate2 of lane TEARDOWN, 2026-11-29); a body that
+ * waits in Atomics.wait ends with its thread's answer to the inspector, judged by the CPU its case spent, the
  * watchdog's own observing left out (work.ts ownCpu): of 192 such programs under a 71 ms deadline one read running at
  * its first answer, its own warm-up past progress, and one spent its deadline on it (probe4's r2-32 and r4-11 and probe6's r2-2,
  * 2026-11-22, load 285 to 335), so planted deadlines start above the warm-up (PLANTED_DEADLINE_MILLIS); a body that returns, pauses past its
@@ -27,7 +28,6 @@ import {
 	idOf,
 	inFlights,
 	legAt,
-	gracesOfBody,
 	legOfBody,
 	programIn,
 	programRun,
@@ -46,6 +46,7 @@ import { answerOf, hangOver, watchdogGraceMillis } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
 import { replayOf } from "#replay.ts"
+import { progressOver } from "#runner/work.ts"
 import { forcedChooser, generate, recorder } from "#source.ts"
 
 export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
@@ -92,12 +93,11 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 							([began, wakes]) => wakes > began + moment
 						),
 						pastItsMoment: Option.map(ran.began, (began) => ran.ended - began >= moment),
-						withinItsGraces: Option.map(ran.began, (began) =>
-							Option.match(gracesOfBody(planted.body), {
-								onNone: () => true,
-								onSome: (graces) =>
-									ran.ended - began - ran.watchdogWaited <= moment + graces * watchdogGraceMillis
-							})
+						judgedByItsGrace: Option.map(
+							ran.graced,
+							({ grace, silent }) =>
+								grace === watchdogGraceMillis &&
+								Arr.every(silent, (spent) => spent < progressOver(watchdogGraceMillis))
 						)
 					},
 					{
@@ -108,13 +108,13 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 						replayed: planted.threshold,
 						dueBeforeTheThreadWakes: Option.some(true),
 						pastItsMoment: Option.some(true),
-						withinItsGraces: Option.some(true)
+						judgedByItsGrace: Option.some(true)
 					}
 				)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a runaway ends its process past its deadline and the watchdog's grace, naming its case and the leg its guard read (spent for one that spends a CPU, stalled for one that waits); any other body ends its search by the guard's verdict, one whose thread is silent past the graces while spending no CPU of its own among them"
+		name: "a runaway ends its process past its deadline and the watchdog's grace, naming its case and the leg its guard read (spent for one that spends a CPU, stalled for one that waits), and the grace its watchdog waited, the watchdog's own, beside the main thread's CPU in each grace more, each short of progress; any other body ends its search by the guard's verdict, one whose thread is silent past the graces while spending no CPU of its own among them"
 	},
 	kept: [
 		{
@@ -139,7 +139,7 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 	kills: [
 		{
 			file: "packages/testing/src/live.ts",
-			original: "\t\t\t\tif (burned(since, graceMillis)) {\n",
+			original: "\t\t\t\tif (burned(since, graceMillis, spent)) {\n",
 			replacement: "\t\t\t\tif (true) {\n",
 			why: "A main thread that does not answer the inspector within the grace is ended, whatever its CPU, as it was: a live case whose thread the machine pages out or starves is killed for its silence (REDFIX2's two @small-stack deaths under 63 to 74% memory pressure, 2026-11-20); the property fails on the body that blocks."
 		},

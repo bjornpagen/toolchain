@@ -381,8 +381,13 @@ const legOf = (line: string): "spent" | "stalled" =>
 /** The line the program prints when its search ends: how it ended. */
 const ENDED_LINE = regex("^ended: (?<ending>\\S+)$", "m")
 
-/** How long the watchdog's thread waited to run before it ended the process, as its report states it (live.ts end). */
-const WAITED_LINE = regex("^its watchdog waited (?<millis>\\d+) ms to run$", "m")
+/**
+ * What the watchdog's thread waited before it ended the process, as its report states it (live.ts end): the grace past
+ * the moment, in milliseconds (GRACE_LINE), and the CPU (ms) the main thread spent in each grace more, space-separated
+ * (SILENT_LINE).
+ */
+const GRACE_LINE = regex("^its watchdog ended it a grace of (?<grace>\\d+) ms", "m")
+const SILENT_LINE = regex("its main thread spending(?<silent>[ .0-9]*) ms in them$", "m")
 
 /** The line the program prints as its search begins: the moment, in milliseconds since the epoch. */
 const BEGAN_LINE = regex("^began: (?<moment>\\d+)$", "m")
@@ -446,9 +451,13 @@ export const programRun = (program: string, planted: Planted, seed: number) =>
 			ending: Option.fromNullishOr(ENDED_LINE.exec(run.stdout)?.groups.ending),
 			replay: Option.fromNullishOr(REPLAY_LINE.exec(run.stderr)?.groups.token),
 			leg: Option.map(Option.fromNullishOr(LEG_LINE.exec(run.stderr)?.groups.leg), legOf),
-			watchdogWaited: Option.getOrElse(
-				Option.map(Option.fromNullishOr(WAITED_LINE.exec(run.stderr)?.groups.millis), Number),
-				() => 0
+			graced: Option.zipWith(
+				Option.fromNullishOr(GRACE_LINE.exec(run.stderr)?.groups.grace),
+				Option.fromNullishOr(SILENT_LINE.exec(run.stderr)?.groups.silent),
+				(grace, silent) => ({
+					grace: Number(grace),
+					silent: Arr.map(Arr.filter(Str.split(" ")(silent), Str.isNonEmpty), Number)
+				})
 			),
 			exitCode: run.code
 		}
@@ -544,17 +553,6 @@ export const legAt = (index: number): string => `<the leg of case ${index}>`
 /** The leg a runaway's guard reads: its CPU spent, a body that spends one; its CPU unmoving, one that waits. */
 export const legOfBody = (body: Body): "spent" | "stalled" =>
 	body === "waits" ? "stalled" : "spent"
-
-/**
- * How many of the watchdog's graces a runaway's thread may hold past its moment before its process ends: one for a
- * body the inspector interrupts at once (a loop, a match), whose thread answers it within a grace; none for the body
- * that waits, held in Atomics.wait outside JavaScript, whose thread answers the inspector only as one of its waits ends
- * and the machine runs it, so its process ends with that answer, however late the machine makes it (live.ts: a silent
- * thread that spends nothing is waited for, never ended; trunk@toolchain at 7d78e06c, its full run's load: past two
- * graces).
- */
-export const gracesOfBody = (body: Body): Option.Option<number> =>
-	body === "waits" ? Option.none() : Option.some(1)
 
 /**
  * The cases in flight as the watchdog watches them at `now`: one past its moment passed it `by` milliseconds before

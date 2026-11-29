@@ -304,8 +304,21 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 		}
 		return nanos / 1_000_000
 	}
-	const end = (report: string): void => {
-		writeSync(2, `\n${report}\nits watchdog waited ${waitedToRun().toFixed(0)} ms to run\n`)
+	/**
+	 * Ends the process with `report`, saying what the thread waited before it did: the grace it waited past the moment,
+	 * `graceMillis`, and the CPU (ms) the main thread spent in each grace more it waited on a silent thread (`silent`), each
+	 * short of progress (a thread the machine kept from running, never one this thread chose to wait on longer), so a
+	 * report says by what the watchdog decided, never by how late the machine let it.
+	 */
+	const end = (report: string, graceMillis: number, silent: ReadonlyArray<number>): void => {
+		let spending = ""
+		for (const spent of silent) {
+			spending += ` ${spent.toFixed(1)}`
+		}
+		writeSync(
+			2,
+			`\n${report}\nits watchdog ended it a grace of ${graceMillis.toFixed(0)} ms past its moment and ${String(silent.length)} graces more, its main thread spending${spending} ms in them\nits watchdog waited ${waitedToRun().toFixed(0)} ms to run\n`
+		)
 		process.kill(process.pid, "SIGKILL")
 	}
 	const stillBlocked = (looked: number): boolean =>
@@ -375,10 +388,11 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 	const reading = (): Silence => ({ ...mainTimes(), stall: memoryStall() })
 	/**
 	 * Whether the main thread spent past progress over a window of `windowMillis` since `since` (work.ts progressOver),
-	 * as hangOver judges it beside its cgroup's memory stall.
+	 * as hangOver judges it beside its cgroup's memory stall; what it spent in the window joins `spent`.
 	 */
-	const burned = (since: Silence, windowMillis: number): boolean => {
+	const burned = (since: Silence, windowMillis: number, spent: Array<number>): boolean => {
 		const now = reading()
+		spent.push(now.cpu - since.cpu)
 		return judge(
 			{ cpu: now.cpu - since.cpu, user: now.user - since.user, stall: now.stall - since.stall },
 			Math.max(windowMillis * layout.stalledShare, layout.tickMillis)
@@ -387,6 +401,7 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 	const unanswered =
 		"@bjornpagen/testing: a case held its process's main thread without yielding past the moment its guard would stop it, and the thread's inspector did not answer for its report; the watchdog ended the process: a hang"
 	const blocked = (looked: number, graceMillis: number): void => {
+		const spent: Array<number> = []
 		const session = new Session()
 		session.connectToMainThread()
 		let pending = true
@@ -409,11 +424,11 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 							return
 						}
 						if ("report" in answer && typeof answer.report === "string") {
-							end(answer.report)
+							end(answer.report, graceMillis, spent)
 							return
 						}
 					}
-					end(unanswered)
+					end(unanswered, graceMillis, spent)
 				})
 			}
 		)
@@ -429,8 +444,8 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 					})
 					return
 				}
-				if (burned(since, graceMillis)) {
-					settle(() => end(unanswered))
+				if (burned(since, graceMillis, spent)) {
+					settle(() => end(unanswered, graceMillis, spent.slice(0, -1)))
 					return
 				}
 				silent(reading())
