@@ -17,8 +17,8 @@ import { sharedStore } from "#runner/compile-cache.ts"
  * from a worker that cannot send one; and a unit sent to a worker that can no longer say anything (its main thread held
  * between units) is reported lost too, watched from the moment it was sent; and a worker whose runner config's load never
  * ends is ended within a load's bound and the grace, its units lost, not waited for; and a worker whose parent is killed
- * ends with it, with every process it started in its group (its launch binds the group to the parent, pool.ts
- * launchOf), even with its main thread held. Oracle: stated per property.
+ * ends with it, with every process it started in its group (its launch binds the group to the parent, intercept.ts
+ * workerLaunchOf), even with its main thread held. Oracle: stated per property.
  */
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { placesLeased } from "#runner/lease.ts"
@@ -1052,7 +1052,7 @@ export const workersEndWithTheirParent = property.exhaust(finite(boolean), {
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/runner/pool.ts",
+			file: "packages/testing/src/runner/intercept.ts",
 			original: "'{ while read -r _; do :; done; kill -KILL 0; }",
 			replacement: "'{ while read -r _; do :; done; }",
 			why: "A worker's watcher sees its parent gone and ends nothing, as if the worker were not bound to its parent, as before its orphan guard: leading a process group of its own, a worker outlives a parent killed with no finalizer run, and one whose main thread is held runs on for ever with the children it started (kill trials left such workers and their programs at a core each for hours); this property fails."

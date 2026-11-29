@@ -26,7 +26,7 @@ import {
 } from "#runner/recorder.fixtures.ts"
 
 export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
-	box: "one Node child program in a tree of its own: a relative import, its package's imports, a package's exports, a package's legacy main, a package behind a link, a CommonJS require, a JSON module, a dynamic import, the testing library's own modules, a file's bytes, an absent file, a directory's entries, a path's status, a link's text, a real path, its own files, a Node child, another program, a worker thread",
+	box: "one Node child program in a tree of its own: a relative import, its package's imports, a package's exports, a package's legacy main, a package behind a link, a CommonJS require, a JSON module, a dynamic import, the testing library's own modules, a file's bytes, an absent file, a directory's entries, a path's status, a link's text, a real path, its own files, a Node child, another program, a worker thread, a pool's worker",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -145,6 +145,12 @@ export const aRecordedChildRunsUnstopped = property.exhaust(programs, {
 				"		if (seen.has(text)) {\n			return\n		}\n		seen.add(text)\n		if (!isLive(file)) {\n",
 			replacement: "		seen.add(text)\n		if (!isLive(file)) {\n",
 			why: "The recorder writes every read it sees, each time: its writes grow with the child's calls, not its reads; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/recorder.ts",
+			original: "\t\tconst worker = launchedWorkerOf(start)\n",
+			replacement: "\t\tconst worker = undefined\n",
+			why: "A pool's worker through its launch runs under strace with its shell, as any other program: stopped at every file call it makes, each case of a consumer's run a case starts many times slower, and its pool's wait for its end held by strace's for the pool's parent's life; the property fails on the pool's worker."
 		}
 	]
 })

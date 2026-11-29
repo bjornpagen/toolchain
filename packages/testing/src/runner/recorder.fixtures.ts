@@ -22,7 +22,9 @@ import { type KeyedRead, RUNNER_READ_KINDS } from "#runner/strace.ts"
  * dynamic import); the testing library's own module graph (Effect's among it); a file's bytes (read whole, by
  * promise, by callback, by stream, by a named import); an absent file; a directory's entries; a path's status; a link's
  * text; a real path (through a link, natively, and one that is not there); its own files (made, read back, copied); a
- * Node child (spawned, forked); another program (spawned, through a shell, exec'd); a worker thread.
+ * Node child (spawned, forked); another program (spawned, through a shell, exec'd); a worker thread; a pool's worker,
+ * a Node child through the launch a pool starts its workers by (runner/intercept.ts workerLaunchOf), as a consumer's
+ * toolchain-test run a case starts launches its pool's.
  */
 const PROGRAMS = [
 	"a relative import",
@@ -43,7 +45,8 @@ const PROGRAMS = [
 	"its own files",
 	"a Node child",
 	"another program",
-	"a worker thread"
+	"a worker thread",
+	"a pool's worker"
 ] as const
 
 export type Program = (typeof PROGRAMS)[number]
@@ -194,6 +197,14 @@ const bodyOf = (program: Program, library: CheckoutDir): ReadonlyArray<string> =
 			return [
 				'const { Worker } = await import("node:worker_threads")',
 				'say(await new Promise((resolve) => new Worker(new URL(dir + "thread.mjs", "file:"), { execArgv: [] }).on("exit", resolve)))'
+			]
+		case "a pool's worker":
+			return [
+				`const { workerLaunchOf } = await import("${process.getBuiltinModule("node:url").pathToFileURL(`${library}/src/runner/intercept.ts`).href}")`,
+				'const launch = workerLaunchOf(process.execPath, [dir + "grand.mjs", "a.txt"])',
+				'const worker = child.spawn(launch.command, launch.args, { stdio: ["ignore", "pipe", "inherit", "ignore", "pipe"], detached: true })',
+				'say(await new Promise((resolve) => { let out = ""; worker.stdout.on("data", (chunk) => { out += chunk }); worker.on("exit", () => resolve(out.trim())) }))',
+				"worker.stdio[4].destroy()"
 			]
 	}
 }

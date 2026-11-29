@@ -248,13 +248,17 @@ export const lookedFor = (
 }
 
 /** A child's start as node:child_process's spawn, execFile and their Sync forms take it: its command, arguments, options. */
-export type Start = Readonly<{ command: string; args: ReadonlyArray<string>; options: unknown }>
+export type ChildStart = Readonly<{
+	command: string
+	args: ReadonlyArray<string>
+	options: unknown
+}>
 
 /**
  * A child's start from a call's arguments (`args[0]` the command, then its arguments, a list or none, then its options);
  * the arguments made over to start `start` in its place, in place, keeping what follows the options (execFile's callback).
  */
-export const startOf = (args: ReadonlyArray<unknown>): Start => {
+export const startOf = (args: ReadonlyArray<unknown>): ChildStart => {
 	const second = args[1]
 	if (isList(second)) {
 		const listed: Array<string> = []
@@ -266,8 +270,54 @@ export const startOf = (args: ReadonlyArray<unknown>): Start => {
 	return { command: String(args[0]), args: [], options: second }
 }
 
+/**
+ * A pool's launch of its worker (runner/pool.ts), bound to the pool's parent: a shell, which leads the worker's process
+ * group (it is started detached), first starts in that group a watcher reading the worker's binding pipe (its fifth
+ * standard stream, whose other end the parent alone holds) to its end, then executes `command` with `args`, the worker,
+ * in its own place, the same process. The pipe ends only once the parent is gone, however it ends (a SIGKILL that runs
+ * no finalizer among them), as the kernel closes the parent's end with the process; the watcher then ends the whole group
+ * with SIGKILL: the worker, whatever its main thread runs (a load or a case that never yields, a mutant's), and every
+ * process the worker started in its group (a property's program, a need's server), a pool such a process holds ending in
+ * turn by its own workers' watchers. The watcher starts before the worker loads anything, holds none of the worker's
+ * other streams and reads nothing but the end; while the parent lives the pool ends a worker's group itself (endGroup),
+ * the watcher with it.
+ */
+const WORKER_LAUNCH =
+	'{ while read -r _; do :; done; kill -KILL 0; } <&4 >/dev/null 2>&1 3<&- 4<&- & exec "$@"'
+
+/** The shell a worker's launch runs (WORKER_LAUNCH), and its name for itself, its `$0`. */
+const LAUNCH_SHELL = { path: "/bin/sh", name: "sh" } as const
+
+/** The start of a pool's worker, `command` with `args`, through its launch (WORKER_LAUNCH). */
+export const workerLaunchOf = (
+	command: string,
+	args: ReadonlyArray<string>
+): Readonly<{ command: string; args: ReadonlyArray<string> }> => ({
+	command: LAUNCH_SHELL.path,
+	args: ["-c", WORKER_LAUNCH, LAUNCH_SHELL.name, command, ...args]
+})
+
+/**
+ * The worker a pool's launch starts (workerLaunchOf's inverse): its command and arguments, its start's options; none for
+ * any other start. A process under the recorder (runner/recorder.ts) that opens a pool, a consumer's toolchain-test run
+ * a case starts, launches each worker so, and the recorder starts that worker, a Node process, under itself, as it starts
+ * every Node child, never the launch's shell and all it runs under strace(1): traced, the worker stopped at each call it
+ * made, its every case slower many times over, and its pool, waiting for the worker's own end, waited for strace's,
+ * which lasts as long as the watcher, the pool's own parent's life.
+ */
+export const launchedWorkerOf = (start: ChildStart): ChildStart | undefined => {
+	const [flag, script, name, command, ...args] = start.args
+	return start.command === LAUNCH_SHELL.path &&
+		flag === "-c" &&
+		script === WORKER_LAUNCH &&
+		name === LAUNCH_SHELL.name &&
+		command !== undefined
+		? { command, args, options: start.options }
+		: undefined
+}
+
 /** Makes a call's arguments over in place to start `start` (startOf's inverse), keeping what follows its options. */
-export const restarted = (args: Array<unknown>, start: Start): void => {
+export const restarted = (args: Array<unknown>, start: ChildStart): void => {
 	const listed = isList(args[1])
 	if (!listed) {
 		args.splice(1, 0, [])

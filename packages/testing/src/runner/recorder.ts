@@ -8,6 +8,7 @@ import {
 	isCallable,
 	isList,
 	isLive,
+	launchedWorkerOf,
 	lookedFor,
 	optionOf,
 	partsOf,
@@ -23,6 +24,7 @@ import {
 	throughShell,
 	traceFileOf,
 	wordsJoined,
+	workerLaunchOf,
 	wrapped,
 	writes
 } from "#runner/intercept.ts"
@@ -457,10 +459,31 @@ const install = (to: string): void => {
 		return path.join(to, traceFileOf(process.pid, thread, traces))
 	}
 	/**
+	 * The file `command` runs, looked for as execvp(3) looks for it, each place a read (an absent one its presence, the
+	 * file it runs its bytes); none where no place holds it.
+	 */
+	const lookedUp = (command: string, options: unknown): string | undefined => {
+		let runs: string | undefined
+		for (const one of lookedFor(
+			command,
+			searchPathOf(options, process.env),
+			cwdOf(options),
+			executable
+		)) {
+			read(one.found ? "file" : "presence", one.path)
+			runs = one.found ? one.path : runs
+		}
+		return runs
+	}
+	/** Whether a file the recorder looked up is this Node, its executable's real path this process's own. */
+	const isSelf = (runs: string | undefined): boolean =>
+		runs !== undefined && self !== "failed" && within(() => original.realpathNative(runs)) === self
+	/**
 	 * A child about to start, from a call's arguments made over in place (spawn, execFile and their Sync forms): a child
-	 * run through a shell runs the shell under strace; any other's command is looked for as execvp(3) looks for it, each
-	 * place a read (an absent one its presence, the file it runs its bytes), and a Node child starts under this recorder
-	 * again, any other under strace.
+	 * run through a shell runs the shell under strace; a pool's worker through its launch (intercept.ts
+	 * launchedWorkerOf), a Node child, starts under this recorder again through the same launch, its shell and the
+	 * worker's command looked up; any other's command is looked up, and a Node child starts under this recorder again,
+	 * any other under strace.
 	 */
 	const starting = (call: string, args: Array<unknown>): void => {
 		const start = startOf(args)
@@ -483,21 +506,18 @@ const install = (to: string): void => {
 			}
 			return
 		}
-		let runs: string | undefined
-		for (const one of lookedFor(
-			start.command,
-			searchPathOf(options, process.env),
-			cwdOf(options),
-			executable
-		)) {
-			read(one.found ? "file" : "presence", one.path)
-			runs = one.found ? one.path : runs
+		const runs = lookedUp(start.command, options)
+		const worker = launchedWorkerOf(start)
+		if (worker !== undefined && isSelf(lookedUp(worker.command, options))) {
+			if (!recordsAlready(worker.args)) {
+				restarted(args, {
+					...workerLaunchOf(worker.command, [...recorderArguments(to), ...worker.args]),
+					options
+				})
+			}
+			return
 		}
-		if (
-			runs !== undefined &&
-			self !== "failed" &&
-			within(() => original.realpathNative(runs)) === self
-		) {
+		if (isSelf(runs)) {
 			if (!recordsAlready(start.args)) {
 				restarted(args, { ...start, args: [...recorderArguments(to), ...start.args] })
 			}
