@@ -54,7 +54,7 @@ export const groupsByTheirBudgets = property.exhaust(groups, {
 })
 
 export const declaredWaitsDoNotStall = property.exhaust(finite(boolean), {
-	box: "a need's open that waits three stall windows, declared or not",
+	box: "a need's open that waits three stall windows in a declared wait, or waits on nothing that comes",
 	needs: {},
 	situations: [],
 	check: () => (declared) =>
@@ -67,7 +67,7 @@ export const declaredWaitsDoNotStall = property.exhaust(finite(boolean), {
 		),
 	oracle: {
 		kind: "specification",
-		name: "a need's open that waits past its stall window in a declared wait opens, and one that waits as long undeclared stalls and fails"
+		name: "a need's open that waits past its stall window in a declared wait opens, and one that waits undeclared on nothing that comes stalls and fails, its judge ending it"
 	},
 	kept: [],
 	kills: [

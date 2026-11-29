@@ -92,25 +92,32 @@ export const groupOf = (group: Group): Arr.NonEmptyReadonlyArray<Need<void>> => 
 	)
 }
 
-/** How long a waiting need's open waits, in stall windows of WAIT_STALL. */
+/** How long a declared wait of a waiting need's open waits, in stall windows of WAIT_STALL. */
 const WAIT_WINDOWS = 3
 
 /** The stall window a waiting need's open is judged under, in milliseconds: a meta-test's own, short. */
 export const WAIT_STALL = 200
 
 /**
- * A need whose open waits WAIT_WINDOWS stall windows of wall time spending nothing: as a declared wait on another
- * process's work (live.ts waitingOn) when `declared`, else as a plain sleep, a stall.
+ * A need whose open waits spending nothing: when `declared`, WAIT_WINDOWS stall windows of wall time in a declared wait
+ * on another process's work (live.ts waitingOn), which then ends and the need opens; else on nothing that ever comes, a
+ * stall only its judge ends. The undeclared wait was a sleep of the same wall time, which under load ended before a
+ * whole window of time the judged process could run had passed (its waits to run take time out of the window), so the
+ * need opened where it stalls (lane TEARDOWN, 2026-11-29: opening#declaredWaitsDoNotStall red on GATE's tc-gate at
+ * e40f05df and on every gate of 85d1c95b, load 370 to 600): no wall time decides that verdict now, only the judge.
  */
-export const waitingNeed = (declared: boolean): Need<void> => {
-	const wait = liveSleep(Duration.millis(WAIT_WINDOWS * WAIT_STALL))
-	return {
-		key: `opening.fixtures.ts waits ${declared ? "declared" : "undeclared"}`,
-		budget: MEMBER_BUDGET,
-		runNeeds: [],
-		open: Effect.as(declared ? waitingOn("opening.fixtures.ts's wait")(wait) : wait, Effect.void)
-	}
-}
+/** WAIT_WINDOWS stall windows of wall time, declared as a wait on another process's work. */
+const declaredWait = Duration.millis(WAIT_WINDOWS * WAIT_STALL).pipe(
+	liveSleep,
+	waitingOn("opening.fixtures.ts's wait")
+)
+
+export const waitingNeed = (declared: boolean): Need<void> => ({
+	key: `opening.fixtures.ts waits ${declared ? "declared" : "undeclared"}`,
+	budget: MEMBER_BUDGET,
+	runNeeds: [],
+	open: Effect.as(declared ? declaredWait : Effect.never, Effect.void)
+})
 
 /**
  * A need cache of this process, as a worker keeps one, its groups judged under `stall`, its needs opening in the
