@@ -1500,8 +1500,10 @@ export const statementWorkIsTheCases = property.exhaust(finite(backendShapes), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\treturn { cpu: own.cpu, stir: own.stir, carried: carrying.cpu }\n",
-			replacement: "\t\treturn { cpu: 0, stir: noStir, carried: carrying.cpu }\n",
+			original:
+				"\t\t\tcpu: own.cpu,\n\t\t\tstir: own.stir,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: movingPlus(own.moving, carrying.moving),\n",
+			replacement:
+				"\t\t\tcpu: 0,\n\t\t\tstir: noStir,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: carrying.moving,\n",
 			why: "A backend's CPU is not counted, as no client's statement was: a statement the member works on past the deadline is the case's silence, and its guard judges a live case hung under load (RECORDS-ATTACH, 2026-11-21: 25 ms of CPU over 60 s; qti-pie's pantry run a1b, 2026-11-25: false 60 s failures); the property fails, the work judged stalled."
 		}
 	]

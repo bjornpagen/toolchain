@@ -7,6 +7,7 @@ import { fullRun, type InnerRun } from "#runner/search.fixtures.ts"
 import {
 	type Bound,
 	deadlineBound,
+	JUDGED,
 	ownCpu,
 	progressOver,
 	type Reading,
@@ -366,22 +367,29 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
 }
 
 /**
- * What a work's processes did in a window beside its CPU, which spent nothing (runner/work.ts queuedBetween,
- * storedBetween): nothing, so the window is stalled; a child woke and waited to run a little, by the least a counter
- * moves, a stall still; a thread waited to run for the window's whole progress and slept the rest, the waits of its
- * wake-ups under load, a stall still, since a wait to run is time it could not run and never a move; a child waited to
- * run for all the window's wall time, the machine starving it, so the window holds no time it could have run and is
- * working; or a child did the least storage work, working too.
+ * What a work's processes did in a window beside its judged process's CPU, which spent nothing (runner/work.ts
+ * queuedBetween, wroteBetween, busiestBetween, membersChanged): nothing, so the window is stalled; a child woke and
+ * waited to run a little, by the least a counter moves, a stall still; a thread waited to run for the window's whole
+ * progress and slept the rest, the waits of its wake-ups under load, a stall still, since a wait to run is time it could
+ * not run and never a move; a child waited to run for all the window's wall time, the machine starving it, so the window
+ * holds no time it could have run and is working; a child wrote the least to storage, working too; a holder carrying
+ * its backend's wait worked progress, working, or a tick short of it, a stall; its runtime's own threads worked, a
+ * stall; each of its forty processes moved a tick short of progress, their sum far past it, a stall, since the busiest
+ * decides; a child moved progress, working; a child started or one ended, working.
  */
 export type OtherMove =
 	| "none"
 	| "a child woke and waited a little"
 	| "a thread waited to run for progress and slept the rest"
 	| "a child waited to run all the window"
-	| "a child stored"
+	| "a child wrote"
 	| "a holder of its backend's lock worked"
 	| "a holder of its backend's lock worked short of progress"
 	| "its runtime's threads worked"
+	| "each of its many processes moved short of progress"
+	| "a child moved progress"
+	| "a child started"
+	| "a child ended"
 
 /** Every move, one case each. */
 export const otherMoves: Gen<OtherMove> = (source) =>
@@ -391,10 +399,14 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"a child woke and waited a little",
 			"a thread waited to run for progress and slept the rest",
 			"a child waited to run all the window",
-			"a child stored",
+			"a child wrote",
 			"a holder of its backend's lock worked",
 			"a holder of its backend's lock worked short of progress",
-			"its runtime's threads worked"
+			"its runtime's threads worked",
+			"each of its many processes moved short of progress",
+			"a child moved progress",
+			"a child started",
+			"a child ended"
 		] as const)
 	)
 
@@ -415,7 +427,7 @@ const WINDOW_WALL = 2 * WINDOW_DEADLINE
 export const windowOf = (
 	move: OtherMove
 ): Readonly<{ window: Reading; now: Reading; bound: Bound }> => {
-	const quiet: Stir = { queued: 10, stored: 10 }
+	const quiet: Stir = { queued: 10, written: 10 }
 	const window: Reading = {
 		wall: 0,
 		cpu: 5,
@@ -423,8 +435,17 @@ export const windowOf = (
 		holding: [],
 		stir: quiet,
 		carried: 3,
-		runtime: 0
+		runtime: 0,
+		moving: new Map([
+			[JUDGED, 5],
+			[CHILD, 0],
+			[HOLDER, 3],
+			...Arr.map(MANY, (key) => [key, 0] as const)
+		]),
+		members: new Set([JUDGED, CHILD, ...MANY])
 	}
+	const moved = (key: string, by: number): ReadonlyMap<string, number> =>
+		new Map([...window.moving, [key, (window.moving.get(key) ?? 0) + by]])
 	const later: Reading = { ...window, wall: WINDOW_WALL }
 	const stirred = (stir: Stir): Readonly<{ window: Reading; now: Reading; bound: Bound }> => ({
 		window,
@@ -440,23 +461,80 @@ export const windowOf = (
 			return stirred({ ...quiet, queued: quiet.queued + WINDOW_PROGRESS })
 		case "a child waited to run all the window":
 			return stirred({ ...quiet, queued: quiet.queued + WINDOW_WALL })
-		case "a child stored":
-			return stirred({ ...quiet, stored: quiet.stored + 1 })
+		case "a child wrote":
+			return stirred({ ...quiet, written: quiet.written + 1 })
 		case "a holder of its backend's lock worked":
-			return { ...stirred(quiet), now: { ...later, carried: window.carried + WINDOW_PROGRESS } }
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					carried: window.carried + WINDOW_PROGRESS,
+					moving: moved(HOLDER, WINDOW_PROGRESS)
+				}
+			}
 		case "a holder of its backend's lock worked short of progress":
-			return { ...stirred(quiet), now: { ...later, carried: window.carried + WINDOW_PROGRESS - 1 } }
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					carried: window.carried + WINDOW_PROGRESS - 1,
+					moving: moved(HOLDER, WINDOW_PROGRESS - 1)
+				}
+			}
 		case "its runtime's threads worked":
 			return {
 				...stirred(quiet),
 				now: {
 					...later,
 					cpu: window.cpu + 4 * WINDOW_PROGRESS,
-					runtime: window.runtime + 4 * WINDOW_PROGRESS
+					runtime: window.runtime + 4 * WINDOW_PROGRESS,
+					moving: moved(JUDGED, 4 * WINDOW_PROGRESS)
+				}
+			}
+		case "each of its many processes moved short of progress":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					cpu: window.cpu + MANY.length * (WINDOW_PROGRESS - 1),
+					moving: new Map([
+						...window.moving,
+						...Arr.map(MANY, (key) => [key, WINDOW_PROGRESS - 1] as const)
+					])
+				}
+			}
+		case "a child moved progress":
+			return {
+				...stirred(quiet),
+				now: { ...later, cpu: window.cpu + WINDOW_PROGRESS, moving: moved(CHILD, WINDOW_PROGRESS) }
+			}
+		case "a child started":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					moving: new Map([...window.moving, [STARTED, 0]]),
+					members: new Set([...window.members, STARTED])
+				}
+			}
+		case "a child ended":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					members: new Set(Arr.filter(Arr.fromIterable(window.members), (key) => key !== CHILD))
 				}
 			}
 	}
 }
+
+/** The keys of a drawn window's processes beside its judged one: a child, a holder carrying its wait, a child started. */
+const CHILD = "200@10"
+const HOLDER = "300@10"
+const STARTED = "201@20"
+
+/** The keys of a drawn window's forty processes that each wake now and then, as forty idle event loops do. */
+const MANY: ReadonlyArray<string> = Array.from({ length: 40 }, (_, at) => `${String(400 + at)}@10`)
 
 /**
  * A thread that only waits, as a stall window's readings hold it: its deadline, the wall time of its window and the part
@@ -501,9 +579,11 @@ export const waitingWindowOf = (
 		cpu: 7,
 		waited: 0,
 		holding: [],
-		stir: { queued: 3, stored: 4 },
+		stir: { queued: 3, written: 4 },
 		carried: 0,
-		runtime: 0
+		runtime: 0,
+		moving: new Map([[JUDGED, 7]]),
+		members: new Set([JUDGED])
 	}
 	return {
 		window,
@@ -512,9 +592,11 @@ export const waitingWindowOf = (
 			cpu: window.cpu + thread.moved,
 			waited: thread.waited,
 			holding: [],
-			stir: { queued: window.stir.queued + thread.queued, stored: window.stir.stored },
+			stir: { queued: window.stir.queued + thread.queued, written: window.stir.written },
 			carried: window.carried,
-			runtime: window.runtime
+			runtime: window.runtime,
+			moving: new Map([[JUDGED, 7 + thread.moved]]),
+			members: window.members
 		},
 		bound: deadlineBound(thread.deadline)
 	}
@@ -594,10 +676,10 @@ export type Lives = Readonly<{
 	processes: ReadonlyArray<Readonly<{ start: number; end: number; gains: ReadonlyArray<Stir> }>>
 }>
 
-/** A process's gain at one reading: a few milliseconds of runqueue wait and a little storage work, or none. */
+/** A process's gain at one reading: a few milliseconds of runqueue wait and a few bytes written, or none. */
 const gainGen: Gen<Stir> = (source) => ({
 	queued: source.draw(int(0, 3)),
-	stored: source.draw(int(0, 2))
+	written: source.draw(int(0, 2))
 })
 
 /** Two to five readings of one to four processes, each seen from some reading and gone by a later one or never. */
@@ -625,10 +707,10 @@ export const livesGen: Gen<Lives> = (source) => {
 const stirAt = (process: Lives["processes"][number], at: number): Stir =>
 	Arr.reduce(
 		Arr.take(Arr.drop(process.gains, process.start), at - process.start + 1),
-		{ queued: 0, stored: 0 },
+		{ queued: 0, written: 0 },
 		(total, gain) => ({
 			queued: total.queued + gain.queued,
-			stored: total.stored + gain.stored
+			written: total.written + gain.written
 		})
 	)
 
@@ -644,10 +726,10 @@ export const liveAt = (lives: Lives, at: number): ReadonlyArray<readonly [string
 export const lastSeenAt = (lives: Lives, at: number): Stir =>
 	Arr.reduce(
 		Arr.filter(lives.processes, (process) => process.start <= at),
-		{ queued: 0, stored: 0 },
+		{ queued: 0, written: 0 },
 		(total, process) => {
 			const last = stirAt(process, Math.min(at, process.end - 1))
-			return { queued: total.queued + last.queued, stored: total.stored + last.stored }
+			return { queued: total.queued + last.queued, written: total.written + last.written }
 		}
 	)
 
@@ -842,3 +924,139 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
 			return { verdict, spent: work.effort().cpu - work.began.cpu }
 		})
 	)
+
+/**
+ * A tree of forty idle event loops as a guard judges it (manyLoopsJudged), beside them one busy child, or a short-lived
+ * process that ends in the window, or nothing more.
+ */
+export type ManyLoops =
+	| "forty idle loops"
+	| "forty idle loops and a busy child"
+	| "forty idle loops and a child that ends"
+
+/** Every tree of manyLoops, one case each. */
+export const manyLoops: Gen<ManyLoops> = (source) =>
+	source.draw(
+		element([
+			"forty idle loops",
+			"forty idle loops and a busy child",
+			"forty idle loops and a child that ends"
+		] as const)
+	)
+
+/** How many idle event loops a judged tree holds, as metis's deadlocked next build held 34 workers. */
+const LOOPS = 40
+
+/** How many of an idle loop's once-a-second ticks pass between the tree's two readings, past its stall window. */
+const TICKS = 8
+
+/** The stall window the tree is judged under, in milliseconds: a fourth of the ticks between its readings. */
+const LOOP_WINDOW = 2000
+
+/** The CPU the tree may spend, in milliseconds: an hour, so its busy child is judged by its window, never its budget. */
+const LOOP_BUDGET = 3_600_000
+
+/**
+ * The program of the tree's parent: once told `go`, it starts LOOPS idle Node event loops, each ticking once a second,
+ * saying `up` at its first tick and `woke` TICKS ticks later, and, as its argument says, a busy child spinning, or a
+ * shell that ends when its input does, or nothing more; it says `ready` once every loop is up, ends the shell when told
+ * `end`, and says `done` once every loop woke.
+ */
+const loopsParent = `const { spawn } = require("node:child_process")
+const mode = process.argv[1]
+const loop = "let n = 0; setInterval(() => { n += 1; if (n === 1) process.stdout.write(\\"up\\\\n\\"); if (n === ${String(1 + TICKS)}) process.stdout.write(\\"woke\\\\n\\") }, 1000)"
+let up = 0
+let woke = 0
+let shell
+process.stdin.setEncoding("utf8")
+process.stdin.on("data", (said) => {
+	if (said.includes("go")) {
+		for (let at = 0; at < ${String(LOOPS)}; at += 1) {
+			const child = spawn(process.execPath, ["-e", loop], { stdio: ["ignore", "pipe", "ignore"] })
+			child.stdout.setEncoding("utf8")
+			child.stdout.on("data", (line) => {
+				up += (line.match(/up/g) ?? []).length
+				woke += (line.match(/woke/g) ?? []).length
+				if (line.includes("up") && up === ${String(LOOPS)}) process.stdout.write("ready\\n")
+				if (line.includes("woke") && woke === ${String(LOOPS)}) process.stdout.write("done\\n")
+			})
+		}
+		if (mode === "busy") spawn(process.execPath, ["-e", "for (;;) {}"], { stdio: "ignore" })
+		if (mode === "ends") shell = spawn("/bin/sh", ["-c", "read -r _"], { stdio: ["pipe", "ignore", "ignore"] })
+	}
+	if (said.includes("end") && shell !== undefined) shell.stdin.end()
+})`
+
+/**
+ * The program that judges the tree (run apart, as lateProgram is, since a judge reads the live clock): it starts the
+ * tree's parent in a process group of its own, begins a work of it (runner/work.ts processWork) and tells it `go`; it
+ * reads the work once every loop is up, tells the parent `end`, reads it again once every loop woke, and writes how
+ * standingOf judges the window between the two readings, then ends the tree.
+ */
+const loopsJudge = (work: string, mode: string): string =>
+	`const { processWork, readingOf, standingOf, boundOver } = await import(${literal(work)})
+const { spawn } = await import("node:child_process")
+const parent = spawn(process.execPath, ["-e", ${literal(loopsParent)}, ${literal(mode)}], { stdio: ["pipe", "pipe", "ignore"], detached: true })
+const work = processWork({ _tag: "Some", value: parent.pid }, Date.now(), () => 0)
+let said = ""
+let first
+parent.stdout.setEncoding("utf8")
+parent.stdout.on("data", (chunk) => {
+	said += chunk
+	if (first === undefined && said.includes("ready\\n")) {
+		first = readingOf(work, Date.now())
+		parent.stdin.write("end\\n")
+	}
+	if (first !== undefined && said.includes("done\\n")) {
+		const now = readingOf(work, Date.now())
+		const standing = standingOf({ began: first, window: first, now, bound: boundOver(${String(LOOP_BUDGET)}, ${String(LOOP_WINDOW)}) })
+		const moves = [...now.moving].map(([key, cpu]) => cpu - (first.moving.get(key) ?? 0)).sort((a, b) => b - a)
+		const started = [...now.members].filter((key) => !first.members.has(key)).length
+		const ended = [...first.members].filter((key) => !now.members.has(key)).length
+		process.stdout.write(standing.kind + " " + JSON.stringify({ wall: now.wall - first.wall, queued: now.stir.queued - first.stir.queued, written: now.stir.written - first.stir.written, busiest: moves.slice(0, 3), summed: moves.reduce((a, b) => a + b, 0), started, ended, members: now.members.size }) + "\\n")
+		process.kill(-parent.pid, "SIGKILL")
+	}
+})
+parent.stdin.write("go\\n")`
+
+/**
+ * How standingOf judges a tree of manyLoops between a reading once its forty loops are up and one once each ticked
+ * TICKS times more (loopsJudge): `stalled` or `working`, and what the judge measured of the window (its wall time, its
+ * processes' waits to run and writes, the three busiest moves, their sum, the processes started and ended).
+ */
+export const manyLoopsJudged = (
+	loops: ManyLoops
+): Effect.Effect<Readonly<{ standing: string; measured: string }>> =>
+	Effect.callback<Readonly<{ standing: string; measured: string }>>((resume) => {
+		const mode =
+			loops === "forty idle loops and a busy child"
+				? "busy"
+				: loops === "forty idle loops and a child that ends"
+					? "ends"
+					: "idle"
+		const judge = process
+			.getBuiltinModule("node:child_process")
+			.spawn(
+				process.execPath,
+				["--input-type=module", "-e", loopsJudge(import.meta.resolve("#runner/work.ts"), mode)],
+				{ stdio: ["ignore", "pipe", "ignore"] }
+			)
+		let said = ""
+		judge.stdout.on("data", (chunk: Buffer) => {
+			said += chunk.toString("utf8")
+			if (!Str.includes("\n")(said)) {
+				return
+			}
+			const line = Str.trim(said)
+			const space = Option.getOrElse(Str.indexOf(" ")(line), () => line.length)
+			resume(
+				Effect.succeed({
+					standing: Str.slice(0, space)(line),
+					measured: Str.slice(space + 1)(line)
+				})
+			)
+		})
+		return Effect.sync(() => {
+			judge.kill("SIGKILL")
+		})
+	})

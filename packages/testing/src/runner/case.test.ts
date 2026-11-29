@@ -98,7 +98,9 @@ export const hangsOnTheLiveClock = property.explore(
 					assert.equal(verdictKind(verdict), "hung")
 					const finding = yield* Effect.fromOption(findingOf(verdict))
 					assert.ok(
-						finding.kind === "hung" && Str.startsWith("its process tree")(finding.leg),
+						finding.kind === "hung" &&
+							(Str.startsWith("its process tree spent ")(finding.leg) ||
+								Str.startsWith("the busiest process of its tree moved ")(finding.leg)),
 						`the hung finding names the leg its guard read, its CPU spent or its stall: ${finding.kind === "hung" ? finding.leg : finding.kind}`
 					)
 				}),

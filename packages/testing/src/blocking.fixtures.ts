@@ -367,12 +367,16 @@ const REPLAY_LINE = regex(
 
 /**
  * The leg the watchdog's report says its guard read (live.ts answerOf, runner/work.ts overrunText): its process tree
- * spent its deadline's CPU, or its CPU did not move over a whole window.
+ * spent its deadline's CPU, or the busiest process of its tree did not move over a whole window.
  */
-const LEG_LINE = regex("^its guard read: its process tree(?<leg> spent|'s CPU moved)", "m")
+const LEG_LINE = regex(
+	"^its guard read: (?<leg>its process tree spent|the busiest process of its tree moved)",
+	"m"
+)
 
 /** The leg of the report's line, as an Overrun names it. */
-const legOf = (line: string): "spent" | "stalled" => (line === " spent" ? "spent" : "stalled")
+const legOf = (line: string): "spent" | "stalled" =>
+	line === "its process tree spent" ? "spent" : "stalled"
 
 /** The line the program prints when its search ends: how it ended. */
 const ENDED_LINE = regex("^ended: (?<ending>\\S+)$", "m")

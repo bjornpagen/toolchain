@@ -92,7 +92,8 @@ export const searchDeadlockIsHung = property.exhaust(finite(deadlocks), {
 		Effect.gen(function* () {
 			const ended = yield* searchedOnce(deadlockedWork(shape), shape.deadline)
 			assert.ok(
-				Str.startsWith("hung: ")(ended) && Str.includes(": its process tree's CPU moved ")(ended),
+				Str.startsWith("hung: ")(ended) &&
+					Str.includes(": the busiest process of its tree moved ")(ended),
 				`the deadlocked case is hung by the stall leg its guard read: ${ended}`
 			)
 		}),

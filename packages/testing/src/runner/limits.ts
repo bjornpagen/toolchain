@@ -156,15 +156,16 @@ const caseDeadlineMillis = 60_000
 export const needStallMillis = 300_000
 
 /**
- * The share of one CPU a case's process tree must spend over a window of its deadline's wall time for its work to count
- * as moving (runner/work.ts progressOver): a tree that spends less over a whole deadline is stalled, blocked on
- * something that will not come, and its case is hung. A process that waits spends almost none, a case the machine
- * slows still spends some, and the share sits between them.
+ * The share of one CPU one process of a case's tree must spend over a window of its deadline's wall time for its work to
+ * count as moving (runner/work.ts progressOver, busiestBetween): a tree none of whose processes spends it over a whole
+ * deadline, none starting, ending or writing, is stalled, blocked on something that will not come, and its case is hung.
+ * A process that waits spends almost none, a case the machine slows still spends some, and the share sits between them;
+ * a tree's processes are judged each apart, never summed, since forty that wait sum past it.
  *
  * @limitKind measured
  * @owner the testing library's runner (runner/work.ts, runner/case.ts guarded)
  * @unit CPU milliseconds per wall millisecond
- * @scope every window of every case's deadline, on every worker
+ * @scope each process a guard counts over every window of every case's deadline, on every worker
  * @evidence ~/.cache/grizzle-release/CHECK-ROOT/scratch/idle.mjs (a Node process shaped like a worker: an IPC-free
  *   main thread with a pending timer and a worker thread parked on Atomics.waitAsync, as the watchdog's is) and
  *   ~/.cache/grizzle-release/CHECK-ROOT/out/flake/{solo,full-1,full-2,full-3,full-4}.tsv (every case of the

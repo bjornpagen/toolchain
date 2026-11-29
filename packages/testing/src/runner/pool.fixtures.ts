@@ -228,7 +228,7 @@ export const legSaid = (silence: Silence): string => {
 		case "spins":
 			return "by the pool, past its bound and the grace: its process tree spent "
 		case "blocks":
-			return "by the pool, past its bound and the grace: its process tree's CPU moved "
+			return "by the pool, past its bound and the grace: the busiest process of its tree moved "
 	}
 }
 

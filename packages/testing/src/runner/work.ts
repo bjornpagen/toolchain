@@ -31,8 +31,7 @@ const RUNTIME_THREAD = "node-V8Worker"
 
 /**
  * @formatConstant Linux's /proc/<pid>/stat (proc(5)): its fields after the command's closing parenthesis, from the third
- * (the state); the parent's pid the 4th; its major page faults (each a page read from storage or swap) the 12th; the
- * process's user and system time the 14th and 15th, those of the children it
+ * (the state); the parent's pid the 4th; the process's user and system time the 14th and 15th, those of the children it
  * has waited for the 16th and 17th, and the moment it started the 22nd, since the machine booted; every time in clock
  * ticks of USER_HZ, which Linux fixes at 100 a second for every program whatever the kernel's own tick.
  * /proc/<pid>/task/<tid>/children lists the children each thread started.
@@ -40,7 +39,6 @@ const RUNTIME_THREAD = "node-V8Worker"
 const PROC = {
 	firstField: 3,
 	parent: 4,
-	majorFaults: 12,
 	user: 14,
 	system: 15,
 	childrenUser: 16,
@@ -99,8 +97,48 @@ const childrenOf = (pid: string): ReadonlyArray<string> =>
 	)
 
 /**
+ * @formatConstant Linux's /proc/<pid>/schedstat and /proc/<pid>/task/<tid>/schedstat (Documentation/scheduler/
+ * sched-stats.rst): three numbers on a line, the time the task ran, the time it spent runnable on a runqueue waiting to
+ * run, both in nanoseconds, and the timeslices it ran; and /proc/<pid>/io (proc(5)): `name: value` lines, write_bytes the bytes it caused to be written to storage.
+ */
+const SCHEDSTAT = {
+	ran: 0,
+	waited: 1,
+	nanosPerMilli: 1_000_000,
+	written: "write_bytes"
+} as const
+
+/**
+ * The CPU (ms) one thread of a process has run (its schedstat's first field), to the nanosecond, where its stat states
+ * whole clock ticks, each rounded down: a thread that ran a moment read a tick, or none, by where the tick fell. None for
+ * a thread gone or a system without /proc.
+ */
+const threadRanMillis = (pid: string, thread: string): number =>
+	Option.match(
+		Option.flatMap(textOf(`/proc/${pid}/task/${thread}/schedstat`), (text) =>
+			Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.ran)
+		),
+		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
+	)
+
+/**
+ * The CPU (ms) a process's own threads ran, to the nanosecond (threadRanMillis), and its waited-for children's (its
+ * stat's, in ticks): what a guard reads one process moved by (Effort moving), where a tick a process's stat crossed by a
+ * moment's work read as one: of forty idle event loops, three moved a tick between two readings eight seconds apart,
+ * past the progress of a two-second window, each having run a fraction of a millisecond (lane TEARDOWN, 2026-11-29).
+ * None for a process gone or a system without /proc.
+ */
+const ranMillis = (pid: string): number =>
+	Arr.reduce(
+		entriesOf(`/proc/${pid}/task`),
+		0,
+		(total, thread) => total + threadRanMillis(pid, thread)
+	) + Option.match(statOf(pid), { onNone: () => 0, onSome: reapedOf })
+
+/**
  * The CPU (ms) a process's runtime spent on its own helper threads (V8's platform workers, named `node-V8Worker`: its
- * garbage collector's and its compiler's), which follow the work of the process's own threads and are none of a case's:
+ * garbage collector's and its compiler's), to the nanosecond (threadRanMillis), which follow the work of the process's
+ * own threads and are none of a case's:
  * an idle worker's spent 1.3 ms a second under load (a kill trial of pool.test.ts#workersLeaveNoChild on toolchain
  * 182542c0, 2026-11-28, 40 ms over 30 s), past the 1 ms a second that shows a case's progress (runner/limits.ts
  * stalledShareOfCpu), so a case blocked for good read as working. None for a process gone or a system without /proc.
@@ -110,13 +148,7 @@ const runtimeOf = (pid: string): number =>
 		Option.match(textOf(`/proc/${pid}/task/${thread}/comm`), {
 			onNone: () => total,
 			onSome: (name) =>
-				Str.startsWith(RUNTIME_THREAD)(name)
-					? total +
-						Option.match(statOf(`${pid}/task/${thread}`), {
-							onNone: () => 0,
-							onSome: (field) => field(PROC.user) + field(PROC.system)
-						})
-					: total
+				Str.startsWith(RUNTIME_THREAD)(name) ? total + threadRanMillis(pid, thread) : total
 		})
 	)
 
@@ -227,43 +259,57 @@ const helpersLive = (): ReadonlyArray<string> =>
 
 /**
  * What a process tree has done that a guard counts beside its CPU: `queued`, the milliseconds its processes waited on a
- * runqueue while runnable, the machine's delay of work that wants to run; and `stored`, its storage work, the bytes it
- * read from and wrote to storage and the pages it faulted in, a process blocked on storage or swap doing its work. Both
- * only grow, a tree's as its ledger keeps them (StirLedger); a process blocked on something that does not come (a lock, a pipe, a stop) moves `stored` not at all and
- * `queued` by its wake-ups' little waits alone (queuedBetween).
+ * runqueue while runnable, the machine's delay of work that wants to run; and `written`, the bytes its processes caused
+ * to be written to storage, work a process does with next to no CPU. Both only grow, a tree's as its ledger keeps them
+ * (StirLedger); a process blocked on something that does not come (a lock, a pipe, a stop) moves `written` not at all
+ * and `queued` by its wake-ups' little waits alone (queuedBetween).
  */
-export type Stir = Readonly<{ queued: number; stored: number }>
+export type Stir = Readonly<{ queued: number; written: number }>
 
 /** No stir: a tree of no other process. */
-const noStir: Stir = { queued: 0, stored: 0 }
-
-/**
- * @formatConstant Linux's /proc/<pid>/schedstat (Documentation/scheduler/sched-stats.rst): three numbers on a line, the
- * time the process ran, the time it spent runnable on a runqueue waiting to run, both in nanoseconds, and the timeslices
- * it ran; and /proc/<pid>/io (proc(5)): `name: value` lines, read_bytes and write_bytes the bytes it caused to be read
- * from and written to storage.
- */
-const SCHEDSTAT = {
-	waited: 1,
-	nanosPerMilli: 1_000_000,
-	read: "read_bytes",
-	written: "write_bytes"
-} as const
+const noStir: Stir = { queued: 0, written: 0 }
 
 /**
  * A process tree's work as a guard reads it at once: the CPU (ms) its processes spent, each one's own and its
  * waited-for children's, and what they did beside (Stir), read in one walk of the tree, so a reading costs its process
- * no more than its CPU's reading did.
+ * no more than its CPU's reading did; `carried`, the CPU of the processes carrying its backends' waits and of its
+ * needs' helpers, which spends none of its budget; `moving`, the CPU (ms) each process it counts has spent as counted
+ * (its judged process under JUDGED, every other by its pid and its start), so a guard reads which one moved, never only
+ * their sum; and `members`, the processes of its tree by the same keys, so a guard sees one start or end.
  */
-export type Effort = Readonly<{ cpu: number; stir: Stir; carried: number }>
+export type Effort = Readonly<{
+	cpu: number
+	stir: Stir
+	carried: number
+	moving: ReadonlyMap<string, number>
+	members: ReadonlySet<string>
+}>
 
 /** No effort: no process. */
-const noEffort: Effort = { cpu: 0, stir: noStir, carried: 0 }
+const noEffort: Effort = { cpu: 0, stir: noStir, carried: 0, moving: new Map(), members: new Set() }
+
+/** The key a work's judged process is counted under (Effort moving and members): one process for its life. */
+export const JUDGED = "judged"
+
+/** A process's key in a work's counts (Effort moving and members): its pid and its start, so a pid reused is another. */
+const keyOf = (pid: string, started: number): string => `${pid}@${String(started)}`
+
+/** Two processes' counts as one: every key of either, a key counted twice taking its larger count. */
+const movingPlus = (
+	one: ReadonlyMap<string, number>,
+	other: ReadonlyMap<string, number>
+): ReadonlyMap<string, number> => {
+	const both = new Map(one)
+	for (const [key, cpu] of other) {
+		both.set(key, Math.max(both.get(key) ?? cpu, cpu))
+	}
+	return both
+}
 
 /**
  * What a process has done, its CPU and its stir: the time it waited to run while runnable, in milliseconds
- * (/proc/<pid>/schedstat, its first thread's), and its storage work, the bytes it read from and wrote to storage and the
- * pages it faulted in (/proc/<pid>/io, its stat's major faults); none for a process gone or a system without /proc.
+ * (/proc/<pid>/schedstat, its first thread's), and the bytes it caused to be written to storage (/proc/<pid>/io); none
+ * for a process gone or a system without /proc.
  */
 const effortOfFields = (pid: string, field: (field: number) => number): Effort => {
 	const queued = Option.match(
@@ -272,20 +318,22 @@ const effortOfFields = (pid: string, field: (field: number) => number): Effort =
 		),
 		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
 	)
-	const io = Option.match(textOf(`/proc/${pid}/io`), {
+	const written = Option.match(textOf(`/proc/${pid}/io`), {
 		onNone: () => 0,
 		onSome: (text) =>
 			Arr.reduce(Str.split("\n")(text), 0, (total, line) => {
 				const [name, value] = Str.split(":")(line)
-				return name === SCHEDSTAT.read || name === SCHEDSTAT.written ? total + Number(value) : total
+				return name === SCHEDSTAT.written ? total + Number(value) : total
 			})
 	})
 	const ticks = (at: number) => (field(at) * millisPerSecond) / PROC.ticksPerSecond
 	return {
 		cpu:
 			ticks(PROC.user) + ticks(PROC.system) + ticks(PROC.childrenUser) + ticks(PROC.childrenSystem),
-		stir: { queued, stored: io + field(PROC.majorFaults) },
-		carried: 0
+		stir: { queued, written },
+		carried: 0,
+		moving: new Map(),
+		members: new Set()
 	}
 }
 
@@ -297,18 +345,19 @@ const effortOfProcess = (pid: string): Effort =>
 	})
 
 /**
- * A judged process's own stir as its work counts it: its waits to run, and none of its storage work. A process its case
- * judges (the case's own, or the worker its pool watches) reads storage only to fault its own pages back, as its timers
- * and its guard's readings wake it under memory pressure: an idle kill trial's case process took 72 major faults and
- * read 0.9 MB in a minute on cassowary (toolchain 182542c0, 2026-11-28), which read as a move in every window, so a case
- * blocked for good was never judged. Storage work its descendants and its backends do still moves it.
+ * A judged process's own stir as its work counts it: its waits to run, and none of its writes. A process its case
+ * judges (the case's own, or the worker its pool watches) touches storage on its own to fault its pages back and write
+ * its runner's records, as its timers and its guard's readings wake it under memory pressure: an idle kill trial's case
+ * process took 72 major faults and read 0.9 MB in a minute on cassowary (toolchain 182542c0, 2026-11-28), which read as a
+ * move in every window, so a case blocked for good was never judged. Writes its descendants and its backends make still
+ * move it.
  */
-const queuedOnly = (stir: Stir): Stir => ({ queued: stir.queued, stored: 0 })
+const queuedOnly = (stir: Stir): Stir => ({ queued: stir.queued, written: 0 })
 
 /** Two stirs summed. */
 const stirPlus = (one: Stir, other: Stir): Stir => ({
 	queued: one.queued + other.queued,
-	stored: one.stored + other.stored
+	written: one.written + other.written
 })
 
 /**
@@ -346,8 +395,9 @@ export const stirOfLedger = (ledger: StirLedger): Stir =>
 	Arr.reduce(Arr.fromIterable(ledger.last.values()), ledger.gone, stirPlus)
 
 /**
- * The effort of a tree's processes as a work reads them again and again (ownWork, processWork): their CPU summed, and
- * their stir kept by a ledger (StirLedger), so an ended process's stays in it.
+ * The effort of a tree's processes as a work reads them again and again (ownWork, processWork): their CPU summed, each
+ * one's apart (moving) and which they are (members), and their stir kept by a ledger (StirLedger), so an ended
+ * process's stays in it.
  */
 const keptEffort = (): ((pids: ReadonlyArray<string>) => Effort) => {
 	let ledger = noStirLedger
@@ -356,7 +406,7 @@ const keptEffort = (): ((pids: ReadonlyArray<string>) => Effort) => {
 			Option.match(fieldsOf(pid), {
 				onNone: () => [],
 				onSome: (field) => [
-					[`${pid}@${String(field(PROC.started))}`, effortOfFields(pid, field)] as const
+					[keyOf(pid, field(PROC.started)), effortOfFields(pid, field), pid] as const
 				]
 			})
 		)
@@ -367,7 +417,9 @@ const keptEffort = (): ((pids: ReadonlyArray<string>) => Effort) => {
 		return {
 			cpu: Arr.reduce(read, 0, (total, [, effort]) => total + effort.cpu),
 			stir: stirOfLedger(ledger),
-			carried: 0
+			carried: 0,
+			moving: new Map(Arr.map(read, ([key, , pid]) => [key, ranMillis(pid)] as const)),
+			members: new Set(Arr.map(read, ([key]) => key))
 		}
 	}
 }
@@ -379,26 +431,49 @@ type Served = Readonly<{ pid: string; started: number }>
  * The effort of the processes a work counts beside its tree, as it reads them again and again: each from the reading or
  * the refresh it was first seen at, or all of its effort where it started since the work began (`since`, ms since the
  * machine booted; none, for a set that counts each from its first sight alone), and frozen at its last reading once it
- * leaves the set, so a pooled connection's backend counts only what it did for this work, and the total only grows.
+ * leaves the set, so a pooled connection's backend counts only what it did for this work, and the total only grows;
+ * each one's count apart (moving).
  */
 const keptServed = (since: Option.Option<number>): ((members: ReadonlyArray<Served>) => Effort) => {
-	const counted = new Map<string, Readonly<{ base: Effort; last: Effort }>>()
+	const counted = new Map<
+		string,
+		Readonly<{ base: Effort; last: Effort; baseRan: number; lastRan: number }>
+	>()
 	return (members) => {
 		for (const member of members) {
-			const key = `${member.pid}@${String(member.started)}`
+			const key = keyOf(member.pid, member.started)
 			const now = effortOfProcess(member.pid)
+			const ran = ranMillis(member.pid)
 			const seen = counted.get(key)
 			const fresh = Option.exists(since, (at) => member.started + TICK_MILLIS >= at)
-			counted.set(key, { base: seen?.base ?? (fresh ? noEffort : now), last: now })
+			counted.set(key, {
+				base: seen?.base ?? (fresh ? noEffort : now),
+				last: now,
+				baseRan: seen?.baseRan ?? (fresh ? 0 : ran),
+				lastRan: ran
+			})
 		}
-		return Arr.reduce(Arr.fromIterable(counted.values()), noEffort, (total, { base, last }) => ({
-			cpu: total.cpu + last.cpu - base.cpu,
-			stir: {
-				queued: total.stir.queued + last.stir.queued - base.stir.queued,
-				stored: total.stir.stored + last.stir.stored - base.stir.stored
-			},
-			carried: 0
-		}))
+		const summed = Arr.reduce(
+			Arr.fromIterable(counted.values()),
+			noEffort,
+			(total, { base, last }) => ({
+				...total,
+				cpu: total.cpu + last.cpu - base.cpu,
+				stir: {
+					queued: total.stir.queued + last.stir.queued - base.stir.queued,
+					written: total.stir.written + last.stir.written - base.stir.written
+				}
+			})
+		)
+		return {
+			...summed,
+			moving: new Map(
+				Arr.map(
+					Arr.fromIterable(counted),
+					([key, { baseRan, lastRan }]) => [key, lastRan - baseRan] as const
+				)
+			)
+		}
 	}
 }
 
@@ -426,7 +501,13 @@ const keptBackends = (since: Option.Option<number>): ((tree: ReadonlyArray<strin
 				(pid) => ({ pid, started: startedMillis(pid) })
 			)
 		)
-		return { cpu: own.cpu, stir: own.stir, carried: carrying.cpu }
+		return {
+			cpu: own.cpu,
+			stir: own.stir,
+			carried: carrying.cpu,
+			moving: movingPlus(own.moving, carrying.moving),
+			members: new Set()
+		}
 	}
 }
 
@@ -447,7 +528,9 @@ const keptHelpers = (): ((helpers: ReadonlyArray<string>) => Effort) => {
 		return {
 			cpu: 0,
 			stir: stirPlus(theirs.stir, backends.stir),
-			carried: theirs.cpu + backends.cpu + backends.carried
+			carried: theirs.cpu + backends.cpu + backends.carried,
+			moving: movingPlus(theirs.moving, backends.moving),
+			members: new Set()
 		}
 	}
 }
@@ -709,7 +792,9 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
 		holding: work.holding(),
 		stir: effort.stir,
 		carried: effort.carried,
-		runtime: work.runtime()
+		runtime: work.runtime(),
+		moving: effort.moving,
+		members: effort.members
 	}
 }
 
@@ -746,7 +831,9 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 			holding: waitsHolding(),
 			stir: stirOwn(),
 			carried: 0,
-			runtime: runtimeOf("self")
+			runtime: runtimeOf("self"),
+			moving: new Map([[JUDGED, own + reaped(self)]]),
+			members: new Set([JUDGED])
 		},
 		waited: ownWaited,
 		holding: waitsHolding,
@@ -769,7 +856,12 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 			return {
 				cpu: cpu + descendants.cpu + served.cpu,
 				stir,
-				carried: served.carried + helped.carried
+				carried: served.carried + helped.carried,
+				moving: movingPlus(
+					movingPlus(movingPlus(new Map([[JUDGED, cpu]]), descendants.moving), served.moving),
+					helped.moving
+				),
+				members: new Set([JUDGED, ...descendants.members])
 			}
 		},
 		refresh: Effect.andThen(
@@ -837,10 +929,16 @@ export const processWork = (
 				onNone: () => noStir,
 				onSome: (id) => queuedOnly(effortOfProcess(String(id)).stir)
 			})
+			const judged = Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) })
 			return {
 				cpu: own() + theirs.cpu + served.cpu,
 				stir: stirPlus(stirPlus(stirPlus(its, theirs.stir), served.stir), helped.stir),
-				carried: served.carried + helped.carried
+				carried: served.carried + helped.carried,
+				moving: movingPlus(
+					movingPlus(movingPlus(new Map([[JUDGED, judged]]), theirs.moving), served.moving),
+					helped.moving
+				),
+				members: new Set([JUDGED, ...theirs.members])
 			}
 		})
 	const began = effort()
@@ -852,7 +950,9 @@ export const processWork = (
 			holding: [],
 			stir: began.stir,
 			carried: began.carried,
-			runtime: runtime()
+			runtime: runtime(),
+			moving: began.moving,
+			members: began.members
 		},
 		waited,
 		runtime,
@@ -917,8 +1017,9 @@ export const judgeOf = (
 
 /**
  * A reading of a case's work: the live clock, the CPU its process tree has spent, and the wall time it has spent in
- * declared waits on work (Waits), all in milliseconds; and the stir of the processes of its tree but the guard's own
- * (Stir).
+ * declared waits on work (Waits), all in milliseconds; the stir of the processes of its tree but the guard's own (Stir);
+ * the CPU carrying its waits; its runtime's own threads' CPU (runtimeOf); each counted process's CPU apart (Effort
+ * moving) and its tree's processes (Effort members).
  */
 export type Reading = Readonly<{
 	wall: number
@@ -928,6 +1029,8 @@ export type Reading = Readonly<{
 	stir: Stir
 	carried: number
 	runtime: number
+	moving: ReadonlyMap<string, number>
+	members: ReadonlySet<string>
 }>
 
 /**
@@ -939,11 +1042,11 @@ export type Standing = Readonly<{ kind: "working"; window: Reading; readAgainAt:
 
 /**
  * Which of a guard's legs a piece of work is over its bound by, with what it measured: `spent`, its tree's CPU since it
- * began (`spent`, ms) at its CPU budget (`budget`, ms), a runaway; `stalled`, its tree's CPU moved by `moved` ms over a
- * window of `over` ms of wall time outside its declared waits on work, a whole stall window (`window`, ms), which is
- * less than the `progress` ms that shows progress there even with the `queued` ms the tree's other processes waited on
- * a runqueue for more (queuedBetween), while none of them did storage work (storedBetween), so it waited on something
- * that did not come; `waited`, the window's wall time in declared waits on work besides, which the leg counts none of.
+ * began (`spent`, ms) at its CPU budget (`budget`, ms), a runaway; `stalled`, the busiest of the processes it counts
+ * moved `moved` ms of CPU over a window of `over` ms of wall time outside its declared waits on work, a whole stall
+ * window (`window`, ms), which is less than the `progress` ms that shows progress there even with the `queued` ms the
+ * tree's other processes waited on a runqueue for more (queuedBetween), while no process of its tree started or ended
+ * (membersChanged) and none wrote to storage (wroteBetween), so it waited on something that did not come; `waited`, the window's wall time in declared waits on work besides, which the leg counts none of.
  * `waited`, the wall time its declared waits on work held it since it began (`waited`, ms) at its bound (`bound`, ms):
  * waits answered one after another, a window never whole between them. A schema, since a case lost with a worker its
  * pool ended carries the leg that fired in its result (runner/protocol.ts LostBy).
@@ -990,14 +1093,14 @@ export const overrunText = (overrun: Overrun): string => {
 		case "waited":
 			return `its declared waits on work held it ${seconds(overrun.waited)} of wall time in all, its bound ${seconds(overrun.bound)}, each wait answered and the next begun${Arr.match(overrun.on, { onEmpty: () => "", onNonEmpty: (on) => `, waiting on ${Arr.join(on, "; ")}` })}`
 		case "stalled":
-			return `its process tree's CPU moved ${overrun.moved.toFixed(0)} ms over ${seconds(overrun.over)} it could have run (its wall time outside declared waits on work, ${seconds(overrun.waited)} in them besides, less ${overrun.queued.toFixed(1)} ms its processes waited to run), under the ${overrun.progress.toFixed(0)} ms that shows progress over its stall window of ${seconds(overrun.window)}, and no process of its tree did storage work`
+			return `the busiest process of its tree moved ${overrun.moved.toFixed(0)} ms of CPU over ${seconds(overrun.over)} it could have run (its wall time outside declared waits on work, ${seconds(overrun.waited)} in them besides, less ${overrun.queued.toFixed(1)} ms its processes waited to run), under the ${overrun.progress.toFixed(0)} ms that shows progress over its stall window of ${seconds(overrun.window)}, no process of its tree started or ended, and none wrote to storage`
 	}
 }
 
 /**
- * How much a tree's CPU must move over a window of `window` wall milliseconds to be progress: stalledShareOfCpu of one
- * CPU over it, and never less than one clock tick, the smallest change Linux states of a child's CPU (and more than a
- * timer's wake-up and a reading cost a process that waits).
+ * How much one process's CPU must move over a window of `window` wall milliseconds to be progress: stalledShareOfCpu of
+ * one CPU over it, and never less than one clock tick, the smallest change Linux states of a child's CPU (and more than
+ * a timer's wake-up and a reading cost a process that waits).
  */
 export const progressOver = (window: number): number =>
 	Math.max(window * stalledShareOfCpu, TICK_MILLIS)
@@ -1018,22 +1121,47 @@ const queuedBetween = (before: Reading, after: Reading): number =>
 	after.stir.queued - before.stir.queued
 
 /**
- * Whether a work's processes did storage work between two readings, by any amount: a process blocked on storage or swap
- * spends neither CPU nor runqueue wait, its bytes and the pages it faults in its only sign of work, and none of the idle
- * trees measured moved them (an idle nested pool's worker, whose bytes and faults stood still over 133 s under load 150
- * to 250, TOOLCHAIN6, 2026-11-21). A tree that faults pages in on each idle wake-up under swap would read as working;
- * that is this rule's revalidation.
+ * Whether a work's processes wrote to storage between two readings, by any amount: a process that writes spends next to
+ * no CPU for it, its bytes its only sign of work, and none of the idle trees measured moved them (an idle nested pool's
+ * worker, whose bytes stood still over 133 s under load 150 to 250, TOOLCHAIN6, 2026-11-21). Reading from storage and
+ * faulting pages in are no sign: a process blocked for good does both on each idle wake-up under swap (car 7's judged
+ * process, 72 major faults and 0.9 MB read in a minute), and one that reads for its work spends its CPU on it.
  */
-const storedBetween = (before: Reading, after: Reading): boolean =>
-	after.stir.stored > before.stir.stored
+const wroteBetween = (before: Reading, after: Reading): boolean =>
+	after.stir.written > before.stir.written
+
+/**
+ * The CPU (ms) the busiest of a work's counted processes moved between two readings (Effort moving): each its own, the
+ * judged process's less its runtime's own threads (runtimeOf), a process first counted since counting all it was
+ * counted. One process decides, never their sum: forty idle event loops, each waking now and then, moved their sum past
+ * progress in every window, so a tree of them blocked for good, as metis's deadlocked next build with its 34 workers
+ * (~/.cache/metis/CONTENT-CLI/gate-stack-a389ef1b.log.run2), was never judged.
+ */
+const busiestBetween = (before: Reading, after: Reading): number =>
+	Arr.reduce(Arr.fromIterable(after.moving), 0, (busiest, [key, cpu]) =>
+		Math.max(busiest, movedOf(before, after, key, cpu))
+	)
+
+/** What one counted process moved between two readings (busiestBetween). */
+const movedOf = (before: Reading, after: Reading, key: string, cpu: number): number =>
+	cpu - (before.moving.get(key) ?? 0) - (key === JUDGED ? after.runtime - before.runtime : 0)
+
+/**
+ * Whether a process of a work's tree started or ended between two readings (Effort members): a start or an end is the
+ * tree's work, whatever CPU it took, a child that ran a moment and was reaped among them.
+ */
+const membersChanged = (before: Reading, after: Reading): boolean =>
+	Arr.some(Arr.fromIterable(after.members), (key) => !before.members.has(key)) ||
+	Arr.some(Arr.fromIterable(before.members), (key) => !after.members.has(key))
 
 /**
  * A piece of work's standing at `now`, having begun at `began`, its current window begun at `window`, under `bound`: its
  * CPU budget and its stall window. A window is whole once a stall window of time the work could have run lies in it:
  * its wall time outside declared waits on work, less the time its processes waited on a runqueue (queuedBetween), so a
- * tree the machine starves is never whole. Its work moves by its tree's CPU, at least progressOver, or by any storage
- * work of its processes (storedBetween): one blocked on storage or swap is working, and a tree that only wakes now and
- * then, or a held thread that waits by its own choice, is not.
+ * tree the machine starves is never whole. Its work moves by one process's CPU, at least progressOver, the busiest of
+ * those it counts deciding (busiestBetween), by a process of its tree starting or ending (membersChanged), or by any
+ * write to storage of its processes (wroteBetween); a tree that only wakes now and then, however many its processes, or
+ * a held thread that waits by its own choice, does not.
  * Work whose declared waits have held it its bound's `waited` in all is over it, whatever its windows. Working work is
  * read again when its window could next be whole, or sooner when its remaining CPU, spent at one CPU, or its remaining
  * waits, held without a break, would reach their bounds first.
@@ -1054,9 +1182,9 @@ export const standingOf = (
 	const queued = queuedBetween(window, now)
 	const over = now.wall - window.wall - waited - queued
 	const progress = progressOver(bound.stall)
-	const moved = now.cpu - now.runtime + now.carried - (window.cpu - window.runtime + window.carried)
+	const moved = busiestBetween(window, now)
 	const whole = over >= bound.stall
-	if (whole && moved < progress && !storedBetween(window, now)) {
+	if (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {
 		return judged({ kind: "stalled", moved, queued, over, waited, progress, window: bound.stall })
 	}
 	return {
