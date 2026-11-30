@@ -13,7 +13,10 @@ import {
 	isLive,
 	lookedFor,
 	pathOf,
+	LAUNCHED_RECORD,
 	RECORD_FILE,
+	recordFileOf,
+	recordLaunchOf,
 	recorded,
 	restarted,
 	type Runs,
@@ -22,7 +25,9 @@ import {
 	STRACE_PREFIX,
 	startOf,
 	throughShell,
+	takesStreams,
 	traceFileOf,
+	withStream,
 	wrapped,
 	writes
 } from "#runner/intercept.ts"
@@ -376,6 +381,8 @@ export const guardInstalled = (
 		readFileSync: fs.readFileSync,
 		readdirSync: fs.readdirSync,
 		mkdtempSync: fs.mkdtempSync,
+		openSync: fs.openSync,
+		closeSync: fs.closeSync,
 		rmSync: fs.rmSync,
 		existsSync: fs.existsSync,
 		statSync: fs.statSync,
@@ -633,36 +640,58 @@ export const guardInstalled = (
 		const directory = original.mkdtempSync(
 			path.join(process.getBuiltinModule("node:os").tmpdir(), "toolchain-child-")
 		)
-		restarted(
-			args,
-			isNode
-				? { ...start, args: [...recorderArguments(directory), ...start.args] }
-				: {
-						command: STRACE,
-						args: [
-							...STRACE_PREFIX,
-							path.join(directory, traceFileOf(process.pid, 0, 0)),
-							"--",
-							start.command,
-							...start.args
-						],
-						options: start.options
-					}
-		)
+		const record = path.join(directory, RECORD_FILE)
+		const sink = isNode ? original.openSync(record, "a") : undefined
+		if (sink === undefined) {
+			restarted(args, {
+				command: STRACE,
+				args: [
+					...STRACE_PREFIX,
+					path.join(directory, traceFileOf(process.pid, 0, 0)),
+					"--",
+					start.command,
+					...start.args
+				],
+				options: start.options
+			})
+		} else if (!takesStreams(call)) {
+			const launched = recordLaunchOf(record, start.command, [
+				...recorderArguments(directory, { fd: LAUNCHED_RECORD, file: recordFileOf(sink) }),
+				...start.args
+			])
+			restarted(args, { ...launched, options: start.options })
+		} else {
+			const streamed = withStream(start.options, sink, "spawn")
+			restarted(args, {
+				command: start.command,
+				args: [
+					...recorderArguments(directory, { fd: streamed.at, file: recordFileOf(sink) }),
+					...start.args
+				],
+				options: streamed.options
+			})
+			args[2] = streamed.options
+		}
+		const closed = () => {
+			if (sink !== undefined) {
+				original.closeSync(sink)
+			}
+		}
 		return {
 			command: start.command,
 			ended: () => {
-				let record: string | undefined
+				let recordText: string | undefined
 				const traces: Array<string> = []
 				for (const name of original.readdirSync(directory)) {
 					const text = original.readFileSync(path.join(directory, name), "utf8")
 					if (name === RECORD_FILE) {
-						record = text
+						recordText = text
 					} else {
 						traces.push(text)
 					}
 				}
-				const outcome = reader({ node: isNode, record, traces })
+				const outcome = reader({ node: isNode, record: recordText, traces })
+				closed()
 				original.rmSync(directory, { recursive: true, force: true })
 				for (const one of outcome.acts.made) {
 					made(one.path, one.directory)
@@ -679,6 +708,7 @@ export const guardInstalled = (
 				}
 			},
 			dropped: () => {
+				closed()
 				original.rmSync(directory, { recursive: true, force: true })
 			}
 		}

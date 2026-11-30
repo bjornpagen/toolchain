@@ -1,5 +1,5 @@
 import { Array as Arr, Effect, Order, Schema, String as Str } from "effect"
-import { element, finite } from "#gen.ts"
+import { element, finite, type Gen } from "#gen.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { childOutcomeOf, linesOf } from "#runner/child-record.ts"
 import { STRACE, STRACE_PREFIX } from "#runner/intercept.ts"
@@ -60,6 +60,30 @@ export const otherProgramsOf = (program: Program): number => (program === "anoth
 
 /** Every case: each program. */
 export const programs = finite((source): Program => source.draw(element(PROGRAMS)))
+
+/**
+ * How a property's code starts the program, which the guard starts under its recorder: by spawnSync, which gives the
+ * child its streams as its options state them, or by execFile, which gives it its three standard streams alone; with no
+ * option of Node's, or under Node's permission model, granted every read and no write (`--permission
+ * --allow-fs-read=*`), as packages/cli-generator's validate starts its command (census 3, 2026-11-29).
+ */
+export type Launch = Readonly<{ call: "spawnSync" | "execFile"; node: ReadonlyArray<string> }>
+
+/** Node's options of a child of its permission model granted every read and no write. */
+const PERMITTED: ReadonlyArray<string> = ["--permission", "--allow-fs-read=*"]
+
+/** How the recorder properties start each program of the roster: by spawnSync, with no option of Node's. */
+export const plainLaunch: Launch = { call: "spawnSync", node: [] }
+
+/**
+ * The launches a recorded child's record must reach it by: execFile's, with no option of Node's, and each call under
+ * Node's permission model (Launch).
+ */
+export const launches: Gen<Launch> = element([
+	{ call: "execFile", node: [] },
+	{ call: "spawnSync", node: PERMITTED },
+	{ call: "execFile", node: PERMITTED }
+] as const)
 
 /** The recorder's own modules, from the checkout's package: the recorder and the interception it imports. */
 const RECORDER_OWN: ReadonlyArray<string> = ["src/runner/recorder.ts", "src/runner/intercept.ts"]
@@ -319,11 +343,25 @@ const Guarded = Schema.fromJsonString(
 
 /**
  * The program that starts the child as a property would: the checkout's guard installed first, its reader given it (which
- * keeps the text of the child's record as it reads it), a unit's window opened, the child spawned in it by Node's
- * spawnSync (which the guard wraps), the reads drained, and what it saw printed as JSON.
+ * keeps the text of the child's record as it reads it), a unit's window opened, the child started in it as `launch` says
+ * (by Node's spawnSync or execFile, which the guard wraps, with Node's options of its), the reads drained once it has
+ * ended, and what it saw printed as JSON.
  */
-const guardProgramOf = (library: CheckoutDir, main: string, tree: string): string => {
+const guardProgramOf = (
+	library: CheckoutDir,
+	main: string,
+	tree: string,
+	launch: Launch
+): string => {
 	const url = process.getBuiltinModule("node:url")
+	const args = `[${Arr.join(
+		Arr.map([...launch.node, main], (one) => `"${one}"`),
+		", "
+	)}]`
+	const ran =
+		launch.call === "spawnSync"
+			? `const ran = child.spawnSync(process.execPath, ${args}, { cwd: "${tree}", encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })`
+			: `const ran = await new Promise((resolve) => child.execFile(process.execPath, ${args}, { cwd: "${tree}", encoding: "utf8" }, (error, stdout) => resolve({ status: error === null ? 0 : error.code, signal: error?.signal, stdout })))`
 	return Arr.join(
 		[
 			`import { guardInstalled, guardWindow, guardDrain, guardChildren } from "${url.pathToFileURL(`${library}/src/runner/observe.ts`).href}"`,
@@ -335,7 +373,7 @@ const guardProgramOf = (library: CheckoutDir, main: string, tree: string): strin
 			"guardChildren((record) => { records.push(record.record ?? ''); traced += record.traces.length; return childOutcomeOf(record) })",
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', unit: 1 })",
-			`const ran = child.spawnSync(process.execPath, ["${main}"], { cwd: "${tree}", encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })`,
+			ran,
 			"const reads = guardDrain().reads.map((read) => [read.kind, read.path])",
 			"guardWindow({ kind: 'closed' })",
 			"console.log(JSON.stringify({ code: String(ran.status ?? ran.signal), stdout: ran.stdout, reads, records, traced, observed }))",
@@ -391,15 +429,22 @@ const reportOf = (said: Said): Effect.Effect<Reported> =>
 	}))
 
 /**
- * A program run through the checkout's guard in a fresh tree at `tree` (guardProgramOf), its guard program under `out`:
- * its report, the reads the guard drained of it, and whether the guard observed past every key.
+ * A program run through the checkout's guard in a fresh tree at `tree` (guardProgramOf), started as `launch` says, its
+ * guard program under `out`: its report, the reads the guard drained of it, and whether the guard observed past every
+ * key.
  */
-const guardedOf = (out: string, tree: string, body: ReadonlyArray<string>, library: CheckoutDir) =>
+const guardedOf = (
+	out: string,
+	tree: string,
+	body: ReadonlyArray<string>,
+	library: CheckoutDir,
+	launch: Launch
+) =>
 	Effect.gen(function* () {
 		const main = treeWritten(tree, body)
 		process
 			.getBuiltinModule("node:fs")
-			.writeFileSync(`${out}/guard.mjs`, guardProgramOf(library, main, tree))
+			.writeFileSync(`${out}/guard.mjs`, guardProgramOf(library, main, tree, launch))
 		const guarded = yield* ranUnwatched(out, process.execPath, [
 			"--disable-warning=ExperimentalWarning",
 			`${out}/guard.mjs`
@@ -428,11 +473,16 @@ const freshOf = (directory: string): Readonly<{ tree: string; out: string }> => 
 }
 
 /**
- * A program run twice in a fresh tree under `directory`: alone under strace, and through the checkout's guard under its
- * recorder; each run's reads in their keyed form (keyedOf) past the runtime's own start, how each ended and what it said,
- * and whether the guard observed past every key.
+ * A program run twice in a fresh tree under `directory`, with Node's options `launch` states: alone under strace, and
+ * through the checkout's guard under its recorder, started as `launch` says; each run's reads in their keyed form
+ * (keyedOf) past the runtime's own start, how each ended and what it said, and whether the guard observed past every key.
  */
-export const comparedOf = (directory: string, library: CheckoutDir, program: Program) =>
+export const comparedOf = (
+	directory: string,
+	library: CheckoutDir,
+	program: Program,
+	launch: Launch
+) =>
 	Effect.gen(function* () {
 		const { tree, out } = freshOf(directory)
 		const body = bodyOf(program, library)
@@ -440,10 +490,11 @@ export const comparedOf = (directory: string, library: CheckoutDir, program: Pro
 		const starting = new Set(Arr.map(start.reads, (read) => `${read.kind} ${read.path}`))
 		const own = new Set(Arr.map(RECORDER_OWN, (file) => `file ${library}/${file}`))
 		const traced = yield* underStrace(tree, `${out}/child.trace`, process.execPath, [
+			...launch.node,
 			treeWritten(tree, body)
 		])
 		const tracedReport = yield* reportOf(traced.said)
-		const recorded = yield* guardedOf(out, tree, body, library)
+		const recorded = yield* guardedOf(out, tree, body, library, launch)
 		return {
 			traced: {
 				said: { code: tracedReport.code, said: tracedReport.report.said },
@@ -471,8 +522,8 @@ export const spentOf = (directory: string, library: CheckoutDir, program: Progra
 			ranUnwatched(tree, process.execPath, [treeWritten(tree, bodyOf(program, library))]),
 			reportOf
 		)
-		const recorded = yield* guardedOf(out, tree, bodyOf(program, library), library)
-		const recordedEmpty = yield* guardedOf(out, tree, [], library)
+		const recorded = yield* guardedOf(out, tree, bodyOf(program, library), library, plainLaunch)
+		const recordedEmpty = yield* guardedOf(out, tree, [], library, plainLaunch)
 		return {
 			plain: plain.report.spent,
 			recorded: recorded.reported.report.spent,

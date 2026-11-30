@@ -8,21 +8,25 @@ import {
 	isCallable,
 	isList,
 	isLive,
+	type ChildStart,
 	launchedWorkerOf,
 	lookedFor,
 	optionOf,
 	partsOf,
 	pathOf,
-	RECORD_FILE,
 	RECORDER_KEY,
+	type RecordStream,
+	recordFileOf,
 	restarted,
 	searchPathOf,
 	shellQuoted,
 	STRACE,
 	STRACE_PREFIX,
 	startOf,
+	takesStreams,
 	throughShell,
 	traceFileOf,
+	withStream,
 	wordsJoined,
 	workerLaunchOf,
 	wrapped,
@@ -35,7 +39,7 @@ import {
  * at load 450-550, each of its 34,872 stops waiting its turn on a CPU). The guard (runner/observe.ts) starts a
  * property's Node child as
  *
- *   node --expose-internals --import <this module>?to=<record directory> <the child's own arguments>
+ *   node --expose-internals --import <this module>?to=<record directory>&fd=<record>&file=<its identity> <its own arguments>
  *
  * so this module runs before any module of the child's loads, in every thread the child starts (a worker takes its
  * process's arguments) and in every Node child it starts (each is started so again). It wraps node:fs's functions on
@@ -66,7 +70,13 @@ import {
  * every child it starts), so it traces the children it cannot record itself.
  *
  * Each line is recorded once a thread, appended to the record directory's record file as it is made (RecordedLine), so
- * a child killed mid-run leaves what it read so far: O(1) work a read, one write(2) a distinct read, no stop. The guard
+ * a child killed mid-run leaves what it read so far: O(1) work a read, one write(2) a distinct read, no stop. The file
+ * reaches it as a descriptor its parent opened (intercept.ts RecordStream), never as a path it opens, so a child of
+ * Node's permission model records as any other: the guard gives a child it starts the file as one more standard stream
+ * (intercept.ts withStream), or through a shell that opens it where the call gives the child no streams of the caller's
+ * (execFile, intercept.ts recordLaunchOf); this recorder gives each Node child it starts its own descriptor so, or, through
+ * execFile, the descriptor it holds itself, which the child inherits at the same number. Its trace files are named in the
+ * record directory and written by strace, no process of Node's. The guard
  * reads the record once the child has exited (runner/child-record.ts). This module loads only Node's own and the
  * interception it shares with the guard (runner/intercept.ts): a module of the child's it loaded would load before it
  * records, and that module's reads would never be the child's. Imported with no record directory in its URL (the
@@ -98,14 +108,16 @@ const underNodeModules = (): boolean => {
 }
 
 /**
- * Node's arguments that start a Node child under the recorder writing to the record directory `to`, before the child's
- * own: the loader's internals exposed, which the recorder reads (runner/recorder.ts), the hook that strips the
- * recorder's types where the library lies under node_modules (STRIPS_RECORDER), and the recorder imported before any
- * other module.
+ * Node's arguments that start a Node child under the recorder appending to `record` (RecordStream) and naming its traces
+ * in the record directory `to`, before the child's own: the loader's internals exposed, which the recorder reads
+ * (runner/recorder.ts), the hook that strips the recorder's types where the library lies under node_modules
+ * (STRIPS_RECORDER), and the recorder imported before any other module.
  */
-export const recorderArguments = (to: string): ReadonlyArray<string> => {
+export const recorderArguments = (to: string, record: RecordStream): ReadonlyArray<string> => {
 	const module = new URL(RECORDER_MODULE)
 	module.searchParams.set("to", to)
+	module.searchParams.set("fd", String(record.fd))
+	module.searchParams.set("file", record.file)
 	return [
 		"--expose-internals",
 		...(underNodeModules() ? ["--import", STRIPS_RECORDER] : []),
@@ -156,8 +168,8 @@ const lineText = (line: RecordedLine): string => {
 	return text
 }
 
-/** What a thread's recorder holds once installed: a record directory added to those it writes to. */
-type Installed = Readonly<{ add: (to: string) => void }>
+/** What a thread's recorder holds once installed: a record added to those it writes to. */
+type Installed = Readonly<{ add: (record: RecordStream) => void }>
 
 /** Whether a value is an installed recorder (Installed). */
 const isInstalled = (value: unknown): value is Installed =>
@@ -244,16 +256,28 @@ const foundIn = (answer: unknown): string | undefined => {
 	return typeof found === "string" ? found : undefined
 }
 
+/** Whether `record`'s descriptor is open on its record file (RecordStream `file`), never on what else holds its number. */
+const isRecord = (record: RecordStream): boolean => {
+	try {
+		return recordFileOf(record.fd) === record.file
+	} catch {
+		return false
+	}
+}
+
 /**
- * Installs this thread's recorder writing to the record directory `to` (the module's doc); a second record directory is
- * one more the installed recorder writes to.
+ * Installs this thread's recorder appending to `record` and naming its traces in the record directory `to` (the
+ * module's doc); a second record is one more the installed recorder writes to. A descriptor that is no record file's
+ * installs nothing, and the child's guard reads it as a Node child whose recorder never started (runner/child-record.ts).
  */
-const install = (to: string): void => {
+const install = (to: string, record: RecordStream): void => {
+	if (!isRecord(record)) {
+		return
+	}
 	const fs = process.getBuiltinModule("node:fs")
 	const path = process.getBuiltinModule("node:path")
 	const url = process.getBuiltinModule("node:url")
 	const original = {
-		openSync: fs.openSync,
 		writeSync: fs.writeSync,
 		lstatSync: fs.lstatSync,
 		statSync: fs.statSync,
@@ -287,12 +311,13 @@ const install = (to: string): void => {
 	}
 	const require = createRequire(import.meta.url)
 	const first = Reflect.ownKeys(require.cache).length === 0
-	const add = (directory: string): void => {
-		const sink = original.openSync(path.join(directory, RECORD_FILE), "a")
-		sinks.push(sink)
-		original.writeSync(sink, lineText(["installed", first ? "first" : "late"]))
+	const add = (added: RecordStream): void => {
+		if (isRecord(added)) {
+			sinks.push(added.fd)
+			original.writeSync(added.fd, lineText(["installed", first ? "first" : "late"]))
+		}
 	}
-	add(to)
+	add(record)
 	Reflect.set(globalThis, RECORDER_KEY, { add } satisfies Installed)
 	/** A read of `file`, once a thread; none of the machine's live state (/proc, /sys, /dev), which no key holds. */
 	const read = (kind: RecordedKind, file: string | undefined): void => {
@@ -479,11 +504,35 @@ const install = (to: string): void => {
 	const isSelf = (runs: string | undefined): boolean =>
 		runs !== undefined && self !== "failed" && within(() => original.realpathNative(runs)) === self
 	/**
+	 * `start`, a Node child's (or its launch's) under this recorder, made over in place in `args`: `recording` its start
+	 * as the recorder's arguments name its record. Through a call that takes no stream of the caller's (takesStreams), the
+	 * child inherits this thread's own record descriptor at its number, which every recorded process holds as its parent
+	 * gave it, inheritable; through spawn and spawnSync, the descriptor is one more standard stream of the child's
+	 * (withStream), after those its options give it.
+	 */
+	const recordedStart = (
+		call: string,
+		args: Array<unknown>,
+		start: ChildStart,
+		recording: (record: RecordStream) => Readonly<{ command: string; args: ReadonlyArray<string> }>
+	): void => {
+		if (!takesStreams(call)) {
+			restarted(args, { ...recording(record), options: start.options })
+			return
+		}
+		const streamed = withStream(start.options, record.fd, "spawn")
+		restarted(args, {
+			...recording({ fd: streamed.at, file: record.file }),
+			options: streamed.options
+		})
+		args[2] = streamed.options
+	}
+	/**
 	 * A child about to start, from a call's arguments made over in place (spawn, execFile and their Sync forms): a child
 	 * run through a shell runs the shell under strace; a pool's worker through its launch (intercept.ts
 	 * launchedWorkerOf), a Node child, starts under this recorder again through the same launch, its shell and the
 	 * worker's command looked up; any other's command is looked up, and a Node child starts under this recorder again,
-	 * any other under strace.
+	 * any other under strace. A recorded child's record reaches it as recordedStart gives it.
 	 */
 	const starting = (call: string, args: Array<unknown>): void => {
 		const start = startOf(args)
@@ -510,16 +559,18 @@ const install = (to: string): void => {
 		const worker = launchedWorkerOf(start)
 		if (worker !== undefined && isSelf(lookedUp(worker.command, options))) {
 			if (!recordsAlready(worker.args)) {
-				restarted(args, {
-					...workerLaunchOf(worker.command, [...recorderArguments(to), ...worker.args]),
-					options
-				})
+				recordedStart(call, args, start, (given) =>
+					workerLaunchOf(worker.command, [...recorderArguments(to, given), ...worker.args])
+				)
 			}
 			return
 		}
 		if (isSelf(runs)) {
 			if (!recordsAlready(start.args)) {
-				restarted(args, { ...start, args: [...recorderArguments(to), ...start.args] })
+				recordedStart(call, args, start, (given) => ({
+					command: start.command,
+					args: [...recorderArguments(to, given), ...start.args]
+				}))
 			}
 			return
 		}
@@ -570,7 +621,10 @@ const install = (to: string): void => {
 		return undefined
 	}
 	wrapped(childHost, "execSync", shellTraced, asIs)
-	/** fork's child, a Node child of its own arguments (execArgv, this process's where it states none): under this recorder. */
+	/**
+	 * fork's child, a Node child of its own arguments (execArgv, this process's where it states none): under this
+	 * recorder, its record one more standard stream of its after its IPC channel (withStream).
+	 */
 	const forked = (args: Array<unknown>): After => {
 		const at = isList(args[1]) ? 2 : 1
 		const options: unknown = args[at]
@@ -580,8 +634,11 @@ const install = (to: string): void => {
 			execArgv.push(String(one))
 		}
 		if (!recordsAlready(execArgv)) {
-			const own = typeof options === "object" && options !== null ? options : {}
-			args[at] = { ...own, execArgv: [...recorderArguments(to), ...execArgv] }
+			const streamed = withStream(options, record.fd, "fork")
+			args[at] = {
+				...streamed.options,
+				execArgv: [...recorderArguments(to, { fd: streamed.at, file: record.file }), ...execArgv]
+			}
 		}
 		read("file", process.execPath)
 		return undefined
@@ -601,7 +658,7 @@ const install = (to: string): void => {
 				filename,
 				recordsAlready(execArgv)
 					? options
-					: { ...options, execArgv: [...recorderArguments(to), ...execArgv] }
+					: { ...options, execArgv: [...recorderArguments(to, record), ...execArgv] }
 			)
 		}
 	}
@@ -904,12 +961,16 @@ const install = (to: string): void => {
 	loader.setLoaderOverrides(overrides)
 }
 
-const to = new URL(import.meta.url).searchParams.get("to")
+const asked = new URL(import.meta.url).searchParams
+const to = asked.get("to")
+const fd = asked.get("fd")
+const file = asked.get("file")
 const installed: unknown = Reflect.get(globalThis, RECORDER_KEY)
-if (to !== null) {
+if (to !== null && fd !== null && file !== null) {
+	const record: RecordStream = { fd: Number(fd), file }
 	if (isInstalled(installed)) {
-		installed.add(to)
+		installed.add(record)
 	} else {
-		install(to)
+		install(to, record)
 	}
 }

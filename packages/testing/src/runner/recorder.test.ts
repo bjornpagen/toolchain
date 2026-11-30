@@ -14,13 +14,16 @@
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
+import { finite } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
 	comparedOf,
 	exceededOf,
+	launches,
 	otherProgramsOf,
+	plainLaunch,
 	programs,
 	spentOf
 } from "#runner/recorder.fixtures.ts"
@@ -35,7 +38,7 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 			Effect.gen(function* () {
 				const scratch = yield* directory
 				const library = yield* checkout
-				const compared = yield* comparedOf(scratch, library, program)
+				const compared = yield* comparedOf(scratch, library, program, plainLaunch)
 				assert.deepEqual(compared.recorded.said, compared.traced.said)
 				assert.deepEqual(compared.recorded.reads, compared.traced.reads)
 				assert.equal(compared.observed, false)
@@ -48,8 +51,9 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: "				? { ...start, args: [...recorderArguments(directory), ...start.args] }\n",
-			replacement: "				? start\n",
+			original:
+				"					...recorderArguments(directory, { fd: streamed.at, file: recordFileOf(sink) }),\n",
+			replacement: "",
 			why: "The guard starts a Node child without its recorder: nothing records what it reads, and its verdict is never kept; the property fails."
 		},
 		{
@@ -90,9 +94,8 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original:
-				"				restarted(args, { ...start, args: [...recorderArguments(to), ...start.args] })\n",
-			replacement: "",
+			original: "					args: [...recorderArguments(to, given), ...start.args]\n",
+			replacement: "					args: start.args\n",
 			why: "A Node child's own Node child runs unrecorded: what it reads goes unkeyed; the property fails."
 		},
 		{
@@ -106,6 +109,49 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 			original: "				recordsAlready(execArgv)\n					? options\n",
 			replacement: "				recordsAlready(execArgv) || true\n					? options\n",
 			why: "A worker thread started with arguments of its own runs unrecorded: what it reads goes unkeyed; the property fails."
+		}
+	]
+})
+
+/**
+ * A Node child records what strace reads of it however a property starts it: through execFile, which gives a child its
+ * three standard streams alone, and under Node's permission model, which refuses a child every path it was granted no
+ * write of. Its record reaches it as a descriptor its guard opened (runner/intercept.ts RecordStream), never a path it
+ * opens: packages/cli-generator's validate, a child of the permission model granted no write, failed census 3 with
+ * ERR_ACCESS_DENIED on its record file (2026-11-29), and its grizzle test granted the guard's directories a write.
+ */
+export const aChildRecordsHoweverItStarts = property.exhaust(finite(launches), {
+	box: "a Node child reading a file's bytes, started through execFile, and by spawnSync or execFile under Node's permission model granted every read and no write",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(launch) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const compared = yield* comparedOf(scratch, library, "a file's bytes", launch)
+				assert.deepEqual(compared.recorded.said, compared.traced.said)
+				assert.deepEqual(compared.recorded.reads, compared.traced.reads)
+				assert.equal(compared.observed, false)
+			}),
+	oracle: {
+		kind: "second-implementation",
+		name: "strace(1)'s trace of the same program run alone with the same options of Node's, read as the guard read a traced child's (runner/strace.ts)"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\targs[2] = streamed.options\n",
+			replacement: "\t\t\targs[2] = start.options\n",
+			why: "The guard names the child a record stream it never gives it: the child's recorder finds no record file at that number and installs nothing, so what a child started by spawnSync reads is never recorded; the property fails, the child observed."
+		},
+		{
+			file: "packages/testing/src/runner/intercept.ts",
+			original: `const RECORD_LAUNCH = \`r=$1; shift; exec "$@" \${String(LAUNCHED_RECORD)}>>"$r"\`\n`,
+			replacement: `const RECORD_LAUNCH = \`r=$1; shift; exec "$@"\`\n`,
+			why: "A child started through execFile is given no record, as execFile gives a child no stream of its caller's: what it reads is never recorded; the property fails, the child observed."
 		}
 	]
 })

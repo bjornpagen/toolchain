@@ -205,6 +205,89 @@ export const STRACE = "/usr/bin/strace"
  */
 export const RECORD_FILE = "reads"
 
+/**
+ * The record file as a recorder writes it (runner/recorder.ts): a descriptor of its process's open on it for appending
+ * (`fd`), never its path, so a child of Node's permission model, which refuses it every path it was granted no write of
+ * (ERR_ACCESS_DENIED, FileSystemWrite) and no descriptor it holds, records as any other does (packages/cli-generator's
+ * validate under census 3, 2026-11-29: "toolchain-child-…/reads"); and the file's identity (`file`, its device and its
+ * inode, recordFileOf), by which the recorder takes the descriptor for the record file alone, so a recorder's arguments
+ * a child hands on as they are (its own execArgv) to one whose streams put something else at that number write nothing
+ * there.
+ */
+export type RecordStream = Readonly<{ fd: number; file: string }>
+
+/** The identity a record file's descriptor states (RecordStream `file`): its device and its inode, off fstat(2). */
+export const recordFileOf = (fd: number): string => {
+	const stat = process.getBuiltinModule("node:fs").fstatSync(fd, { bigint: true })
+	return `${String(stat.dev)}:${String(stat.ino)}`
+}
+
+/**
+ * Whether `call` gives its child the standard streams its options state and reads nothing else of them (spawn,
+ * spawnSync), so a record can be one more of them (withStream): execFile gives its child its three standard streams
+ * alone, whatever its `stdio` (child_process execFile states none), and execFileSync echoes its child's standard error
+ * only where its options state no `stdio`, so either keeps its options as the caller wrote them.
+ */
+export const takesStreams = (call: string): boolean => call === "spawn" || call === "spawnSync"
+
+/**
+ * The descriptor a Node child started by a call that takes no stream of the caller's (takesStreams) receives its record
+ * on, through a record's launch (recordLaunchOf): the first after its three standard streams.
+ */
+export const LAUNCHED_RECORD = 3
+
+/**
+ * A Node child's start under the recorder by a call that takes no stream of the caller's (takesStreams, recordLaunchOf):
+ * a shell, which no permission model of Node's binds, opens `$1`, the record file, for appending on LAUNCHED_RECORD, and
+ * executes the rest, the child, in its own place, the same process, with it.
+ */
+const RECORD_LAUNCH = `r=$1; shift; exec "$@" ${String(LAUNCHED_RECORD)}>>"$r"`
+
+/** The start of `command` with `args` through a record's launch (RECORD_LAUNCH), its record file `record`. */
+export const recordLaunchOf = (
+	record: string,
+	command: string,
+	args: ReadonlyArray<string>
+): Readonly<{ command: string; args: ReadonlyArray<string> }> => ({
+	command: LAUNCH_SHELL.path,
+	args: ["-c", RECORD_LAUNCH, LAUNCH_SHELL.name, record, command, ...args]
+})
+
+/**
+ * How a call gives its child its standard streams (Node's `stdio`): spawn and the synchronous calls, three pipes where
+ * they state none; fork, its parent's own streams or, `silent`, pipes, and its IPC channel after them where it states no
+ * list (child_process stdioStringToArray).
+ */
+export type Streams = "spawn" | "fork"
+
+/**
+ * `options` giving the child `fd` as one more standard stream, after every one they give it, and its number in the
+ * child: Node starts a child with a stream of a descriptor of the parent's at its place, so the child holds it at once.
+ */
+export const withStream = (
+	options: unknown,
+	fd: number,
+	streams: Streams
+): Readonly<{ options: object; at: number }> => {
+	const own = typeof options === "object" && options !== null ? options : {}
+	const stdio = optionOf(options, "stdio")
+	const silent = Boolean(optionOf(options, "silent"))
+	const word = streams === "fork" && !silent ? "inherit" : "pipe"
+	const given: Array<unknown> = []
+	if (isList(stdio)) {
+		for (const one of stdio) {
+			given.push(one)
+		}
+	} else {
+		const each = typeof stdio === "string" ? stdio : word
+		given.push(each, each, each)
+		if (streams === "fork") {
+			given.push("ipc")
+		}
+	}
+	return { options: { ...own, stdio: [...given, fd] }, at: given.length }
+}
+
 /** The name of a thread's trace file of a record directory, its process's, its thread's and its count's. */
 export const traceFileOf = (pid: number, thread: number, index: number): string =>
 	`strace-${pid}-${thread}-${index}`
@@ -285,7 +368,7 @@ export const startOf = (args: ReadonlyArray<unknown>): ChildStart => {
 const WORKER_LAUNCH =
 	'{ while read -r _; do :; done; kill -KILL 0; } <&4 >/dev/null 2>&1 3<&- 4<&- & exec "$@"'
 
-/** The shell a worker's launch runs (WORKER_LAUNCH), and its name for itself, its `$0`. */
+/** The shell a launch runs (WORKER_LAUNCH, RECORD_LAUNCH), and its name for itself, its `$0`. */
 const LAUNCH_SHELL = { path: "/bin/sh", name: "sh" } as const
 
 /** The start of a pool's worker, `command` with `args`, through its launch (WORKER_LAUNCH). */
