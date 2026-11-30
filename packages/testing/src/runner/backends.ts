@@ -19,7 +19,12 @@ import { unwatched } from "#runner/observe.ts"
  *   process reads for the process, started once and never reaped, so neither its CPU nor `ss`'s is any work's
  *   (observerPids). A socket whose peer is bound to a PostgreSQL socket (`.s.PGSQL.<port>`, the path an accepted socket
  *   holds as its own address) is a server's client, held by its backend once the postmaster forks it; every other
- *   (a worker's channel to its pool, a listener, an unconnected socket) is foreign.
+ *   (a worker's channel to its pool, a listener, an unconnected socket) is foreign. A connected socket whose peer no
+ *   process has accepted yet states its peer's inode as 0 (sock_diag reads a peer with no file yet, the connect's own
+ *   socket waiting in the listener's queue, as none), so it is classified at a later reading, as a TCP peer not
+ *   accepted yet is: classified then as foreign for its life, a session whose connect a reading met before the
+ *   postmaster's accept had its backend read as no work of its tree's at all. A reading the helper could not make (the
+ *   helper gone) classifies nothing, since a table it never read holds no socket.
  * - A TCP socket is a server's client where its remote port is one a postmaster listens on, and its peer is the socket
  *   of this process's network whose ends are its own swapped (/proc/self/net/tcp, tcp6). A peer not accepted yet (inode
  *   0), or held by a postmaster itself between its accept and its fork, or a connect not established yet, is classified
@@ -51,8 +56,9 @@ const { Socket } = process.getBuiltinModule("node:net")
  * /proc/<pid>/cmdline holds the title a process set over its arguments, NUL-padded; /proc/net/tcp and tcp6 hold one
  * socket a line after a header, its local and remote `<hex address>:<hex port>` the 2nd and 3rd fields, its state the
  * 4th (`01` established, `0A` listening, `02` a connect sent), its owner's uid the 8th and its inode the 10th (0 for a
- * connection no process accepted yet). ss(8) -x -H -n prints a Unix socket a line: its kind, its state, its queues, then its address and
- * inode, and its peer's address and inode (0 for none). PostgreSQL's Unix socket is `<dir>/.s.PGSQL.<port>`, and its
+ * connection no process accepted yet). ss(8) -x -H -n prints a Unix socket a line: its kind, its state (`ESTAB` for a
+ * connected one), its queues, then its address and inode, and its peer's address and inode (0 for none, or for a peer
+ * no process accepted yet). PostgreSQL's Unix socket is `<dir>/.s.PGSQL.<port>`, and its
  * parallel worker's title ends `parallel worker for PID <leader>` (access/transam/parallel.c).
  */
 const FORMAT = {
@@ -68,6 +74,8 @@ const FORMAT = {
 	tcpState: 3,
 	tcpUid: 7,
 	tcpInode: 9,
+	ssState: 1,
+	ssConnected: "ESTAB",
 	ssAddress: 4,
 	ssInode: 5,
 	ssPeerInode: 7,
@@ -179,19 +187,26 @@ const tcpSocketsAt = (root: string): ReadonlyArray<TcpSocket> =>
 		Option.match(textOf(path), { onNone: () => [], onSome: tcpSocketsOf })
 	)
 
-/** A Unix socket of the kernel's table: its own address and its peer's inode (FORMAT.noPeer for none). */
-type UnixSocket = Readonly<{ address: string; peer: string }>
+/**
+ * A Unix socket of the kernel's table: whether it is connected, its own address and its peer's inode (FORMAT.noPeer for
+ * none, or for a peer no process accepted yet).
+ */
+type UnixSocket = Readonly<{ connected: boolean; address: string; peer: string }>
 
 /** Each Unix socket of the kernel's table by inode, as `ss -x -H -n` printed it. */
 const unixSocketsOf = (table: string): ReadonlyMap<string, UnixSocket> =>
 	new Map(
 		Arr.flatMap(Str.split("\n")(table), (line) => {
 			const fields = Arr.filter(Str.split(" ")(Str.trim(line)), Str.isNonEmpty)
+			const state = fields[FORMAT.ssState]
 			const address = fields[FORMAT.ssAddress]
 			const inode = fields[FORMAT.ssInode]
 			const peer = fields[FORMAT.ssPeerInode]
-			return address !== undefined && inode !== undefined && peer !== undefined
-				? [[inode, { address, peer }] as const]
+			return state !== undefined &&
+				address !== undefined &&
+				inode !== undefined &&
+				peer !== undefined
+				? [[inode, { connected: state === FORMAT.ssConnected, address, peer }] as const]
 				: []
 		})
 	)
@@ -221,8 +236,9 @@ type Servers = Readonly<{ ports: ReadonlySet<string>; holds: (inode: string) => 
 
 /**
  * What the socket `inode` is (Client), by the tables and the servers: none where it cannot be told yet (a connect to a
- * server's port not established, a server's peer no process accepted yet, or one a postmaster holds between its
- * accept and its fork), so a later reading classifies it. A TCP socket to no server's port is foreign whatever holds its
+ * server's port not established, a server's peer no process accepted yet, a Unix or TCP one, or one a postmaster holds
+ * between its accept and its fork), so a later reading classifies it; a connected Unix socket whose peer has closed
+ * while it is still held states its peer as one not accepted yet does, and is read again until it is let go. A TCP socket to no server's port is foreign whatever holds its
  * peer, so a connection to another kind of server (a test's own HTTP server, a cache) is classified once and never
  * reads the tables again.
  */
@@ -230,6 +246,9 @@ const clientOf = (inode: string, tables: SocketTables, servers: Servers): Option
 	const foreign: Option.Option<Client> = Option.some({ kind: "foreign" })
 	const unix = tables.unix.get(inode)
 	if (unix !== undefined) {
+		if (unix.connected && unix.peer === FORMAT.noPeer) {
+			return Option.none()
+		}
 		const peer = unix.peer === FORMAT.noPeer ? undefined : tables.unix.get(unix.peer)
 		return peer !== undefined && FORMAT.pgSocket.test(peer.address)
 			? Option.some({ kind: "server", peer: unix.peer })
@@ -468,14 +487,15 @@ const heldBy = (ledger: BackendLedger, pids: ReadonlyArray<string>): ReadonlySet
 
 /**
  * The ledger brought up to the sockets `pids` hold: a socket no longer held let go; the socket tables read, by `tables`,
- * only where a held socket is not classified yet, each such socket classified (clientOf); and where a held socket is a
+ * only where a held socket is not classified yet, each such socket classified (clientOf), none where the tables could
+ * not be read; and where a held socket is a
  * server's client, the servers' children read again (readServed), the machine's postmasters too where its peer is no
  * backend's yet, so a backend forked since and a parallel worker started since are found.
  */
 export const scanned = (
 	ledger: BackendLedger,
 	pids: ReadonlyArray<string>,
-	tables: Effect.Effect<SocketTables>
+	tables: Effect.Effect<Option.Option<SocketTables>>
 ): Effect.Effect<void> =>
 	Effect.gen(function* () {
 		const held = observed(ledger, () => heldBy(ledger, pids))
@@ -487,18 +507,24 @@ export const scanned = (
 		const unclassified = Arr.filter(Arr.fromIterable(held), (inode) => !ledger.clients.has(inode))
 		if (Arr.isReadonlyArrayNonEmpty(unclassified)) {
 			ledger.scans += 1
-			const read = yield* tables
-			observed(ledger, () => {
-				if (
-					Arr.some(unclassified, (inode) => Arr.some(read.tcp, (socket) => socket.inode === inode))
-				) {
-					ledger.postmasters = postmastersAt(ledger.root)
-				}
-				const servers = serversOf(ledger, read)
-				for (const inode of unclassified) {
-					Option.map(clientOf(inode, read, servers), (client) => ledger.clients.set(inode, client))
-				}
-			})
+			const reading = yield* tables
+			observed(ledger, () =>
+				Option.map(reading, (read) => {
+					if (
+						Arr.some(unclassified, (inode) =>
+							Arr.some(read.tcp, (socket) => socket.inode === inode)
+						)
+					) {
+						ledger.postmasters = postmastersAt(ledger.root)
+					}
+					const servers = serversOf(ledger, read)
+					for (const inode of unclassified) {
+						Option.map(clientOf(inode, read, servers), (client) =>
+							ledger.clients.set(inode, client)
+						)
+					}
+				})
+			)
 		}
 		observed(ledger, () => {
 			const peers = Arr.flatMap(Arr.fromIterable(ledger.clients.values()), (client) =>
@@ -649,13 +675,14 @@ const askOf = <A>(reader: TableReader<A>): Effect.Effect<A> =>
 /** The Unix socket table as a reading parsed it (unixSocketsOf), by inode. */
 type UnixTable = ReadonlyMap<string, UnixSocket>
 
-/** The helper of a process (helperOf): its pid, and an ask of its readings. */
-type Helper = Readonly<{ pid: string; ask: Effect.Effect<UnixTable> }>
+/** The helper of a process (helperOf): its pid, and an ask of its readings, none where the helper could not read one. */
+type Helper = Readonly<{ pid: string; ask: Effect.Effect<Option.Option<UnixTable>> }>
 
 /**
  * The helper that prints the Unix socket table when asked, started once for the process and never reaped (observerPids),
- * its readings a TableReader: a helper that ended (no `ss` on the machine, killed) answers every ask with an empty table,
- * and the next ask starts another, so no reading waits on a helper that is gone. The child, its standard input and its
+ * its readings a TableReader: a helper that ended (no `ss` on the machine, killed) answers every ask with no reading,
+ * never a table of no socket, which would classify every socket it was asked for as foreign for its life, and the next
+ * ask starts another, so no reading waits on a helper that is gone. The child, its standard input and its
  * standard output are unreferenced, the output referenced only while an ask waits (TablePort hold), so a process that
  * read its backends ends when its own work does, where the helper's pipes held every `toolchain-test run` and replay
  * open after its last verdict (the toolchain merge's gate, 2026-11-26: runner/reuse.test.ts aRunAnswersFromItsKeyAlone's
@@ -670,14 +697,14 @@ const helperOf = (ledger: BackendLedger): Helper =>
 		child.unref()
 		unreferenced(child.stdin)
 		unreferenced(child.stdout)
-		const reader = tableReaderOver<UnixTable>(
+		const reader = tableReaderOver<Option.Option<UnixTable>>(
 			{
 				request: () => {
 					child.stdin.write("\n")
 				},
 				hold: (held) => (held ? referenced(child.stdout) : unreferenced(child.stdout))
 			},
-			new Map()
+			Option.none()
 		)
 		const helper: Helper = { pid: String(child.pid ?? ""), ask: askOf(reader) }
 		let buffered = ""
@@ -700,7 +727,7 @@ const helperOf = (ledger: BackendLedger): Helper =>
 				}
 				const table = Str.slice(0, end.value)(buffered)
 				buffered = Str.slice(end.value + 3)(buffered)
-				reader.answered(() => observed(ledger, () => unixSocketsOf(table)))
+				reader.answered(() => Option.some(observed(ledger, () => unixSocketsOf(table))))
 			}
 		})
 		ledger.helper = Option.some(helper)
@@ -723,12 +750,13 @@ const referenced = (pipe: unknown): void => {
 
 /**
  * The machine's socket tables, read for `ledger` once a reading needs them: the Unix table its helper prints, and this
- * network's TCP sockets.
+ * network's TCP sockets; none where the helper read no table.
  */
-const tablesOf = (ledger: BackendLedger): Effect.Effect<SocketTables> =>
+const tablesOf = (ledger: BackendLedger): Effect.Effect<Option.Option<SocketTables>> =>
 	Effect.suspend(() =>
-		Effect.map(helperOf(ledger).ask, (unix) =>
-			observed(ledger, () => ({ unix, tcp: tcpSocketsAt(ledger.root) }))
+		Effect.map(
+			helperOf(ledger).ask,
+			Option.map((unix) => observed(ledger, () => ({ unix, tcp: tcpSocketsAt(ledger.root) })))
 		)
 	)
 

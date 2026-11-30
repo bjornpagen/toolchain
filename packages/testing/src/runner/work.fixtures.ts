@@ -403,7 +403,8 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
  * holds no time it could have run and is working; a child wrote the least to storage, working too; a holder carrying
  * its backend's wait worked progress, working, or a tick short of it, a stall; its runtime's own threads worked, a
  * stall; each of its forty processes moved a tick short of progress, their sum far past it, a stall, since the busiest
- * decides; a child moved progress, working; a child started or one ended, working.
+ * decides; a child moved progress, working; a child started or one ended, working; a process first named carrying its
+ * backend's wait, whose CPU before its naming nothing read, working.
  */
 export type OtherMove =
 	| "none"
@@ -419,6 +420,7 @@ export type OtherMove =
 	| "a child moved progress"
 	| "a child started"
 	| "a child ended"
+	| "a carrier of its backend's wait was first named"
 
 /** Every move, one case each. */
 export const otherMoves: Gen<OtherMove> = (source) =>
@@ -436,7 +438,8 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"each of its many processes moved short of progress",
 			"a child moved progress",
 			"a child started",
-			"a child ended"
+			"a child ended",
+			"a carrier of its backend's wait was first named"
 		] as const)
 	)
 
@@ -472,7 +475,8 @@ export const windowOf = (
 			[HOLDER, 3],
 			...Arr.map(MANY, (key) => [key, 0] as const)
 		]),
-		members: new Set([JUDGED, CHILD, ...MANY])
+		members: new Set([JUDGED, CHILD, ...MANY]),
+		carriers: new Set([HOLDER])
 	}
 	const moved = (key: string, by: number): ReadonlyMap<string, number> =>
 		new Map([...window.moving, [key, (window.moving.get(key) ?? 0) + by]])
@@ -565,13 +569,26 @@ export const windowOf = (
 					members: new Set(Arr.filter(Arr.fromIterable(window.members), (key) => key !== CHILD))
 				}
 			}
+		case "a carrier of its backend's wait was first named":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					moving: new Map([...window.moving, [NAMED, 0]]),
+					carriers: new Set([...window.carriers, NAMED])
+				}
+			}
 	}
 }
 
-/** The keys of a drawn window's processes beside its judged one: a child, a holder carrying its wait, a child started. */
+/**
+ * The keys of a drawn window's processes beside its judged one: a child, a holder carrying its wait, a child started, a
+ * holder first named carrying it.
+ */
 const CHILD = "200@10"
 const HOLDER = "300@10"
 const STARTED = "201@20"
+const NAMED = "301@20"
 
 /** The keys of a drawn window's forty processes that each wake now and then, as forty idle event loops do. */
 const MANY: ReadonlyArray<string> = Array.from({ length: 40 }, (_, at) => `${String(400 + at)}@10`)
@@ -623,7 +640,8 @@ export const waitingWindowOf = (
 		carried: 0,
 		runtime: 0,
 		moving: new Map([[JUDGED, 7]]),
-		members: new Set([JUDGED])
+		members: new Set([JUDGED]),
+		carriers: new Set()
 	}
 	return {
 		window,
@@ -636,7 +654,8 @@ export const waitingWindowOf = (
 			carried: window.carried,
 			runtime: window.runtime,
 			moving: new Map([[JUDGED, 7 + thread.moved]]),
-			members: window.members
+			members: window.members,
+			carriers: window.carriers
 		},
 		bound: deadlineBound(thread.deadline)
 	}

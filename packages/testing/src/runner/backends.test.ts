@@ -19,6 +19,8 @@ import {
 	CASE,
 	cutShortProgram,
 	FOREIGN,
+	firstReadings,
+	firstTablesOf,
 	guardsGen,
 	LEADER,
 	lockedServer,
@@ -53,7 +55,7 @@ export const aParallelWorkerIsItsLeadersWork = property.exhaust(finite(workersGe
 			Effect.gen(function* () {
 				const root = yield* procOf(machineOf(workers))
 				const ledger = ledgerAt(root)
-				yield* scanned(ledger, [CASE], Effect.succeed(tablesOf(FOREIGN)))
+				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
 				if (Arr.some(workers, (forTheCase) => forTheCase)) {
 					c.note("a worker of the case's backend")
 				}
@@ -101,7 +103,7 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 				Effect.gen(function* () {
 					const root = yield* procOf(machineOf([]))
 					const ledger = ledgerAt(root)
-					const tables = Effect.succeed(tablesOf(FOREIGN))
+					const tables = Effect.succeedSome(tablesOf(FOREIGN))
 					yield* Effect.forEach(
 						Array.from({ length: counts.before }),
 						() => scanned(ledger, [CASE], tables),
@@ -158,6 +160,56 @@ type Asked = {
 	readonly withdraw: () => void
 	state: "waiting" | "withdrawn" | Readonly<{ reading: number }>
 }
+
+/**
+ * A socket a reading cannot tell yet is told by a later one: a case's session whose connect a reading met before the
+ * postmaster accepted it, its peer's inode stated as 0, or met by a reading its helper could not make, is classified at
+ * the next reading that holds its peer, and its backend is the case's from then on.
+ */
+export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(firstReadings), {
+	box: "a case holding one server's socket, read first by no reading (its helper gone) or by one in which its peer is not accepted yet, then by a reading of the whole table",
+	needs: {},
+	situations: [],
+	check: () => (first) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const root = yield* procOf(machineOf([]))
+				const ledger = ledgerAt(root)
+				yield* scanned(ledger, [CASE], Effect.succeed(firstTablesOf(first)))
+				assert.deepEqual(
+					backendPids(ledger, [CASE]),
+					[],
+					"no backend found before its peer is told"
+				)
+				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
+				assert.deepEqual(
+					backendPids(ledger, [CASE]),
+					[LEADER],
+					"the case's backend, found by the reading that holds its peer"
+				)
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a socket is classified once a reading holds what tells it, its peer accepted and the table read, never by a reading that holds neither"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\tif (unix.connected && unix.peer === FORMAT.noPeer) {\n",
+			replacement: "\t\tif (false) {\n",
+			why: "A connected socket whose peer is not accepted yet is foreign for its life, as it was: a session whose connect a reading met before the postmaster's accept is never its tree's, its backend's work no case's; the property fails, no backend found."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t\t\tOption.map(reading, (read) => {\n",
+			replacement:
+				"\t\t\t\tOption.map(Option.some(Option.getOrElse(reading, () => ({ unix: new Map(), tcp: [] }))), (read) => {\n",
+			why: "A reading the helper could not make is a table of no socket, as its ended helper's empty answer was: every socket it was asked for is foreign for its life, so a case's sessions met then are never its tree's; the property fails on no reading, no backend found."
+		}
+	]
+})
 
 export const everyGuardIsAnsweredByTheNextReadingOfTheSocketTableWhichHoldsTheProcessOnlyWhileAGuardWaits =
 	property.exhaust(finite(scriptsGen), {

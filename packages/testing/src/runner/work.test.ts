@@ -112,8 +112,7 @@ export const slowIsNotHung = property.exhaust(finite(slowShapes), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
 			replacement: "\tif (whole) {",
 			why: "A case is hung once a deadline of wall time passes, as the live clock's old deadline judged it: the slow case, whose CPU moves and stays a tenth of its deadline, is hung; the slow-case property fails."
 		}
@@ -268,8 +267,7 @@ export const deadlockIsHung = property.exhaust(finite(deadlocks), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
 			replacement: "\tif (whole && moved < 0) {",
 			why: "No window is ever stalled: a case that waits spends nothing and never reaches its CPU budget, so it waits to its end and passes; the deadlock property fails."
 		}
@@ -311,7 +309,7 @@ export const declaredWaitIsNoStall = property.exhaust(finite(deadlocks), {
 })
 
 export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
-	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU or twice its CPU budget, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended",
+	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU or twice its CPU budget, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended, or a holder of the lock its backend waits behind was first named carrying it",
 	needs: {},
 	situations: [],
 	check: () => (move) =>
@@ -324,14 +322,15 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 					move === "a holder of its backend's lock worked" ||
 					move === "a child moved progress" ||
 					move === "a child started" ||
-					move === "a child ended"
+					move === "a child ended" ||
+					move === "a carrier of its backend's wait was first named"
 					? "working"
 					: "stalled"
 			)
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, and its runtime's own threads, which follow its work and are none of it, move nothing and spend none of its budget"
+		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, its runtime's own threads, which follow its work and are none of it, move nothing and spend none of its budget, and a window in which a process was first named carrying its backend's wait, whose CPU before its naming nothing read, is working"
 	},
 	kept: [],
 	kills: [
@@ -363,16 +362,14 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
-			replacement: "\tif (whole && moved < progress && !membersChanged(window, now)) {",
+				"\tconst sign = membersChanged(window, now) || wroteBetween(window, now) || carrierNamed(window, now)\n",
+			replacement: "\tconst sign = membersChanged(window, now) || carrierNamed(window, now)\n",
 			why: "The guard reads CPU alone in its window: a child blocked on storage or swap is no move, so a wait behind it is stalled (land #4's contended red, 2026-11-20, load 230 to 330, memory pressure full near 20%); the property fails on the child that stored."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
-			replacement:
-				"\tif (whole && moved < progress && !(queued > 0) && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
+			replacement: "\tif (whole && moved < progress && !(queued > 0) && !sign) {",
 			why: "A runqueue wait of any length counts as a move, as it did: a child that only woke and waited a little reads as working, so a case whose tree holds an idle process that wakes now and then is never hung (workersLeaveNoChild's kill trials ran for an hour and more, 2026-11-21); the property fails."
 		},
 		{
@@ -385,11 +382,16 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
-			replacement:
-				"\tif (whole && moved + queued < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
+			replacement: "\tif (whole && moved + queued < progress && !sign) {",
 			why: "A wait to run counts as progress, as it did: a thread whose wake-ups waited to run for progress reads as working, so the watchdog's planted thread that waits a second at a time was never ended under trunk@toolchain's load (floor case 2 of seed 0xa5b59f36, 2026-11-22); the property fails on that thread."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original:
+				"\tconst sign = membersChanged(window, now) || wroteBetween(window, now) || carrierNamed(window, now)\n",
+			replacement: "\tconst sign = membersChanged(window, now) || wroteBetween(window, now)\n",
+			why: "A carrier first named at a window's end is read from its naming alone, as it was: a wait carried for all of a window, first named at its end, is stalled, as resources.test.ts cloneDropBehindAWorkingHolder's drop behind a holder that worked all its first window was (\"moved 6 ms over 1.0 s\", toolchain main at df6a23d1, 2026-11-30); the property fails on the carrier first named."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
@@ -446,10 +448,8 @@ export const waitingToRunIsNoProgress = property.explore(waitingThreads, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
-			replacement:
-				"\tif (whole && moved + queued < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
+			replacement: "\tif (whole && moved + queued < progress && !sign) {",
 			why: "A wait to run counts as progress, as it did: a thread whose wake-ups waited to run for progress under load reads as working however long it only waits (blocking.test.ts#watchdog's floor case 2, its worker lost at e7f90259 and 86060d1d, 2026-11-22); the property fails on a thread that waited to run past progress."
 		},
 		{
@@ -481,10 +481,8 @@ export const wakingTreeIsHung = property.exhaust(finite(deadlocks), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tif (whole && moved < progress && !membersChanged(window, now) && !wroteBetween(window, now)) {",
-			replacement:
-				"\tif (whole && moved < progress && !(queued > 0) && !membersChanged(window, now) && !wroteBetween(window, now)) {",
+			original: "\tif (whole && moved < progress && !sign) {",
+			replacement: "\tif (whole && moved < progress && !(queued > 0) && !sign) {",
 			why: "A runqueue wait of any length counts as a move, as it did: the waking child's little waits keep every window working, so the case waits to its end and passes, as workersLeaveNoChild's kill trials waited for an hour and more (2026-11-21); the property fails."
 		}
 	]

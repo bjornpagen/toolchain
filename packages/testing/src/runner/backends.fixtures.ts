@@ -164,13 +164,38 @@ export const readingsGen: Gen<Readonly<{ before: number; after: number }>> = (so
 /** The kernel's tables of the synthetic machine: the case's socket to its backend's, and `foreign`, a pair of no server's. */
 export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): SocketTables => ({
 	unix: new Map([
-		[CLIENT.socket, { address: "*", peer: CLIENT.peer }],
-		[CLIENT.peer, { address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }],
-		[foreign.socket, { address: "*", peer: foreign.peer }],
-		[foreign.peer, { address: "/run/pool/channel", peer: foreign.socket }]
+		[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
+		[
+			CLIENT.peer,
+			{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+		],
+		[foreign.socket, { connected: true, address: "*", peer: foreign.peer }],
+		[foreign.peer, { connected: true, address: "/run/pool/channel", peer: foreign.socket }]
 	]),
 	tcp: []
 })
+
+/**
+ * What a reading of the synthetic machine's tables gives before the one that classifies the case's socket: no reading
+ * at all, its helper gone; or a table in which the case's socket is connected and its peer is not accepted yet, which
+ * sock_diag states as a peer of inode 0 (runner/backends.ts FORMAT).
+ */
+export type FirstReading = "no reading" | "its peer not accepted yet"
+
+/** Each first reading (FirstReading). */
+export const firstReadings: Gen<FirstReading> = element([
+	"no reading",
+	"its peer not accepted yet"
+] as const)
+
+/** The tables a first reading gives (FirstReading): none, or the case's socket connected to a peer not accepted yet. */
+export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> =>
+	first === "no reading"
+		? Option.none()
+		: Option.some({
+				unix: new Map([[CLIENT.socket, { connected: true, address: "*", peer: "0" }]]),
+				tcp: []
+			})
 
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const
