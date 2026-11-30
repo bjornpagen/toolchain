@@ -15,7 +15,7 @@
  * its first answer, its own warm-up past progress, and one spent its deadline on it (probe4's r2-32 and r4-11 and probe6's r2-2,
  * 2026-11-22, load 285 to 335), so planted deadlines start above the warm-up (PLANTED_DEADLINE_MILLIS); a body that returns, pauses past its
  * deadline short of the grace, or
- * sleeps past it, yielding, must end its search in the program by the guard's verdict. A runaway costs its deadline and
+ * sleeps on nothing that ever comes, yielding, must end its search in the program by the guard's verdict. A runaway costs its deadline and
  * the grace, so the space draws settling bodies and an aim draws each body once its situation is pending. Oracle:
  * stated in the property.
  */

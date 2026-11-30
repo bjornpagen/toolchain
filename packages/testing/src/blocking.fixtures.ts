@@ -19,7 +19,8 @@ import { unwatched } from "#runner/observe.ts"
  * What a planted property does on its cases from its threshold up, below which it returns at once: hold the main thread
  * forever, in a loop or in a regular expression that backtracks without end, spending a CPU, or waiting a second at a
  * time in Atomics.wait, spending none (`waits`), so its guard reads it stalled where the others spent; return at once; hold the thread for a
- * pause, past its case deadline and short of the watchdog's grace; sleep, yielding, past its case deadline; or, on its
+ * pause, past its case deadline and short of the watchdog's grace; sleep, yielding, on nothing that ever comes, a stall
+ * only its guard ends; or, on its
  * threshold's case alone, block the thread in the kernel past its moment and two of the watchdog's graces, silent and
  * spending no CPU of its own while a child it waits for works (stores to disk), as a thread the machine pages out or
  * starves is silent while its process's work moves.
@@ -190,7 +191,12 @@ const hold = (
 	}
 }
 
-/** What the planted property does on a case of `value`. */
+/**
+ * What the planted property does on a case of `value`. A body that sleeps waits on nothing that ever comes, so only its
+ * guard ends it: it slept four of its deadlines of wall time, which under the kill census's load (census 7 at toolchain
+ * 0d007fc1) ended before a whole stall window of time its thread could run had passed, its waits to run coming out of
+ * the window, so its case exhausted where it is hung; no wall time decides that verdict now.
+ */
 const bodyOf =
 	(planted: Planted) =>
 	(value: number): Effect.Effect<void> => {
@@ -201,7 +207,7 @@ const bodyOf =
 			case "returns":
 				return Effect.void
 			case "sleeps":
-				return Effect.sleep(Duration.millis(planted.deadlineMillis * 4))
+				return Effect.never
 			case "blocks":
 				return value === planted.threshold
 					? Effect.sync(() => hold("blocks", planted.pauseMillis))
