@@ -397,12 +397,6 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\tmoving: movingPlus(own.moving, carrying.moving),\n",
-			replacement: "\t\t\tmoving: own.moving,\n",
-			why: "The CPU carrying a backend's wait is no move, as a statement was its client's silence: a case whose statement waits behind a lock another session holds while it works is stalled, as RECORDS-ATTACH's live cases were judged hung behind SSI waits (2026-11-21: 25 ms of CPU over 60 s); the property fails on the holder that worked."
-		},
-		{
-			file: "packages/testing/src/runner/work.ts",
 			original: "\tconst over = now.wall - window.wall - waited - queued\n",
 			replacement: "\tconst over = now.wall - window.wall - waited\n",
 			why: "A wait to run is not taken out of the window's time, so a child the machine starves for all the window, which could not run at all, has a whole window that spent nothing, and is stalled; the property fails on the starved child."

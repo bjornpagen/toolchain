@@ -1385,7 +1385,10 @@ export const freshInItsLocale = property.explore(localeCases, {
 })
 
 /**
- * A clone's drop held behind a working holder is a declared wait the case's guard judges none of. The guard here reads
+ * A clone's drop held behind a working holder is a declared wait the case's guard judges none of. The holder is a session
+ * of the cluster's owner, whose role the drop's runs as, so a drop that ended the sessions in the clone (WITH (FORCE))
+ * could end it, and the property sees it ended: a holder of the bootstrap superuser's, which the owner may not end, let
+ * the drop's kill survive, its forced drop refused and the session untouched (GATE5's kill census at f1e6c800). The guard here reads
  * the stall and waited legs alone, its CPU leg unbounded, as lockedStatementIsDeclared's is: this property's subject is
  * how a wait is classed, a runaway is runawayIsHung's, and its stall and waited legs still end a case that classes
  * wrongly; with its CPU leg at its 150 ms deadline, the clone, the sessions and the claim checks spent it under
@@ -1405,25 +1408,44 @@ export const cloneDropBehindAWorkingHolder = property.exhaust(finite(backendShap
 							const opened = yield* marksTemplate.open
 							const outer = yield* Effect.scope
 							const holding = yield* Scope.make()
-							const survivedHold = yield* Deferred.make<boolean>()
+							const survivedHold = yield* Deferred.make<string>()
 							const held = shape.deadline * shape.deadlines
+							const cluster = yield* PgCluster
 							const dropped = Effect.scoped(
 								Effect.gen(function* () {
 									const clone = yield* opened.clone
 									const holder = yield* Scope.provide(
-										undeclaredSession(clone.member, clone.name),
+										cluster.connect(clone.member, clone.name),
 										holding
 									)
-									yield* holder("BEGIN")
-									yield* holder(`COMMENT ON DATABASE ${quoteIdent(clone.name)} IS 'held'`)
+									yield* runIn(holder, "BEGIN", [])
+									yield* runIn(
+										holder,
+										`COMMENT ON DATABASE ${quoteIdent(clone.name)} IS 'held'`,
+										[]
+									)
 									const released = Effect.gen(function* () {
-										yield* holder(busyFor(held))
-										yield* holder("COMMIT")
-										const survived = yield* Effect.isSuccess(holder("SELECT 1"))
-										yield* Deferred.succeed(survivedHold, survived)
+										const ended = yield* Effect.option(
+											Effect.flip(
+												Effect.andThen(
+													Effect.andThen(
+														runIn(holder, busyFor(held), []),
+														runIn(holder, "COMMIT", [])
+													),
+													runIn(holder, "SELECT 1::text", [])
+												)
+											)
+										)
+										yield* Deferred.succeed(
+											survivedHold,
+											Option.match(ended, {
+												onNone: () => "survived",
+												onSome: (failed) => failed.message
+											})
+										)
 										yield* Scope.close(holding, Exit.void)
 									})
-									yield* Effect.forkIn(Effect.orDie(released), outer)
+									yield* Effect.forkIn(released, outer)
 								})
 							)
 							const work = yield* ownWorkNow
@@ -1439,7 +1461,7 @@ export const cloneDropBehindAWorkingHolder = property.exhaust(finite(backendShap
 								)
 							)
 							const survived = yield* Deferred.await(survivedHold)
-							assert.deepEqual({ verdict, survived }, { verdict: "passed", survived: true })
+							assert.deepEqual({ verdict, survived }, { verdict: "passed", survived: "survived" })
 						})
 					),
 					ctx
@@ -1642,6 +1664,12 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\t\tmoving: movingPlus(own.moving, carrying.moving),\n",
+			replacement: "\t\t\tmoving: own.moving,\n",
+			why: "The CPU carrying a backend's wait is no move, as a statement was its client's silence: a case whose statement waits behind a lock another session holds while it works is stalled, as RECORDS-ATTACH's live cases were judged hung behind SSI waits (2026-11-21: 25 ms of CPU over 60 s); the property fails, the locked read judged: a reading of the real work, its carriers named off its server, where work.test.ts othersMoveTheWork's synthetic readings never reach the line (GATE5's kill census at f1e6c800: survived)."
+		},
 		{
 			file: "packages/testing/src/pg/session.ts",
 			original:

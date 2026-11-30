@@ -664,20 +664,23 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
  * twice the cases read twice the files. A count, never a clock.
  */
 export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
-	box: "inline searches of 8 and of 16 planted cases, each ending synchronously or after one yield, after one search that names the runtime's threads",
+	box: "inline searches of 16 and 24 planted cases, each ending synchronously or after one yield, after two searches of 8 that name the runtime's threads and read what a process reads once",
 	needs: {},
 	situations: [],
 	check: () => (end) =>
 		Effect.gen(function* () {
 			yield* workReadsOver(end, 8)
-			const few = yield* workReadsOver(end, 8)
-			const many = yield* workReadsOver(end, 16)
+			yield* workReadsOver(end, 8)
+			const sixteen = yield* workReadsOver(end, 16)
+			const twentyFour = yield* workReadsOver(end, 24)
 			assert.deepEqual(
-				end === "synchronously" ? { few, many } : { perCase: many - few === few },
-				end === "synchronously" ? { few: 0, many: 0 } : { perCase: true },
+				end === "synchronously"
+					? { sixteen, twentyFour }
+					: { perCase: sixteen * 3 === twentyFour * 2 },
+				end === "synchronously" ? { sixteen: 0, twentyFour: 0 } : { perCase: true },
 				end === "synchronously"
 					? "a case that runs to its end synchronously reads no file"
-					: `a case that yields reads as many files as every other: ${String(few)} over 8 cases, ${String(many)} over 16`
+					: `each case that yields reads as many files as every other: ${String(sixteen)} over 16 cases, ${String(twentyFour)} over 24`
 			)
 		}),
 	oracle: {
@@ -694,7 +697,8 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 		},
 		{
 			file: "packages/testing/src/live.ts",
-			original: "\t\t\t\tconst judge = judgeOf(mainThreadWork(now), deadlineBound(hangMillis))\n",
+			original:
+				"\t\t\t\tconst judge = judgeOf(mainThreadWork(now, liveMillisNow), deadlineBound(hangMillis))\n",
 			replacement:
 				"\t\t\t\tconst judge = judgeOf(ownWork(now, ownCpu(), now), deadlineBound(hangMillis))\n",
 			why: "The watchdog judges the process's whole work, made as each case begins, as it did: every case reads /proc twice over before it runs; the property fails, the synchronous cases' reads more than none."

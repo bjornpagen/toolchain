@@ -10,6 +10,7 @@ import {
 	Result,
 	Tracer
 } from "effect"
+import { wrapped } from "#runner/intercept.ts"
 import { stalledShareOfCpu } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import {
@@ -675,7 +676,7 @@ export const watchedCase = <A, E, R>(
 	return Effect.acquireUseRelease(
 		Effect.flatMap(liveMillis, (now) =>
 			Effect.sync(() => {
-				const judge = judgeOf(mainThreadWork(now), deadlineBound(hangMillis))
+				const judge = judgeOf(mainThreadWork(now, liveMillisNow), deadlineBound(hangMillis))
 				return watchdogOfProcess().watch({
 					hangsAt: now + hangMillis,
 					graceMillis: watchdogGraceMillis,
@@ -688,6 +689,36 @@ export const watchedCase = <A, E, R>(
 		(release) => Effect.sync(release)
 	)
 }
+
+/**
+ * Every synchronous start of a child this process makes (spawnSync, execFileSync, execSync), from its call to its return,
+ * however it ends, a declared wait of the main thread on the child's work (waitingOn's, named by the call and its
+ * command): the thread is held in the start, where no guard's timer runs and its inspector cannot answer the watchdog,
+ * and once the start returns the child is reaped, its CPU and its writes in no tree, so a work begun before it could not
+ * tell the wait from a stall: blocking.test.ts#watchdog's body that blocks on a storing child for 11 s was judged
+ * stalled at "6 ms over 11.1 s" by a watchdog that read the main thread's own CPU (lane TOOLCHAIN2, 2026-11-30). Its
+ * wall time no stall leg counts, and the waited leg bounds it, as any declared wait's. Installed as this module loads.
+ */
+const synchronousStartsWaited = (): void => {
+	const host: Record<string, unknown> = process.getBuiltinModule("node:child_process")
+	for (const call of ["spawnSync", "execFileSync", "execSync"] as const) {
+		wrapped(
+			host,
+			call,
+			() => undefined,
+			(apply) => {
+				const id = enterWait(liveMillisNow(), `a synchronous ${call}`)
+				try {
+					return apply()
+				} finally {
+					leaveWait(liveMillisNow(), id)
+				}
+			}
+		)
+	}
+}
+
+synchronousStartsWaited()
 
 /**
  * This process's work as its guards read it (runner/work.ts ownWork), begun now: its CPU read before the work starts,

@@ -1,4 +1,14 @@
-import { Array as Arr, Config, Duration, Effect, FileSystem, Option, String as Str } from "effect"
+import {
+	Array as Arr,
+	Clock,
+	Config,
+	Duration,
+	Effect,
+	FileSystem,
+	Option,
+	Order,
+	String as Str
+} from "effect"
 import { array, element, finite, type Gen, int, map } from "#gen.ts"
 import {
 	boundOver,
@@ -21,6 +31,7 @@ import {
 	progressOver,
 	type Reading,
 	readingOf,
+	standingOf,
 	type Stir,
 	type TreeWork
 } from "#runner/work.ts"
@@ -1095,6 +1106,16 @@ const LOOP_WINDOW = 2000
 const LOOP_BUDGET = 3_600_000
 
 /**
+ * The CPU each loop spends at each tick, in milliseconds, on a busy wait: an eighth of a window's progress over its
+ * TICKS ticks, so each loop moves under progress between the readings, its wake-ups' own work beside it (a burn of half
+ * of progress measured 12.0 to 12.6 ms a loop over 8 s, past progress, at b9a93298), and the LOOPS of them far past it
+ * summed. Idle loops that
+ * only woke moved their sum under progress at GATE5's load (its kill census at f1e6c800: the summed window's kill
+ * survived, every witness passing), so the witness never reached the sum it is to refuse.
+ */
+const LOOP_BURN = progressOver(LOOP_WINDOW) / (8 * TICKS)
+
+/**
  * The program of the tree's parent: once told `go`, it starts LOOPS idle Node event loops, each ticking once a second,
  * saying `up` at its first tick and `woke` TICKS ticks later, and, as its argument says, a busy child spinning, or a
  * shell that ends when its input does, or nothing more; it says `ready` once every loop is up, ends the shell when told
@@ -1102,7 +1123,7 @@ const LOOP_BUDGET = 3_600_000
  */
 const loopsParent = `const { spawn } = require("node:child_process")
 const mode = process.argv[1]
-const loop = "let n = 0; setInterval(() => { n += 1; if (n === 1) process.stdout.write(\\"up\\\\n\\"); if (n === ${String(1 + TICKS)}) process.stdout.write(\\"woke\\\\n\\") }, 1000)"
+const loop = "let n = 0; setInterval(() => { n += 1; const until = performance.now() + ${String(LOOP_BURN)}; while (performance.now() < until) {} if (n === 1) process.stdout.write(\\"up\\\\n\\"); if (n === ${String(1 + TICKS)}) process.stdout.write(\\"woke\\\\n\\") }, 1000)"
 let up = 0
 let woke = 0
 let shell
@@ -1125,76 +1146,86 @@ process.stdin.on("data", (said) => {
 	if (said.includes("end") && shell !== undefined) shell.stdin.end()
 })`
 
-/**
- * The program that judges the tree (run apart, as lateProgram is, since a judge reads the live clock): it starts the
- * tree's parent in a process group of its own, begins a work of it (runner/work.ts processWork) and tells it `go`; it
- * reads the work once every loop is up, tells the parent `end`, reads it again once every loop woke, and writes how
- * standingOf judges the window between the two readings, then ends the tree.
- */
-const loopsJudge = (work: string, mode: string): string =>
-	`const { processWork, readingOf, standingOf, boundOver } = await import(${literal(work)})
-const { spawn } = await import("node:child_process")
-const parent = spawn(process.execPath, ["-e", ${literal(loopsParent)}, ${literal(mode)}], { stdio: ["pipe", "pipe", "ignore"], detached: true })
-const work = processWork({ _tag: "Some", value: parent.pid }, Date.now(), () => 0)
-let said = ""
-let first
-parent.stdout.setEncoding("utf8")
-parent.stdout.on("data", (chunk) => {
-	said += chunk
-	if (first === undefined && said.includes("ready\\n")) {
-		first = readingOf(work, Date.now())
-		parent.stdin.write("end\\n")
-	}
-	if (first !== undefined && said.includes("done\\n")) {
-		const now = readingOf(work, Date.now())
-		const standing = standingOf({ began: first, window: first, now, bound: boundOver(${String(LOOP_BUDGET)}, ${String(LOOP_WINDOW)}) })
-		const moves = [...now.moving].map(([key, cpu]) => cpu - (first.moving.get(key) ?? 0)).sort((a, b) => b - a)
-		const started = [...now.members].filter((key) => !first.members.has(key)).length
-		const ended = [...first.members].filter((key) => !now.members.has(key)).length
-		process.stdout.write(standing.kind + " " + JSON.stringify({ wall: now.wall - first.wall, queued: now.stir.queued - first.stir.queued, written: now.stir.written - first.stir.written, busiest: moves.slice(0, 3), summed: moves.reduce((a, b) => a + b, 0), started, ended, members: now.members.size }) + "\\n")
-		process.kill(-parent.pid, "SIGKILL")
-	}
-})
-parent.stdin.write("go\\n")`
+/** The live clock's time, whatever clock the caller runs under, as the guards read it (live.ts liveMillis). */
+const liveNow = Clock.currentTimeMillis.pipe(
+	Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
+)
 
 /**
  * How standingOf judges a tree of manyLoops between a reading once its forty loops are up and one once each ticked
- * TICKS times more (loopsJudge): `stalled` or `working`, and what the judge measured of the window (its wall time, its
+ * TICKS times more: the tree's parent (loopsParent) started in a process group of its own, its work begun in this
+ * process (live.ts processWorkNow), so the judge read is this process's own runner/work.ts, a kill's mutant among it,
+ * where a judge run in a program of its own imported the file as it stands on disk and no kill of the judge reached it
+ * (GATE5's kill census at f1e6c800, and lane TOOLCHAIN2's at b9a93298: the summed window and the ended child survived,
+ * every witness passing); `stalled` or `working`, and what the judge measured of the window (its wall time, its
  * processes' waits to run and writes, the three busiest moves, their sum, the processes started and ended).
  */
 export const manyLoopsJudged = (
 	loops: ManyLoops
 ): Effect.Effect<Readonly<{ standing: string; measured: string }>> =>
-	Effect.callback<Readonly<{ standing: string; measured: string }>>((resume) => {
-		const mode =
-			loops === "forty idle loops and a busy child"
-				? "busy"
-				: loops === "forty idle loops and a child that ends"
-					? "ends"
-					: "idle"
-		const judge = process
-			.getBuiltinModule("node:child_process")
-			.spawn(
-				process.execPath,
-				["--input-type=module", "-e", loopsJudge(import.meta.resolve("#runner/work.ts"), mode)],
-				{ stdio: ["ignore", "pipe", "ignore"] }
+	Effect.scoped(
+		Effect.gen(function* () {
+			const mode =
+				loops === "forty idle loops and a busy child"
+					? "busy"
+					: loops === "forty idle loops and a child that ends"
+						? "ends"
+						: "idle"
+			const parent = yield* Effect.acquireRelease(
+				Effect.sync(() =>
+					unwatched.spawn(process.execPath, ["-e", loopsParent, mode], {
+						stdio: ["pipe", "pipe", "ignore"],
+						detached: true
+					})
+				),
+				(child) =>
+					Effect.sync(() => {
+						Option.map(Option.fromUndefinedOr(child.pid), (pid) => process.kill(-pid, "SIGKILL"))
+					})
 			)
-		let said = ""
-		judge.stdout.on("data", (chunk: Buffer) => {
-			said += chunk.toString("utf8")
-			if (!Str.includes("\n")(said)) {
-				return
-			}
-			const line = Str.trim(said)
-			const space = Option.getOrElse(Str.indexOf(" ")(line), () => line.length)
-			resume(
-				Effect.succeed({
-					standing: Str.slice(0, space)(line),
-					measured: Str.slice(space + 1)(line)
+			let said = ""
+			const heard = (line: string) =>
+				Effect.callback<void>((resume) => {
+					const listen = (chunk: Buffer): void => {
+						said += chunk.toString("utf8")
+						if (Str.includes(line)(said)) {
+							parent.stdout.off("data", listen)
+							resume(Effect.void)
+						}
+					}
+					parent.stdout.on("data", listen)
+					listen(Buffer.alloc(0))
+					return Effect.sync(() => {
+						parent.stdout.off("data", listen)
+					})
 				})
+			const work = yield* processWorkNow(Option.fromUndefinedOr(parent.pid), () => 0)
+			parent.stdin.write("go\n")
+			yield* heard("ready\n")
+			const readyAt = yield* liveNow
+			const first = readingOf(work, readyAt)
+			parent.stdin.write("end\n")
+			yield* heard("done\n")
+			const doneAt = yield* liveNow
+			const now = readingOf(work, doneAt)
+			const standing = standingOf({
+				began: first,
+				window: first,
+				now,
+				bound: boundOver(LOOP_BUDGET, LOOP_WINDOW)
+			})
+			const moves = Arr.sort(
+				Arr.map(Arr.fromIterable(now.moving), ([key, cpu]) => cpu - (first.moving.get(key) ?? 0)),
+				Order.flip(Order.Number)
 			)
+			const started = Arr.filter(Arr.fromIterable(now.members), (key) => !first.members.has(key))
+			const ended = Arr.filter(Arr.fromIterable(first.members), (key) => !now.members.has(key))
+			return {
+				standing: standing.kind,
+				measured: `wall ${String(now.wall - first.wall)} ms, queued ${(now.stir.queued - first.stir.queued).toFixed(1)} ms, written ${String(now.stir.written - first.stir.written)} bytes, busiest ${Arr.join(
+					Arr.map(Arr.take(moves, 3), (move) => move.toFixed(1)),
+					" "
+				)} ms, summed ${Arr.reduce(moves, 0, (total, move) => total + move).toFixed(1)} ms, ${String(started.length)} started, ${String(ended.length)} ended, ${String(now.members.size)} members`
+			}
 		})
-		return Effect.sync(() => {
-			judge.kill("SIGKILL")
-		})
-	})
+	)

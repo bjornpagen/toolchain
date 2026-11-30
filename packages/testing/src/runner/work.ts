@@ -957,24 +957,29 @@ const threadCpu = (): number => {
 }
 
 /**
- * The main thread's work, begun at `wall` on the live clock, as a case's watchdog judges it (live.ts watchedCase): the
- * thread's own CPU alone (threadCpu), which neither its runtime's threads nor its children move, so it reads no file to
- * begin or at a reading. The watchdog acts only on a case that holds the main thread without yielding, whose work is
- * that thread's: one that spends its CPU there is a runaway, one whose thread does not move (blocked in Atomics.wait,
- * a synchronous read that never returns) is stalled. Its waits to run are not read, so a held thread the machine keeps
- * from running for a whole window reads as stalled: one that holds the main thread past its deadline and the
- * watchdog's grace is hung either way.
+ * The held main thread's work, begun at `wall` on the live clock (`liveNow` its reading), as a case's watchdog judges it
+ * (live.ts watchedCase): the thread's own CPU (threadCpu), which its runtime's threads do not move, and the work of the
+ * descendants it started since, all of each one's, so it reads no file to begin; a synchronous start is a declared wait
+ * of the thread on its child (live.ts synchronousStartsWaited), so a window that held one is never whole: its beginning on the boot clock is placed at its first reading, the
+ * boot clock's now less the live clock's time since `wall`. The watchdog acts only on a case that holds the main thread
+ * without yielding: one that spends its CPU there is a runaway, one whose thread and descendants do not move (blocked in
+ * Atomics.wait, a read that never returns) is stalled, and one blocked on a child that works is working
+ * (blocking.test.ts#watchdog's body that blocks on a storing child). Its thread's waits to run are not read, so a held
+ * thread the machine starves for a whole window, its descendants idle, reads as stalled: one that holds the main thread
+ * past its deadline and the watchdog's grace is hung either way.
  */
-export const mainThreadWork = (wall: number): TreeWork => {
+export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork => {
 	const began = threadCpu()
-	const readingAt = (cpu: number): Effort => ({
-		cpu,
-		stir: noStir,
-		carried: 0,
-		moving: new Map([[JUDGED, cpu]]),
-		members: new Set([JUDGED]),
-		carriers: new Set()
-	})
+	const kept = keptEffort()
+	const since = (() => {
+		let placed: Option.Option<Option.Option<number>> = Option.none()
+		return (): Option.Option<number> =>
+			Option.getOrElse(placed, () => {
+				const at = Option.map(bootMillisNow(), (boot) => boot - (liveNow() - wall))
+				placed = Option.some(at)
+				return at
+			})
+	})()
 	return {
 		began: {
 			wall,
@@ -991,7 +996,20 @@ export const mainThreadWork = (wall: number): TreeWork => {
 		waited: ownWaited,
 		holding: waitsHolding,
 		runtime: () => 0,
-		effort: () => readingAt(threadCpu()),
+		effort: () => {
+			const cpu = threadCpu()
+			const descendants = kept(
+				Option.match(since(), { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
+			)
+			return {
+				cpu: cpu + descendants.cpu,
+				stir: descendants.stir,
+				carried: 0,
+				moving: movingPlus(new Map([[JUDGED, cpu]]), descendants.moving),
+				members: new Set([JUDGED, ...descendants.members]),
+				carriers: new Set()
+			}
+		},
 		refresh: Effect.void
 	}
 }
