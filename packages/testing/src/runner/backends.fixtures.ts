@@ -9,7 +9,7 @@ import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
 import { array, boolean, element, type Gen, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
-import { type BackendLedger, backendsIn, type SocketTables } from "#runner/backends.ts"
+import { type BackendLedger, backendsIn, type SocketTables, unixTableOf } from "#runner/backends.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
 import { unwatched } from "#runner/observe.ts"
 import { deadlineBound } from "#runner/work.ts"
@@ -163,29 +163,37 @@ export const readingsGen: Gen<Readonly<{ before: number; after: number }>> = (so
 
 /** The kernel's tables of the synthetic machine: the case's socket to its backend's, and `foreign`, a pair of no server's. */
 export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): SocketTables => ({
-	unix: new Map([
-		[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
+	unix: unixTableOf(
 		[
-			CLIENT.peer,
-			{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
+			[
+				CLIENT.peer,
+				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+			],
+			[foreign.socket, { connected: true, address: "*", peer: foreign.peer }],
+			[foreign.peer, { connected: true, address: "/run/pool/channel", peer: foreign.socket }]
 		],
-		[foreign.socket, { connected: true, address: "*", peer: foreign.peer }],
-		[foreign.peer, { connected: true, address: "/run/pool/channel", peer: foreign.socket }]
-	]),
+		false
+	),
 	tcp: []
 })
 
 /**
  * What a reading of the synthetic machine's tables gives before the one that classifies the case's socket: no reading
  * at all, its helper gone; or a table in which the case's socket is connected and its peer is not accepted yet, which
- * sock_diag states as a peer of inode 0 (runner/backends.ts FORMAT).
+ * sock_diag states as a peer of inode 0 (runner/backends.ts FORMAT), its server's accept queue holding it; or one whose
+ * connected dump met it before its accept and whose listening dump after, no accept queue holding it.
  */
-export type FirstReading = "no reading" | "its peer not accepted yet"
+export type FirstReading =
+	| "no reading"
+	| "its peer not accepted yet"
+	| "its peer accepted between the table's two dumps"
 
 /** Each first reading (FirstReading). */
 export const firstReadings: Gen<FirstReading> = element([
 	"no reading",
-	"its peer not accepted yet"
+	"its peer not accepted yet",
+	"its peer accepted between the table's two dumps"
 ] as const)
 
 /** The tables a first reading gives (FirstReading): none, or the case's socket connected to a peer not accepted yet. */
@@ -193,9 +201,34 @@ export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> 
 	first === "no reading"
 		? Option.none()
 		: Option.some({
-				unix: new Map([[CLIENT.socket, { connected: true, address: "*", peer: "0" }]]),
+				unix: unixTableOf(
+					[[CLIENT.socket, { connected: true, address: "*", peer: "0" }]],
+					first === "its peer not accepted yet"
+				),
 				tcp: []
 			})
+
+/** A socket the case holds whose peer has closed. */
+export const CLOSED = { socket: "103" } as const
+
+/**
+ * The synthetic machine's tables with `closed` beside the case's socket: connected, its peer stated as none, and no
+ * PostgreSQL socket's accept queue holding a connection.
+ */
+export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTables => ({
+	unix: unixTableOf(
+		[
+			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
+			[
+				CLIENT.peer,
+				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+			],
+			[closed.socket, { connected: true, address: "*", peer: "0" }]
+		],
+		false
+	),
+	tcp: []
+})
 
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const

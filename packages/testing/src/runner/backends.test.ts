@@ -10,13 +10,15 @@
  */
 import { Array as Arr, Config, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { finite } from "#gen.ts"
+import { finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
 	backendPids,
 	CASE,
+	CLOSED,
+	closedTablesOf,
 	cutShortProgram,
 	FOREIGN,
 	firstReadings,
@@ -167,7 +169,7 @@ type Asked = {
  * the next reading that holds its peer, and its backend is the case's from then on.
  */
 export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(firstReadings), {
-	box: "a case holding one server's socket, read first by no reading (its helper gone) or by one in which its peer is not accepted yet, then by a reading of the whole table",
+	box: "a case holding one server's socket, read first by no reading (its helper gone), by one in which its peer is not accepted yet, or by one whose dumps met it before and after its accept, then by a reading of the whole table",
 	needs: {},
 	situations: [],
 	check: () => (first) =>
@@ -197,6 +199,12 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t\t\t\t\t\t\t} else if (ledger.peerless.has(inode)) {\n",
+			replacement: "\t\t\t\t\t\t\t\t} else if (true) {\n",
+			why: "A socket stated as connected to no peer with no accept queue holding a connection is foreign at once, though its peer was accepted between the table's two dumps: the case's session is never its tree's; the property fails on that first reading, no backend found."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
 			original: "\t\tif (unix.connected && unix.peer === FORMAT.noPeer) {\n",
 			replacement: "\t\tif (false) {\n",
 			why: "A connected socket whose peer is not accepted yet is foreign for its life, as it was: a session whose connect a reading met before the postmaster's accept is never its tree's, its backend's work no case's; the property fails, no backend found."
@@ -205,8 +213,55 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 			file: "packages/testing/src/runner/backends.ts",
 			original: "\t\t\t\tOption.map(reading, (read) => {\n",
 			replacement:
-				"\t\t\t\tOption.map(Option.some(Option.getOrElse(reading, () => ({ unix: new Map(), tcp: [] }))), (read) => {\n",
+				"\t\t\t\tOption.map(Option.some(Option.getOrElse(reading, () => ({ unix: unixTableOf([], false), tcp: [] }))), (read) => {\n",
 			why: "A reading the helper could not make is a table of no socket, as its ended helper's empty answer was: every socket it was asked for is foreign for its life, so a case's sessions met then are never its tree's; the property fails on no reading, no backend found."
+		}
+	]
+})
+
+/**
+ * A socket whose peer has closed is foreign once two readings in a row meet it so, and no reading reads the tables for
+ * it again: a case holding the server's socket and a connected socket whose peer is stated as none, with no PostgreSQL
+ * socket's accept queue holding a connection, read one to three times, reads the tables at its first two readings
+ * alone, its backend found throughout. A
+ * worker's standard input is such a socket (its pool writes it its resolutions and closes it), and read again at every
+ * reading, it had every guard of the worker's life read the machine's whole Unix table each time (work.test.ts
+ * aGuardsReadingsAreNoneOfItsWork, about 2.5 ms of a case's CPU a reading, TOOLCHAIN2's bisection, 2026-11-30).
+ * Oracle: the specification, over the ledger's count of its reads of the tables.
+ */
+export const aSocketWhosePeerClosedIsReadTwice = property.exhaust(finite(int(1, 3)), {
+	box: "one to three readings of a case holding one server's socket and a socket whose peer has closed",
+	needs: {},
+	situations: [],
+	check: () => (readings) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const root = yield* procOf(machineOf([]))
+				const ledger = ledgerAt(root)
+				opens(root, CASE, CLOSED.socket)
+				const tables = Effect.succeedSome(closedTablesOf(CLOSED))
+				yield* Effect.forEach(
+					Array.from({ length: readings }),
+					() => scanned(ledger, [CASE], tables),
+					{ discard: true }
+				)
+				assert.deepEqual(
+					{ scans: ledger.scans, backends: backendPids(ledger, [CASE]) },
+					{ scans: Math.min(readings, 2), backends: [LEADER] }
+				)
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a connected socket whose peer is stated as none, with no PostgreSQL accept queue holding a connection, is foreign at its second such reading, the tables never read for it again"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t\t\t\t\t\t\t} else if (ledger.peerless.has(inode)) {\n",
+			replacement: "\t\t\t\t\t\t\t\t} else if (false) {\n",
+			why: "A socket whose peer closed is read again at every reading as one not accepted yet, as it was: a worker's standard input had every guard read the machine's whole Unix table at every reading; the property fails, the tables read at each."
 		}
 	]
 })
