@@ -62,6 +62,7 @@ import {
 	deadlineBound,
 	type Overrun,
 	overrunText,
+	type TreeWork,
 	waitedOnNow,
 	waitedOnText
 } from "#runner/work.ts"
@@ -608,8 +609,9 @@ export const stoppedOf = (): Context.Service.Shape<typeof Stopped> => {
 }
 
 /**
- * Runs `effect` in a fiber of its own, raced against `deadline` milliseconds of its work (overrun): an effect that runs
- * to its end synchronously arms no timer and reads no file. A hung effect is interrupted, and its cleanup awaited for
+ * Runs `effect` in a fiber of its own, raced against `deadline` milliseconds of `work`, the case's own (ownWorkNow, which
+ * its watchdog reads too: live.ts watchedCase) (overrun): an effect that runs to its end synchronously arms no timer and
+ * reads no file past its work's beginning. A hung effect is interrupted, and its cleanup awaited for
  * HUNG_CLEANUP_GRACE (live.ts) before the case is reported; a cleanup that runs longer is held among the process's
  * stopped cases (Stopped), which the process drains before its next unit. From the fork until the race, the evaluation
  * is uninterruptible, so an interruption that arrives in between reaches the race and stops the fiber rather than
@@ -617,12 +619,12 @@ export const stoppedOf = (): Context.Service.Shape<typeof Stopped> => {
  */
 const guarded = <E, R>(
 	effect: Effect.Effect<void, E, R>,
-	deadline: number
+	deadline: number,
+	work: TreeWork
 ): Effect.Effect<Settled, never, R | Stopped> =>
 	Effect.uninterruptibleMask((restore) =>
 		Effect.gen(function* () {
 			const stopped = yield* Stopped
-			const work = yield* ownWorkNow
 			const tracer = yield* Effect.tracer
 			const spans = spansOpenOver(tracer)
 			const running = yield* Effect.forkDetach(
@@ -942,7 +944,9 @@ const evaluateCase =
 			const cpuBegan = yield* cpuNow
 			const lateUses = yield* LateUses
 			const slot = slotOf(drawing, lateUses, order, 0)
+			const work = yield* ownWorkNow
 			const ran = yield* watchedCase(
+				work,
 				{ caseHang: Duration.millis(order.deadline) },
 				blockedReport([slot], drawing.print),
 				Effect.gen(function* () {
@@ -968,7 +972,8 @@ const evaluateCase =
 										}
 									)
 								),
-								order.deadline
+								order.deadline,
+								work
 							)
 							return ranOf(drawing, drawn, settled, trace)
 						}
@@ -1017,10 +1022,12 @@ const evaluateBatch =
 				const slot = slotOf(drawing, lateUses, order, drawnSoFar)
 				return [slot.kind === "drawn" ? drawnSoFar + 1 : drawnSoFar, slot] as const
 			})
+			const work = yield* ownWorkNow
 			const runs = yield* watchedCase(
+				work,
 				{ caseHang: Duration.millis(deadlineOf(batch)) },
 				blockedReport(slots, drawing.print),
-				runsOf(drawing, needs, checkAll, slots, deadlineOf(batch))
+				runsOf(drawing, needs, checkAll, slots, deadlineOf(batch), work)
 			)
 			const millis = (yield* timed.elapsed) / batch.length
 			const cpu = (yield* cpuSince(cpuBegan)) / batch.length
@@ -1044,7 +1051,8 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 	needs: N,
 	checkAll: BatchCheck<S, F, N, E>,
 	slots: ReadonlyArray<Slot<S, F>>,
-	deadline: number
+	deadline: number,
+	work: TreeWork
 ): Effect.Effect<ReadonlyArray<Ran>, never, CaseEnv> =>
 	Effect.scoped(
 		Effect.gen(function* () {
@@ -1059,7 +1067,8 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 								verdicts = given
 							})
 						),
-						deadline
+						deadline,
+						work
 					)
 				: { kind: "passed" }
 			return yield* Effect.forEach(slots, (slot) => {
@@ -1080,7 +1089,8 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 											`checkAll gave ${verdicts.length} verdicts for ${drawnCases.length} cases`
 										)
 									}),
-								onSome: (verdict) => guarded(verdict, drawn.order.deadline)
+								onSome: (verdict) =>
+									Effect.flatMap(ownWorkNow, (own) => guarded(verdict, drawn.order.deadline, own))
 							}),
 							(settled) => ranOf(drawing, drawn, settled, [])
 						)

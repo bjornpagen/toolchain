@@ -80,6 +80,7 @@ import {
 	deadlineBound,
 	type Overrun,
 	overrunText,
+	type TreeWork,
 	waitedOnNow,
 	waitedOnText
 } from "#runner/work.ts"
@@ -687,23 +688,27 @@ const runCase = <S, T, F extends string, E, R, K>(
 		const recorded = pool.pop() ?? recorder()
 		recorded.reset(chooser)
 		let drawnSketch: Option.Option<S> = Option.none()
-		return watchedCase(
-			{ caseHang },
-			() => blocked(drawnSketch, recorded.tape()),
-			runRecorded(
-				generator,
-				resolve,
-				property,
-				recorded,
-				pool,
-				under,
-				caseHang,
-				life,
-				keep,
-				sense,
-				(sketch) => {
-					drawnSketch = Option.some(sketch)
-				}
+		return Effect.flatMap(ownWorkNow, (work) =>
+			watchedCase(
+				work,
+				{ caseHang },
+				() => blocked(drawnSketch, recorded.tape()),
+				runRecorded(
+					generator,
+					resolve,
+					property,
+					recorded,
+					pool,
+					under,
+					caseHang,
+					life,
+					keep,
+					sense,
+					(sketch) => {
+						drawnSketch = Option.some(sketch)
+					},
+					work
+				)
 			)
 		)
 	})
@@ -720,7 +725,8 @@ const runRecorded = <S, T, F extends string, E, R, K>(
 	life: Life,
 	keep: (recorded: Recording) => K,
 	sense: Sense,
-	onDrawn: (sketch: S) => void
+	onDrawn: (sketch: S) => void,
+	work: TreeWork
 ): Effect.Effect<CaseRun<S, K>, never, Exclude<R, Scope.Scope>> =>
 	Effect.suspend(() => {
 		const sketch = generator(under.steering)(recorded.source)
@@ -791,7 +797,6 @@ const runRecorded = <S, T, F extends string, E, R, K>(
 			)
 		return Effect.uninterruptibleMask((restore) =>
 			Effect.gen(function* () {
-				const work = yield* ownWorkNow
 				const running = yield* Effect.forkDetach(settled, { startImmediately: true })
 				const ranThrough = running.pollUnsafe()
 				if (ranThrough !== undefined) {

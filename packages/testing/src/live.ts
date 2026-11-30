@@ -662,9 +662,12 @@ export type CaseLimits = Readonly<{ caseHang: Duration.Input }>
  * yielding past the moment its guard would first judge it (CaseLimits) and watchdogGraceMillis more, with its work
  * over its hang limit (its CPU spent, or not moving over a whole hang limit of wall time: runner/work.ts), the process
  * ends with `report`, the case's hang verdict, on its stderr, since nothing on that
- * thread can stop it. A case that yields is the guard's to stop, and the watchdog never acts on it.
+ * thread can stop it. A case that yields is the guard's to stop, and the watchdog never acts on it. `work` is the case's
+ * own (ownWorkNow, begun as the case did), the one its guard reads too (runner/case.ts guarded), so a case begins its
+ * work once, where its watchdog and its guard each began one: every work's beginning reads /proc.
  */
 export const watchedCase = <A, E, R>(
+	work: TreeWork,
 	limits: CaseLimits,
 	report: () => string,
 	effect: Effect.Effect<A, E, R>
@@ -673,7 +676,7 @@ export const watchedCase = <A, E, R>(
 	return Effect.acquireUseRelease(
 		Effect.flatMap(liveMillis, (now) =>
 			Effect.sync(() => {
-				const judge = judgeOf(ownWork(now, ownCpu()), deadlineBound(hangMillis))
+				const judge = judgeOf(work, deadlineBound(hangMillis))
 				return watchdogOfProcess().watch({
 					hangsAt: now + hangMillis,
 					graceMillis: watchdogGraceMillis,

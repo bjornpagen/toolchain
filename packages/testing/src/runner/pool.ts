@@ -84,7 +84,7 @@ import {
 	overrunText,
 	type TreeWork
 } from "#runner/work.ts"
-import { nodePoolFlag, type Width, widthOf } from "#workers.ts"
+import { type Width, widthOf, workerPoolFlag } from "#workers.ts"
 
 /**
  * The pool: worker processes, at most one a core and forked as the queue wants them (one for each module no worker
@@ -868,7 +868,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		const spawn = (index: number): Worker => {
 			const launch = workerLaunchOf(process.execPath, [
 				...spec.execArgv,
-				nodePoolFlag,
+				workerPoolFlag(spec.places.of),
 				...servedArgv(spec.served),
 				spec.entry,
 				spec.root,

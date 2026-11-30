@@ -281,12 +281,25 @@ const shareHere = (): Width =>
  */
 export const processors: Width = shareHere()
 
+/** Node's flag that sizes a process's V8 platform pool, its background threads of garbage collection and compilation. */
+const poolFlagOf = (pool: Width): string => `--v8-pool-size=${pool}`
+
 /**
- * The flag that holds a Node process's V8 platform pool, its background threads of garbage collection and compilation,
- * to this process's share (processors), where Node sizes it to the machine's CPUs: on each Node process the toolchain
- * starts, on its own command line, since NODE_OPTIONS does nothing in this Node.
+ * The flag that holds a Node process's V8 platform pool to this process's share (processors), where Node sizes it to the
+ * machine's CPUs: on each Node process the toolchain starts, on its own command line, since NODE_OPTIONS does nothing in
+ * this Node.
  */
-export const nodePoolFlag = `--v8-pool-size=${processors}`
+export const nodePoolFlag = poolFlagOf(processors)
+
+/**
+ * The flag that holds the V8 platform pool of one of a run's `width` test workers to its share of this process's
+ * processors, processors ÷ width (one at least), so a run holds as many background threads as it holds processors.
+ * Each worker held a pool of every processor of its task, width times as many in all, and a case's guard reads each
+ * one's CPU at its work's beginning (runner/work.ts ownRuntime): a worker of a run at 64 processors held about 48, and
+ * their reads were two fifths of an inline case's CPU once its runtime's threads were named once (lane TOOLCHAIN2's
+ * profiles of one steered climb, 2026-11-30).
+ */
+export const workerPoolFlag = (width: Width): string => poolFlagOf(widthOf(processors / width))
 
 /**
  * How many test workers a run of `allowance` CPUs holds: half of them, and one at least (Bjorn, 2026-11-20: "they must

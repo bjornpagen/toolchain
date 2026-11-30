@@ -143,13 +143,48 @@ const ranMillis = (pid: string): number =>
  * 182542c0, 2026-11-28, 40 ms over 30 s), past the 1 ms a second that shows a case's progress (runner/limits.ts
  * stalledShareOfCpu), so a case blocked for good read as working. None for a process gone or a system without /proc.
  */
-const runtimeOf = (pid: string): number =>
-	Arr.reduce(entriesOf(`/proc/${pid}/task`), 0, (total, thread) =>
-		Option.match(textOf(`/proc/${pid}/task/${thread}/comm`), {
-			onNone: () => total,
-			onSome: (name) =>
-				Str.startsWith(RUNTIME_THREAD)(name) ? total + threadRanMillis(pid, thread) : total
+const runtimeOf = (pid: string): number => ranBy(pid, runtimeThreadsOf(pid))
+
+/** The threads of process `pid` that are its runtime's own (RUNTIME_THREAD), by their names. */
+const runtimeThreadsOf = (pid: string): ReadonlyArray<string> =>
+	Arr.filter(entriesOf(`/proc/${pid}/task`), (thread) =>
+		Option.exists(textOf(`/proc/${pid}/task/${thread}/comm`), Str.startsWith(RUNTIME_THREAD))
+	)
+
+/** The CPU (ms) the threads `threads` of process `pid` ran (threadRanMillis), none for a thread gone. */
+const ranBy = (pid: string, threads: ReadonlyArray<string>): number =>
+	Arr.reduce(threads, 0, (total, thread) => total + threadRanMillis(pid, thread))
+
+/**
+ * This process's runtime threads (runtimeThreadsOf), named once for its life: Node starts its platform's workers as the
+ * process starts, before any module of its runs, and they live as long as it does, so the names read the first time
+ * hold for good. Read again at every work's beginning, a thread's name each, they were two thirds of an inline case's
+ * CPU (lane TOOLCHAIN2's profile of one steered climb, 2026-11-30: runtimeOf 62.5% of the worker's samples, a case
+ * 4.1 ms of CPU).
+ */
+const ownRuntimeThreads: () => ReadonlyArray<string> = (() => {
+	let named: Option.Option<ReadonlyArray<string>> = Option.none()
+	return () =>
+		Option.getOrElse(named, () => {
+			const threads = runtimeThreadsOf("self")
+			named = Option.some(threads)
+			return threads
 		})
+})()
+
+/** The CPU (ms) this process's runtime spent on its own threads (runtimeOf, by its threads named once). */
+const ownRuntime = (): number => ranBy("self", ownRuntimeThreads())
+
+/**
+ * The time (ms) a process's first thread waited on a runqueue while runnable (its schedstat's second field), one read;
+ * none for a process gone or a system without /proc.
+ */
+const queuedOf = (pid: string): number =>
+	Option.match(
+		Option.flatMap(textOf(`/proc/${pid}/schedstat`), (text) =>
+			Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.waited)
+		),
+		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
 	)
 
 /**
@@ -322,12 +357,7 @@ const movingPlus = (
  * for a process gone or a system without /proc.
  */
 const effortOfFields = (pid: string, field: (field: number) => number): Effort => {
-	const queued = Option.match(
-		Option.flatMap(textOf(`/proc/${pid}/schedstat`), (text) =>
-			Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.waited)
-		),
-		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
-	)
+	const queued = queuedOf(pid)
 	const written = Option.match(textOf(`/proc/${pid}/io`), {
 		onNone: () => 0,
 		onSome: (text) =>
@@ -356,14 +386,14 @@ const effortOfProcess = (pid: string): Effort =>
 	})
 
 /**
- * A judged process's own stir as its work counts it: its waits to run, and none of its writes. A process its case
- * judges (the case's own, or the worker its pool watches) touches storage on its own to fault its pages back and write
- * its runner's records, as its timers and its guard's readings wake it under memory pressure: an idle kill trial's case
- * process took 72 major faults and read 0.9 MB in a minute on cassowary (toolchain 182542c0, 2026-11-28), which read as a
- * move in every window, so a case blocked for good was never judged. Writes its descendants and its backends make still
- * move it.
+ * A judged process's own stir as its work counts it: its waits to run, and none of its writes, so its schedstat alone is
+ * read (queuedOf). A process its case judges (the case's own, or the worker its pool watches) touches storage on its own
+ * to fault its pages back and write its runner's records, as its timers and its guard's readings wake it under memory
+ * pressure: an idle kill trial's case process took 72 major faults and read 0.9 MB in a minute on cassowary (toolchain
+ * 182542c0, 2026-11-28), which read as a move in every window, so a case blocked for good was never judged. Writes its
+ * descendants and its backends make still move it.
  */
-const queuedOnly = (stir: Stir): Stir => ({ queued: stir.queued, written: 0 })
+const judgedStir = (pid: string): Stir => ({ queued: queuedOf(pid), written: 0 })
 
 /** Two stirs summed. */
 const stirPlus = (one: Stir, other: Stir): Stir => ({
@@ -845,7 +875,7 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
  * counts alone.
  */
 export const ownWork = (wall: number, own: number): TreeWork => {
-	const stirOwn = () => queuedOnly(effortOfProcess("self").stir)
+	const stirOwn = (): Stir => judgedStir("self")
 	const self = statOf("self")
 	const since = bootMillisNow()
 	const reaped = (stat: Option.Option<(field: number) => number>) =>
@@ -866,14 +896,14 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 			holding: waitsHolding(),
 			stir: stirOwn(),
 			carried: 0,
-			runtime: runtimeOf("self"),
+			runtime: ownRuntime(),
 			moving: new Map([[JUDGED, own + reaped(self)]]),
 			members: new Set([JUDGED]),
 			carriers: new Set()
 		},
 		waited: ownWaited,
 		holding: waitsHolding,
-		runtime: () => observedRead(() => runtimeOf("self")),
+		runtime: () => observedRead(ownRuntime),
 		effort: () => {
 			const reading = process.threadCpuUsage()
 			const cpu = ownCpu() + reaped(statOf("self"))
@@ -966,7 +996,7 @@ export const processWork = (
 			const helped = helping(helpersApart(helpers(), members))
 			const its = Option.match(pid, {
 				onNone: () => noStir,
-				onSome: (id) => queuedOnly(effortOfProcess(String(id)).stir)
+				onSome: (id) => judgedStir(String(id))
 			})
 			const judged = Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) })
 			return {

@@ -138,8 +138,8 @@ export const threadsShared = property.exhaust(threadings, {
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: `export const nodePoolFlag = \`--v8-pool-size=\${processors}\`\n`,
-			replacement: `export const nodePoolFlag = \`--v8-pool-size=\${allowanceOf(cpuFactsAt(""))}\`\n`,
+			original: "export const nodePoolFlag = poolFlagOf(processors)\n",
+			replacement: 'export const nodePoolFlag = poolFlagOf(allowanceOf(cpuFactsAt("")))\n',
 			why: "Each Node process a task starts sizes V8's background pool to the whole allowance, not its share; the property fails for the test task."
 		},
 		{
