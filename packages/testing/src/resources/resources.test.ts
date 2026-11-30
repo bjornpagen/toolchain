@@ -1962,7 +1962,7 @@ export const aFreshCarrierCountsFromItsNaming = property.exhaust(finite(int(1, 2
 })
 
 export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes), {
-	box: "a statement of a case's session behind a lock a session holds idle in its transaction, while another process's session works on the same server, under a deadline of 1 or 2 s",
+	box: "a statement of a case's session behind a lock a session holds idle in its transaction, while another process's session works on the same server forty deadlines, under a deadline of 1 or 2 s",
 	needs: { services },
 	situations: [],
 	check:
@@ -1978,14 +1978,21 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 							const sibling = yield* outsideSession(clone.member, clone.name)
 							yield* sibling(busyFor(shape.deadline * 40))
 							const superuser = yield* cluster.superuser(clone.member, clone.name)
-							yield* awaitFact(
+							const siblingPid = yield* awaitFact(
 								Effect.map(
 									single(
 										superuser,
-										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'active' AND query LIKE 'DO %'",
+										"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'active' AND query LIKE 'DO %'",
 										[]
 									),
-									(working) => (working === "1" ? Option.some(true) : Option.none())
+									Option.fromNullishOr
+								)
+							)
+							yield* Effect.addFinalizer(() =>
+								Effect.ignore(
+									single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
+										siblingPid
+									])
 								)
 							)
 							const holder = yield* undeclaredSession(clone.member, clone.name)
@@ -1998,7 +2005,15 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 								Effect.as(waiter.query("SELECT count(*)::text FROM held", []), "answered"),
 								Effect.map(overrun(work, deadlineBound(shape.deadline)), (judged) => judged.kind)
 							).pipe(Effect.ensuring(Effect.orDie(holder("ROLLBACK"))))
-							assert.equal(verdict, "stalled")
+							const siblingThen = yield* single(
+								superuser,
+								"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE pid = $1::int4 AND state = 'active'",
+								[siblingPid]
+							)
+							assert.deepEqual(
+								{ verdict, sibling: siblingThen === "1" ? "working" : "done" },
+								{ verdict: "stalled", sibling: "working" }
+							)
 						})
 					),
 					ctx
@@ -2006,7 +2021,7 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 			),
 	oracle: {
 		kind: "specification",
-		name: "a statement behind a lock that only a session idle in its transaction holds waits on a client, not on the member: no holder carries it, the server's other work lends it nothing, and it is judged a stall"
+		name: "a statement behind a lock that only a session idle in its transaction holds waits on a client, not on the member: no holder carries it, the server's other work lends it nothing, and it is judged a stall while that work goes on"
 	},
 	kept: [],
 	kills: [
@@ -2016,7 +2031,7 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 				"\t\tSELECT h.pid::text FROM blockers JOIN pg_catalog.pg_stat_activity AS h ON h.pid = blockers.pid\n",
 			replacement:
 				"\t\tSELECT h.pid::text FROM pg_catalog.pg_stat_activity AS h CROSS JOIN (SELECT asked.pid AS waiter) AS blockers\n",
-			why: "A backend behind a lock is carried by every working backend of its server, whoever holds the lock, as a claim read a lock wait as work: a case whose own session holds the lock idle in its transaction while its client awaits the statement behind it is moved by others' work and never judged (grizzle's budget.test.ts under its first kill, 2026-11-22: 14 to 73 minutes and more with no verdict); the property fails, never judged."
+			why: "A backend behind a lock is carried by every working backend of its server, whoever holds the lock, as a claim read a lock wait as work: a case whose own session holds the lock idle in its transaction while its client awaits the statement behind it is moved by others' work and never judged (grizzle's budget.test.ts under its first kill, 2026-11-22: 14 to 73 minutes and more with no verdict); the guard judges the wait only once the sibling's work has ended, and the property fails."
 		}
 	]
 })
