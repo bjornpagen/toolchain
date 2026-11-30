@@ -32,11 +32,12 @@
 import { Array as Arr, Clock, Effect, Option, Order, String as Str } from "effect"
 import { TestClock } from "effect/testing"
 import { assert } from "#assert.ts"
-import { aimed, finite, int } from "#gen.ts"
+import { aimed, element, finite, int } from "#gen.ts"
 import { property, ReplayToken } from "#property.ts"
 import {
 	CASE_NEED_FAILURES,
 	caseEnds,
+	withDescriptors,
 	caseNeedFailures,
 	checkings,
 	CHECKINGS,
@@ -659,10 +660,50 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
  * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
  * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
  * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
- * yields reads as many as every other, its guard's first refresh's walk of the process's descriptors among them
- * (runner/backends.ts heldBy, a read a descriptor, bounded by what the process holds, never by how many cases ran), so
- * twice the cases read twice the files. A count, never a clock.
+ * yields reads as many as every other, so twice the cases read twice the files. A count, never a clock.
  */
+/**
+ * A yielding case's guard reads none of its process's descriptors, however many the process holds: the process's own
+ * sockets are those its guard saw connect and not close (runner/observe.ts guardSockets, runner/backends.ts socketsOf),
+ * read in work bounded by its open connections, where each case's first refresh walked /proc/self/fd, a link read a
+ * descriptor. Inline searches of 16 yielding cases read as many files with 16 or 48 descriptors more open as with none.
+ * A count, never a clock.
+ */
+export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
+	finite((source) => source.draw(element([16, 48] as const))),
+	{
+		box: "inline searches of 16 planted cases that each yield once, with no descriptor more open in the process and with 16 or 48 more, after two searches of 8 that name the runtime's threads and read what a process reads once",
+		needs: {},
+		situations: [],
+		check: () => (held) =>
+			Effect.gen(function* () {
+				yield* workReadsOver("after a yield", 8)
+				yield* workReadsOver("after a yield", 8)
+				const none = yield* workReadsOver("after a yield", 16)
+				const more = yield* withDescriptors(held, workReadsOver("after a yield", 16))
+				assert.equal(
+					more,
+					none,
+					`16 yielding cases read ${String(none)} files with no descriptor more open, ${String(more)} with ${String(held)}`
+				)
+			}),
+		oracle: {
+			kind: "specification",
+			name: "the bound: a case's guard reads its process's own sockets off what it saw connect, so the descriptors the process holds cost no case a read"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					'\t\tpid === "self" && ledger.root === "/proc" ? guardSockets() : { kind: "unregistered" }\n',
+				replacement: '\t\t{ kind: "unregistered" }\n',
+				why: "A guard reads this process's sockets off its descriptors, a link read a descriptor at each yielding case's first refresh, so a worker holding many descriptors pays each case a read of every one; the cases with more descriptors open read more files, and the property fails."
+			}
+		]
+	}
+)
+
 export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
 	box: "inline searches of 16 and 24 planted cases, each ending synchronously or after one yield, after two searches of 8 that name the runtime's threads and read what a process reads once",
 	needs: {},

@@ -1,6 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Record as Rec, Result, String as Str } from "effect"
-import { unwatched } from "#runner/observe.ts"
+import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
 
 /**
  * The PostgreSQL backends a process tree is the client of, found by construction from the tree's own sockets, never by a
@@ -601,9 +601,21 @@ const readServed = (ledger: BackendLedger): void => {
 	}
 }
 
-/** The sockets the processes of `pids` hold. */
+/**
+ * The sockets `pid`'s process holds, in the ledger's /proc: this process's own, where the ledger reads the machine's and
+ * the guard knows every socket it connected (runner/observe.ts guardSockets), as the guard registered them, work bounded
+ * by its open connections; any other process's, and this one's where the guard does not know them all, by its
+ * descriptors (socketsAt), a link read a descriptor.
+ */
+const socketsOf = (ledger: BackendLedger, pid: string): ReadonlyArray<string> => {
+	const own: OwnSockets =
+		pid === "self" && ledger.root === "/proc" ? guardSockets() : { kind: "unregistered" }
+	return own.kind === "registered" ? Arr.fromIterable(own.inodes) : socketsAt(ledger.root, pid)
+}
+
+/** The sockets the processes of `pids` hold (socketsOf). */
 const heldBy = (ledger: BackendLedger, pids: ReadonlyArray<string>): ReadonlySet<string> =>
-	new Set(Arr.flatMap(pids, (pid) => socketsAt(ledger.root, pid)))
+	new Set(Arr.flatMap(pids, (pid) => socketsOf(ledger, pid)))
 
 /**
  * The ledger brought up to the sockets `pids` hold: a socket no longer held let go; the socket tables read, by `tables`,

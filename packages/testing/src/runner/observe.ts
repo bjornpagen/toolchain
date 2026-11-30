@@ -5,6 +5,7 @@ import type { ChildOutcome, ChildRecord, RecordSoFar } from "#runner/child-recor
 import {
 	type Act,
 	type After,
+	type Answer,
 	answering,
 	asIs,
 	cwdOf,
@@ -131,6 +132,7 @@ export const unwatched = Object.freeze({
 	readFileSync: process.getBuiltinModule("node:fs").readFileSync,
 	readdirSync: process.getBuiltinModule("node:fs").readdirSync,
 	readlinkSync: process.getBuiltinModule("node:fs").readlinkSync,
+	fstatSync: process.getBuiltinModule("node:fs").fstatSync,
 	existsSync: process.getBuiltinModule("node:fs").existsSync,
 	spawn: process.getBuiltinModule("node:child_process").spawn,
 	Worker: process.getBuiltinModule("node:worker_threads").Worker
@@ -217,6 +219,20 @@ type LiveReading =
 type Live = Readonly<{ unit: number; command: string; reading: LiveReading }>
 
 /**
+ * The sockets this process holds, as the guard knows them (guardSockets): every socket its code connected and has not
+ * closed (`registered`, each by its descriptor's inode once it has one), whole while the guard has seen every
+ * connection the process made, as it does from the worker's first act (guardInstalled) until a thread of a property's
+ * runs (its connections are its own thread's Socket's, which no wrapper of this thread sees); else none known
+ * (`unregistered`: no guard installed, or a property's thread started), the process's descriptors the one account of them.
+ */
+export type OwnSockets =
+	| Readonly<{ kind: "registered"; inodes: ReadonlySet<string> }>
+	| Readonly<{ kind: "unregistered" }>
+
+/** A socket the guard saw connect: its descriptor's inode, none until its handle holds one (a host's name looked up first). */
+type Connected = { inode: string | undefined }
+
+/**
  * The process's guard: its window; whether the window has observed past every key; the observation made outside any
  * window, which the next window is told; how deep in Node's module loader it is; the keyable reads the process made,
  * each once, those not yet drained apart, and who made the windows' keyable reads since the last drain; the watched
@@ -239,6 +255,7 @@ const guard: {
 	runnersOwn: () => boolean
 	collecting: () => CollectedActs | undefined
 	recorded: (reads: ReadonlyArray<KeyedRead>, observation: Observation | undefined) => void
+	sockets: Map<object, Connected> | undefined
 } = {
 	window: { kind: "closed" },
 	seen: false,
@@ -254,7 +271,37 @@ const guard: {
 	held: new Set(),
 	runnersOwn: () => false,
 	collecting: () => undefined,
-	recorded: () => undefined
+	recorded: () => undefined,
+	sockets: undefined
+}
+
+/**
+ * The sockets this process holds as the guard knows them (OwnSockets): each registered socket's inode, read off its
+ * handle's descriptor (fstat(2)) the first time it holds one, so a guard's refresh reads the process's own sockets in
+ * work bounded by its open connections, never a walk of every descriptor it holds (runner/backends.ts heldBy).
+ */
+export const guardSockets = (): OwnSockets => {
+	const sockets = guard.sockets
+	if (sockets === undefined) {
+		return { kind: "unregistered" }
+	}
+	const inodes = new Set<string>()
+	for (const [socket, connected] of sockets) {
+		const handle: unknown = Reflect.get(socket, "_handle")
+		const fd: unknown =
+			typeof handle === "object" && handle !== null ? Reflect.get(handle, "fd") : undefined
+		if (connected.inode === undefined && typeof fd === "number" && fd >= 0) {
+			try {
+				connected.inode = String(unwatched.fstatSync(fd).ino)
+			} catch {
+				connected.inode = undefined
+			}
+		}
+		if (connected.inode !== undefined) {
+			inodes.add(connected.inode)
+		}
+	}
+	return { kind: "registered", inodes }
 }
 
 /**
@@ -869,20 +916,40 @@ export const guardInstalled = (
 	/**
 	 * A socket's connection, however it is reached (net.connect, net.createConnection, tls.connect, a client's own
 	 * Socket, fetch's), by its first arguments: to one of the run's own servers (guardServers), a keyable read of the
-	 * PostgreSQL that serves it, the runner's or a property's alike; to anything else, an observation.
+	 * PostgreSQL that serves it, the runner's or a property's alike; to anything else, an observation. Every socket that
+	 * connects, whoever's, is registered as the process's own (guardSockets) until it closes: connect answers its
+	 * socket.
 	 */
-	const socketHost: object = process.getBuiltinModule("node:net").Socket.prototype
+	const sockets = new Map<object, Connected>()
+	guard.sockets = sockets
+	const Socket = process.getBuiltinModule("node:net").Socket
+	const registered = (answer: Answer): Answer => {
+		const socket = answer.kind === "gave" ? answer.value : undefined
+		if (!(socket instanceof Socket)) {
+			return answer
+		}
+		const known = sockets.get(socket)
+		if (known === undefined) {
+			sockets.set(socket, { inode: undefined })
+			socket.once("close", () => {
+				sockets.delete(socket)
+			})
+		} else {
+			known.inode = undefined
+		}
+		return answer
+	}
 	wrapped(
-		socketHost,
+		Socket.prototype,
 		"connect",
 		(args) => {
 			const target = connectionTargetOf(args)
 			if (guard.loading === 0 && guard.servers.has(target)) {
 				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())
-				return undefined
+				return registered
 			}
 			saw({ kind: "network", call: "connect", target })
-			return undefined
+			return registered
 		},
 		asIs
 	)
@@ -902,6 +969,7 @@ export const guardInstalled = (
 	threadsHost["Worker"] = class extends Original {
 		constructor(filename: string | URL, options: WorkerOptions | undefined) {
 			saw({ kind: "thread", entry: String(filename) })
+			guard.sockets = undefined
 			super(filename, options)
 		}
 	}

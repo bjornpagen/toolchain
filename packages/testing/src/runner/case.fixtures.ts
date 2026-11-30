@@ -711,3 +711,27 @@ export const workReadsOver = (end: CaseEnd, cases: number) =>
 		yield* searchedAt(endingProperty(end, cases), fullRun(`work-reads/${end}`, 0))
 		return guardReads() - before
 	})
+
+/**
+ * What `effect` gives with `held` more descriptors open in this process while it runs: this module's own file opened
+ * `held` times, closed after, so a guard that walked the process's descriptors for its sockets would read `held` links
+ * more at each yielding case's first refresh.
+ */
+export const withDescriptors = <A, E, R>(
+	held: number,
+	effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+	Effect.acquireUseRelease(
+		Effect.sync(() =>
+			Array.from({ length: held }, () =>
+				process.getBuiltinModule("node:fs").openSync(import.meta.filename, "r")
+			)
+		),
+		() => effect,
+		(descriptors) =>
+			Effect.sync(() => {
+				for (const descriptor of descriptors) {
+					process.getBuiltinModule("node:fs").closeSync(descriptor)
+				}
+			})
+	)
