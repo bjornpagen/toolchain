@@ -477,6 +477,76 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 	}
 )
 
+/**
+ * A worker's first parse starts its parser as the runner's own process (syntax.ts parser): a property whose case is its
+ * worker's first parse, and one whose case passes at once after it, each run on a fresh pool of one worker, observe
+ * nothing past their keys, so both are cached. Oracle: the specification, over what the pool says each observed.
+ */
+export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean), {
+	box: "a property whose case is its worker's first parse, then one that passes at once, or the parse alone",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(thenAnother) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const seen = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							guide: "notes",
+							runs: [],
+							stall: needStallMillis,
+							bounding: "summed"
+						})
+						const ids = [
+							"src/runner/pool.fixtures.ts#parsesFirst",
+							...(thenAnother ? ["src/runner/pool.fixtures.ts#passesAtOnce"] : [])
+						]
+						return yield* Effect.forEach(ids, (id) =>
+							Effect.gen(function* () {
+								const ran = yield* pool.evaluator.evaluate(
+									[shortCase(id, runnerLimits.deadline)],
+									() => true
+								)
+								yield* pool.retire(id)
+								const observed = yield* pool.observed(id)
+								return {
+									outcomes: Arr.map(Arr.flatten(ran), (result) => result.outcome.kind),
+									observed: Option.isSome(observed.unclean) || Option.isSome(observed.own)
+								}
+							})
+						)
+					})
+				)
+				assert.deepEqual(
+					seen,
+					Arr.map(thenAnother ? [0, 1] : [0], () => ({ outcomes: ["passed"], observed: false }))
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a worker's parser is the runner's own process, so the unit whose case first parses, and every unit after it, observes nothing past its key"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/syntax.ts",
+			original: "const parser: Effect.Effect<API, SyntaxUnread> = asInfrastructure(\n",
+			replacement: "const parser: Effect.Effect<API, SyntaxUnread> = ((parse) => parse)(\n",
+			why: "A worker's parser starts as its first parsing case's child, as it did: the guard follows it and reads it as a child still running as the unit ended, so that unit, and every unit after it on the worker, is never cached (70 properties of grizzle's census 5); the property fails."
+		}
+	]
+})
+
 export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 	box: "a worker whose case sends its parent a message the pool's protocol does not read, then waits for nothing, and one whose case passes at once",
 	needs: { checkout: Checkout.dir },

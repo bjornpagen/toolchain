@@ -1,6 +1,7 @@
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import type * as ts from "typescript/ast"
 import { API } from "typescript/sync"
+import { asInfrastructure } from "#runner/infrastructure.ts"
 
 /**
  * TypeScript's syntax as the library reads it, through one door: TypeScript 7's native parser, one compiler process
@@ -22,14 +23,21 @@ declare global {
 	var bjornpagenTestingParser: API | undefined
 }
 
-/** This process's native parser, started at its first parse. */
-const parser: Effect.Effect<API, SyntaxUnread> = Effect.try({
-	try: () => {
-		globalThis.bjornpagenTestingParser ??= new API()
-		return globalThis.bjornpagenTestingParser
-	},
-	catch: (cause) => SyntaxUnread.make({ file: Option.none(), cause })
-})
+/**
+ * This process's native parser, started at its first parse as the runner's own work (runner/infrastructure.ts), never
+ * a property's: its compiler process outlives the unit whose case first parsed, and started as that case's child the
+ * guard followed it (runner/observe.ts) and read it as a child still running as the unit ended, so the first unit of
+ * every worker that parsed was never cached (70 properties of grizzle's census 5, SWEEP-ADAPTER, 2026-11-30).
+ */
+const parser: Effect.Effect<API, SyntaxUnread> = asInfrastructure(
+	Effect.try({
+		try: () => {
+			globalThis.bjornpagenTestingParser ??= new API()
+			return globalThis.bjornpagenTestingParser
+		},
+		catch: (cause) => SyntaxUnread.make({ file: Option.none(), cause })
+	})
+)
 
 /**
  * What `read` makes of `text`'s syntax tree, parsed as the file named `file` (an absolute path, whose extension is its

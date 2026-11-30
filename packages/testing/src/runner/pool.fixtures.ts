@@ -9,6 +9,7 @@ import { unwatched } from "#runner/observe.ts"
 import type { Batch } from "#runner/protocol.ts"
 import { WorkerIndex } from "#runner/services.ts"
 import { helpersMark, helpersSince, helpersStated, ownCpu } from "#runner/work.ts"
+import { syntaxOf } from "#syntax.ts"
 
 /**
  * The pool's teardown property (pool.test.ts) runs a planted property on a pool of its own: this module is that
@@ -575,6 +576,20 @@ export const endOfRunAgain = (silence: RunAgain): string => {
 			return "ended (SIGKILL) by a crash or a signal the pool did not send"
 	}
 }
+
+/**
+ * A property planted to parse a line of TypeScript in its case (syntax.ts syntaxOf), the first parse of its worker, which
+ * starts the worker's parser.
+ */
+export const parsesFirst = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: {},
+	situations: [],
+	check: () => () => Effect.orDie(syntaxOf("/planted/parsed.ts", "const a = 1\n", () => undefined)),
+	oracle: { kind: "specification", name: "a property planted to parse in its case" },
+	kept: [],
+	kills: []
+})
 
 /** A property planted to pass at once, with no need: the next unit a silenced worker is sent. */
 export const passesAtOnce = property.exhaust(finite(int(0, 1)), {
