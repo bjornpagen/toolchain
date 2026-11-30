@@ -49,8 +49,8 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: "\t\t\t\tfor (const one of outcome.acts.reads) {\n",
-			replacement: "\t\t\t\tfor (const one of outcome.acts.reads.slice(0, 0)) {\n",
+			original: "\t\t\tfor (const one of acts.reads) {\n",
+			replacement: "\t\t\tfor (const one of acts.reads.slice(0, 0)) {\n",
 			why: "A child's reads are kept from its property's trace, so a property whose child reads a fixture is answered from the cache after the fixture changed; the property fails."
 		},
 		{

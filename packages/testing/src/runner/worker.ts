@@ -25,7 +25,7 @@ import {
 	Stopped,
 	stoppedOf
 } from "#runner/case.ts"
-import { childOutcomeOf } from "#runner/child-record.ts"
+import { childReader } from "#runner/child-record.ts"
 import { askedClosuresOf } from "#runner/closure-requests.ts"
 import { collectingNow } from "#runner/collected.ts"
 import { asInfrastructure, inInfrastructure } from "#runner/infrastructure.ts"
@@ -122,7 +122,7 @@ const main = Effect.gen(function* () {
 	if (guide === "blocks") {
 		yield* startProcessCoverage
 	}
-	guardChildren(childOutcomeOf)
+	guardChildren(childReader)
 	guardRunnerOwn(inInfrastructure)
 	guardCollecting(collectingNow)
 	const config = yield* configOf(root)

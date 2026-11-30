@@ -12,7 +12,9 @@ import { ran } from "#runner/consumer.fixtures.ts"
  * One act: connecting to a socket the run's own server listens at (one the guard was told of) or to another's; reading
  * a file's bytes; probing a path that is not there; resolving a path through realpath's callback form, which walks it
  * with lstat, stat and readlink; reading a symbolic link's text; reading a file's status; reading what the process made
- * itself; or starting a child process that reads a file (cat, which the guard traces under strace once given its reader).
+ * itself; starting a child process that reads a file (cat, which the guard traces under strace once given its reader);
+ * or starting one that reads a file and is still running as the unit ends, a Node child (which records its own reads)
+ * or cat (traced), as a worker keeps a child of its own across its units.
  */
 const ACTS = [
 	"a connection to the run's own server",
@@ -23,7 +25,9 @@ const ACTS = [
 	"a link read",
 	"a file's status read",
 	"its own file read",
-	"a child that reads a file"
+	"a child that reads a file",
+	"a Node child that reads a file and outlives its unit",
+	"a traced child that reads a file and outlives its unit"
 ] as const
 
 export type Act = (typeof ACTS)[number]
@@ -33,13 +37,14 @@ export const acts = finite((source): Act => source.draw(element(ACTS)))
 
 /**
  * What the guard made of an act: the keyable reads it drained of the case's own directory and of the run's PostgreSQL
- * (a child's reads of the machine's programs and libraries left out), by kind, and whether it told an observation.
+ * (a child's reads of the machine's programs and libraries left out), by kind, and the observation it told, if any: a
+ * child's by the command it names, any other by its kind (runner/observe.ts Observation).
  */
-type Made = Readonly<{ reads: ReadonlyArray<string>; observed: boolean }>
+type Made = Readonly<{ reads: ReadonlyArray<string>; observed: string | null }>
 
-/** What the program prints: the drained reads (`<kind> <path>`) and whether an observation was told. */
+/** What the program prints: the drained reads (`<kind> <path>`) and the observation told (Made), null where none was. */
 const Printed = Schema.fromJsonString(
-	Schema.Struct({ reads: Schema.Array(Schema.String), observed: Schema.Boolean })
+	Schema.Struct({ reads: Schema.Array(Schema.String), observed: Schema.NullOr(Schema.String) })
 )
 
 /** The program's body for `act`, which runs in the open window; `data` a file it reads, `here` a directory of its own. */
@@ -63,6 +68,32 @@ const actText = (act: Act): string => {
 			return "fs.mkdirSync(here + '/made'); fs.writeFileSync(here + '/made/file', 'x'); fs.readFileSync(here + '/made/file')"
 		case "a child that reads a file":
 			return "child.spawnSync('cat', [data], { cwd: '/' })"
+		case "a Node child that reads a file and outlives its unit":
+			return "const kid = child.spawn(process.execPath, ['-e', \"require('node:fs').readFileSync(process.argv[1]); process.stdout.write('read\\\\n'); setInterval(() => {}, 1000)\", data], { cwd: '/', stdio: ['ignore', 'pipe', 'inherit'] }); await new Promise((resolve) => kid.stdout.once('data', resolve))"
+		case "a traced child that reads a file and outlives its unit":
+			return "const kid = child.spawn('cat', [data, '-'], { cwd: '/', stdio: ['pipe', 'pipe', 'inherit'] }); await new Promise((resolve) => kid.stdout.once('data', resolve))"
+	}
+}
+
+/**
+ * What the program does for `act` once the unit's reads are drained and its window closed: a child still running is
+ * ended, and waited for, so what the guard makes of its end is told before the program prints.
+ */
+const afterText = (act: Act): string => {
+	switch (act) {
+		case "a Node child that reads a file and outlives its unit":
+		case "a traced child that reads a file and outlives its unit":
+			return "kid.kill(); await new Promise((resolve) => kid.once('exit', resolve))"
+		case "a connection to the run's own server":
+		case "a connection to another server":
+		case "a file's bytes read":
+		case "a path probed and absent":
+		case "a path resolved":
+		case "a link read":
+		case "a file's status read":
+		case "its own file read":
+		case "a child that reads a file":
+			return ""
 	}
 }
 
@@ -81,10 +112,10 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 	return Arr.join(
 		[
 			`import { guardInstalled, guardWindow, guardDrain, guardServers, guardChildren } from "${observe}"`,
-			"let observed = false",
-			"guardInstalled(() => { observed = true })",
-			`const { childOutcomeOf } = await import("${recorded}")`,
-			"guardChildren(childOutcomeOf)",
+			"let observed = null",
+			"guardInstalled((observation) => { observed = observed ?? (observation.kind === 'child' ? observation.command : observation.kind) })",
+			`const { childReader } = await import("${recorded}")`,
+			"guardChildren(childReader)",
 			'const fs = await import("node:fs")',
 			'const net = await import("node:net")',
 			'const child = await import("node:child_process")',
@@ -101,6 +132,7 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 			actText(act),
 			"const reads = guardDrain().reads.filter((read) => read.kind === 'postgres' || read.path.startsWith(here)).map((read) => read.kind + ' ' + read.path.replace(here, '<here>'))",
 			"guardWindow({ kind: 'closed' })",
+			afterText(act),
 			"for (const server of servers) server.close()",
 			"console.log(JSON.stringify({ reads, observed }))",
 			""
@@ -147,7 +179,8 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 		)
 		return {
 			reads:
-				act === "a child that reads a file"
+				act === "a child that reads a file" ||
+				act === "a Node child that reads a file and outlives its unit"
 					? Arr.filter(printed.reads, Str.startsWith("file "))
 					: printed.reads,
 			observed: printed.observed
@@ -159,29 +192,32 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
  * PostgreSQL that serves it, to another an observation; a file's bytes a read of the file, an absent path's probe a read
  * of its presence, a path's resolution a read of where it resolves to and nothing of realpath's own walk of it, a link's
  * text a read of the link; a file's status an observation, which no key holds; what the process made itself nothing at
- * all; and a child's reads, under strace, reads of what it read (the file among them).
+ * all; a child's reads, under strace, reads of what it read (the file among them); a Node child still running as its
+ * unit ends its reads so far, read off its record at the drain, and nothing told as it ends after; a traced child still
+ * running then an observation of the unit, named by its command.
  */
-export const expectedOf = (
-	act: Act
-): Readonly<{ reads: ReadonlyArray<string>; observed: boolean }> => {
+export const expectedOf = (act: Act): Made => {
 	switch (act) {
 		case "a connection to the run's own server":
-			return { reads: ["postgres "], observed: false }
+			return { reads: ["postgres "], observed: null }
 		case "a connection to another server":
-			return { reads: [], observed: true }
+			return { reads: [], observed: "network" }
 		case "a file's bytes read":
-			return { reads: ["file <here>/data.txt"], observed: false }
+			return { reads: ["file <here>/data.txt"], observed: null }
 		case "a path probed and absent":
-			return { reads: ["presence <here>/data.txt.absent"], observed: false }
+			return { reads: ["presence <here>/data.txt.absent"], observed: null }
 		case "a path resolved":
-			return { reads: ["resolution <here>/data.txt"], observed: false }
+			return { reads: ["resolution <here>/data.txt"], observed: null }
 		case "a link read":
-			return { reads: ["link <here>/pointer"], observed: false }
+			return { reads: ["link <here>/pointer"], observed: null }
 		case "a file's status read":
-			return { reads: [], observed: true }
+			return { reads: [], observed: "read" }
 		case "its own file read":
-			return { reads: [], observed: false }
+			return { reads: [], observed: null }
 		case "a child that reads a file":
-			return { reads: ["file <here>/data.txt"], observed: false }
+		case "a Node child that reads a file and outlives its unit":
+			return { reads: ["file <here>/data.txt"], observed: null }
+		case "a traced child that reads a file and outlives its unit":
+			return { reads: [], observed: "cat" }
 	}
 }

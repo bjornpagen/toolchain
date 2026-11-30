@@ -370,10 +370,10 @@ const guardProgramOf = (
 			`import { guardInstalled, guardWindow, guardDrain, guardChildren } from "${url.pathToFileURL(`${library}/src/runner/observe.ts`).href}"`,
 			"let observed = false",
 			"guardInstalled(() => { observed = true })",
-			`const { childOutcomeOf } = await import("${url.pathToFileURL(`${library}/src/runner/child-record.ts`).href}")`,
+			`const { childReader } = await import("${url.pathToFileURL(`${library}/src/runner/child-record.ts`).href}")`,
 			"const records = []",
 			"let traced = 0",
-			"guardChildren((record) => { records.push(record.record ?? ''); traced += record.traces.length; return childOutcomeOf(record) })",
+			"guardChildren({ soFar: childReader.soFar, outcome: (record) => { records.push(record.record ?? ''); traced += record.traces.length; return childReader.outcome(record) } })",
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', unit: 1 })",
 			ran,
@@ -459,7 +459,7 @@ const guardedOf = (
 		])
 		const printed = yield* Effect.orDie(Schema.decodeEffect(Guarded)(Str.trim(guarded.stdout)))
 		const reported = yield* reportOf({ code: printed.code, stdout: printed.stdout })
-		const lines = Arr.flatMap(printed.records, linesOf)
+		const lines = Arr.flatMap(printed.records, (record) => linesOf(record).lines)
 		return {
 			reported,
 			reads: Arr.map(printed.reads, ([kind, path, outcome]): KeyedRead => ({

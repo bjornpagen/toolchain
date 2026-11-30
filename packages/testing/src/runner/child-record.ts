@@ -60,21 +60,27 @@ const lineAt = (
 
 /**
  * The lines of a record, each as its recorder wrote it, its fields NUL-separated and NUL-ended: each line all of whose
- * fields ended, in order, up to the first that did not (a child killed mid-write) or is no line.
+ * fields ended, in order, up to the first that did not (a child killed mid-write, or one still writing) or is no line;
+ * and how many of the text's characters those lines take (`taken`), where a reading of a live child's record goes on.
  */
-export const linesOf = (text: string): ReadonlyArray<RecordedLine> => {
+export const linesOf = (
+	text: string
+): Readonly<{ lines: ReadonlyArray<RecordedLine>; taken: number }> => {
 	const fields = Str.split("\u0000")(text)
 	const ended = fields.length - 1
 	const lines: Array<RecordedLine> = []
+	let taken = 0
 	for (let at = 0; at < ended;) {
 		const found = lineAt(fields, at)
 		if (Option.isNone(found) || at + found.value.taken > ended) {
-			return lines
+			return { lines, taken }
 		}
 		lines.push(found.value.line)
-		at += found.value.taken
+		for (const end = at + found.value.taken; at < end; at += 1) {
+			taken += (fields[at] ?? "").length + 1
+		}
 	}
-	return lines
+	return { lines, taken }
 }
 
 /** The acts and observation of a record's lines, and whether any recorder of it started. */
@@ -117,7 +123,7 @@ const recordedOf = (
  * gone) among them.
  */
 export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
-	const recorded = recordedOf(record.record === undefined ? [] : linesOf(record.record))
+	const recorded = recordedOf(record.record === undefined ? [] : linesOf(record.record).lines)
 	const traced = Arr.map(record.traces, straceActsOf)
 	const acts = ownedOut({
 		reads: Arr.flatMap([recorded.acts, ...traced], (one) => one.reads),
@@ -129,3 +135,33 @@ export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
 			: undefined
 	return { acts, observation: recorded.observation ?? unstarted }
 }
+
+/**
+ * What a live Node child's record holds from where its last reading stopped (`text`, its record past that point): the
+ * acts and first observation of its lines that have ended, and how many bytes of the text, encoded as the record holds
+ * it (UTF-8), they take, where the next reading goes on. The guard reads a child that outlives a unit so at the unit's drain (runner/observe.ts
+ * guardDrain), so the reads it made up to then are the unit's, keyed, and once it exits reads its whole record
+ * (childOutcomeOf).
+ */
+export type RecordSoFar = Readonly<{
+	acts: ChildActs
+	observation: Observation | undefined
+	taken: number
+}>
+
+/** A live Node child's record from where its last reading stopped (RecordSoFar). */
+const recordSoFarOf = (text: string): RecordSoFar => {
+	const { lines, taken } = linesOf(text)
+	const recorded = recordedOf(lines)
+	return {
+		acts: recorded.acts,
+		observation: recorded.observation,
+		taken: new TextEncoder().encode(Str.slice(0, taken)(text)).length
+	}
+}
+
+/**
+ * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): a live Node
+ * child's record so far (recordSoFarOf), and what an ended child did (childOutcomeOf).
+ */
+export const childReader = { soFar: recordSoFarOf, outcome: childOutcomeOf } as const

@@ -1,7 +1,7 @@
 import { registerHooks, syncBuiltinESMExports } from "node:module"
 import type { WorkerOptions } from "node:worker_threads"
 import { regex } from "arkregex"
-import type { ChildOutcome, ChildRecord } from "#runner/child-record.ts"
+import type { ChildOutcome, ChildRecord, RecordSoFar } from "#runner/child-record.ts"
 import {
 	type Act,
 	type After,
@@ -195,17 +195,33 @@ const targetOf = (given: unknown): string => {
 }
 
 /**
- * What reads a child's record directory once it has exited: the reader a worker gives the guard once its own modules
- * have loaded (runner/child-record.ts childOutcomeOf).
+ * What reads a watched child's record: a live Node child's record from where its last reading stopped (`soFar`), and a
+ * child's record directory once it has exited (`outcome`); the reader a worker gives the guard once its own modules
+ * have loaded (runner/child-record.ts childReader).
  */
-type ChildReader = (record: ChildRecord) => ChildOutcome
+type ChildReader = Readonly<{
+	soFar: (text: string) => RecordSoFar
+	outcome: (record: ChildRecord) => ChildOutcome
+}>
+
+/**
+ * How a watched child is read while it runs: a Node child's record so far, read at each drain (`recorded`: its reads up
+ * to then keyed as the drain's, wherever its unit), or not at all (`traced`: strace's trace of it is whole only once it
+ * ends, so a traced child still running as its unit ends is an observation of the unit).
+ */
+type LiveReading =
+	| Readonly<{ kind: "recorded"; drained: () => void }>
+	| Readonly<{ kind: "traced" }>
+
+/** A watched child that has not ended: the unit whose window started it, its command, and how it is read (LiveReading). */
+type Live = Readonly<{ unit: number; command: string; reading: LiveReading }>
 
 /**
  * The process's guard: its window; whether the window has observed past every key; the observation made outside any
  * window, which the next window is told; how deep in Node's module loader it is; the keyable reads the process made,
- * each once, those not yet drained apart, and who made the windows' keyable reads since the last drain; the children
- * the window started watched (recorded or traced) that have not ended; and the reader of their record directories,
- * none until a worker gives it.
+ * each once, those not yet drained apart, and who made the windows' keyable reads since the last drain; the watched
+ * children (recorded or traced) that have not ended, by their pid (Live); and the reader of their records, none until a
+ * worker gives it.
  */
 const guard: {
 	window: Window
@@ -215,7 +231,7 @@ const guard: {
 	traced: Set<string>
 	undrained: Array<KeyedRead>
 	by: ReadBy
-	running: Set<number>
+	live: Map<number, Live>
 	reader: ChildReader | undefined
 	observed: (observation: Observation, unit: number) => void
 	servers: Set<string>
@@ -231,7 +247,7 @@ const guard: {
 	traced: new Set(),
 	undrained: [],
 	by: "none",
-	running: new Set(),
+	live: new Map(),
 	reader: undefined,
 	observed: () => undefined,
 	servers: new Set(),
@@ -248,7 +264,6 @@ const guard: {
 export const guardWindow = (window: Window): void => {
 	guard.window = window
 	guard.seen = false
-	guard.running.clear()
 	if (window.kind === "closed" || guard.pending === undefined) {
 		return
 	}
@@ -347,16 +362,28 @@ export type Drained = Readonly<{ reads: ReadonlyArray<KeyedRead>; by: ReadBy }>
 
 /**
  * The process's reads since the last drain (Drained): what a worker sends its parent with each readying and unit it
- * answers (runner/worker.ts). A child the open window started under strace that has not ended is an observation of the
- * window first: its reads are not all known.
+ * answers (runner/worker.ts). Each live Node child's record is read first, up to its last line that has ended, so what
+ * a child that outlives its unit (a worker's own, started once and kept) read so far is this drain's, keyed; a child the
+ * open window started under strace that has not ended is an observation of the window first, named by its command: its
+ * reads are not all known.
  */
 export const guardDrain = (): Drained => {
-	if (guard.window.kind === "open" && guard.running.size > 0 && !guard.seen) {
-		guard.seen = true
-		guard.observed(
-			{ kind: "child", call: "a child still running as its unit ended", command: "?" },
-			guard.window.unit
-		)
+	for (const one of guard.live.values()) {
+		if (one.reading.kind === "recorded") {
+			one.reading.drained()
+		}
+	}
+	if (guard.window.kind === "open" && !guard.seen) {
+		const unit = guard.window.unit
+		for (const one of guard.live.values()) {
+			if (one.reading.kind === "traced" && one.unit === unit && !guard.seen) {
+				guard.seen = true
+				guard.observed(
+					{ kind: "child", call: "a child still running as its unit ended", command: one.command },
+					unit
+				)
+			}
+		}
 	}
 	const drained: Drained = { reads: guard.undrained, by: guard.by }
 	guard.undrained = []
@@ -391,7 +418,9 @@ export const guardInstalled = (
 		existsSync: fs.existsSync,
 		statSync: fs.statSync,
 		accessSync: fs.accessSync,
-		realpathNative: fs.realpathSync.native
+		realpathNative: fs.realpathSync.native,
+		fstatSync: fs.fstatSync,
+		readSync: fs.readSync
 	}
 	/** A call of the guard's own that may fail, its failure `failed`. */
 	const failing = <A>(call: () => A): A | "failed" => {
@@ -598,11 +627,16 @@ export const guardInstalled = (
 		wrapped(promisesHost, name, actOf(name, `promises.${name}`, act), runs)
 	}
 	/**
-	 * What a watched child is to its unit once it has ended: its record directory read and gone, its acts the process's
-	 * own (its makings the process's own data, its reads keyable reads), or an observation of the unit's window where
-	 * its outcome holds one.
+	 * What a watched child is to its unit: how it is read while it runs (LiveReading); once it has ended, its record
+	 * directory read and gone, its acts the process's own (its makings the process's own data, its reads keyable reads),
+	 * or an observation of the unit's window where its outcome holds one.
 	 */
-	type Watch = Readonly<{ command: string; ended: () => void; dropped: () => void }>
+	type Watch = Readonly<{
+		command: string
+		reading: LiveReading
+		ended: () => void
+		dropped: () => void
+	}>
 	/**
 	 * A child about to start for the open window, its call's arguments made over in place to watch it: a Node child
 	 * (its command, found as execvp(3) finds it, is this process's own Node) under its own recorder, any other under
@@ -679,8 +713,47 @@ export const guardInstalled = (
 				original.closeSync(sink)
 			}
 		}
+		const by = `${call} ${start.command}`
+		/**
+		 * A child's acts the process's own: its makings the process's own data, its reads keyable reads (those not of the
+		 * process's own data), and its first observation told.
+		 */
+		const applied = (acts: ChildOutcome["acts"], observation: Observation | undefined): void => {
+			for (const one of acts.made) {
+				made(one.path, one.directory)
+			}
+			for (const one of acts.reads) {
+				if (reading(one.path, by) === "kept") {
+					traced(one, into)
+				}
+			}
+			if (observation !== undefined) {
+				told(observation, into)
+			}
+		}
+		/** How many bytes of the live Node child's record have been read: its lines that had ended by the last drain. */
+		let readTo = 0
+		/** The live Node child's record past `readTo`, its lines that have ended applied (applied) and `readTo` moved past them. */
+		const drained = (): void => {
+			const fd = original.openSync(record, "r")
+			try {
+				const size = original.fstatSync(fd).size
+				if (size <= readTo) {
+					return
+				}
+				const bytes = new Uint8Array(size - readTo)
+				original.readSync(fd, bytes, 0, bytes.length, readTo)
+				const text = new TextDecoder().decode(bytes)
+				const soFar = reader.soFar(text)
+				readTo += soFar.taken
+				applied(soFar.acts, soFar.observation)
+			} finally {
+				original.closeSync(fd)
+			}
+		}
 		return {
 			command: start.command,
+			reading: isNode ? { kind: "recorded", drained } : { kind: "traced" },
 			ended: () => {
 				let recordText: string | undefined
 				const traces: Array<string> = []
@@ -692,25 +765,14 @@ export const guardInstalled = (
 						traces.push(text)
 					}
 				}
-				const outcome = reader({ node: isNode, record: recordText, traces })
+				const outcome = reader.outcome({ node: isNode, record: recordText, traces })
 				closed()
 				original.rmSync(directory, { recursive: true, force: true })
-				for (const one of outcome.acts.made) {
-					made(one.path, one.directory)
-				}
-				const by = `${call} ${start.command}`
 				if (isNode && runs !== undefined && reading(runs, by) === "kept") {
 					traced({ kind: "file", path: runs, outcome: "present" }, into)
 				}
-				for (const one of outcome.acts.reads) {
-					if (reading(one.path, by) === "kept") {
-						traced(one, into)
-					}
-				}
+				applied(outcome.acts, outcome.observation)
 				guard.by = "children"
-				if (outcome.observation !== undefined) {
-					told(outcome.observation, into)
-				}
 			},
 			dropped: () => {
 				closed()
@@ -719,7 +781,11 @@ export const guardInstalled = (
 		}
 	}
 	const childHost: Record<string, unknown> = process.getBuiltinModule("node:child_process")
-	/** Ends a watched child's watch once it exits, or makes it an observation of its window when the window closes first. */
+	/**
+	 * Ends a watched child's watch once it exits: a Node child's whatever its window, its record read at every drain while
+	 * it ran (guardDrain), so the rest of its reads are the next drain's; a traced child's where its unit's window is still
+	 * open, and an observation of its unit where the window closed first.
+	 */
 	const followed = (child: unknown, watch: Watch, unit: number): void => {
 		if (
 			typeof child !== "object" ||
@@ -730,13 +796,18 @@ export const guardInstalled = (
 			watch.dropped()
 			return
 		}
-		const pid = "pid" in child && typeof child.pid === "number" ? child.pid : -1
-		guard.running.add(pid)
+		if (!("pid" in child) || typeof child.pid !== "number") {
+			watch.dropped()
+			return
+		}
+		const pid = child.pid
+		guard.live.set(pid, { unit, command: watch.command, reading: watch.reading })
 		child.once("exit", () => {
-			const stillOpen =
-				guard.window.kind === "open" && guard.window.unit === unit && guard.running.has(pid)
-			guard.running.delete(pid)
-			if (stillOpen) {
+			guard.live.delete(pid)
+			if (
+				watch.reading.kind === "recorded" ||
+				(guard.window.kind === "open" && guard.window.unit === unit)
+			) {
 				watch.ended()
 				return
 			}
