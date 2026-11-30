@@ -340,13 +340,31 @@ const CountAnswer = Schema.Union([
 export type CountAnswer = typeof CountAnswer.Type
 
 /**
+ * A series' first cases as its process lists them without running any (Work `list`): each order, with how many
+ * decisions its space made in it (a sketch's, which the next branch of its enumeration must pass; none for a stream's
+ * case), so its search can run its cases one at a time to find the one that lost its worker (runner/search.ts
+ * isolated); or the result that stopped it before it listed, its property not readied on its process or its process
+ * lost.
+ */
+const Listed = Schema.Union([
+	Schema.Struct({
+		kind: Schema.Literal("listed"),
+		cases: Schema.Array(Schema.Struct({ order: CaseOrder, decisions: Schema.Finite }))
+	}),
+	Schema.Struct({ kind: Schema.Literal("stopped"), result: CaseResult })
+])
+
+export type Listed = typeof Listed.Type
+
+/**
  * What a unit holds: a batch of one property's cases, a series of them its process draws, or the count of an
  * exhaustion's space.
  */
 const Work = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("cases"), batch: Batch }),
 	Schema.Struct({ kind: Schema.Literal("series"), series: SeriesOrder }),
-	Schema.Struct({ kind: Schema.Literal("count"), count: CountOrder })
+	Schema.Struct({ kind: Schema.Literal("count"), count: CountOrder }),
+	Schema.Struct({ kind: Schema.Literal("list"), list: SeriesOrder })
 ])
 
 export type Work = typeof Work.Type
@@ -360,6 +378,8 @@ export const workOf = (work: Work): Readonly<{ property: string; cases: number }
 			return { property: work.series.property, cases: seriesCases(work.series.from) }
 		case "count":
 			return { property: work.count.property, cases: 0 }
+		case "list":
+			return { property: work.list.property, cases: 0 }
 	}
 }
 
@@ -367,7 +387,8 @@ export const workOf = (work: Work): Readonly<{ property: string; cases: number }
 const Done = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("cases"), results: Schema.Array(CaseResult) }),
 	Schema.Struct({ kind: Schema.Literal("series"), ran: SeriesRan }),
-	Schema.Struct({ kind: Schema.Literal("count"), answer: CountAnswer, cpu: Schema.Finite })
+	Schema.Struct({ kind: Schema.Literal("count"), answer: CountAnswer, cpu: Schema.Finite }),
+	Schema.Struct({ kind: Schema.Literal("list"), listed: Listed })
 ])
 
 export type Done = typeof Done.Type
@@ -395,6 +416,8 @@ export const deadlinesOf = (work: Work): number => {
 			return seriesCases(work.series.from) * work.series.deadline
 		case "count":
 			return work.count.cpu
+		case "list":
+			return seriesCases(work.list.from) * work.list.deadline
 	}
 }
 
@@ -410,6 +433,8 @@ export const longestDeadlineOf = (work: Work): number => {
 			return work.series.deadline
 		case "count":
 			return work.count.cpu
+		case "list":
+			return work.list.deadline
 	}
 }
 
@@ -428,6 +453,7 @@ export const firstEvaluationOf = (work: Work): Option.Option<Work> => {
 				series: { ...work.series, from: firstGroupOf(work.series.from, work.series.group) }
 			})
 		case "count":
+		case "list":
 			return Option.none()
 	}
 }
@@ -459,6 +485,7 @@ export const firstCaseCpuOf = (done: Done): number => {
 		case "series":
 			return done.ran.first
 		case "count":
+		case "list":
 			return 0
 	}
 }
@@ -476,6 +503,8 @@ export const ranOf = (done: Done): Readonly<{ cases: number; millis: number; cpu
 			return { cases: done.ran.ran, millis: done.ran.millis, cpu: done.ran.cpu }
 		case "count":
 			return { cases: 0, millis: 0, cpu: done.cpu }
+		case "list":
+			return { cases: 0, millis: 0, cpu: 0 }
 	}
 }
 
@@ -489,6 +518,7 @@ export const resultsOf = (done: Done): ReadonlyArray<CaseResult> => {
 			return done.results
 		case "series":
 		case "count":
+		case "list":
 			return [lostResult(misanswered, lostOtherwise)]
 	}
 }
@@ -500,6 +530,7 @@ export const seriesRanOf = (done: Done): SeriesRan => {
 			return done.ran
 		case "cases":
 		case "count":
+		case "list":
 			return {
 				ran: 0,
 				passed: 0,
@@ -520,6 +551,19 @@ export const countAnswerOf = (done: Done): CountAnswer => {
 			return done.answer
 		case "cases":
 		case "series":
+		case "list":
+			return { kind: "stopped", result: lostResult(misanswered, lostOtherwise) }
+	}
+}
+
+/** A list's answer, as its worker answered it; any other answer in its place stops it, lost. */
+export const listedOf = (done: Done): Listed => {
+	switch (done.kind) {
+		case "list":
+			return done.listed
+		case "cases":
+		case "series":
+		case "count":
 			return { kind: "stopped", result: lostResult(misanswered, lostOtherwise) }
 	}
 }
@@ -565,6 +609,8 @@ export const doneWith = (work: Work, result: CaseResult): Done => {
 			}
 		case "count":
 			return { kind: "count", answer: { kind: "stopped", result }, cpu: 0 }
+		case "list":
+			return { kind: "list", listed: { kind: "stopped", result } }
 	}
 }
 
@@ -594,6 +640,7 @@ export type Evaluator = Readonly<{
 	) => Effect.Effect<ReadonlyArray<ReadonlyArray<CaseResult>>>
 	series: (orders: ReadonlyArray<SeriesOrder>) => Effect.Effect<ReadonlyArray<SeriesRan>>
 	count: (order: CountOrder) => Effect.Effect<CountAnswer>
+	list: (series: SeriesOrder) => Effect.Effect<Listed>
 	width: Effect.Effect<number>
 	workers: number
 }>
@@ -638,11 +685,22 @@ export type Witnessed =
 	| Readonly<{ kind: "space"; cases: number }>
 
 /**
+ * How a finding whose case gave back no tape (a case used after it ended, a case lost with its process) names that
+ * case: by its replay token, its tape where its process gave one back or else the chooser that drew it (replay.ts
+ * ReplayCase); or, the one way a case goes unnamed, why: a case lost in a series or a batch of several whose cases,
+ * run again one at a time, lost no worker (runner/search.ts isolated), or a count, which runs no case.
+ */
+export type Witness =
+	| Readonly<{ kind: "token"; token: string }>
+	| Readonly<{ kind: "unnamed"; why: string }>
+
+/**
  * Why a property failed: a case failed (shrunk as far as it went), hung, used its case after it ended, or was lost
  * with its process (by its pool's bound or otherwise, LostBy); a need of the property did not open on a process or failed a case there, so no case of it was
  * judged (`unopened`, borne by no case, printed once, never shrunk); a required situation no witness reached; a kept or replayed token that no longer runs as it
  * says (`stale`); or an exhaustion's space too large to count within the case deadline. Every case-borne finding names
- * where its case came from and prints it as it ran, with its replay token where it has one.
+ * where its case came from and prints it as it ran, with its replay token: a failed or hung case's by its tape, a stale
+ * one's as it was given, and a misused or lost case's as its Witness names it.
  */
 export type Finding =
 	| Readonly<{
@@ -663,15 +721,28 @@ export type Finding =
 			printed: Printed
 			token: string
 	  }>
-	| Readonly<{ kind: "misused"; phase: CasePhase; where: string; printed: Printed }>
-	| Readonly<{ kind: "lost"; phase: CasePhase; where: string; by: LostBy; report: string }>
+	| Readonly<{
+			kind: "misused"
+			phase: CasePhase
+			where: string
+			printed: Printed
+			witness: Witness
+	  }>
+	| Readonly<{
+			kind: "lost"
+			phase: CasePhase
+			where: string
+			by: LostBy
+			report: string
+			witness: Witness
+	  }>
 	| Readonly<{ kind: "unopened"; need: string; message: string }>
 	| Readonly<{
 			kind: "unreached"
 			missing: Arr.NonEmptyReadonlyArray<string>
 			witnessed: Witnessed
 	  }>
-	| Readonly<{ kind: "stale"; phase: CasePhase; where: string; why: string }>
+	| Readonly<{ kind: "stale"; phase: CasePhase; where: string; why: string; token: string }>
 	| Readonly<{ kind: "uncountable"; box: string; deadline: number }>
 
 /** What a property's cases measured (Case.measure): each name's sum over every case its search ran, by first use. */

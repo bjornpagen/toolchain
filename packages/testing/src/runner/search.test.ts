@@ -34,7 +34,7 @@
  */
 import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
-import { boolean, characterOf, int, string } from "#gen.ts"
+import { boolean, characterOf, finite, int, string } from "#gen.ts"
 import { type Case, property, ReplayToken } from "#property.ts"
 import { replayTokenOf } from "#replay.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
@@ -96,7 +96,9 @@ import {
 	widths,
 	widthSketches,
 	witnessLimits,
-	witnessRun
+	witnessRun,
+	lossSearched,
+	lossShapes
 } from "#runner/search.fixtures.ts"
 
 /** A drawn inner search's limits and run: its rotating cases, floor, window, width and run seed. */
@@ -399,10 +401,8 @@ export const staleReplays = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/runner/search.ts",
-				original:
-					"\t\t\treturn Effect.succeed<TokenRan>(\n\t\t\t\tranExactly(result, replayed.values.length)",
-				replacement:
-					'\t\t\treturn Effect.succeed<TokenRan>(\n\t\t\t\tresult.drew.kind === "complete"',
+				original: "\t\t\treturn ranExactly(result, replayed.values.length)\n",
+				replacement: '\t\t\treturn result.drew.kind === "complete"\n',
 				why: "A replay whose property leaves some of its token's draws over passes, its leftover draws accepted (replay-leftover-accepted, re-anchored from explore.ts to the new search's token run); the stale replay property fails."
 			}
 		]
@@ -426,7 +426,7 @@ export const keptNeverWitnesses = property.explore(
 					const id = "kept only/inner"
 					const verdict = yield* searchedAt(
 						rareByDraw(magic, [
-							keptOf(id, { drawn: { kind: "unsteered" }, values: [value, magic] })
+							keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value, magic] })
 						]),
 						{ ...fullRun(id, seed), limits: { ...runnerLimits, steered: 0 }, width }
 					)
@@ -456,7 +456,9 @@ export const keptDrawsPrinted = property.explore(
 				Effect.gen(function* () {
 					const id = "kept draws/inner"
 					const verdict = yield* searchedAt(
-						rareDraw([keptOf(id, { drawn: { kind: "unsteered" }, values: [value, draw] })]),
+						rareDraw([
+							keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value, draw] })
+						]),
 						fullRun(id, seed)
 					)
 					assert.deepEqual(
@@ -502,7 +504,7 @@ export const keptStale = property.explore(
 					const values = ranOut ? [value] : [value, over, extra]
 					c.note(ranOut ? "draws run out" : "draws left over")
 					const verdict = yield* searchedAt(
-						rareDraw([keptOf(id, { drawn: { kind: "unsteered" }, values })]),
+						rareDraw([keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values })]),
 						fullRun(id, seed)
 					)
 					assert.deepEqual(staleOf(verdict), Option.some("kept"))
@@ -515,9 +517,9 @@ export const keptStale = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/runner/search.ts",
-				original: '\tchooser: { kind: "forced", values: Float64Array.from(replayed.values) },',
+				original: '\t\t\treturn { kind: "forced", values: Float64Array.from(replayed.values) }\n',
 				replacement:
-					'\tchooser: { kind: "prefix", values: Float64Array.from(replayed.values), rest: { kind: "simplest" } },',
+					'\t\t\treturn { kind: "prefix", values: Float64Array.from(replayed.values), rest: { kind: "simplest" } }\n',
 				why: "A token's case whose draws run out is filled in with simplest values, not failed as stale (kept-ran-out-filled, re-anchored from explore.ts's kept chooser to the new search's token order); the stale kept property fails."
 			}
 		]
@@ -542,7 +544,9 @@ export const keptObservations = property.explore(
 				Effect.gen(function* () {
 					const id = "kept observations/inner"
 					const verdict = yield* searchedAt(
-						observing(decided, [keptOf(id, { drawn: { kind: "unsteered" }, values: [value] })]),
+						observing(decided, [
+							keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value] })
+						]),
 						fullRun(id, seed)
 					)
 					assert.equal(verdictKind(verdict), "explored")
@@ -595,7 +599,7 @@ export const steeringPhases = property.explore(
 					deadline: runnerLimits.deadline
 				}
 				const inner = aimRecorder([
-					keptOf(id, { drawn: { kind: "unsteered" }, values: [shape.kept] })
+					keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [shape.kept] })
 				])
 				yield* searchedAt(inner.property, { ...fullRun(id, shape.seed), limits })
 				const aimedFloor = Math.min(shape.window, shape.floor)
@@ -1096,3 +1100,53 @@ export const ownBudget = property.explore(
 		]
 	}
 )
+
+/**
+ * Every case finding names its case (protocol.ts Witness): a case its worker was lost on, which gave no tape back, is
+ * named by the chooser that drew it, a floor case's by its order's, a series' case by running the series' cases one at
+ * a time (runner/search.ts isolated), the one it loses its worker again named so; its token, replayed, loses its worker
+ * again. A series' case that, alone, loses none is named by no token, and its finding says why. The planted searches
+ * stand a worker's loss for a case that dies of a planted defect (search.fixtures.ts lossSearched): lost wherever its
+ * unit ran, or in a series alone. Oracle: the specification, over each finding and its token's replay.
+ */
+export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(lossShapes), {
+	box: "a planted case lost on the floor stream, on the rotating stream or in an exhaustion, lost again run alone or not",
+	needs: {},
+	situations: [],
+	check: () => (shape) =>
+		Effect.map(lossSearched(shape), (seen) =>
+			assert.deepEqual(
+				seen,
+				shape.losing === "every unit"
+					? { finding: "lost", witness: "token", replayed: "lost" }
+					: { finding: "lost", witness: "unnamed", replayed: "no token" }
+			)
+		),
+	oracle: {
+		kind: "specification",
+		name: "a lost case's finding names it by a token that, replayed, loses its worker again, or says why it names none: a series' case that alone loses no worker"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original: "\t\t\treturn Effect.flatMap(run.evaluator.list(sent.series), (listed) =>\n",
+			replacement:
+				'\t\t\treturn Effect.flatMap(Effect.succeed({ kind: "listed" as const, cases: [] }), (listed) =>\n',
+			why: "A series' lost case is never isolated, so it is named by no token, as every lost case was before; the property fails on the rotating stream and the exhaustion."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original:
+				'\t\t\t\tkind: "chooser",\n\t\t\t\tchooser: { kind: "random", seed: chooser.seed, skip: chooser.skip }\n',
+			replacement: '\t\t\t\tkind: "values",\n\t\t\t\tvalues: []\n',
+			why: "A random chooser is named by an empty tape, so its token replays its property's simplest case, which loses nothing; the property fails on the floor's case."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original: '\t\tcase "chooser":\n\t\t\treturn chooserSpecOf(replayed.chooser)\n',
+			replacement: '\t\tcase "chooser":\n\t\t\treturn { kind: "simplest" }\n',
+			why: "A chooser token's case is drawn by the simplest chooser, not its own, so its replay runs another case; the property fails on the floor's case."
+		}
+	]
+})

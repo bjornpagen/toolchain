@@ -149,7 +149,7 @@ export const tokenCarriesItsValues = property.explore(array(int(0, 2 ** 52), { m
 	]
 })
 
-/** A replay token names a case's suite, steering and values, and reads them back exactly. */
+/** A replay token names a case's suite, steering and tape or chooser, and reads them back exactly. */
 export const replayTokenReadsBack = property.explore(replayTokens, {
 	needs: {},
 	situations: [
@@ -159,7 +159,9 @@ export const replayTokenReadsBack = property.explore(replayTokens, {
 		"steered, aimed past its lowest pending",
 		"a colon in the suite",
 		"a negative value",
-		"an empty tape"
+		"an empty tape",
+		"a chooser",
+		"a prefix chooser"
 	],
 	check:
 		(_resources, c) =>
@@ -178,6 +180,12 @@ export const replayTokenReadsBack = property.explore(replayTokens, {
 				'\tconst steeringAt = Option.flatMap(tapeAt, (at) => Str.lastIndexOf(":")(Str.slice(0, at)(token)))',
 			replacement: '\tconst steeringAt = Option.flatMap(tapeAt, () => Str.indexOf(":")(token))',
 			why: "A replay token's steering is read from its first colon, so a token whose suite holds a colon is unreadable; the replay token property fails."
+		},
+		{
+			file: "packages/testing/src/replay.ts",
+			original: `\t\t\treturn \`\${CHOOSER_MARK}\${chooserText(replayed.chooser)}\`\n`,
+			replacement: "\t\t\treturn chooserText(replayed.chooser)\n",
+			why: "A chooser's field is written without its mark, so a token naming a case by its chooser reads back as no token, or as a tape; the replay token property fails on a chooser."
 		}
 	]
 })

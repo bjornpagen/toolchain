@@ -60,7 +60,8 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 									phase: "floor",
 									where: run.id,
 									by: lostOtherwise,
-									report: "red"
+									report: "red",
+									witness: { kind: "unnamed", why: "a planted property draws no case" }
 								}
 							}
 			),
@@ -81,7 +82,8 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 					first: 0,
 					stopped: { kind: "none" }
 				} as const),
-			count: () => Effect.succeed({ kind: "uncountable" } as const)
+			count: () => Effect.succeed({ kind: "uncountable" } as const),
+			list: () => Effect.succeed({ kind: "listed", cases: [] } as const)
 		})
 	})
 
@@ -97,6 +99,7 @@ export const processPool = Effect.map(
 			Effect.succeed({
 				series: () => Effect.succeed([]),
 				count: () => Effect.succeed({ kind: "uncountable" } as const),
+				list: () => Effect.succeed({ kind: "listed", cases: [] } as const),
 				evaluate: (batches) =>
 					Effect.forEach(batches, (batch) =>
 						Effect.forEach(batch, (order) =>

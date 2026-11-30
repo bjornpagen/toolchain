@@ -33,6 +33,8 @@ import { type Drained, type Observation, type ReadBy, unwatched, widerOf } from 
 import {
 	type CountAnswer,
 	countAnswerOf,
+	type Listed,
+	listedOf,
 	type Done,
 	deadlinesOf,
 	doneWith,
@@ -201,6 +203,9 @@ const OUTPUT_TAIL = 16_384
 
 /** The report of a count the pool gave back no answer for, which ranInOrder never does with a unit queued. */
 const uncounted = "the pool gave back no answer for a count it was sent"
+
+/** The report of a list the pool gave back no answer for, which ranInOrder never does with a unit queued. */
+const unlisted = "the pool gave back no answer for a list it was sent"
 
 /**
  * Where a pool's workers stand among the processes that run at once: the place of each worker the pool may fork, by its
@@ -1425,6 +1430,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(uncounted, lostOtherwise) }),
 							onSome: ([, answer]) => answer
+						})
+				),
+			list: (series) =>
+				Effect.map(
+					ranInOrder([{ kind: "list", list: series }], listedOf, () => false),
+					(given): Listed =>
+						Option.match(Arr.head(given), {
+							onNone: () => ({ kind: "stopped", result: lostResult(unlisted, lostOtherwise) }),
+							onSome: ([, listed]) => listed
 						})
 				),
 			width: Effect.sync(() => widthOf(Arr.filter(workers, idle).length - scheduler.queued())),

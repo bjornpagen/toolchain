@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Fiber, Option, Result, String as Str } from "effect"
+import { nextBranch } from "#enumerate.ts"
 import { residualOf, type SteeringPhase, type Tally, tallyOf, turnsOf } from "#features.ts"
 import { mutate } from "#mutate.ts"
 import {
@@ -10,7 +11,14 @@ import {
 	type Stream,
 	steeredSeed
 } from "#random.ts"
-import { type Drawn, type ReplayCase, replayOf, replayTokenOf } from "#replay.ts"
+import {
+	type Drawn,
+	type ReplayCase,
+	replayOf,
+	replayTokenOf,
+	type TapeCase,
+	type TokenChooser
+} from "#replay.ts"
 import {
 	type CaseOrder,
 	type CaseOutcome,
@@ -23,6 +31,7 @@ import {
 	type Trace,
 	type ChooserSpec,
 	type Finding,
+	type Witness,
 	type SearchRun,
 	type Noted,
 	type SeriesOrder,
@@ -30,6 +39,7 @@ import {
 	type Shrinking,
 	type Verdict
 } from "#runner/protocol.ts"
+import { branchChooser } from "#runner/series.ts"
 import { runOfLabel } from "#runner/stack.ts"
 import { seedsOf } from "#seeds.ts"
 import {
@@ -70,7 +80,84 @@ const hex = (seed: number) => `0x${Str.padStart(8, "0")((seed >>> 0).toString(16
 
 /** A case's replay token: its property's identity, the steering it was drawn under, and its tape's values. */
 const tokenOf = (id: string, drawn: Drawn, tape: Tape): string =>
-	replayTokenOf(id, { drawn, values: Arr.fromIterable(tape.values.subarray(0, tape.length)) })
+	replayTokenOf(id, {
+		kind: "tape",
+		drawn,
+		values: Arr.fromIterable(tape.values.subarray(0, tape.length))
+	})
+
+/**
+ * The replay token of a case its process gave no tape back for, by the chooser its order drew it with (namedOf): a
+ * chooser of fixed values (a replay's, a shrink candidate's) by those values, as a tape; any other by itself (replay.ts
+ * TokenChooser).
+ */
+const chooserTokenOf = (id: string, drawn: Drawn, chooser: ChooserSpec): string => {
+	const named = namedOf(chooser)
+	return replayTokenOf(
+		id,
+		named.kind === "values"
+			? { kind: "tape", drawn, values: Arr.fromIterable(named.values) }
+			: { kind: "chooser", drawn, chooser: named.chooser }
+	)
+}
+
+/**
+ * What a chooser draws, as a token can name it: fixed values, or a chooser of none fixed throughout. A prefix whose rest
+ * is fixed values draws those values past the prefix at their own places (source.ts prefixChooser), so it draws what
+ * the values its prefix and its rest give each place draw.
+ */
+const namedOf = (
+	chooser: ChooserSpec
+):
+	| Readonly<{ kind: "values"; values: ReadonlyArray<number> }>
+	| Readonly<{ kind: "chooser"; chooser: TokenChooser }> => {
+	switch (chooser.kind) {
+		case "forced":
+		case "translated":
+			return { kind: "values", values: Arr.fromIterable(chooser.values) }
+		case "random":
+			return {
+				kind: "chooser",
+				chooser: { kind: "random", seed: chooser.seed, skip: chooser.skip }
+			}
+		case "simplest":
+			return { kind: "chooser", chooser: { kind: "simplest" } }
+		case "prefix": {
+			const rest = namedOf(chooser.rest)
+			const prefix = Arr.fromIterable(chooser.values)
+			switch (rest.kind) {
+				case "values":
+					return {
+						kind: "values",
+						values: Array.from({ length: Math.max(prefix.length, rest.values.length) }, (_, at) =>
+							at < prefix.length ? (prefix[at] ?? 0) : (rest.values[at] ?? 0)
+						)
+					}
+				case "chooser":
+					return {
+						kind: "chooser",
+						chooser: { kind: "prefix", values: prefix, rest: rest.chooser }
+					}
+			}
+		}
+	}
+}
+
+/** The chooser a token's chooser names, as an order carries it (tokenChooserOf's inverse). */
+const chooserSpecOf = (chooser: TokenChooser): ChooserSpec => {
+	switch (chooser.kind) {
+		case "random":
+			return { kind: "random", seed: chooser.seed, skip: chooser.skip }
+		case "simplest":
+			return { kind: "simplest" }
+		case "prefix":
+			return {
+				kind: "prefix",
+				values: Float64Array.from(chooser.values),
+				rest: chooserSpecOf(chooser.rest)
+			}
+	}
+}
 
 /** One case of a search, as it is drawn: its chooser and its steering. */
 type Draw = Readonly<{ chooser: ChooserSpec; drawn: Drawn }>
@@ -223,12 +310,29 @@ const shrinkOf = (run: SearchRun, budget: ShrinkBudget): Shrink => {
 	}
 }
 
-/** Where a case of a search came from, as a finding names it, and how a failure there is reported. */
-type Origin = Readonly<{ phase: CasePhase; where: string; drawn: Drawn; shrink: Shrink }>
+/**
+ * How a case of a search was sent, which names it where its process gives no tape back: drawn by its order's chooser,
+ * alone in its unit or among others of a batch evaluated together (`alone`); among a series' cases, which its process
+ * drew itself; or no case, a count of a space.
+ */
+type Sent =
+	| Readonly<{ kind: "drawn"; chooser: ChooserSpec; alone: boolean }>
+	| Readonly<{ kind: "series"; series: SeriesOrder }>
+	| Readonly<{ kind: "count" }>
+
+/** Where a case of a search came from, as a finding names it, how it was sent, and how a failure there is reported. */
+type Origin = Readonly<{
+	phase: CasePhase
+	where: string
+	drawn: Drawn
+	sent: Sent
+	shrink: Shrink
+}>
 
 /**
  * A case that did not pass, as its search reports it: a failure shrunk under the steering it was drawn under, and
- * reported with its phase and token; a hang, a misuse and a lost case as drawn.
+ * reported with its phase and token; a hang as drawn, with its token; a misuse and a lost case as drawn, named as
+ * witnessed (witnessOf).
  */
 const findingOf = (
 	run: SearchRun,
@@ -241,15 +345,34 @@ const findingOf = (
 		case "passed":
 			return Effect.succeedNone
 		case "misused":
-			return Effect.succeedSome({ kind: "misused", phase, where, printed: outcome.printed })
+			return Effect.map(witnessOf(run, origin, "misused"), (witnessed): Option.Option<Finding> =>
+				Option.some(
+					witnessed.kind === "found"
+						? witnessed.finding
+						: {
+								kind: "misused",
+								phase,
+								where,
+								printed: outcome.printed,
+								witness: witnessed.witness
+							}
+				)
+			)
 		case "lost":
-			return Effect.succeedSome({
-				kind: "lost",
-				phase,
-				where,
-				by: outcome.by,
-				report: outcome.report
-			})
+			return Effect.map(witnessOf(run, origin, "lost"), (witnessed): Option.Option<Finding> =>
+				Option.some(
+					witnessed.kind === "found"
+						? witnessed.finding
+						: {
+								kind: "lost",
+								phase,
+								where,
+								by: outcome.by,
+								report: outcome.report,
+								witness: witnessed.witness
+							}
+				)
+			)
 		case "unopened":
 			return Effect.succeedSome({ kind: "unopened", need: outcome.need, message: outcome.message })
 		case "hung":
@@ -295,6 +418,156 @@ const findingOf = (
 				}
 			)
 		}
+	}
+}
+
+/**
+ * How a case that gave back no tape is named (protocol.ts Witness): a case drawn alone in its unit, by its order's
+ * chooser (chooserTokenOf); a case of a batch evaluated together or of a series, by isolating it (isolated); a count,
+ * which runs no case, unnamed. Isolating it may meet another of its cases that fails first, which is the finding.
+ */
+const witnessOf = (
+	run: SearchRun,
+	origin: Origin,
+	ended: "misused" | "lost"
+): Effect.Effect<Witnessed> => {
+	const sent = origin.sent
+	switch (sent.kind) {
+		case "drawn":
+			return sent.alone || ended === "misused"
+				? Effect.succeed({
+						kind: "witness",
+						witness: { kind: "token", token: chooserTokenOf(run.id, origin.drawn, sent.chooser) }
+					})
+				: isolated(
+						run,
+						origin,
+						[{ kind: "drawn", chooser: sent.chooser, drawn: origin.drawn }],
+						ended,
+						"a batch of cases evaluated together"
+					)
+		case "series":
+			return Effect.flatMap(run.evaluator.list(sent.series), (listed) =>
+				listed.kind === "listed"
+					? isolated(
+							run,
+							origin,
+							Arr.map(listed.cases, (one) => ({ kind: "listed", ...one }) as const),
+							ended,
+							`a series of ${listed.cases.length} ${sent.series.from.kind === "sketches" ? "sketches" : "cases"} its process drew itself`
+						)
+					: Effect.succeed<Witnessed>({
+							kind: "witness",
+							witness: {
+								kind: "unnamed",
+								why: `its series, listed to run its cases one at a time, ended ${listed.result.outcome.kind} before it listed them`
+							}
+						})
+			)
+		case "count":
+			return Effect.succeed({
+				kind: "witness",
+				witness: { kind: "unnamed", why: "a count of its space runs no case" }
+			})
+	}
+}
+
+/** A case's naming (witnessOf): its witness, or the finding of another of its cases that its isolation met first. */
+type Witnessed =
+	| Readonly<{ kind: "witness"; witness: Witness }>
+	| Readonly<{ kind: "found"; finding: Finding }>
+
+/**
+ * A case its isolation runs alone: one drawn by a known chooser, or one of a series' as its process listed it (its order
+ * and the decisions its space made in it, which an exhaustion's sketch's next branch must pass).
+ */
+type Isolating =
+	| Readonly<{ kind: "drawn"; chooser: ChooserSpec; drawn: Drawn }>
+	| Readonly<{ kind: "listed"; order: CaseOrder; decisions: number }>
+
+/**
+ * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order, a sketch's cases
+ * followed down its enumeration (its next branch from each passing case's kept tape, as runner/series.ts sketchesRun
+ * follows it): named by its chooser. A case that fails otherwise is the finding (findingOf, as run alone); cases that all
+ * pass, or end some other way that names nothing, leave the case unnamed, why said: the one way a case of a search goes
+ * without a token.
+ */
+const isolated = (
+	run: SearchRun,
+	origin: Origin,
+	cases: ReadonlyArray<Isolating>,
+	ended: "misused" | "lost",
+	among: string
+): Effect.Effect<Witnessed> =>
+	Effect.gen(function* () {
+		let ran = 0
+		for (const first of cases) {
+			let next: Option.Option<Isolating> = Option.some(first)
+			while (Option.isSome(next)) {
+				const one = next.value
+				next = Option.none()
+				const order = isolatedOrder(run, one)
+				const result = yield* Effect.map(run.evaluator.evaluate([[order]], stops), (batches) =>
+					Arr.head(Arr.flatten(batches))
+				)
+				ran += 1
+				if (Option.isNone(result)) {
+					continue
+				}
+				const outcome = result.value.outcome
+				if (outcome.kind === ended) {
+					return {
+						kind: "witness",
+						witness: { kind: "token", token: chooserTokenOf(run.id, order.drawn, order.chooser) }
+					}
+				}
+				if (outcome.kind === "failed" || outcome.kind === "hung") {
+					const found = yield* findingOf(run, result.value, {
+						...origin,
+						drawn: order.drawn,
+						sent: { kind: "drawn", chooser: order.chooser, alone: true }
+					})
+					if (Option.isSome(found)) {
+						return { kind: "found", finding: found.value }
+					}
+				}
+				if (outcome.kind === "passed" && one.kind === "listed" && outcome.kept.kind === "tape") {
+					const kept = outcome.kept.tape
+					next = Option.map(
+						Option.filter(nextBranch(kept), (branch) => branch.length > one.decisions),
+						(branch): Isolating => ({
+							kind: "listed",
+							order: { ...one.order, chooser: branchChooser(branch) },
+							decisions: one.decisions
+						})
+					)
+				}
+			}
+		}
+		return {
+			kind: "witness",
+			witness: {
+				kind: "unnamed",
+				why: `it ended ${ended} among ${among}, and run again one case at a time, ${ran} cases, none ended so`
+			}
+		}
+	})
+
+/** An isolated case's order: alone, its tape kept, printed only should it fail. */
+const isolatedOrder = (run: SearchRun, one: Isolating): CaseOrder => {
+	switch (one.kind) {
+		case "drawn":
+			return {
+				property: run.id,
+				chooser: one.chooser,
+				drawn: one.drawn,
+				keep: "tape",
+				sense: notesOnly,
+				deadline: run.limits.deadline,
+				print: "failing"
+			}
+		case "listed":
+			return { ...one.order, keep: "tape" }
 	}
 }
 
@@ -353,7 +626,7 @@ const tokenCaseOf = (
 /** A case a token names, as an order printed whether it passes or not. */
 const tokenOrderOf = (run: SearchRun, replayed: ReplayCase): CaseOrder => ({
 	property: run.id,
-	chooser: { kind: "forced", values: Float64Array.from(replayed.values) },
+	chooser: tokenChooserSpecOf(replayed),
 	drawn: replayed.drawn,
 	keep: "nothing",
 	sense: notesOnly,
@@ -361,17 +634,41 @@ const tokenOrderOf = (run: SearchRun, replayed: ReplayCase): CaseOrder => ({
 	print: "always"
 })
 
+/** The chooser a token's case is drawn by: its tape's values forced, or its chooser. */
+const tokenChooserSpecOf = (replayed: ReplayCase): ChooserSpec => {
+	switch (replayed.kind) {
+		case "tape":
+			return { kind: "forced", values: Float64Array.from(replayed.values) }
+		case "chooser":
+			return chooserSpecOf(replayed.chooser)
+	}
+}
+
+/**
+ * Whether a token's case ran as its token says: a tape's case ran exactly its values; a chooser's case ran whatever its
+ * chooser drew, which is its case.
+ */
+const ranAsToken = (result: CaseResult, replayed: ReplayCase): boolean => {
+	switch (replayed.kind) {
+		case "tape":
+			return ranExactly(result, replayed.values.length)
+		case "chooser":
+			return true
+	}
+}
+
 /** How a token's case ran: it passed as its token says, or a finding. */
 type TokenRan =
 	| Readonly<{ kind: "passed"; result: CaseResult }>
 	| Readonly<{ kind: "found"; finding: Finding }>
 
 /** A token that names no case of this property, or a requirement it no longer declares: stale. */
-const staleFinding = (phase: CasePhase, where: string, why: string): Finding => ({
+const staleFinding = (phase: CasePhase, where: string, why: string, token: string): Finding => ({
 	kind: "stale",
 	phase,
 	where,
-	why
+	why,
+	token
 })
 
 /**
@@ -383,20 +680,22 @@ const judgedToken = (
 	replayed: ReplayCase,
 	result: CaseResult,
 	phase: CasePhase,
-	where: string
+	where: string,
+	alone: boolean
 ): Effect.Effect<TokenRan> => {
 	const outcome = result.outcome
 	switch (outcome.kind) {
 		case "passed":
 			return Effect.succeed<TokenRan>(
-				ranExactly(result, replayed.values.length)
+				ranAsToken(result, replayed)
 					? { kind: "passed", result }
 					: {
 							kind: "found",
 							finding: staleFinding(
 								phase,
 								where,
-								`${where} passed, but not as its token says: ${drewInstead(result, replayed.values.length)}; replay it from a fresh failure`
+								`${where} passed, but not as its token says: ${drewInstead(result, replayed.kind === "tape" ? replayed.values.length : 0)}; replay it from a fresh failure`,
+								replayTokenOf(run.id, replayed)
 							)
 						}
 			)
@@ -422,6 +721,7 @@ const judgedToken = (
 					phase,
 					where,
 					drawn: replayed.drawn,
+					sent: { kind: "drawn", chooser: tokenChooserSpecOf(replayed), alone },
 					shrink: { kind: "unshrunk" }
 				}),
 				(found): TokenRan =>
@@ -446,12 +746,12 @@ const tokenRun = (
 ): Effect.Effect<TokenRan> =>
 	Effect.matchEffect(tokenCaseOf(run, searched, token), {
 		onFailure: (why) =>
-			Effect.succeed<TokenRan>({ kind: "found", finding: staleFinding(phase, where, why) }),
+			Effect.succeed<TokenRan>({ kind: "found", finding: staleFinding(phase, where, why, token) }),
 		onSuccess: (replayed) =>
 			Effect.flatMap(run.evaluator.evaluate([[tokenOrderOf(run, replayed)]], stops), (batches) =>
 				Option.match(Arr.head(Arr.flatten(batches)), {
 					onNone: () => Effect.die(`${run.id}: ${where} came back with no result`),
-					onSome: (result) => judgedToken(run, replayed, result, phase, where)
+					onSome: (result) => judgedToken(run, replayed, result, phase, where, true)
 				})
 			)
 	})
@@ -474,6 +774,7 @@ const keptFinding = (
 		const read = yield* Effect.forEach(searched.kept, (kept) =>
 			Effect.map(Effect.result(tokenCaseOf(run, searched, kept.token)), (decoded) => ({
 				where: `the kept case "${kept.reason}"`,
+				token: kept.token,
 				decoded
 			}))
 		)
@@ -489,16 +790,23 @@ const keptFinding = (
 			: []
 		const results = Arr.flatten(evaluated)
 		let ran = 0
-		for (const { where, decoded } of read) {
+		for (const { where, token, decoded } of read) {
 			if (Result.isFailure(decoded)) {
-				return Option.some(staleFinding("kept", where, decoded.failure))
+				return Option.some(staleFinding("kept", where, decoded.failure, token))
 			}
 			const result = Arr.get(results, ran)
 			ran += 1
 			if (Option.isNone(result)) {
 				return yield* Effect.die(`${run.id}: ${where} came back with no result`)
 			}
-			const judged = yield* judgedToken(run, decoded.success, result.value, "kept", where)
+			const judged = yield* judgedToken(
+				run,
+				decoded.success,
+				result.value,
+				"kept",
+				where,
+				group === 1
+			)
 			if (judged.kind === "found") {
 				return Option.some(judged.finding)
 			}
@@ -533,7 +841,7 @@ export const replay =
  * why it is left as it is.
  */
 export type Translation =
-	| Readonly<{ kind: "translated"; replayed: ReplayCase }>
+	| Readonly<{ kind: "translated"; replayed: TapeCase }>
 	| Readonly<{ kind: "untranslated"; why: string }>
 
 /** Why a token's case, run on its values read as they were meant, gave no migration of them. */
@@ -565,44 +873,54 @@ export const translate =
 	(run: SearchRun, token: string): Effect.Effect<Translation> =>
 		Effect.matchEffect(tokenCaseOf(run, searched, token), {
 			onFailure: (why) => Effect.succeed<Translation>({ kind: "untranslated", why }),
-			onSuccess: (replayed) =>
-				Effect.map(
-					run.evaluator.evaluate(
-						[
-							[
-								{
-									...tokenOrderOf(run, replayed),
-									chooser: { kind: "translated", values: Float64Array.from(replayed.values) },
-									keep: "tape"
-								}
-							]
-						],
-						stops
-					),
-					(batches): Translation =>
-						Option.match(Arr.head(Arr.flatten(batches)), {
-							onNone: () => ({ kind: "untranslated", why: "its case came back with no result" }),
-							onSome: (result) =>
-								result.outcome.kind === "passed" &&
-								result.outcome.kept.kind === "tape" &&
-								ranExactly(result, replayed.values.length)
-									? {
-											kind: "translated",
-											replayed: {
-												drawn: replayed.drawn,
-												values: Arr.take(
-													Arr.fromIterable(result.outcome.kept.tape.values),
-													result.outcome.kept.tape.length
-												)
-											}
-										}
-									: {
-											kind: "untranslated",
-											why: untranslatedBy(result, replayed.values.length)
-										}
+			onSuccess: (named) =>
+				named.kind === "chooser"
+					? Effect.succeed<Translation>({
+							kind: "untranslated",
+							why: "it names its case by a chooser, which records no values to read as they were meant"
 						})
-				)
+					: translated(run, named)
 		})
+
+/** A tape token's case run on its values read as they were meant, and what its migration came to (translate). */
+const translated = (run: SearchRun, replayed: TapeCase): Effect.Effect<Translation> =>
+	Effect.map(
+		run.evaluator.evaluate(
+			[
+				[
+					{
+						...tokenOrderOf(run, replayed),
+						chooser: { kind: "translated", values: Float64Array.from(replayed.values) },
+						keep: "tape"
+					}
+				]
+			],
+			stops
+		),
+		(batches): Translation =>
+			Option.match(Arr.head(Arr.flatten(batches)), {
+				onNone: () => ({ kind: "untranslated", why: "its case came back with no result" }),
+				onSome: (result) =>
+					result.outcome.kind === "passed" &&
+					result.outcome.kept.kind === "tape" &&
+					ranExactly(result, replayed.values.length)
+						? {
+								kind: "translated",
+								replayed: {
+									kind: "tape",
+									drawn: replayed.drawn,
+									values: Arr.take(
+										Arr.fromIterable(result.outcome.kept.tape.values),
+										result.outcome.kept.tape.length
+									)
+								}
+							}
+						: {
+								kind: "untranslated",
+								why: untranslatedBy(result, replayed.values.length)
+							}
+			})
+	)
 
 /** The places, in declared order, of the required situations no case of these tallies reached. */
 const pendingOf = (
@@ -724,6 +1042,10 @@ const judgedStream = (
 				phase: place.phase,
 				where: place.where(firsts + summary.passed),
 				drawn: place.drawn,
+				sent: Option.match(Arr.get(series, at), {
+					onNone: (): Sent => ({ kind: "count" }),
+					onSome: ([, order]): Sent => ({ kind: "series", series: order })
+				}),
 				shrink: shrinkOf(run, completeShrink)
 			})
 			if (Option.isSome(found)) {
@@ -818,6 +1140,7 @@ export const exploreSearch =
 								phase: "floor",
 								where: `the floor stream (seed ${hex(floor)}), case ${start + offset}`,
 								drawn: draw.drawn,
+								sent: { kind: "drawn", chooser: draw.chooser, alone: group === 1 },
 								shrink: shrinkOf(run, completeShrink)
 							})
 							if (Option.isSome(found)) {
@@ -897,6 +1220,7 @@ export const exploreSearch =
 								phase: "steered",
 								where: `the steered phase (seed ${hex(stream)}), case ${start + offset}`,
 								drawn: draw.drawn,
+								sent: { kind: "drawn", chooser: draw.chooser, alone: group === 1 },
 								shrink: shrinkOf(run, completeShrink)
 							})
 							if (Option.isSome(found)) {
@@ -997,6 +1321,7 @@ export const exhaustSearch =
 					phase: "exhaustive",
 					where: "the count of the exhaustive space",
 					drawn: { kind: "unsteered" },
+					sent: { kind: "count" },
 					shrink: shrinkOf(run, completeShrink)
 				})
 				return failed(
@@ -1013,20 +1338,19 @@ export const exhaustSearch =
 			const tally = tallyOf("exhaustive")
 			const measures = measuring()
 			let cases = 0
-			const ran = yield* run.evaluator.series(
-				Arr.map(starts, (start, at): SeriesOrder => ({
-					property: run.id,
-					from: {
-						kind: "sketches",
-						start: start.values,
-						length: start.length,
-						count: Math.min(windows * perSeries, size - at * windows * perSeries)
-					},
-					group,
-					deadline: run.limits.deadline
-				}))
-			)
-			for (const summary of ran) {
+			const orders = Arr.map(starts, (start, at): SeriesOrder => ({
+				property: run.id,
+				from: {
+					kind: "sketches",
+					start: start.values,
+					length: start.length,
+					count: Math.min(windows * perSeries, size - at * windows * perSeries)
+				},
+				group,
+				deadline: run.limits.deadline
+			}))
+			const ran = yield* run.evaluator.series(orders)
+			for (const [at, summary] of ran.entries()) {
 				cases += summary.passed
 				tally.addCases(summary.passed, summary.notes)
 				measures.addAll(summary.measures)
@@ -1035,6 +1359,10 @@ export const exhaustSearch =
 						phase: "exhaustive",
 						where: `case ${cases} of the exhaustive space of ${size} cases`,
 						drawn: { kind: "unsteered" },
+						sent: Option.match(Arr.get(orders, at), {
+							onNone: (): Sent => ({ kind: "count" }),
+							onSome: (order): Sent => ({ kind: "series", series: order })
+						}),
 						shrink: shrinkOf(run, boundedShrink(size))
 					})
 					if (Option.isSome(found)) {

@@ -6,6 +6,7 @@ import {
 	type CaseResult,
 	type ChooserSpec,
 	judgedLate,
+	type Listed,
 	type Noted,
 	type Printed,
 	type SeriesFrom,
@@ -27,7 +28,7 @@ import { recorder } from "#source.ts"
 type Sketch = Readonly<{ start: Branch; decisions: number }>
 
 /** The chooser of an enumeration's branch: its fixed decisions, every later one at its simplest. */
-const branchChooser = (branch: Branch): ChooserSpec => ({
+export const branchChooser = (branch: Branch): ChooserSpec => ({
 	kind: "prefix",
 	values: branch.values.slice(0, branch.length),
 	rest: { kind: "simplest" }
@@ -257,6 +258,33 @@ const streamRun = <R>(
 			}
 		)
 	})
+
+/**
+ * A series' first cases listed here, none run (protocol.ts Listed): an exhaustion's sketches over `space`, each its first
+ * case's order and the decisions the space made in it, which the sketch's next branch must pass; or a stream's cases,
+ * one a seed, none of whose later cases depend on it.
+ */
+export const listOf = (space: Gen<unknown>, series: SeriesOrder): Listed => {
+	const from = series.from
+	switch (from.kind) {
+		case "sketches":
+			return {
+				kind: "listed",
+				cases: Arr.map(sketchesOf(space, from), (sketch) => ({
+					order: orderOf(series, branchChooser(sketch.start), { kind: "unsteered" }, "tape"),
+					decisions: sketch.decisions
+				}))
+			}
+		case "stream":
+			return {
+				kind: "listed",
+				cases: Arr.map(Arr.fromIterable(from.seeds), (seed) => ({
+					order: orderOf(series, { kind: "random", seed, skip: 0 }, from.drawn, "tape"),
+					decisions: 0
+				}))
+			}
+	}
+}
 
 /**
  * Runs a series here, as its source says: an exhaustion's sketches over `space`, or a stream's cases. A passing case its

@@ -45,9 +45,9 @@ import { aimed, finite } from "#gen.ts"
 import { answerOf, hangOver, watchdogGraceMillis } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
-import { replayOf } from "#replay.ts"
+import { replayChooserOf, replayOf } from "#replay.ts"
 import { progressOver } from "#runner/work.ts"
-import { forcedChooser, generate, recorder } from "#source.ts"
+import { generate, recorder } from "#source.ts"
 
 export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 	needs: { checkout: Checkout.dir },
@@ -83,11 +83,7 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 						exitCode: ran.exitCode,
 						leg: ran.leg,
 						id: token.suite,
-						replayed: generate(
-							recorder(),
-							values,
-							forcedChooser(Float64Array.from(token.replayed.values), token.replayed.values.length)
-						).value,
+						replayed: generate(recorder(), values, replayChooserOf(token.replayed)).value,
 						dueBeforeTheThreadWakes: Option.map(
 							Option.all([ran.began, ran.wakes]),
 							([began, wakes]) => wakes > began + moment

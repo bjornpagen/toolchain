@@ -16,9 +16,9 @@ import {
 } from "#commands.ts"
 import { type Branch, enumerated, firstBranch } from "#enumerate.ts"
 import { constant, element, type Gen, int, type Weight } from "#gen.ts"
-import { replayOf } from "#replay.ts"
+import { replayChooserOf, replayOf } from "#replay.ts"
 import type { Verdict as SearchVerdict } from "#runner/protocol.ts"
-import { forcedChooser, generate, recorder } from "#source.ts"
+import { generate, recorder } from "#source.ts"
 import { fullSwarm, type Presence, type Swarm, swarm } from "#swarm.ts"
 
 export type Queue = ReadonlyArray<number>
@@ -361,11 +361,6 @@ export const shrunkOf = (verdict: SearchVerdict, space: Gen<Program<QueueParamet
 	verdict.kind === "failed" && verdict.finding.kind === "falsified"
 		? Effect.map(
 				replayOf(verdict.finding.token),
-				({ replayed }) =>
-					generate(
-						recorder(),
-						space,
-						forcedChooser(Float64Array.from(replayed.values), replayed.values.length)
-					).value
+				({ replayed }) => generate(recorder(), space, replayChooserOf(replayed)).value
 			)
 		: Effect.fail(NotFalsified.make({ verdict: verdict.kind }))

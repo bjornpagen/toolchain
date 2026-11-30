@@ -22,7 +22,7 @@ import { keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
 import type { Aimed, FiniteSpace, Gen, Space, Steered } from "#gen.ts"
 import type { Interleaved, InterleaveSpec } from "#interleave.ts"
 import { interleaveExplore } from "#interleave.ts"
-import type { ReplayCase } from "#replay.ts"
+import type { TapeCase } from "#replay.ts"
 import {
 	type BatchCheck,
 	batchesReadied,
@@ -310,7 +310,7 @@ export type BatchedSpec<S, F extends string, N extends Needs, E> = Omit<
  * keptOf, under each steering the space aims by), or why none was found.
  */
 export type Keeping =
-	| Readonly<{ kind: "found"; replayed: ReplayCase }>
+	| Readonly<{ kind: "found"; replayed: TapeCase }>
 	| Readonly<{ kind: "unfound"; why: string }>
 
 /**
@@ -324,7 +324,11 @@ const keepingOf =
 		if (unsteered.kind === "found") {
 			return {
 				kind: "found",
-				replayed: { drawn: { kind: "unsteered" }, values: Arr.fromIterable(unsteered.values) }
+				replayed: {
+					kind: "tape",
+					drawn: { kind: "unsteered" },
+					values: Arr.fromIterable(unsteered.values)
+				}
 			}
 		}
 		for (const place of aims) {
@@ -336,6 +340,7 @@ const keepingOf =
 				return {
 					kind: "found",
 					replayed: {
+						kind: "tape",
 						drawn: { kind: "steered", pending: [place] },
 						values: Arr.fromIterable(kept.values)
 					}

@@ -74,7 +74,8 @@ export const fakeProperty = (seen: Ref.Ref<Seen>, guide: Sense): Property =>
 								phase: "floor",
 								where: run.id,
 								by: lostOtherwise,
-								report: "red on this image"
+								report: "red on this image",
+								witness: { kind: "unnamed", why: "a planted property draws no case" }
 							}
 						}
 					: { kind: "exhausted", cases: 1, box: "one fake case", measures: [] }
@@ -96,7 +97,8 @@ export const fakeProperty = (seen: Ref.Ref<Seen>, guide: Sense): Property =>
 					first: 0,
 					stopped: { kind: "none" }
 				} as const),
-			count: () => Effect.succeed({ kind: "uncountable" } as const)
+			count: () => Effect.succeed({ kind: "uncountable" } as const),
+			list: () => Effect.succeed({ kind: "listed", cases: [] } as const)
 		})
 	})
 
@@ -127,6 +129,7 @@ export const fakePool = (
 				{
 					series: () => Effect.succeed([]),
 					count: () => Effect.succeed({ kind: "uncountable" } as const),
+					list: () => Effect.succeed({ kind: "listed", cases: [] } as const),
 					evaluate: (batches: ReadonlyArray<Batch>) =>
 						Effect.forEach(batches, (batch) =>
 							Effect.forEach(batch, (order) => {
@@ -169,7 +172,8 @@ export const expectedOf = (stages: ReadonlyArray<DrawnStage>): TrialVerdict<numb
 							phase: "floor",
 							where: p.name,
 							by: lostOtherwise,
-							report: "red on this image"
+							report: "red on this image",
+							witness: { kind: "unnamed", why: "a planted property draws no case" }
 						}
 					}
 				}

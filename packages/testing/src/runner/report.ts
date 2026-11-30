@@ -1,7 +1,7 @@
 import { Array as Arr, Duration, Option } from "effect"
 import type { Oracle } from "#explore.ts"
 import { RISK_BOUND_MISS, type Residual } from "#features.ts"
-import type { Finding, Measures, Printed, Shrinking, Verdict } from "#runner/protocol.ts"
+import type { Finding, Measures, Printed, Shrinking, Verdict, Witness } from "#runner/protocol.ts"
 
 /**
  * What a run prints: one line per property, its residual risk or its proof, and for each failure exactly the case it
@@ -91,6 +91,16 @@ const shrinkingText = (shrinking: Shrinking): string => {
 /** The command that replays a token. */
 const replayText = (token: string): string => `replay: toolchain-test replay '${token}'`
 
+/** How a case that gave back no tape is named, as its finding prints it: its token's replay, or why it has none. */
+const witnessText = (witness: Witness): string => {
+	switch (witness.kind) {
+		case "token":
+			return replayText(witness.token)
+		case "unnamed":
+			return `no replay token: ${witness.why}`
+	}
+}
+
 /** A finding's headline: what failed, and where. */
 export const headlineOf = (finding: Finding): string => {
 	switch (finding.kind) {
@@ -126,13 +136,13 @@ export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 		case "hung":
 			return [...printedText(finding.printed), replayText(finding.token)]
 		case "misused":
-			return printedText(finding.printed)
+			return [...printedText(finding.printed), witnessText(finding.witness)]
 		case "lost":
-			return [finding.report]
+			return [finding.report, witnessText(finding.witness)]
 		case "unopened":
 			return [finding.message]
 		case "stale":
-			return [finding.why]
+			return [finding.why, `the token: '${finding.token}'`]
 		case "unreached":
 			return [
 				finding.witnessed.kind === "streams"

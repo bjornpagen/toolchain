@@ -14,7 +14,7 @@ import {
 	weighted
 } from "#gen.ts"
 import { wordsOf } from "#random.ts"
-import type { Drawn, ReplayCase } from "#replay.ts"
+import type { Drawn, ReplayCase, TokenChooser } from "#replay.ts"
 import { type Generated, generate, randomChooser, recorder, type Source } from "#source.ts"
 
 /** The seeds a word stream starts from, every one of them a valid seed. */
@@ -89,17 +89,43 @@ const turnOrders: Gen<ReadonlyArray<number>> = (source) => {
 	return Arr.map(pending, (_, i) => Arr.getUnsafe(pending, (first + i) % pending.length))
 }
 
+/** Tape values of either sign. */
+const tapeValues: Gen<ReadonlyArray<number>> = array(oneOf([int(-1000, -1), int(0, 2 ** 52)]), {
+	min: 0,
+	max: 6
+})
+
+/** A chooser a token names: a seeded stream's, a prefix of values (none or some) before another, or the simplest. */
+const tokenChoosers: Gen<TokenChooser> = (source) => {
+	switch (source.draw(int(0, 2))) {
+		case 0:
+			return {
+				kind: "random",
+				seed: source.draw(int(0, 2 ** 32 - 1)),
+				skip: source.draw(int(0, 40))
+			}
+		case 1:
+			return { kind: "prefix", values: source.draw(tapeValues), rest: source.draw(tokenChoosers) }
+		default:
+			return { kind: "simplest" }
+	}
+}
+
 /**
  * A suite label, colons and all, and a case to replay in it: unsteered, or steered with nothing pending or with some
- * of twenty requirements pending in turn order, and values of either sign.
+ * of twenty requirements pending in turn order; named by its tape's values of either sign, or by its chooser.
  */
 export const replayTokens: Gen<readonly [string, ReplayCase]> = (source) => {
 	const suite = source.draw(string(characterOf(["a", ":", " ", "/", "-", "."]), { min: 1, max: 6 }))
 	const drawnUnder: Drawn = source.draw(boolean)
 		? { kind: "steered", pending: source.draw(turnOrders) }
 		: { kind: "unsteered" }
-	const values = source.draw(array(oneOf([int(-1000, -1), int(0, 2 ** 52)]), { min: 0, max: 6 }))
-	return [suite, { drawn: drawnUnder, values }]
+	return [
+		suite,
+		source.draw(boolean)
+			? { kind: "chooser", drawn: drawnUnder, chooser: source.draw(tokenChoosers) }
+			: { kind: "tape", drawn: drawnUnder, values: source.draw(tapeValues) }
+	]
 }
 
 /** What a replay token's suite, steering and values hold that its reading must survive. */
@@ -111,6 +137,8 @@ export type TokenFeature =
 	| "a colon in the suite"
 	| "a negative value"
 	| "an empty tape"
+	| "a chooser"
+	| "a prefix chooser"
 
 /** The steering a replayed case was drawn under, as the token property notes it. */
 const steeringFeaturesOf = (drawn: Drawn): ReadonlyArray<TokenFeature> => {
@@ -139,9 +167,24 @@ export const tokenFeaturesOf = (
 ): ReadonlyArray<TokenFeature> => [
 	...steeringFeaturesOf(replayed.drawn),
 	...(Str.includes(":")(suite) ? ["a colon in the suite" as const] : []),
-	...(Arr.some(replayed.values, (value) => value < 0) ? ["a negative value" as const] : []),
-	...(Arr.isReadonlyArrayNonEmpty(replayed.values) ? [] : ["an empty tape" as const])
+	...valueFeaturesOf(replayed)
 ]
+
+/** What a replayed case's tape or chooser holds that its reading must survive. */
+const valueFeaturesOf = (replayed: ReplayCase): ReadonlyArray<TokenFeature> => {
+	switch (replayed.kind) {
+		case "tape":
+			return [
+				...(Arr.some(replayed.values, (value) => value < 0) ? ["a negative value" as const] : []),
+				...(Arr.isReadonlyArrayNonEmpty(replayed.values) ? [] : ["an empty tape" as const])
+			]
+		case "chooser":
+			return [
+				"a chooser",
+				...(replayed.chooser.kind === "prefix" ? ["a prefix chooser" as const] : [])
+			]
+	}
+}
 
 /** A generator's shape, small enough to enumerate by hand: a range of whole numbers, a collection of a shape, or a pair. */
 export type Shape =

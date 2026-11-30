@@ -1,5 +1,5 @@
 import { regex } from "arkregex"
-import { Array as Arr, Effect, Option, Order, type Scope } from "effect"
+import { Array as Arr, Effect, Option, Order, type Scope, String as Str } from "effect"
 import { type Residual, residualOf, tallyOf } from "#features.ts"
 import {
 	type Aimed,
@@ -33,6 +33,8 @@ import {
 	type CaseResult,
 	type Evaluator,
 	type Finding,
+	lostOtherwise,
+	lostResult,
 	type Printed,
 	type Reach,
 	type SeriesOrder,
@@ -140,6 +142,11 @@ const widthEvaluator = (
 				Option.match(Arr.get(lanes, 0), {
 					onNone: () => Effect.die(`no lane 0 of ${width}`),
 					onSome: (lane) => lane.count(order)
+				}),
+			list: (series) =>
+				Option.match(Arr.get(lanes, 0), {
+					onNone: () => Effect.die(`no lane 0 of ${width}`),
+					onSome: (lane) => lane.list(series)
 				}),
 			width: Effect.succeed(width),
 			workers: width
@@ -266,11 +273,13 @@ export const widths: Gen<number> = int(1, 24)
 export const findingOf = (verdict: Verdict): Option.Option<Finding> =>
 	verdict.kind === "failed" ? Option.some(verdict.finding) : Option.none()
 
-/** The values a token replays, when it reads. */
+/** The values a token replays, when it reads and names a tape. */
 export const tokenValues = (token: string): Effect.Effect<Option.Option<ReadonlyArray<number>>> =>
 	Effect.map(
 		Effect.option(replayOf(token)),
-		Option.map((replay) => replay.replayed.values)
+		Option.flatMap((replay) =>
+			replay.replayed.kind === "tape" ? Option.some(replay.replayed.values) : Option.none()
+		)
 	)
 
 /** The kind of a verdict, a failure named by its finding's kind. */
@@ -429,6 +438,7 @@ export const staleCases: Gen<readonly [StaleKind, ReplayCase]> = (source) => {
 			return [
 				kind,
 				{
+					kind: "tape",
 					drawn: { kind: "steered", pending: [source.draw(int(1, 8))] },
 					values: [source.draw(int(0, 9)), source.draw(int(0, 9))]
 				}
@@ -437,12 +447,16 @@ export const staleCases: Gen<readonly [StaleKind, ReplayCase]> = (source) => {
 			return [
 				kind,
 				{
+					kind: "tape",
 					drawn: { kind: "unsteered" },
 					values: [source.draw(int(0, 9)), source.draw(int(0, 9)), source.draw(int(0, 9))]
 				}
 			]
 		case "draws run out":
-			return [kind, { drawn: { kind: "unsteered" }, values: [source.draw(int(0, 9))] }]
+			return [
+				kind,
+				{ kind: "tape", drawn: { kind: "unsteered" }, values: [source.draw(int(0, 9))] }
+			]
 	}
 }
 
@@ -519,7 +533,7 @@ export const batchedOf = (
 				}),
 			oracle: planted,
 			kept: Arr.map(shape.kept, (value) =>
-				keptOf(id, { drawn: { kind: "unsteered" }, values: [value] })
+				keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value] })
 			),
 			kills: []
 		})
@@ -1158,4 +1172,137 @@ export const searchedInline = (
 		reach: run.reach,
 		limits: run.limits,
 		stall: run.stall
+	})
+
+/** The defect a planted case dies of to stand for its worker lost as it ran (losingSearch). */
+const LOSES = "the planted case loses its worker"
+
+/** Whether a case died of LOSES. */
+const losing = (result: CaseResult): boolean =>
+	result.outcome.kind === "failed" && Str.includes(LOSES)(result.outcome.failure)
+
+/** A case's result as the losing evaluator gives it back: lost where its case died of LOSES, as it ran otherwise. */
+const lostWhereLosing = (result: CaseResult): CaseResult =>
+	losing(result) ? lostResult(LOSES, lostOtherwise) : result
+
+/** A case's result as a series-alone loser gives back a case run alone: passed where it died of LOSES. */
+const passedWhereLosing = (result: CaseResult): CaseResult =>
+	losing(result)
+		? {
+				...result,
+				outcome: { kind: "passed", kept: { kind: "nothing" }, shown: { kind: "unshown" } }
+			}
+		: result
+
+/**
+ * Which units of a planted search lose their worker where a case dies of LOSES: every unit, a case its search sends alone
+ * and a series alike, so a case lost in a series is lost again run alone; or a series alone, a case of which, run
+ * alone, passes, as a loss that the case alone does not make (another case's leftovers, the machine's) does.
+ */
+export type Losing = "every unit" | "a series alone"
+
+/** Where a planted loss is searched for: the floor stream's cases, sent alone; the rotating stream's series; an exhaustion's. */
+export type LossAt = "the floor" | "the rotating stream" | "an exhaustion"
+
+/** A loss to search for: where, and which units lose. The floor's cases are never a series'. */
+export type LossShape = Readonly<{ at: LossAt; losing: Losing }>
+
+/** Every loss: the floor's lost case, and the rotating stream's and an exhaustion's, lost again alone or not. */
+export const lossShapes: Gen<LossShape> = (source) => {
+	const at = source.draw(element(["the floor", "the rotating stream", "an exhaustion"] as const))
+	return {
+		at,
+		losing:
+			at === "the floor"
+				? "every unit"
+				: source.draw(element(["every unit", "a series alone"] as const))
+	}
+}
+
+/** An inner exploration over 0..99 whose case loses its worker (dies of LOSES) at half its values, 50 and up. */
+const losingExplored: Property = property.explore(int(0, 99), {
+	needs: {},
+	situations: [],
+	check: () => (value) => (value >= 50 ? Effect.die(LOSES) : Effect.void),
+	oracle: planted,
+	kept: [],
+	kills: []
+})
+
+/** An inner exhaustion of 0..9 whose case loses its worker (dies of LOSES) at 7. */
+const losingExhausted: Property = property.exhaust(finite(int(0, 9)), {
+	box: "0 to 9",
+	needs: {},
+	situations: [],
+	check: () => (value) => (value === 7 ? Effect.die(LOSES) : Effect.void),
+	oracle: planted,
+	kept: [],
+	kills: []
+})
+
+/**
+ * A planted loss searched for as `shape` says, and its token, where its finding names one, replayed on the same losing
+ * evaluator: the finding's kind and witness, and the replay's finding's kind.
+ */
+export const lossSearched = (shape: LossShape) =>
+	Effect.gen(function* () {
+		const inner = shape.at === "an exhaustion" ? losingExhausted : losingExplored
+		const id = `losses/${shape.at}`
+		const run: InnerRun = {
+			...fullRun(id, 1),
+			reach:
+				shape.at === "the floor"
+					? "witnesses"
+					: shape.at === "the rotating stream"
+						? "rotating"
+						: "full"
+		}
+		const evaluator = yield* widthEvaluator(inner, run.width, run.stall)
+		const alone = shape.losing === "every unit" ? lostWhereLosing : passedWhereLosing
+		const loser: Evaluator = {
+			...evaluator,
+			evaluate: (batches, stop) =>
+				Effect.map(
+					evaluator.evaluate(batches, (result) => stop(alone(result))),
+					Arr.map(Arr.map(alone))
+				),
+			series: (orders) =>
+				Effect.map(
+					evaluator.series(orders),
+					Arr.map((ran): SeriesRan =>
+						ran.stopped.kind === "stopped"
+							? {
+									...ran,
+									stopped: { kind: "stopped", result: lostWhereLosing(ran.stopped.result) }
+								}
+							: ran
+					)
+				)
+		}
+		const searchRun = {
+			id: run.id,
+			seed: run.seed,
+			reach: run.reach,
+			limits: run.limits,
+			evaluator: loser
+		}
+		const verdict = yield* inner.search(searchRun)
+		const finding = verdict.kind === "failed" ? Option.some(verdict.finding) : Option.none()
+		const witness = Option.flatMap(finding, (found) =>
+			found.kind === "lost" ? Option.some(found.witness) : Option.none()
+		)
+		const replayed = yield* Option.match(witness, {
+			onNone: () => Effect.succeed("no token"),
+			onSome: (named) =>
+				named.kind === "token"
+					? Effect.map(inner.replay(searchRun, named.token), (again) =>
+							again.kind === "failed" ? again.finding.kind : again.kind
+						)
+					: Effect.succeed("no token")
+		})
+		return {
+			finding: Option.match(finding, { onNone: () => verdict.kind, onSome: (found) => found.kind }),
+			witness: Option.match(witness, { onNone: () => "none", onSome: (named) => named.kind }),
+			replayed
+		}
 	})

@@ -73,7 +73,11 @@ export const foreignSubject = (module: string): Subject => ({
 									phase: "floor",
 									where: run.id,
 									by: lostOtherwise,
-									report: "red"
+									report: "red",
+									witness: {
+										kind: "unnamed",
+										why: "a foreign module runs as one command, and draws no case a token could name"
+									}
 								}
 							}
 			),
@@ -95,7 +99,8 @@ export const foreignSubject = (module: string): Subject => ({
 					first: 0,
 					stopped: { kind: "none" }
 				} as const),
-			count: () => Effect.succeed({ kind: "uncountable" } as const)
+			count: () => Effect.succeed({ kind: "uncountable" } as const),
+			list: () => Effect.succeed({ kind: "listed", cases: [] } as const)
 		})
 	})
 })
@@ -114,6 +119,7 @@ export const foreignPool = (
 		Effect.succeed({
 			series: () => Effect.succeed([]),
 			count: () => Effect.succeed({ kind: "uncountable" } as const),
+			list: () => Effect.succeed({ kind: "listed", cases: [] } as const),
 			evaluate: (batches) =>
 				Effect.forEach(batches, (batch) =>
 					Effect.forEach(batch, (order) =>

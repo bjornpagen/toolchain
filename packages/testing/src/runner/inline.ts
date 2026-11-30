@@ -18,6 +18,7 @@ import {
 	type CaseOrder,
 	type CaseResult,
 	countAnswerOf,
+	listedOf,
 	type Evaluator,
 	type Printed,
 	type Reach,
@@ -136,6 +137,8 @@ export const inlineEvaluator = (
 				}).pipe(Effect.ensuring(stopped.drained), turn.withPermits(1)),
 			count: (order) =>
 				Effect.map(done({ kind: "count", count: order }), countAnswerOf).pipe(turn.withPermits(1)),
+			list: (series) =>
+				Effect.map(done({ kind: "list", list: series }), listedOf).pipe(turn.withPermits(1)),
 			width: Effect.succeed(1),
 			workers: 1
 		}

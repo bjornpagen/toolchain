@@ -45,6 +45,7 @@ import {
 	chooserOf,
 	type CountAnswer,
 	type CountOrder,
+	type Listed,
 	type Done,
 	doneWith,
 	type Drew,
@@ -55,7 +56,7 @@ import {
 	unopenedResult,
 	type Work
 } from "#runner/protocol.ts"
-import { seriesRun } from "#runner/series.ts"
+import { listOf, seriesRun } from "#runner/series.ts"
 import { NeedFailed } from "#runner/services.ts"
 import {
 	deadlineBound,
@@ -343,6 +344,7 @@ export type Evaluation = Readonly<{
 	) => Effect.Effect<ReadonlyArray<CaseResult>, never, CaseEnv>
 	series: (series: SeriesOrder) => Effect.Effect<SeriesRan, never, CaseEnv>
 	count: (order: CountOrder) => Effect.Effect<CountAnswer>
+	list: (series: SeriesOrder) => Effect.Effect<Listed>
 }>
 
 /**
@@ -355,6 +357,7 @@ const evaluationOf = <S, F extends string>(
 	cases: Evaluation["cases"]
 ): Evaluation => ({
 	cases,
+	list: (series) => Effect.sync(() => listOf(drawing.spaceUnder(Option.none()), series)),
 	count: (order) =>
 		Effect.map(
 			countWithin(drawing.spaceUnder(Option.none()), order.cpu, order.every),
@@ -767,6 +770,11 @@ export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never,
 							return { kind: "count", answer, cpu: (spent.user + spent.system) / 1000 }
 						})
 					})
+				case "list":
+					return Effect.map(readied.evaluate.list(work.list), (listed) => ({
+						kind: "list",
+						listed
+					}))
 			}
 		case "refused":
 			return Effect.succeed(doneWith(work, readied.result))
@@ -901,7 +909,7 @@ const blockedReport =
 							[
 								`${order.property}: a case held its worker's event loop past its deadline of ${Duration.format(Duration.millis(order.deadline))} and the watchdog's grace, so its guard could not stop it: a hang`,
 								`case: ${shownOf(print, value)}`,
-								`replay: toolchain-test replay '${replayTokenOf(order.property, { drawn: order.drawn, values: Arr.fromIterable(tape.values.subarray(0, tape.length)) })}'`
+								`replay: toolchain-test replay '${replayTokenOf(order.property, { kind: "tape", drawn: order.drawn, values: Arr.fromIterable(tape.values.subarray(0, tape.length)) })}'`
 							],
 							"\n"
 						)

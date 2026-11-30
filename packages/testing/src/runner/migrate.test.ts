@@ -104,7 +104,11 @@ export const keptTokensMigrate = property.exhaust(finite(units), {
 		Effect.gen(function* () {
 			const id = "kept migrate/inner"
 			const run = fullRun(id, 1)
-			const old = replayTokenOf(id, { drawn: { kind: "unsteered" }, values: [drawn.unit] })
+			const old = replayTokenOf(id, {
+				kind: "tape",
+				drawn: { kind: "unsteered" },
+				values: [drawn.unit]
+			})
 			const owner = ownerOf(PLANTED_WEIGHTS, drawn.unit)
 			const translation = yield* translatedAt(overOptions, run, old)
 			const replayed =
@@ -137,15 +141,15 @@ export const keptTokensMigrate = property.exhaust(finite(units), {
 		{
 			file: "packages/testing/src/runner/search.ts",
 			original:
-				'\t\t\t\t\t\t\t\t\tchooser: { kind: "translated", values: Float64Array.from(replayed.values) },\n',
+				'\t\t\t\t\t\tchooser: { kind: "translated", values: Float64Array.from(replayed.values) },\n',
 			replacement:
-				'\t\t\t\t\t\t\t\t\tchooser: { kind: "forced", values: Float64Array.from(replayed.values) },\n',
+				'\t\t\t\t\t\tchooser: { kind: "forced", values: Float64Array.from(replayed.values) },\n',
 			why: "A token's migration runs its case on its old values as they are, so its weighted decision's unit stays an option's index, a later option or none; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/search.ts",
-			original: "\t\t\t\t\t\t\t\tranExactly(result, replayed.values.length)\n",
-			replacement: "\t\t\t\t\t\t\t\ttrue\n",
+			original: "\t\t\t\t\tranExactly(result, replayed.values.length)\n",
+			replacement: "\t\t\t\t\ttrue\n",
 			why: "A migration keeps whatever its case recorded, though the case ran other than exactly the token's values, so a token of one weighted option of weight five migrates to an empty token of another case; the property fails."
 		}
 	]

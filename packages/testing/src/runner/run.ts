@@ -632,7 +632,8 @@ export const replayToken = (
 							kind: "stale",
 							phase: "replayed",
 							where: "the token",
-							why: `${id} names no property of ${module}`
+							why: `${id} names no property of ${module}`,
+							token
 						}
 					} as const
 				}),

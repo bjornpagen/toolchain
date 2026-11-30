@@ -68,7 +68,14 @@ import {
 	steeredSeed,
 	wordsOf
 } from "#random.ts"
-import { type Drawn, type Replay, ReplayCase, replayTokenOf } from "#replay.ts"
+import {
+	type Drawn,
+	type Replay,
+	type ReplayCase,
+	replayChooserOf,
+	replayTokenOf,
+	TapeCase
+} from "#replay.ts"
 import {
 	deadlineBound,
 	type Overrun,
@@ -365,14 +372,14 @@ export class PropertyFalsified extends Schema.TaggedError<
 	suite: Schema.String,
 	phase: CasePhase,
 	shrink: Shrinking,
-	replay: Schema.Option(ReplayCase),
+	replay: Schema.Option(TapeCase),
 	message: Schema.String
 }) {}
 
 /** A case's work went over its hang limit (runner/work.ts Overrun); it is reported as drawn, unshrunk, and the suite stops. */
 export class CaseHung extends Schema.TaggedError<CaseHung, { readonly brand: unique symbol }>()(
 	"CaseHung",
-	{ suite: Schema.String, replay: Schema.Option(ReplayCase), message: Schema.String }
+	{ suite: Schema.String, replay: Schema.Option(TapeCase), message: Schema.String }
 ) {}
 
 /** The witnesses a coverage verdict was judged on: an exploration's floor and steered cases, or an exhaustion's every
@@ -862,7 +869,8 @@ const drawsOf = (caseRun: CaseRun<unknown, unknown>, tape: Tape) =>
 	)
 
 /** The case a replay token names: what it was drawn under, and its tape's values. */
-const replayCaseOf = (how: Drawn, tape: Tape): ReplayCase => ({
+const replayCaseOf = (how: Drawn, tape: Tape): TapeCase => ({
+	kind: "tape",
 	drawn: how,
 	values: Arr.fromIterable(tape.values.subarray(0, tape.length))
 })
@@ -991,12 +999,11 @@ const replayOne = <S, T, F extends string, E, R, A>(
 				message: `${search.suite}: the token steers by requirement ${undeclared.value}, and the suite declares ${search.situations.length}; replay it from a fresh failure`
 			})
 		}
-		const values = Float64Array.from(replayed.values)
 		const caseRun = yield* runCase(
 			search.generator,
 			search.resolve,
 			property,
-			forcedChooser(values, values.length),
+			replayChooserOf(replayed),
 			[],
 			underOf(search.situations, replayed.drawn),
 			search.caseHang,
@@ -1008,12 +1015,12 @@ const replayOne = <S, T, F extends string, E, R, A>(
 		const where = "the replayed case"
 		return yield* judge<Effect.Effect<A, SearchFailure>>(caseRun, {
 			passed: () =>
-				ranExactly(caseRun, values.length)
+				replayed.kind === "chooser" || ranExactly(caseRun, replayed.values.length)
 					? Effect.sync(passed)
 					: Effect.fail(
 							ReplayStale.make({
 								suite: search.suite,
-								message: `${search.suite}: ${where} passed, but not as its token says: ${drewInstead(caseRun, values.length)}; replay it from a fresh failure`
+								message: `${search.suite}: ${where} passed, but not as its token says: ${drewInstead(caseRun, replayed.values.length)}; replay it from a fresh failure`
 							})
 						),
 			misused: () => misusedIn(search.suite, where),
