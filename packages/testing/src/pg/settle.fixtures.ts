@@ -213,12 +213,17 @@ const namesIn = (directory: string) =>
 
 /**
  * Case cluster `unit` gone, whatever is left of it: every unit named after it stopped (`<unit>-*`: its families' holds,
- * leases and settles, a hold property's runs, which a kill trial's mutant may leave running), each lease's stop stopping
- * its member (pg/hold.ts), and their failures forgotten, then every member's data directory (`<data>/<unit>-*`, the
- * workbench's) removed, and its families' images (family.ts imagesOf): a member in memory (the workbench's memory list
- * names `tcs-*`) takes its data with its unit's stop, a throwaway one on disk (`tcd-*`) leaves a link naming nothing and
- * its images, and a kept one's (`tck-*`, on disk) is removed here. Its families' state and
- * claims are in the case's scratch directory, gone with it.
+ * leases and settles, a hold property's runs, which a kill trial's mutant may leave running) together with its members'
+ * own (`postgres@<unit>-*`, family.ts unitOf), in one call that waits for every one of their stop jobs, a member's last
+ * step (its ExecStopPost) among them, and their failures forgotten, then every member's data directory
+ * (`<data>/<unit>-*`, the workbench's) removed, and its families' images (family.ts imagesOf): a member in memory (the
+ * workbench's memory list names `tcs-*`) has its files in memory removed by its own unit's last step, which finds them by
+ * that directory, a link into memory; a throwaway one on disk (`tcd-*`) leaves a link naming nothing and its images; and a
+ * kept one's (`tck-*`, on disk) is removed here. A member's unit owns its data, so nothing of it is touched before that
+ * unit has stopped: the stop of the leases alone returned as each lease stopped, its member's stop still running
+ * (PropagatesStopTo=, as memberStopped states), so the link was removed under the member's last step, which then found
+ * no link and left its files in memory for good (267 members' folders in /dev/shm/postgres, 19 GB, their units stopped,
+ * 2026-11-30, lane TOOLCHAIN2). Its families' state and claims are in the case's scratch directory, gone with it.
  */
 const clusterRemoved = (unit: string) =>
 	Effect.gen(function* () {
@@ -228,7 +233,9 @@ const clusterRemoved = (unit: string) =>
 			["stop", "reset-failed"],
 			(verb) =>
 				Effect.ignore(
-					spawner.exitCode(ChildProcess.make("systemctl", ["--user", verb, `${unit}-*`]))
+					spawner.exitCode(
+						ChildProcess.make("systemctl", ["--user", verb, `${unit}-*`, unitOf(`${unit}-*`)])
+					)
 				),
 			{ discard: true }
 		)
@@ -682,6 +689,27 @@ export const presenceOf = (family: CheckoutFamily) =>
 			Effect.flatMap(dataOf(name), exists)
 		)
 		return [...active, ...data]
+	})
+
+/**
+ * The files in memory a settled family of a case cluster of one member or two, alive, still holds once its cluster is
+ * removed (clusterRemoved, as its case's scope closes): each member's data directory's link into memory read while it
+ * runs, and each of those its removal left there.
+ */
+export const memoryLeftBy = (spread: boolean) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const inMemory = yield* Effect.scoped(
+			Effect.gen(function* () {
+				const family = yield* leftCluster({ spread, alive: true })
+				return yield* Effect.forEach(memberNames(family), (name) =>
+					Effect.flatMap(dataOf(name), (data) => Effect.orDie(fs.readLink(data)))
+				)
+			})
+		)
+		return yield* Effect.filter(inMemory, (files) =>
+			Effect.orElseSucceed(fs.exists(files), () => false)
+		)
 	})
 
 /** Whether an effect failed: its Result's failure, as a fact. */

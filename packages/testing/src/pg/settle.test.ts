@@ -44,6 +44,7 @@ import {
 	holdTaken,
 	leftCluster,
 	lefts,
+	memoryLeftBy,
 	memberStopped,
 	ownSocketInodes,
 	portHeldHere,
@@ -594,6 +595,35 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 			original: "\t\tyield* freedForgotten(family.homes.data, name, at)\n",
 			replacement: "",
 			why: "A settle starts a stopped member as its stop left it, its data directory a link to data in memory that went with the stop, which the workbench's postgres@ unit refuses to start bare (TESTRESET3, 2026-11-23: a freed member started with a plain systemctl start came up as initdb leaves a cluster, at PostgreSQL's port with its own hba file), so a family stopped once never settles again; the property fails, the stopped member never settled."
+		}
+	]
+})
+
+/**
+ * A case cluster's members' files in memory go with their units: each member's unit owns its data and removes its files
+ * in memory as its last step, and the case's removal of its cluster waits for every member's stop before it touches the
+ * member's data directory, the link that step finds them by.
+ */
+export const aRemovedCaseClusterLeavesNothingInMemory = property.exhaust(finite(boolean), {
+	box: "a settled cluster of one member or two over its socket, in memory, removed as its case's scope closes",
+	needs: {},
+	situations: [],
+	check: () => (spread) =>
+		Effect.gen(function* () {
+			const left = yield* memoryLeftBy(spread)
+			assert.deepEqual(left, [], "no member's files left in memory")
+		}),
+	oracle: {
+		kind: "specification",
+		name: "once a case cluster is removed, nothing any member of it held in memory is there"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/pg/settle.fixtures.ts",
+			original: `\t\t\t\t\t\tChildProcess.make("systemctl", ["--user", verb, \`\${unit}-*\`, unitOf(\`\${unit}-*\`)])\n`,
+			replacement: `\t\t\t\t\t\tChildProcess.make("systemctl", ["--user", verb, \`\${unit}-*\`])\n`,
+			why: "The removal stops its cluster's leases alone, as it did, and returns as each lease stops while its member's stop still runs, so it removes the member's link under the member's last step, which then leaves its files in memory for good (267 folders, 19 GB of /dev/shm, 2026-11-30); the property fails, the member's files left."
 		}
 	]
 })
