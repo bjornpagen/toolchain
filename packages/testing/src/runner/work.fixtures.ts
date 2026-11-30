@@ -19,7 +19,8 @@ import {
 	stopwatch,
 	waitingOn
 } from "#live.ts"
-import { type Property, property } from "#property.ts"
+import { plantedBudget } from "#planted.fixtures.ts"
+import { type Need, type Property, property } from "#property.ts"
 import { type Limits, runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { fullRun, type InnerRun } from "#runner/search.fixtures.ts"
@@ -391,17 +392,29 @@ const wakingChild = Effect.acquireRelease(
 )
 
 /**
- * An inner search whose one case starts a child that wakes on a timer (wakingChild), then waits on the live clock for
- * many deadlines, spending nothing itself, and passes.
+ * A need whose open starts a child that wakes on a timer (wakingChild) and leaves it running, so the child is its
+ * worker's helper (runner/opening.ts helpersStated), as an idle worker or a server a need starts is: its CPU carried, its
+ * waits to run its case's stir, and its start spent outside any case. Started inside the case, its start's CPU, its
+ * Node's 0.2 to 0.4 s, spent the case's whole budget of 0.1 or 0.3 s, so wakingTreeIsHung's case was hung on its CPU leg
+ * and no kill of its stall leg reached it (lane TOOLCHAIN2's kill census at 0d007fc1: "its process tree spent 0.2 s of
+ * CPU, its budget 0.1 s").
+ */
+const wakingNeed: Need<void> = {
+	key: "work.fixtures.ts a child that wakes on a timer",
+	budget: plantedBudget,
+	runNeeds: [],
+	open: Effect.as(wakingChild, Effect.void)
+}
+
+/**
+ * An inner search whose one case holds a child that wakes on a timer (wakingNeed), then waits on the live clock for many
+ * deadlines, spending nothing itself, and passes.
  */
 export const wakingCase = (shape: Deadlock): Property =>
 	property.explore(int(0, 9), {
-		needs: {},
+		needs: { waking: wakingNeed },
 		situations: [],
-		check: () => () =>
-			Effect.scoped(
-				Effect.andThen(wakingChild, liveSleep(Duration.millis(shape.deadline * HUNG_DEADLINES)))
-			),
+		check: () => () => liveSleep(Duration.millis(shape.deadline * HUNG_DEADLINES)),
 		oracle: planted,
 		kept: [],
 		kills: []

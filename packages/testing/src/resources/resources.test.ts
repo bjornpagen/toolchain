@@ -1978,6 +1978,17 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 							const clone = yield* opened.clone
 							const sibling = yield* outsideSession(clone.member, clone.name)
 							yield* sibling(busyFor(shape.deadline * 40))
+							const superuser = yield* cluster.superuser(clone.member, clone.name)
+							yield* awaitFact(
+								Effect.map(
+									single(
+										superuser,
+										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'active' AND query LIKE 'DO %'",
+										[]
+									),
+									(working) => (working === "1" ? Option.some(true) : Option.none())
+								)
+							)
 							const holder = yield* undeclaredSession(clone.member, clone.name)
 							const waiter = yield* cluster.connect(clone.member, clone.name)
 							yield* runIn(waiter, "CREATE TABLE held (x int)", [])
