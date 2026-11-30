@@ -659,7 +659,9 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
  * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
  * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
  * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
- * yields reads as many as every other, so twice the cases read twice the files. A count, never a clock.
+ * yields reads as many as every other, its guard's first refresh's walk of the process's descriptors among them
+ * (runner/backends.ts heldBy, a read a descriptor, bounded by what the process holds, never by how many cases ran), so
+ * twice the cases read twice the files. A count, never a clock.
  */
 export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
 	box: "inline searches of 8 and of 16 planted cases, each ending synchronously or after one yield, after one search that names the runtime's threads",

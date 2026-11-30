@@ -14,13 +14,13 @@ import {
 } from "#property.ts"
 import { Database } from "#resources/database.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
+import { guardReads } from "#runner/backends.ts"
 import { needCacheOf } from "#runner/case.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { fullRun, searchedAt, widths } from "#runner/search.fixtures.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
-import { workReads } from "#runner/work.ts"
 
 /**
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
@@ -702,12 +702,12 @@ const endingProperty = (end: CaseEnd, cases: number): Property =>
 	})
 
 /**
- * The files and directories the guards' readings of works read (runner/work.ts workReads) over an inline search of
+ * The files, directories and links the guards' readings of works read (runner/backends.ts guardReads) over an inline search of
  * `cases` planted cases that end as `end` says.
  */
 export const workReadsOver = (end: CaseEnd, cases: number) =>
 	Effect.gen(function* () {
-		const before = workReads()
+		const before = guardReads()
 		yield* searchedAt(endingProperty(end, cases), fullRun(`work-reads/${end}`, 0))
-		return workReads() - before
+		return guardReads() - before
 	})

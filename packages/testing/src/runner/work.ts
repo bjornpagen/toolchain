@@ -2,6 +2,7 @@ import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "eff
 import {
 	backendsOf,
 	carriersOf,
+	guardReadCounted,
 	observedMicros,
 	observerPids,
 	refreshBackends
@@ -59,33 +60,15 @@ export const TICK_MILLIS = millisPerSecond / PROC.ticksPerSecond
 /** node:fs's reads as they were before any guard: the runner's own reads of /proc, never a property's (runner/observe.ts). */
 const { readFileSync, readdirSync } = unwatched
 
-/**
- * How many files and directories this module has read so far (textOf, entriesOf): what a work's readings cost the
- * process it observes, which runner/case.test.ts holds to none for a case that runs to its end synchronously and to
- * the same number for every case that yields.
- */
-const readCount = (() => {
-	let reads = 0
-	return {
-		read: () => {
-			reads += 1
-		},
-		now: () => reads
-	}
-})()
-
-/** How many files and directories the guards' readings of works have read in this process so far (readCount). */
-export const workReads = (): number => readCount.now()
-
 /** A file's text, none when it cannot be read (a process gone, a system without /proc). */
 const textOf = (path: string): Option.Option<string> => {
-	readCount.read()
+	guardReadCounted()
 	return Result.getSuccess(Result.try(() => readFileSync(path, "utf8")))
 }
 
 /** A directory's entries, none when it cannot be read. */
 const entriesOf = (path: string): ReadonlyArray<string> => {
-	readCount.read()
+	guardReadCounted()
 	return Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
 }
 

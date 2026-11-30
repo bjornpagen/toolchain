@@ -51,6 +51,30 @@ const { readFileSync, readdirSync, readlinkSync, spawn } = unwatched
 const { Socket } = process.getBuiltinModule("node:net")
 
 /**
+ * How many files, directories and links the guards' readings of their works have read in this process so far, this
+ * module's and runner/work.ts's (guardReadCounted): what a case's guard costs the process it observes, which
+ * runner/case.test.ts holds to none for a case that runs to its end synchronously and to the same number for every case
+ * that yields, its first refresh's walk of the process's descriptors (heldBy) among them, a read each.
+ */
+const readCount = (() => {
+	let reads = 0
+	return {
+		read: () => {
+			reads += 1
+		},
+		now: () => reads
+	}
+})()
+
+/** One read of a guard's counted (readCount). */
+export const guardReadCounted = (): void => {
+	readCount.read()
+}
+
+/** How many reads the guards of this process have made so far (readCount). */
+export const guardReads = (): number => readCount.now()
+
+/**
  * @formatConstant proc(5): a socket's fd links to `socket:[<inode>]`; /proc/<pid>/stat holds the command in
  * parentheses, then, from the third field, the state, the parent's pid (the 4th) and the start time (the 22nd);
  * /proc/<pid>/cmdline holds the title a process set over its arguments, NUL-padded; /proc/net/tcp and tcp6 hold one
@@ -85,16 +109,22 @@ const FORMAT = {
 } as const
 
 /** A file's text, none when it cannot be read. */
-const textOf = (path: string): Option.Option<string> =>
-	Result.getSuccess(Result.try(() => readFileSync(path, "utf8")))
+const textOf = (path: string): Option.Option<string> => {
+	guardReadCounted()
+	return Result.getSuccess(Result.try(() => readFileSync(path, "utf8")))
+}
 
 /** A directory's entries, none when it cannot be read. */
-const entriesOf = (path: string): ReadonlyArray<string> =>
-	Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+const entriesOf = (path: string): ReadonlyArray<string> => {
+	guardReadCounted()
+	return Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+}
 
 /** The link a path names, none when it cannot be read. */
-const linkOf = (path: string): Option.Option<string> =>
-	Result.getSuccess(Result.try(() => readlinkSync(path)))
+const linkOf = (path: string): Option.Option<string> => {
+	guardReadCounted()
+	return Result.getSuccess(Result.try(() => readlinkSync(path)))
+}
 
 /** The inode of the socket an fd's link names (`socket:[<inode>]`), none for an fd of anything else. */
 export const socketOf = (link: string): Option.Option<string> =>
