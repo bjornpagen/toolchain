@@ -26,8 +26,24 @@ import { Digest } from "effect/crypto"
  */
 export const READ_KINDS = ["file", "directory", "presence", "resolution", "link"] as const
 
-/** One read: what it reads (READ_KINDS) of its absolute path. */
-export type KeyedRead = Readonly<{ kind: (typeof READ_KINDS)[number]; path: string }>
+/**
+ * What a read found at its path when it was made, as the call that made it answered: nothing (`absent`: the call failed
+ * with ENOENT or ENOTDIR, an existence probe answered false, a status of no entry answered none), or something
+ * (`present`: any other answer, a failure of another code among them). A read is weighed at keep by what it found
+ * (standsSince), so a path read absent that is absent still stands however its directories changed, and a path read
+ * present that is gone does not.
+ */
+export const OUTCOMES = ["absent", "present"] as const
+
+/** What a read found at its path when it was made (OUTCOMES). */
+export type Outcome = (typeof OUTCOMES)[number]
+
+/** One read: what it reads (READ_KINDS) of its absolute path, and what it found there when it was made (Outcome). */
+export type KeyedRead = Readonly<{
+	kind: (typeof READ_KINDS)[number]
+	path: string
+	outcome: Outcome
+}>
 
 /**
  * Where a read's path lies: under the repository, by its path from the repository's root (the root itself the empty
@@ -38,11 +54,12 @@ export type Place =
 	| Readonly<{ kind: "repository"; path: string }>
 	| Readonly<{ kind: "machine"; path: string }>
 
-/** A read as a trace keeps it: what it read, where, and the digest of what it read (standingOf). */
+/** A read as a trace keeps it: what it read, where, what it found when it was made, and the digest of what it read (standingOf). */
 export const TracedRead = Schema.Struct({
 	kind: Schema.Literals(READ_KINDS),
 	place: Schema.Literals(["repository", "machine"]),
 	path: Schema.String,
+	outcome: Schema.Literals(OUTCOMES),
 	digest: Schema.String
 })
 
@@ -62,8 +79,38 @@ export const absoluteOf = (repository: string, place: Place): string =>
 			? repository
 			: `${repository}/${place.path}`
 
-/** What a read reads of a path as it stands (standingOf): its digest, and when it last changed, in milliseconds. */
-export type Standing = Readonly<{ digest: string; changed: number }>
+/**
+ * What a read reads of a path as it stands (standingOf): its digest, and what stands there: nothing (`absent`: no entry
+ * at the path, or a component of it no directory), or something, with when it last changed, in milliseconds (`present`,
+ * none where no status of it can be read: it is weighed as changed).
+ */
+export type Standing = Readonly<{
+	digest: string
+	there:
+		| Readonly<{ kind: "absent" }>
+		| Readonly<{ kind: "present"; changed: Option.Option<number> }>
+}>
+
+/**
+ * Whether a read that found `outcome` when it was made still reads what `standing` holds, for a run begun at `began`
+ * (milliseconds since the epoch): a path absent now stands exactly where the read found it absent, whatever changed
+ * beside it (a path read present and gone since changed while the run ran); a path there now stands where it has not
+ * changed since the run began, which a path made since the read, as every read is made after its run began, has.
+ */
+export const standsSince = (outcome: Outcome, standing: Standing, began: number): boolean => {
+	switch (standing.there.kind) {
+		case "absent":
+			return outcome === "absent"
+		case "present":
+			return Option.match(standing.there.changed, {
+				onNone: () => false,
+				onSome: (at) => at < began
+			})
+	}
+}
+
+/** The failure codes of a path at which nothing stands: no entry, or a component of it no directory. */
+const ABSENCES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"])
 
 /** A failed call's code: its errno's (ENOENT, EINVAL, ELOOP …) where the platform states one, else its kind. */
 const failureOf = (error: PlatformError.PlatformError): string => {
@@ -97,20 +144,6 @@ const changeOf = (
 /** node:fs/promises, whose stat and lstat state a path's status change time (changeOf). */
 const statuses = process.getBuiltinModule("node:fs").promises
 
-/**
- * When `path` itself last changed, no symbolic link followed (changeOf over lstat), or its nearest existing directory
- * where nothing is there.
- */
-const changedAt = (path: string): Effect.Effect<number> =>
-	Effect.gen(function* () {
-		const changed = yield* changeOf(statuses.lstat, path)
-		if (Option.isSome(changed)) {
-			return changed.value
-		}
-		const parent = process.getBuiltinModule("node:path").dirname(path)
-		return parent === path ? 0 : yield* changedAt(parent)
-	})
-
 /** The SHA-256 of `bytes`, in hex. */
 const sha256Of = (bytes: Uint8Array) =>
 	Effect.flatMap(Digest.Digest, (digest) => digest.digestHex(Digest.sha256, bytes))
@@ -120,10 +153,11 @@ const sha256Of = (bytes: Uint8Array) =>
  * a file's bytes'; a directory's entries' (their names sorted by code unit and NUL-joined, since no name holds a NUL);
  * the path's presence and kind (`file`, `directory`, `other`); where it resolves to, every symbolic link followed, by its
  * place (`<repository | machine> <path>`, so every checkout of the repository resolves its own root alike); a symbolic
- * link's text (`to <text>`); each `absent` where nothing is there, a file's read of another kind of path that kind
- * (`directory`, `other`), a directory's of something else `no directory`, and a resolution or a link that fails the
- * failure's code (failureOf); and when it last changed (changedAt), which a cache weighs against when its run began: a
- * read that changed since may not be what the run read.
+ * link's text (`to <text>`); each `absent` where its status cannot be read, a file's read of another kind of path that
+ * kind (`directory`, `other`), a directory's of something else `no directory`, and a resolution or a link that fails the
+ * failure's code (failureOf). What stands there is what the kind's own call finds: nothing where it fails for no entry
+ * (ABSENCES), the path's status followed for every kind but a link's, whose own status is its; else something, changed
+ * when that status last changed (changeOf), or the path's own where it follows to nothing readable.
  */
 export const standingOf = (
 	repository: string,
@@ -132,51 +166,64 @@ export const standingOf = (
 ): Effect.Effect<Standing, never, FileSystem.FileSystem | Digest.Digest> =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
+		/** Something stands at the path: changed when its status (followed, or for a link its own) last changed. */
+		const present = (digest: string, follows: boolean) =>
+			Effect.gen(function* () {
+				const followed = follows ? yield* changeOf(statuses.stat, path) : Option.none()
+				const changed = Option.isSome(followed) ? followed : yield* changeOf(statuses.lstat, path)
+				return { digest, there: { kind: "present", changed } } satisfies Standing
+			})
+		/** What stands after a failed call: nothing where it failed for no entry, else something. */
+		const failed = (code: string, follows: boolean) =>
+			ABSENCES.has(code)
+				? Effect.succeed<Standing>({ digest: code, there: { kind: "absent" } })
+				: present(code, follows)
 		switch (kind) {
 			case "resolution": {
 				const answer = yield* Effect.result(fs.realPath(path))
-				const place = Result.map(answer, (to) => placeOf(repository, to))
-				const digest = Result.isSuccess(place)
-					? `${place.success.kind} ${place.success.path}`
-					: failureOf(place.failure)
-				return { digest, changed: yield* changedAt(path) }
+				if (Result.isFailure(answer)) {
+					return yield* failed(failureOf(answer.failure), true)
+				}
+				const place = placeOf(repository, answer.success)
+				return yield* present(`${place.kind} ${place.path}`, true)
 			}
 			case "link": {
 				const answer = yield* Effect.result(fs.readLink(path))
-				const digest = Result.isSuccess(answer) ? `to ${answer.success}` : failureOf(answer.failure)
-				return { digest, changed: yield* changedAt(path) }
+				return Result.isSuccess(answer)
+					? yield* present(`to ${answer.success}`, false)
+					: yield* failed(failureOf(answer.failure), false)
 			}
 			case "presence":
 			case "directory":
 			case "file": {
-				const info = yield* Effect.option(fs.stat(path))
-				if (Option.isNone(info)) {
-					return { digest: "absent", changed: yield* changedAt(path) }
+				const info = yield* Effect.result(fs.stat(path))
+				if (Result.isFailure(info)) {
+					const absent = yield* failed(failureOf(info.failure), true)
+					return { ...absent, digest: "absent" }
 				}
-				const change = yield* changeOf(statuses.stat, path)
-				const changed = Option.getOrElse(change, () => 0)
-				const type = info.value.type
+				const type = info.success.type
 				if (kind === "presence") {
-					return {
-						digest: type === "Directory" ? "directory" : type === "File" ? "file" : "other",
-						changed
-					}
+					return yield* present(
+						type === "Directory" ? "directory" : type === "File" ? "file" : "other",
+						true
+					)
 				}
 				if (kind === "directory") {
 					if (type !== "Directory") {
-						return { digest: "no directory", changed }
+						return yield* present("no directory", true)
 					}
 					const names = yield* Effect.orDie(fs.readDirectory(path))
 					const digest = yield* sha256Of(
 						new TextEncoder().encode(Arr.join(Arr.sort(names, Order.String), "\u0000"))
 					)
-					return { digest, changed }
+					return yield* present(digest, true)
 				}
 				if (type !== "File") {
-					return { digest: type === "Directory" ? "directory" : "other", changed }
+					return yield* present(type === "Directory" ? "directory" : "other", true)
 				}
 				const bytes = yield* Effect.orDie(fs.readFile(path))
-				return { digest: yield* sha256Of(bytes), changed }
+				const digest = yield* sha256Of(bytes)
+				return yield* present(digest, true)
 			}
 		}
 	})

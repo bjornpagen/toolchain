@@ -5,8 +5,10 @@ import type { ChildOutcome, ChildRecord } from "#runner/child-record.ts"
 import {
 	type Act,
 	type After,
+	answering,
 	asIs,
 	cwdOf,
+	executableStatus,
 	FS_ACTS,
 	isCallable,
 	isList,
@@ -14,6 +16,7 @@ import {
 	lookedFor,
 	pathOf,
 	LAUNCHED_RECORD,
+	outcomeOf,
 	RECORD_FILE,
 	recordFileOf,
 	recordLaunchOf,
@@ -32,7 +35,7 @@ import {
 	writes
 } from "#runner/intercept.ts"
 import { recorderArguments } from "#runner/recorder.ts"
-import type { KeyedRead } from "#runner/strace.ts"
+import { type KeyedRead, readKeyOf } from "#runner/strace.ts"
 
 /**
  * What a property does past its verdict's key, watched in the process that runs it (runner/worker.ts). A verdict is
@@ -46,8 +49,9 @@ import type { KeyedRead } from "#runner/strace.ts"
  *   path resolved (realpath, whose own walk of the path with lstat, stat and readlink is its one act), a symbolic
  *   link's text read, by the process or by a child it starts, once the worker gives the guard its reader
  *   (guardChildren): a Node child records its own (runner/recorder.ts), any other runs under strace (runner/strace.ts).
- *   Each is drained with the unit it answers (guardDrain), and a pass keeps their digests beside its key
- *   (runner/traces.ts): it answers while they read alike;
+ *   Each is told once its call has answered, with what it found at its path (traces.ts Outcome, intercept.ts
+ *   answering and outcomeOf), drained with the unit it answers (guardDrain), and a pass keeps their digests beside its
+ *   key (runner/traces.ts): it answers while they read alike;
  * - an observation past every key: a path's status or watch (a time, an inode), the machine's live state read as a
  *   file (/proc, /sys, /dev), a child the guard cannot watch (a shell, exec, fork, one not Node where strace is missing)
  *   or that outlives its unit, what a Node child's recorder cannot see into, a connection, a thread. A property that made one is never answered from the cache (runner/cli.ts `run`).
@@ -403,17 +407,9 @@ export const guardInstalled = (
 	 */
 	const tracer = TRACER.exec(original.readFileSync("/proc/self/status", "utf8"))
 	const watches = (tracer === null || tracer[1] === "0") && !recorded()
-	/** Whether a path is an executable regular file, as execvp(3) would run it. */
-	const executable = (file: string): boolean => {
-		const status = failing(() => original.statSync(file, { throwIfNoEntry: false }))
-		return (
-			status !== undefined &&
-			status !== "failed" &&
-			status.isFile() &&
-			failing(() => original.accessSync(file, fs.constants.X_OK)) !== "failed"
-		)
-	}
-	const strace = executable(STRACE) ? STRACE : undefined
+	/** What stands at a path as execvp(3) would run it (intercept.ts Found). */
+	const executable = (file: string) => executableStatus(original, file)
+	const strace = executable(STRACE) === "runs" ? STRACE : undefined
 	/** This process's own Node, by its real path: a child running it is a Node child, which records its own reads. */
 	const node = failing(() => original.realpathNative(process.execPath))
 	/** Whether a path is the process's own data (under what it made) or the substrate's (under what a server holds). */
@@ -476,63 +472,70 @@ export const guardInstalled = (
 		}
 	}
 	/**
-	 * An act on `file`: nothing where the file is the process's own or a run's server holds it (isOwn); an observation
-	 * where no key holds what it reads (a status, a watch) or the file is the machine's live state; else a keyable read,
-	 * kept once over the process's life.
+	 * A read of `file` a property made: nothing where the file is the process's own or a run's server holds it
+	 * (isOwn); an observation where the file is the machine's live state; else a keyable read (kept), told once the
+	 * call has answered.
 	 */
-	const traced = (
-		kind: KeyedRead["kind"] | "unkeyable",
-		file: string,
-		call: string,
-		into: CollectedActs | undefined
-	): void => {
-		if (kind !== "postgres" && isOwn(file)) {
-			return
+	const reading = (file: string, call: string): "kept" | "none" => {
+		if (isOwn(file)) {
+			return "none"
 		}
-		if (kind === "unkeyable" || (kind !== "postgres" && isLive(file))) {
+		if (isLive(file)) {
 			saw({ kind: "read", call, path: file })
-			return
+			return "none"
 		}
-		into?.reads.push({ kind, path: file })
+		return "kept"
+	}
+	/**
+	 * A keyable read the property made, with what it found (`read`), told to the collection `into` its act went to (if
+	 * any), kept once over the process's life (readKeyOf: a path found both ways is kept both ways).
+	 */
+	const traced = (read: KeyedRead, into: CollectedActs | undefined): void => {
+		into?.reads.push(read)
 		if (guard.window.kind === "open") {
 			guard.by = widerOf(guard.by, "process")
 		}
-		const key = `${kind}\u0000${file}`
+		const key = readKeyOf(read)
 		if (!guard.traced.has(key)) {
 			guard.traced.add(key)
-			guard.undrained.push({ kind, path: file })
+			guard.undrained.push(read)
 		}
 	}
+	/**
+	 * A call of node:fs named `name` (its FS_ACTS name) reading `kind` of its path, its arguments `args`: a keyable read
+	 * told with what the call found there (intercept.ts outcomeOf) once it has answered, to the collection its call was
+	 * made in; nothing where the act is no property's or the call names no path.
+	 */
 	const readOf =
-		(kind: KeyedRead["kind"] | "unkeyable") =>
-		(call: string, given: unknown): After => {
-			const read = pathOf(given)
-			if (acting() && read !== undefined) {
-				traced(kind, read, call, guard.collecting())
+		(kind: Exclude<KeyedRead["kind"], "postgres">, name: string) =>
+		(call: string, args: Array<unknown>): After => {
+			const read = pathOf(args[0])
+			if (!acting() || read === undefined || reading(read, call) === "none") {
+				return undefined
 			}
-			return undefined
+			const into = guard.collecting()
+			return answering(name, args, (answer) => {
+				traced({ kind, path: read, outcome: outcomeOf(name, answer) }, into)
+			})
 		}
-	/** A temporary directory as mkdtemp returns it, a path or (node:fs/promises') a promise of one, the process's own. */
-	const madeTemporary = (returned: unknown): void => {
-		if (returned instanceof Promise) {
-			returned.then(
-				(directory: unknown) => made(pathOf(directory), true),
-				() => undefined
-			)
-			return
+	/** A call that reads what no key holds (a status, a watch, a glob's walk): an observation of its path. */
+	const unkeyable = (call: string, given: unknown): After => {
+		const read = pathOf(given)
+		if (acting() && read !== undefined && !isOwn(read)) {
+			saw({ kind: "read", call, path: read })
 		}
-		made(pathOf(returned), true)
+		return undefined
 	}
 	const actOf =
-		(call: string, act: Act) =>
+		(name: string, call: string, act: Act) =>
 		(args: Array<unknown>): After => {
 			switch (act) {
 				case "reads":
-					return readOf("file")(call, args[0])
+					return readOf("file", name)(call, args)
 				case "lists":
-					return readOf("directory")(call, args[0])
+					return readOf("directory", name)(call, args)
 				case "probes":
-					return readOf("presence")(call, args[0])
+					return readOf("presence", name)(call, args)
 				case "resolves": {
 					const last = args.length - 1
 					const callback = args[last]
@@ -541,31 +544,26 @@ export const guardInstalled = (
 							return within.exit(() => Reflect.apply(callback, this, answered))
 						}
 					}
-					return readOf("resolution")(call, args[0])
+					return readOf("resolution", name)(call, args)
 				}
 				case "readsLink":
-					return readOf("link")(call, args[0])
+					return readOf("link", name)(call, args)
 				case "inspects":
 				case "watches":
 				case "globs":
-					return readOf("unkeyable")(call, args[0])
+					return unkeyable(call, args[0])
 				case "opens":
 					if (writes(args[1])) {
 						made(pathOf(args[0]), false)
 						return undefined
 					}
-					return readOf("file")(call, args[0])
-				case "temporary": {
-					const last = args.length - 1
-					const callback = args[last]
-					if (isCallable(callback)) {
-						args[last] = (failure: unknown, directory: unknown) => {
-							made(pathOf(directory), true)
-							return callback(failure, directory)
+					return readOf("file", name)(call, args)
+				case "temporary":
+					return answering(name, args, (answer) => {
+						if (answer.kind === "gave") {
+							made(pathOf(answer.value), true)
 						}
-					}
-					return madeTemporary
-				}
+					})
 				case "makesDirectory":
 					made(pathOf(args[0]), true)
 					return undefined
@@ -576,10 +574,14 @@ export const guardInstalled = (
 				case "moves":
 					made(pathOf(args[1]), false)
 					return undefined
-				case "copies":
-					readOf("file")(call, args[0])
-					made(pathOf(args[1]), call === "cp" || call === "cpSync" || call === "promises.cp")
+				case "copies": {
+					const source = pathOf(args[0])
+					if (acting() && source !== undefined && reading(source, call) === "kept") {
+						traced({ kind: "file", path: source, outcome: "present" }, guard.collecting())
+					}
+					made(pathOf(args[1]), name === "cp")
 					return undefined
+				}
 			}
 		}
 	const fsHost: Record<string, unknown> = fs
@@ -587,13 +589,13 @@ export const guardInstalled = (
 	for (const [name, act] of FS_ACTS) {
 		const runs = act === "resolves" ? inside : asIs
 		for (const call of [name, `${name}Sync`]) {
-			wrapped(fsHost, call, actOf(call, act), runs)
+			wrapped(fsHost, call, actOf(name, call, act), runs)
 			const host: unknown = fsHost[call]
 			if (isCallable(host)) {
-				wrapped(host, "native", actOf(`${call}.native`, act), runs)
+				wrapped(host, "native", actOf(name, `${call}.native`, act), runs)
 			}
 		}
-		wrapped(promisesHost, name, actOf(`promises.${name}`, act), runs)
+		wrapped(promisesHost, name, actOf(name, `promises.${name}`, act), runs)
 	}
 	/**
 	 * What a watched child is to its unit once it has ended: its record directory read and gone, its acts the process's
@@ -626,7 +628,7 @@ export const guardInstalled = (
 			cwdOf(start.options),
 			executable
 		)) {
-			runs = one.found ? one.path : runs
+			runs = one.found === "runs" ? one.path : runs
 		}
 		const isNode =
 			runs !== undefined &&
@@ -696,11 +698,14 @@ export const guardInstalled = (
 				for (const one of outcome.acts.made) {
 					made(one.path, one.directory)
 				}
-				if (isNode && runs !== undefined) {
-					traced("file", runs, `${call} ${start.command}`, into)
+				const by = `${call} ${start.command}`
+				if (isNode && runs !== undefined && reading(runs, by) === "kept") {
+					traced({ kind: "file", path: runs, outcome: "present" }, into)
 				}
 				for (const one of outcome.acts.reads) {
-					traced(one.kind, one.path, `${call} ${start.command}`, into)
+					if (reading(one.path, by) === "kept") {
+						traced(one, into)
+					}
 				}
 				guard.by = "children"
 				if (outcome.observation !== undefined) {
@@ -749,7 +754,16 @@ export const guardInstalled = (
 			(args) => {
 				const watch = watched(call, args)
 				const unit = guard.window.kind === "open" ? guard.window.unit : -1
-				return watch === undefined ? undefined : (child) => followed(child, watch, unit)
+				return watch === undefined
+					? undefined
+					: (answer) => {
+							if (answer.kind === "gave") {
+								followed(answer.value, watch, unit)
+							} else {
+								watch.dropped()
+							}
+							return answer
+						}
 			},
 			asIs
 		)
@@ -760,7 +774,12 @@ export const guardInstalled = (
 			call,
 			(args) => {
 				const watch = watched(call, args)
-				return watch === undefined ? undefined : () => watch.ended()
+				return watch === undefined
+					? undefined
+					: (answer) => {
+							watch.ended()
+							return answer
+						}
 			},
 			asIs
 		)
@@ -788,7 +807,7 @@ export const guardInstalled = (
 		(args) => {
 			const target = connectionTargetOf(args)
 			if (guard.loading === 0 && guard.servers.has(target)) {
-				traced("postgres", "", "connect", guard.collecting())
+				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())
 				return undefined
 			}
 			saw({ kind: "network", call: "connect", target })
@@ -820,7 +839,12 @@ export const guardInstalled = (
 			return
 		}
 		for (const read of reads) {
-			traced(read.kind, read.path, "a database template's build", guard.collecting())
+			if (
+				read.kind === "postgres" ||
+				reading(read.path, "a database template's build") === "kept"
+			) {
+				traced(read, guard.collecting())
+			}
 		}
 		if (observation !== undefined) {
 			saw(observation)

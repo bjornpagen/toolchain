@@ -6,7 +6,9 @@
  * (placeOf, absoluteOf). Each case writes a small repository in its scratch directory and makes one read of it.
  * Oracle: the specification, stated per read, its digests node:crypto's (traces.fixtures.ts expectedOf). And a file
  * changed after a mark of the file system's clock reads as changed since it, an edit reverted with an older
- * modification time (cp -p) among them.
+ * modification time (cp -p) among them; and a read stands at keep exactly while what it found when it was made stands
+ * (standsSince): a path found present then edited or deleted does not, a path found absent does while it is absent,
+ * whatever changed beside it, and does not once made.
  */
 import { Effect, FileSystem, Option } from "effect"
 import { Digest } from "effect/crypto"
@@ -15,8 +17,16 @@ import { element, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { digests } from "#runner/cache.fixtures.ts"
-import { AFTER_A_MARK, expectedOf, readOf, reads } from "#traces.fixtures.ts"
-import { standingOf } from "#traces.ts"
+import {
+	AFTER_A_MARK,
+	expectedOf,
+	KEPT_KINDS,
+	KEPT_SINCE,
+	keptOf,
+	readOf,
+	reads
+} from "#traces.fixtures.ts"
+import { standingOf, standsSince } from "#traces.ts"
 
 export const eachReadReadsWhatItsKindSays = property.exhaust(reads, {
 	box: "one read of each kind of a small repository: a file, a directory of names one holding a newline, a path's presence, a link's resolution and its text, the repository's root and a file outside it, and absent paths",
@@ -58,8 +68,8 @@ export const eachReadReadsWhatItsKindSays = property.exhaust(reads, {
 		},
 		{
 			file: "packages/testing/src/traces.ts",
-			original: `\t\t\t\t\t? \`\${place.success.kind} \${place.success.path}\`\n`,
-			replacement: '\t\t\t\t\t? "resolved"\n',
+			original: `return yield* present(\`\${place.kind} \${place.path}\`, true)`,
+			replacement: 'return yield* present("resolved", true)',
 			why: "A resolution keeps that a path resolved, not where to, so a link pointed elsewhere reads alike; the link's resolution fails."
 		},
 		{
@@ -103,7 +113,7 @@ export const aChangeAfterAMarkReadsAsChanged = property.exhaust(
 						Digest.Digest,
 						sha256
 					)
-					assert.ok(standing.changed >= began)
+					assert.ok(!standsSince("present", standing, began))
 				}),
 		oracle: {
 			kind: "specification",
@@ -116,6 +126,46 @@ export const aChangeAfterAMarkReadsAsChanged = property.exhaust(
 				original: "\t\tOption.map((info) => Math.max(info.mtimeMs, info.ctimeMs))\n",
 				replacement: "\t\tOption.map((info) => info.mtimeMs)\n",
 				why: "A read's change is its modification time alone, which cp -p, rsync -a or a backup moved back set to an older one, so an edit reverted so after a run began reads as unchanged since, and a pass keeps a trace of what the run may not have read; the restored file fails."
+			}
+		]
+	}
+)
+
+export const aReadStandsWhileWhatItFoundStands = property.exhaust(
+	finite((source) => ({
+		kind: source.draw(element(KEPT_KINDS)),
+		change: source.draw(element(KEPT_SINCE))
+	})),
+	{
+		box: "a read of a file's bytes, a directory's entries, a path's presence or a link's text, its path found present then edited or deleted, or found absent then left, a sibling made beside it, or made, after a mark of the file system's clock",
+		needs: { directory: Scratch.dir, digest: digests },
+		situations: [],
+		check:
+			({ directory, digest }) =>
+			(one) =>
+				Effect.gen(function* () {
+					const scratch = yield* directory
+					const sha256 = yield* digest
+					const stands = yield* Effect.provideService(keptOf(scratch, one), Digest.Digest, sha256)
+					assert.equal(stands, one.change.stands)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a read stands while what it found stands: found present, unchanged since; found absent, absent still"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/traces.ts",
+				original: '\t\tcase "absent":\n\t\t\treturn outcome === "absent"\n',
+				replacement: '\t\tcase "absent":\n\t\t\treturn true\n',
+				why: "A path absent now stands whatever its read found, so a file read while present and deleted before keep is kept as absent, a trace of what the run never read; the deleted file fails."
+			},
+			{
+				file: "packages/testing/src/traces.ts",
+				original: '\t\tcase "absent":\n\t\t\treturn outcome === "absent"\n',
+				replacement: '\t\tcase "absent":\n\t\t\treturn false\n',
+				why: "A path found absent never stands, so a probe of a path under a directory that changes all the time ($HOME) never keeps its pass; the absent paths fail."
 			}
 		]
 	}

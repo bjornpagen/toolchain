@@ -42,7 +42,8 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: '\t\t\t\ttraced("postgres", "", "connect", guard.collecting())\n',
+			original:
+				'\t\t\t\ttraced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())\n',
 			replacement: "",
 			why: "A connection to the run's own server keeps no read of the PostgreSQL that serves it, so a pass is kept across a rebuild of the server; the property fails."
 		},
@@ -72,7 +73,7 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: '\t\tif (kind !== "postgres" && isOwn(file)) {\n\t\t\treturn\n\t\t}\n',
+			original: '\t\tif (isOwn(file)) {\n\t\t\treturn "none"\n\t\t}\n',
 			replacement: "",
 			why: "What the process made itself is traced, so a pass keeps a read of a scratch file that is gone by the next run, and never answers; the property fails."
 		}

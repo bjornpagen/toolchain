@@ -5,6 +5,7 @@ import { childOutcomeOf, linesOf } from "#runner/child-record.ts"
 import { STRACE, STRACE_PREFIX } from "#runner/intercept.ts"
 import { unwatched } from "#runner/observe.ts"
 import { type KeyedRead, RUNNER_READ_KINDS } from "#runner/strace.ts"
+import { OUTCOMES } from "#traces.ts"
 
 /**
  * What the recorder properties (recorder.test.ts) run: a Node child program in a tree of the case's own, run three ways,
@@ -334,7 +335,9 @@ const Guarded = Schema.fromJsonString(
 	Schema.Struct({
 		code: Schema.String,
 		stdout: Schema.String,
-		reads: Schema.Array(Schema.Tuple([Schema.Literals(RUNNER_READ_KINDS), Schema.String])),
+		reads: Schema.Array(
+			Schema.Tuple([Schema.Literals(RUNNER_READ_KINDS), Schema.String, Schema.Literals(OUTCOMES)])
+		),
 		records: Schema.Array(Schema.String),
 		traced: Schema.Finite,
 		observed: Schema.Boolean
@@ -374,7 +377,7 @@ const guardProgramOf = (
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', unit: 1 })",
 			ran,
-			"const reads = guardDrain().reads.map((read) => [read.kind, read.path])",
+			"const reads = guardDrain().reads.map((read) => [read.kind, read.path, read.outcome])",
 			"guardWindow({ kind: 'closed' })",
 			"console.log(JSON.stringify({ code: String(ran.status ?? ran.signal), stdout: ran.stdout, reads, records, traced, observed }))",
 			""
@@ -385,8 +388,10 @@ const guardProgramOf = (
 
 /**
  * The keyed form of reads past the runtime's own start (`start`'s) and the recorder's own modules' bytes (`own`, which
- * load before it records, and which the toolchain digest keys in every key): each `<kind> <path>`, an absent path's read
- * of its bytes, entries or presence its absence alike (each reads `absent`, traces.ts standingOf), sorted, each once.
+ * load before it records, and which the toolchain digest keys in every key): each `<kind> <path>`, a read that found its
+ * path absent (traces.ts Outcome) `absent <path>` where it read its bytes, entries or presence, those alike (each reads
+ * `absent`, traces.ts standingOf), and `<kind> absent <path>` where it read a link, sorted, each once: so strace's
+ * results and the recorder's answers agree on what each read found.
  */
 const keyedOf = (
 	reads: ReadonlyArray<KeyedRead>,
@@ -399,10 +404,13 @@ const keyedOf = (
 		if (start.has(text) || own.has(text)) {
 			continue
 		}
-		const absent =
-			(read.kind === "file" || read.kind === "directory" || read.kind === "presence") &&
-			!unwatched.existsSync(read.path)
-		keyed.add(absent ? `absent ${read.path}` : text)
+		keyed.add(
+			read.outcome === "present"
+				? text
+				: read.kind === "file" || read.kind === "directory" || read.kind === "presence"
+					? `absent ${read.path}`
+					: `${read.kind} absent ${read.path}`
+		)
 	}
 	return Arr.sort([...keyed], Order.String)
 }
@@ -454,7 +462,11 @@ const guardedOf = (
 		const lines = Arr.flatMap(printed.records, linesOf)
 		return {
 			reported,
-			reads: Arr.map(printed.reads, ([kind, path]): KeyedRead => ({ kind, path })),
+			reads: Arr.map(printed.reads, ([kind, path, outcome]): KeyedRead => ({
+				kind,
+				path,
+				outcome
+			})),
 			lines: lines.length,
 			distinct: new Set(Arr.map(lines, (line) => Arr.join(line, "\u0000"))).size,
 			installs: Arr.filter(lines, (line) => line[0] === "installed").length,

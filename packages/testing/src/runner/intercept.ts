@@ -6,6 +6,8 @@
  * is in place before any module of the child's loads.
  */
 
+import type { Outcome } from "#traces.ts"
+
 /** A callable, as a wrapper wraps one. */
 export type Callable = (...args: Array<unknown>) => unknown
 
@@ -16,8 +18,16 @@ export const isCallable = (value: unknown): value is Callable => typeof value ==
 export const isList = (value: unknown): value is Iterable<unknown> =>
 	typeof value === "object" && value !== null && Symbol.iterator in value
 
-/** What a wrapped call does after the original returns, given what it returned, if anything. */
-export type After = ((returned: unknown) => void) | undefined
+/** A call's answer to its caller: what it gave (`gave`: its value), or how it failed (`failed`: what it threw). */
+export type Answer =
+	| Readonly<{ kind: "gave"; value: unknown }>
+	| Readonly<{ kind: "failed"; failure: unknown }>
+
+/**
+ * What a wrapped call does once the original has answered, given its answer: the answer its caller gets, the original's
+ * own or one made over (a promise that tells its settling first, answering).
+ */
+export type After = ((answer: Answer) => Answer) | undefined
 
 /** How a wrapped call runs its original, given the call of it: as it is, or inside a context of the wrapper's. */
 export type Runs = (apply: () => unknown) => unknown
@@ -27,8 +37,9 @@ export const asIs: Runs = (apply) => apply()
 
 /**
  * Replaces `host[name]` by a function that calls `before` with the call's arguments, then the original as `runs` runs it,
- * then what `before` gave with what the original returned, keeping the original's own properties (util.promisify's
- * custom form among them); nothing where the host has no such function.
+ * then what `before` gave with the original's answer (what it returned or threw), answering its caller as that says,
+ * keeping the original's own properties (util.promisify's custom form among them); nothing where the host has no such
+ * function.
  */
 export const wrapped = (
 	host: object,
@@ -43,15 +54,126 @@ export const wrapped = (
 	const wrapper = function (this: unknown, ...args: Array<unknown>): unknown {
 		const after = before(args)
 		return runs(() => {
-			const returned = Reflect.apply(original, this, args)
-			if (after !== undefined) {
-				after(returned)
+			if (after === undefined) {
+				return Reflect.apply(original, this, args)
 			}
-			return returned
+			let answer: Answer
+			try {
+				answer = { kind: "gave", value: Reflect.apply(original, this, args) }
+			} catch (failure) {
+				answer = { kind: "failed", failure }
+			}
+			const answered = after(answer)
+			if (answered.kind === "failed") {
+				throw answered.failure
+			}
+			return answered.value
 		})
 	}
 	Object.defineProperties(wrapper, Object.getOwnPropertyDescriptors(original))
 	Reflect.set(host, name, wrapper)
+}
+
+/**
+ * Makes a call of node:fs, by its arguments `args`, over in place so that `told` is told its answer before its caller
+ * hears it, whatever form the answer takes, once: a callback's (its last argument, given its failure or else its value;
+ * exists's its one value), a promise's (the caller given one that settles as it does once `told` is told, so a rejection
+ * no one awaits is still unhandled), a read stream's (its open, or its failure, heard by the error monitor, which leaves
+ * the stream's own error handling as it was), or the call's own (what it returned or threw). Gives the After a wrapper
+ * runs it with.
+ */
+export const answering = (
+	call: string,
+	args: Array<unknown>,
+	told: (answer: Answer) => void
+): ((answer: Answer) => Answer) => {
+	let heard = false
+	const tell = (answer: Answer): void => {
+		if (!heard) {
+			heard = true
+			told(answer)
+		}
+	}
+	const last = args.length - 1
+	const callback = args[last]
+	if (isCallable(callback)) {
+		args[last] = function (this: unknown, ...given: Array<unknown>): unknown {
+			const [failure, value] = given
+			tell(
+				call === "exists"
+					? { kind: "gave", value: failure }
+					: failure === null || failure === undefined
+						? { kind: "gave", value }
+						: { kind: "failed", failure }
+			)
+			return Reflect.apply(callback, this, given)
+		}
+		return (answer) => {
+			if (answer.kind === "failed") {
+				tell(answer)
+			}
+			return answer
+		}
+	}
+	return (answer) => {
+		if (answer.kind === "failed") {
+			tell(answer)
+			return answer
+		}
+		const value = answer.value
+		if (value instanceof Promise) {
+			return {
+				kind: "gave",
+				value: value.then(
+					(settled: unknown) => {
+						tell({ kind: "gave", value: settled })
+						return settled
+					},
+					(failure: unknown) => {
+						tell({ kind: "failed", failure })
+						throw failure
+					}
+				)
+			}
+		}
+		if (value instanceof process.getBuiltinModule("node:fs").ReadStream) {
+			value.prependOnceListener("open", () => {
+				tell({ kind: "gave", value })
+			})
+			value.on(process.getBuiltinModule("node:events").errorMonitor, (failure: unknown) => {
+				tell({ kind: "failed", failure })
+			})
+			return answer
+		}
+		tell(answer)
+		return answer
+	}
+}
+
+/** The failure codes of a call that found nothing at its path: no entry, or a component of it no directory. */
+const ABSENCES: ReadonlySet<unknown> = new Set(["ENOENT", "ENOTDIR"])
+
+/** The calls whose answer of none (statSync's throwIfNoEntry: false) says no entry stands at their path. */
+const STATUSES: ReadonlySet<string> = new Set(["stat", "lstat", "statfs"])
+
+/**
+ * What a call of node:fs named `name` (its name in FS_ACTS, whatever its form: Sync, native, promises) found at its
+ * path by its answer (traces.ts Outcome): nothing where it failed for no entry (ABSENCES), an existence probe answered
+ * false, or a status answered none (STATUSES); else something, a failure of another code among them.
+ */
+export const outcomeOf = (name: string, answer: Answer): Outcome => {
+	if (answer.kind === "failed") {
+		const failure = answer.failure
+		return typeof failure === "object" &&
+			failure !== null &&
+			ABSENCES.has(Reflect.get(failure, "code"))
+			? "absent"
+			: "present"
+	}
+	return (name === "exists" && answer.value === false) ||
+		(STATUSES.has(name) && answer.value === undefined)
+		? "absent"
+		: "present"
 }
 
 /** A file's path as node:fs takes one: a string, a Buffer or a file: URL, made absolute; none for a file descriptor. */
@@ -298,36 +420,77 @@ export const RECORDER_KEY: unique symbol = Symbol.for("@bjornpagen/testing/recor
 /** Whether this thread runs under a recorder (runner/recorder.ts), which records every child it starts itself. */
 export const recorded = (): boolean => Reflect.has(globalThis, RECORDER_KEY)
 
-/** One place a command was looked for on its search path, and whether an executable file stood there. */
-export type Looked = Readonly<{ path: string; found: boolean }>
+/**
+ * What stands at a place a command is looked for: an executable regular file, which runs (`runs`); nothing (`absent`);
+ * or something that does not run (`present`).
+ */
+export type Found = "runs" | Outcome
+
+/** One place a command was looked for on its search path, and what stood there (Found). */
+export type Looked = Readonly<{ path: string; found: Found }>
 
 /**
  * Where execvp(3), as libuv runs it, looks for `command` started from `cwd` with the search path `searchPath` (the
- * child's PATH), in order, up to the executable file it runs, read through the process's own `status` (whether a path
- * is an executable regular file): a command naming a path is that path alone; a bare name each directory of the search
- * path in turn, an empty entry the working directory.
+ * child's PATH), in order, up to the executable file it runs, read through the process's own `status` (what stands
+ * at a path, Found): a command naming a path is that path alone; a bare name each directory of the search path in turn,
+ * an empty entry the working directory.
  */
 export const lookedFor = (
 	command: string,
 	searchPath: string,
 	cwd: string,
-	executable: (path: string) => boolean
+	status: (path: string) => Found
 ): ReadonlyArray<Looked> => {
 	const path = process.getBuiltinModule("node:path")
 	if (path.basename(command) !== command) {
 		const at = path.resolve(cwd, command)
-		return [{ path: at, found: executable(at) }]
+		return [{ path: at, found: status(at) }]
 	}
 	const looked: Array<Looked> = []
 	for (const directory of partsOf(searchPath, ":")) {
 		const at = path.resolve(cwd, directory, command)
-		const found = executable(at)
+		const found = status(at)
 		looked.push({ path: at, found })
-		if (found) {
+		if (found === "runs") {
 			return looked
 		}
 	}
 	return looked
+}
+
+/**
+ * What stands at `file` as execvp(3) would run it (Found), read through `original`, node:fs's own functions as they were
+ * before any wrapper: an executable regular file runs; nothing is absent where its status finds no entry; anything else
+ * is present.
+ */
+export const executableStatus = (
+	original: Readonly<{
+		statSync: (
+			path: string,
+			options: Readonly<{ throwIfNoEntry: false }>
+		) => Readonly<{ isFile: () => boolean }> | undefined
+		accessSync: (path: string, mode: number) => void
+	}>,
+	file: string
+): Found => {
+	let status: Readonly<{ isFile: () => boolean }> | undefined
+	try {
+		status = original.statSync(file, { throwIfNoEntry: false })
+	} catch {
+		return "present"
+	}
+	if (status === undefined) {
+		return "absent"
+	}
+	if (!status.isFile()) {
+		return "present"
+	}
+	try {
+		original.accessSync(file, process.getBuiltinModule("node:fs").constants.X_OK)
+		return "runs"
+	} catch {
+		return "present"
+	}
 }
 
 /** A child's start as node:child_process's spawn, execFile and their Sync forms take it: its command, arguments, options. */

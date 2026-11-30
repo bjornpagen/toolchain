@@ -43,8 +43,11 @@ const lineAt = (
 	if (kind === "installed" && (first === "first" || first === "late")) {
 		return Option.some({ line: [kind, first], taken: 2 })
 	}
-	if (kind === "file" || kind === "directory" || kind === "presence" || kind === "link") {
-		return Option.some({ line: [kind, first], taken: 2 })
+	if (
+		(kind === "file" || kind === "directory" || kind === "presence" || kind === "link") &&
+		(first === "absent" || first === "present")
+	) {
+		return Option.some({ line: [kind, first, second], taken: 3 })
 	}
 	if (kind === "made" && (second === "file" || second === "directory")) {
 		return Option.some({ line: [kind, first, second], taken: 3 })
@@ -101,7 +104,7 @@ const recordedOf = (
 			case "directory":
 			case "presence":
 			case "link":
-				reads.push({ kind: line[0], path: line[1] })
+				reads.push({ kind: line[0], path: line[2], outcome: line[1] })
 				break
 		}
 	}

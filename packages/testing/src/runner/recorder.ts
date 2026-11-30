@@ -2,8 +2,10 @@ import { createRequire } from "node:module"
 import type { WorkerOptions } from "node:worker_threads"
 import {
 	type After,
+	answering,
 	asIs,
 	cwdOf,
+	executableStatus,
 	FS_ACTS,
 	isCallable,
 	isList,
@@ -12,6 +14,7 @@ import {
 	launchedWorkerOf,
 	lookedFor,
 	optionOf,
+	outcomeOf,
 	partsOf,
 	pathOf,
 	RECORDER_KEY,
@@ -32,6 +35,7 @@ import {
 	wrapped,
 	writes
 } from "#runner/intercept.ts"
+import type { Outcome } from "#traces.ts"
 
 /**
  * A Node child's recorder: what the child reads of the file system, recorded in its own process, where strace(1) stopped
@@ -60,6 +64,11 @@ import {
  *   child's own and keyed by nothing;
  * - the children it starts: a Node child under this recorder again, any other (and a shell) under strace, its trace a
  *   file of the record directory, each with the places execvp(3) looks for its command.
+ *
+ * Each read is recorded with what it found at its path when it was made (traces.ts Outcome): as its call answered,
+ * heard before the caller hears it (intercept.ts answering), or, for a read the recorder infers from an answer (a
+ * real-path walk's components, the loader's candidates it did not take), as the recorder's own status of the path finds
+ * it, so a probe of an absent path stands at keep however the directories above it change (runner/traces.ts).
  *
  * What it cannot see into it records as an observation, which no key holds: a native addon (its own reads), a glob's
  * walk, a recursive listing, a directory copied whole, a child started where strace is missing, and a module loaded
@@ -175,12 +184,13 @@ export type RecordedKind = "file" | "directory" | "presence" | "link"
 /**
  * A line of the record, its fields NUL-separated and NUL-ended (no path holds a NUL): the recorder installed in a
  * thread (`installed`, `first` where it loaded before every module of the child's, `late` where not); a read (its
- * kind, its path); a path made (`made`, its path, `file` or `directory`); an observation (`observed`, `read` or
+ * kind, what it found when it was made, traces.ts Outcome, as its call answered or the recorder's own status of the
+ * path read it, and its path); a path made (`made`, its path, `file` or `directory`); an observation (`observed`, `read` or
  * `child`, its call, the path or command it was on).
  */
 export type RecordedLine =
 	| readonly ["installed", "first" | "late"]
-	| readonly [RecordedKind, string]
+	| readonly [RecordedKind, Outcome, string]
 	| readonly ["made", string, "file" | "directory"]
 	| readonly ["observed", "read" | "child", string, string]
 
@@ -262,7 +272,16 @@ const LOADER_READS = [
 	"getPackageType"
 ] as const
 
-/** The sync realpath calls, whose walk the recorder reads from their answer (answered). */
+/**
+ * What the loader's internalModuleStat answers for a path at which nothing stands (its status's negated errno): no
+ * entry, or a component of it no directory.
+ */
+const STAT_ABSENCES: ReadonlySet<number> = new Set([
+	-process.getBuiltinModule("node:os").constants.errno.ENOENT,
+	-process.getBuiltinModule("node:os").constants.errno.ENOTDIR
+])
+
+/** The sync realpath calls, whose walk the recorder reads from their answer (answeredSync). */
 const SYNC_REALPATHS: ReadonlySet<string> = new Set(["realpathSync", "realpathSync.native"])
 
 /** The realpath calls that run the C library's realpath(3), whose walk reads each component's link text. */
@@ -348,12 +367,15 @@ const install = (to: string, record: RecordStream): void => {
 	}
 	add(record)
 	Reflect.set(globalThis, RECORDER_KEY, { add } satisfies Installed)
-	/** A read of `file`, once a thread; none of the machine's live state (/proc, /sys, /dev), which no key holds. */
-	const read = (kind: RecordedKind, file: string | undefined): void => {
+	/**
+	 * A read of `file` that found `outcome`, once a thread; none of the machine's live state (/proc, /sys, /dev), which no
+	 * key holds.
+	 */
+	const read = (kind: RecordedKind, file: string | undefined, outcome: Outcome): void => {
 		if (file === undefined) {
 			return
 		}
-		const text = lineText([kind, file])
+		const text = lineText([kind, outcome, file])
 		if (seen.has(text)) {
 			return
 		}
@@ -405,6 +427,9 @@ const install = (to: string, record: RecordStream): void => {
 	/** A path's own status (lstat), none where nothing is there; `failed` where a component is no directory. */
 	const statusOf = (file: string) =>
 		within(() => original.lstatSync(file, { throwIfNoEntry: false }))
+	/** What a status of a path (statusOf) found there: nothing where none or a component is no directory. */
+	const foundBy = (status: ReturnType<typeof statusOf>): Outcome =>
+		status === undefined || status === "failed" ? "absent" : "present"
 	/**
 	 * The reads of realpath's JavaScript walk of `file` (fs.realpathSync and fs.realpath): each component's presence as it
 	 * lstats it, and each link's text, the walk going on from where the link points; a walk the recorder makes itself only
@@ -416,7 +441,7 @@ const install = (to: string, record: RecordStream): void => {
 		}
 		if (answer === file) {
 			for (const component of componentsOf(file)) {
-				read("presence", component)
+				read("presence", component, "present")
 			}
 			return
 		}
@@ -424,8 +449,8 @@ const install = (to: string, record: RecordStream): void => {
 		let resolved = "/"
 		for (let links = 0; pending.length > 0 && links <= 40;) {
 			const at = path.join(resolved, pending.shift() ?? "")
-			read("presence", at)
 			const status = statusOf(at)
+			read("presence", at, foundBy(status))
 			if (status === undefined || status === "failed") {
 				return
 			}
@@ -433,7 +458,7 @@ const install = (to: string, record: RecordStream): void => {
 				resolved = at
 				continue
 			}
-			read("link", at)
+			read("link", at, "present")
 			links += 1
 			const next = namesOf(path.resolve(resolved, original.readlinkSync(at)))
 			for (const name of pending) {
@@ -454,7 +479,7 @@ const install = (to: string, record: RecordStream): void => {
 		}
 		if (answer === file) {
 			for (const component of componentsOf(file)) {
-				read("link", component)
+				read("link", component, "present")
 			}
 			return
 		}
@@ -462,8 +487,8 @@ const install = (to: string, record: RecordStream): void => {
 		let resolved = "/"
 		for (let links = 0; pending.length > 0 && links <= 40;) {
 			const at = path.join(resolved, pending.shift() ?? "")
-			read("link", at)
 			const status = statusOf(at)
+			read("link", at, foundBy(status))
 			if (status === undefined || status === "failed") {
 				return
 			}
@@ -486,18 +511,10 @@ const install = (to: string, record: RecordStream): void => {
 			resolved = path.isAbsolute(target) ? "/" : resolved
 		}
 	}
-	/** Whether a path is an executable regular file, as execvp(3) would run it. */
-	const executable = (file: string): boolean => {
-		const status = within(() => original.statSync(file, { throwIfNoEntry: false }))
-		return (
-			status !== undefined &&
-			status !== "failed" &&
-			status.isFile() &&
-			within(() => original.accessSync(file, fs.constants.X_OK)) !== "failed"
-		)
-	}
+	/** What stands at a path as execvp(3) would run it (intercept.ts Found). */
+	const executable = (file: string) => executableStatus(original, file)
 	const self = within(() => original.realpathNative(process.execPath))
-	const canTrace = executable(STRACE)
+	const canTrace = executable(STRACE) === "runs"
 	const thread = process.getBuiltinModule("node:worker_threads").threadId
 	let traces = 0
 	/**
@@ -513,8 +530,8 @@ const install = (to: string, record: RecordStream): void => {
 		return path.join(to, traceFileOf(process.pid, thread, traces))
 	}
 	/**
-	 * The file `command` runs, looked for as execvp(3) looks for it, each place a read (an absent one its presence, the
-	 * file it runs its bytes); none where no place holds it.
+	 * The file `command` runs, looked for as execvp(3) looks for it, each place a read (one it does not run at its
+	 * presence, as found there, the file it runs its bytes); none where no place holds it.
 	 */
 	const lookedUp = (command: string, options: unknown): string | undefined => {
 		let runs: string | undefined
@@ -524,8 +541,12 @@ const install = (to: string, record: RecordStream): void => {
 			cwdOf(options),
 			executable
 		)) {
-			read(one.found ? "file" : "presence", one.path)
-			runs = one.found ? one.path : runs
+			if (one.found === "runs") {
+				read("file", one.path, "present")
+				runs = one.path
+			} else {
+				read("presence", one.path, one.found)
+			}
 		}
 		return runs
 	}
@@ -675,7 +696,7 @@ const install = (to: string, record: RecordStream): void => {
 				]
 			}
 		}
-		read("file", process.execPath)
+		read("file", process.execPath, "present")
 		return undefined
 	}
 	wrapped(childHost, "fork", forked, asIs)
@@ -703,7 +724,7 @@ const install = (to: string, record: RecordStream): void => {
 		"dlopen",
 		(args) => {
 			const addon = pathOf(args[1])
-			read("file", addon)
+			read("file", addon, "present")
 			observed("process.dlopen, a native addon's own reads", addon ?? String(args[1]))
 			return undefined
 		},
@@ -713,22 +734,13 @@ const install = (to: string, record: RecordStream): void => {
 		process,
 		"loadEnvFile",
 		(args) => {
-			read("file", pathOf(args[0] ?? ".env"))
-			return undefined
+			const env = pathOf(args[0] ?? ".env")
+			return answering("loadEnvFile", args, (answer) => {
+				read("file", env, outcomeOf("loadEnvFile", answer))
+			})
 		},
 		asIs
 	)
-	/** A temporary directory as mkdtemp returns it, a path or (node:fs/promises') a promise of one, the child's own. */
-	const madeTemporary = (returned: unknown): void => {
-		if (returned instanceof Promise) {
-			returned.then(
-				(directory: unknown) => made(pathOf(directory), true),
-				() => undefined
-			)
-			return
-		}
-		made(pathOf(returned), true)
-	}
 	/**
 	 * A realpath call's walk of its path `given`: from its answer `answer` where the call is sync (none where it threw), or
 	 * walked by the recorder itself where it is async.
@@ -739,31 +751,37 @@ const install = (to: string, record: RecordStream): void => {
 			;(NATIVE_REALPATHS.has(call) ? walkedNatively : walked)(file, answer)
 		}
 	}
-	/** What a call of node:fs records of its arguments, by its act (runner/intercept.ts Act), given its name. */
+	/**
+	 * A call of node:fs named `name` (its FS_ACTS name) reading `kind` of its path, its arguments `args`: recorded with
+	 * what the call found there (intercept.ts outcomeOf) once it has answered.
+	 */
+	const answered = (kind: RecordedKind, name: string, args: Array<unknown>): After => {
+		const file = pathOf(args[0])
+		return answering(name, args, (answer) => {
+			read(kind, file, outcomeOf(name, answer))
+		})
+	}
+	/** What a call of node:fs records of its arguments, by its act (runner/intercept.ts Act), given its names. */
 	const actOf =
-		(call: string, act: (typeof FS_ACTS)[number][1]) =>
+		(name: string, call: string, act: (typeof FS_ACTS)[number][1]) =>
 		(args: Array<unknown>): After => {
 			switch (act) {
 				case "reads":
-					read("file", pathOf(args[0]))
-					return undefined
+					return answered("file", name, args)
 				case "lists":
 					if (optionOf(args[1], "recursive") === true) {
 						observed(`${call}, recursive`, pathOf(args[0]) ?? String(args[0]))
 						return undefined
 					}
-					read("directory", pathOf(args[0]))
-					return undefined
+					return answered("directory", name, args)
 				case "probes":
 				case "inspects":
-					read("presence", pathOf(args[0]))
-					return undefined
+					return answered("presence", name, args)
 				case "resolves":
 					resolving(call, args[0], undefined)
 					return undefined
 				case "readsLink":
-					read("link", pathOf(args[0]))
-					return undefined
+					return answered("link", name, args)
 				case "watches":
 					return undefined
 				case "globs":
@@ -774,19 +792,13 @@ const install = (to: string, record: RecordStream): void => {
 						made(pathOf(args[0]), false)
 						return undefined
 					}
-					read("file", pathOf(args[0]))
-					return undefined
-				case "temporary": {
-					const last = args.length - 1
-					const callback = args[last]
-					if (isCallable(callback)) {
-						args[last] = (failure: unknown, directory: unknown) => {
-							made(pathOf(directory), true)
-							return callback(failure, directory)
+					return answered("file", name, args)
+				case "temporary":
+					return answering(name, args, (answer) => {
+						if (answer.kind === "gave") {
+							made(pathOf(answer.value), true)
 						}
-					}
-					return madeTemporary
-				}
+					})
 				case "makesDirectory":
 					made(pathOf(args[0]), true)
 					return undefined
@@ -804,7 +816,7 @@ const install = (to: string, record: RecordStream): void => {
 						observed(`${call}, a directory`, source ?? String(args[0]))
 						return undefined
 					}
-					read("file", source)
+					read("file", source, "present")
 					made(pathOf(args[1]), false)
 					return undefined
 				}
@@ -814,7 +826,7 @@ const install = (to: string, record: RecordStream): void => {
 	 * A sync realpath call (SYNC_REALPATHS) wrapped to record its walk from its answer, even where it throws (the walk then
 	 * made by the recorder itself, up to the component that is not there).
 	 */
-	const answered = (host: object, name: string, call: string): void => {
+	const answeredSync = (host: object, name: string, call: string): void => {
 		const replaced: unknown = Reflect.get(host, name)
 		if (!isCallable(replaced)) {
 			return
@@ -836,20 +848,20 @@ const install = (to: string, record: RecordStream): void => {
 	for (const [name, act] of FS_ACTS) {
 		for (const call of [name, `${name}Sync`]) {
 			if (SYNC_REALPATHS.has(call)) {
-				answered(fsHost, call, call)
+				answeredSync(fsHost, call, call)
 			} else {
-				wrapped(fsHost, call, actOf(call, act), asIs)
+				wrapped(fsHost, call, actOf(name, call, act), asIs)
 			}
 			const host: unknown = fsHost[call]
 			if (isCallable(host)) {
 				if (SYNC_REALPATHS.has(`${call}.native`)) {
-					answered(host, "native", `${call}.native`)
+					answeredSync(host, "native", `${call}.native`)
 				} else {
-					wrapped(host, "native", actOf(`${call}.native`, act), asIs)
+					wrapped(host, "native", actOf(name, `${call}.native`, act), asIs)
 				}
 			}
 		}
-		wrapped(promisesHost, name, actOf(`promises.${name}`, act), asIs)
+		wrapped(promisesHost, name, actOf(name, `promises.${name}`, act), asIs)
 	}
 	const loader = loaderInternalsOf(within((): unknown => require("node:internal/modules/helpers")))
 	if (loader === undefined) {
@@ -873,7 +885,7 @@ const install = (to: string, record: RecordStream): void => {
 	/**
 	 * The package.json reads of the native walk up from a module at `file` for its nearest package.json (the binding's
 	 * TraverseParent: each directory above the module but the root, stopping at a node_modules directory, which it does
-	 * not read): each absent package.json's presence, the found one's bytes.
+	 * not read): each package.json not found its presence, as the recorder's own status of it finds it, the found one's bytes.
 	 */
 	const traversed = (file: string, found: string | undefined): void => {
 		if (!firstWalk(`traversed\u0000${path.dirname(file)}\u0000${found ?? ""}`)) {
@@ -885,17 +897,17 @@ const install = (to: string, record: RecordStream): void => {
 			}
 			const candidate = path.join(directory, "package.json")
 			if (candidate === found) {
-				read("file", candidate)
+				read("file", candidate, "present")
 				return
 			}
-			read("presence", candidate)
+			read("presence", candidate, foundBy(statusOf(candidate)))
 			directory = path.dirname(directory)
 		}
 	}
 	/**
 	 * The package.json reads of the native lookup of a module's package scope at `resolved`, a URL (the binding's
 	 * GetPackageScopeConfig: from the module's directory up to the root's, stopping before a node_modules directory's):
-	 * each absent package.json's presence, the found one's bytes.
+	 * each package.json not found its presence, as the recorder's own status of it finds it, the found one's bytes.
 	 */
 	const scoped = (resolved: string, found: string | undefined): void => {
 		if (!URL.canParse(resolved) || new URL(resolved).protocol !== "file:") {
@@ -911,10 +923,10 @@ const install = (to: string, record: RecordStream): void => {
 			}
 			const candidate = path.join(directory, "package.json")
 			if (candidate === found) {
-				read("file", candidate)
+				read("file", candidate, "present")
 				return
 			}
-			read("presence", candidate)
+			read("presence", candidate, foundBy(statusOf(candidate)))
 			const up = path.dirname(directory)
 			if (up === directory) {
 				return
@@ -931,13 +943,20 @@ const install = (to: string, record: RecordStream): void => {
 		const value = answer.kind === "answered" ? answer.value : undefined
 		switch (key) {
 			case "internalModuleStat":
-				read("presence", pathOf(args[0]))
+				read(
+					"presence",
+					pathOf(args[0]),
+					answer.kind === "answered" && typeof value === "number" && STAT_ABSENCES.has(value)
+						? "absent"
+						: "present"
+				)
 				return
 			case "readPackageJSON":
-				read(
-					answer.kind === "answered" && value === undefined ? "presence" : "file",
-					pathOf(args[0])
-				)
+				if (answer.kind === "answered" && value === undefined) {
+					read("presence", pathOf(args[0]), "absent")
+				} else {
+					read("file", pathOf(args[0]), "present")
+				}
 				return
 			case "legacyMainResolve": {
 				const directory = String(args[0])
@@ -947,21 +966,20 @@ const install = (to: string, record: RecordStream): void => {
 					if (byMain && (typeof main !== "string" || main === "")) {
 						continue
 					}
-					read(
-						"presence",
-						path.resolve(
-							directory,
-							`${byMain ? String(main) : ""}${loader.extensions[index] ?? ""}`
-						)
+					const candidate = path.resolve(
+						directory,
+						`${byMain ? String(main) : ""}${loader.extensions[index] ?? ""}`
 					)
 					if (answer.kind === "answered" && value === index) {
+						read("presence", candidate, "present")
 						return
 					}
+					read("presence", candidate, foundBy(statusOf(candidate)))
 				}
 				return
 			}
 			case "getFormatOfExtensionlessFile":
-				read("file", pathOf(args[0]))
+				read("file", pathOf(args[0]), "present")
 				return
 			case "getNearestParentPackageJSON":
 				traversed(String(args[0]), foundIn(value))

@@ -4,6 +4,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { type ContentHash, contentHashOf } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { workerEnvironmentOf, workerEnvironmentText } from "#runner/environment.ts"
+import type { Standing } from "#traces.ts"
 import { allowanceVariable, processors } from "#workers.ts"
 
 /**
@@ -223,7 +224,7 @@ export const postgresStanding = Effect.gen(function* () {
 		installation.changed,
 		(latest, one) => Math.max(latest, one)
 	)
-	return { digest, changed }
+	return { digest, there: { kind: "present", changed: Option.some(changed) } } satisfies Standing
 })
 
 /** The grounds of a run's verdict keys (KeyGrounds) under `config`: the toolchain's digest and its workers' environment's. */

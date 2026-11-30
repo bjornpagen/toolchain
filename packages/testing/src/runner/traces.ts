@@ -8,6 +8,7 @@ import {
 	placeOf,
 	type Standing,
 	standingOf as fileStandingOf,
+	standsSince,
 	TracedRead as FileRead
 } from "#traces.ts"
 
@@ -29,10 +30,12 @@ import {
  * changed in one) each keep a trace, and each finds its own.
  *
  * A read's path is kept by where it lies: under the repository, from its root (so every checkout's run of the repository
- * reads its own copy), or anywhere else, as it stands (the machine's: a program, a library, an installation). A read
- * whose path changed after the run began (its modification time, or its nearest existing directory's for a path that
- * is absent, at or past the run's start) answers for no pass: what the run read and what the digest holds may differ, so
- * the pass is not kept and the property runs again.
+ * reads its own copy), or anywhere else, as it stands (the machine's: a program, a library, an installation), with what
+ * it found there when it was made (traces.ts Outcome). A read that no longer stands since the run began (traces.ts
+ * standsSince: a path found present that changed at or past the run's start or is gone, one found absent that is there)
+ * answers for no pass: what the run read and what the digest holds may differ, so the pass is not kept and the property
+ * runs again. A path found absent that is absent still stands whatever changed beside it, so a probe of an absent path
+ * under a directory that changes all the time ($HOME) keeps its pass.
  */
 
 /** One read of a trace as a pass keeps it (traces.ts TracedRead), of the runner's kinds (RUNNER_READ_KINDS). */
@@ -138,8 +141,8 @@ type Kept = Readonly<{ record: string; traces: ReadonlyArray<WorkerReads> }>
  * The traces of a run's passes `passes`, in the repository at `repository`, under the cache's verdicts directory
  * `verdicts`: each pass's trace beside its record, then the run's reads file, written once, so a reads file no trace
  * names was never one a trace needed. It gives the record files of the
- * passes kept (`kept`), each a pass none of whose reads changed at or after `began` (milliseconds since the epoch), the
- * run's start, and of every other the first read of its trace that did (`changed`). Each read is weighed once, through
+ * passes kept (`kept`), each a pass every read of which stands since `began` (milliseconds since the epoch), the run's
+ * start (traces.ts standsSince), and of every other the first read of its trace that does not (`changed`). Each read is weighed once, through
  * `standings`.
  */
 export const tracesWritten = (
@@ -168,7 +171,7 @@ export const tracesWritten = (
 			let changedPath = ""
 			for (const [at, read] of Arr.take(made, upTo).entries()) {
 				const standing = yield* standingIn(repository, standings, read.kind, read.path)
-				if (standing.changed >= began && at < changed) {
+				if (!standsSince(read.outcome, standing, began) && at < changed) {
 					changed = at
 					changedPath = read.path
 				}
@@ -177,9 +180,10 @@ export const tracesWritten = (
 					kind: read.kind,
 					place: place.kind,
 					path: place.path,
+					outcome: read.outcome,
 					digest: standing.digest
 				}
-				const key = `${entry.kind}\u0000${entry.place}\u0000${entry.path}\u0000${entry.digest}`
+				const key = `${entry.kind}\u0000${entry.place}\u0000${entry.path}\u0000${entry.outcome}\u0000${entry.digest}`
 				const known = table.get(key)
 				if (known === undefined) {
 					table.set(key, reads.length)

@@ -899,21 +899,20 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/runner/observe.ts",
-				original:
-					'\t\t\ttraced(read.kind, read.path, "a database template\'s build", guard.collecting())\n',
-				replacement: "\t\t\tvoid read\n",
+				original: "\t\t\t\ttraced(read, guard.collecting())\n",
+				replacement: "\t\t\t\tvoid read\n",
 				why: "An open that finds its template standing is given none of its build's reads, so a verdict cached over a template another worker or run built answers after a file its build read changed; the open after the file was left is given no read of it, and the property fails."
 			},
 			{
 				file: "packages/testing/src/runner/observe.ts",
-				original: "\t\tinto?.reads.push({ kind, path: file })\n",
+				original: "\t\tinto?.reads.push(read)\n",
 				replacement: "",
 				why: "A build's reads are collected from none of its acts, so its template keeps no read and stands whatever its build read; the property fails."
 			},
 			{
 				file: "packages/testing/src/resources/template.ts",
-				original: "\t\t\t\tchanged = changed || standing.changed >= began\n",
-				replacement: "\t\t\t\tchanged = changed && standing.changed >= began\n",
+				original: "\t\t\t\tchanged = changed || !standsSince(read.outcome, standing, began)\n",
+				replacement: "\t\t\t\tchanged = changed && !standsSince(read.outcome, standing, began)\n",
 				why: "A build one of whose reads changed while it ran is kept, under the digest of what the file holds after, which its database may not hold; the file rewritten while the first build ran is built once, and the property fails."
 			}
 		]

@@ -1,7 +1,7 @@
 import { regex } from "arkregex"
 import { String as Str } from "effect"
 import { isLive } from "#runner/intercept.ts"
-import { READ_KINDS } from "#traces.ts"
+import { type Outcome, READ_KINDS } from "#traces.ts"
 
 /**
  * A child process's acts on the file system, read from strace(1)'s trace of it and of every process it starts (`strace
@@ -20,11 +20,19 @@ import { READ_KINDS } from "#traces.ts"
  */
 export const RUNNER_READ_KINDS = [...READ_KINDS, "postgres"] as const
 
-/** One keyable read of the runner's: what it reads (RUNNER_READ_KINDS) of its absolute path. */
+/**
+ * One keyable read of the runner's: what it reads (RUNNER_READ_KINDS) of its absolute path, and what it found there when
+ * it was made (traces.ts Outcome; a connection's, `present`: the server it reached).
+ */
 export type KeyedRead = Readonly<{
 	kind: (typeof RUNNER_READ_KINDS)[number]
 	path: string
+	outcome: Outcome
 }>
+
+/** The key a read is kept once under: its kind, what it found and its path, so a path found both ways is kept both ways. */
+export const readKeyOf = (read: KeyedRead): string =>
+	`${read.kind}\u0000${read.outcome}\u0000${read.path}`
 
 /** A path a child made: a file it created or wrote, a directory it made, a name it renamed or linked to. */
 export type Made = Readonly<{ path: string; directory: boolean }>
@@ -156,6 +164,12 @@ const pathOfCall = (call: Call): string | undefined => {
 /** Whether a call succeeded: its result no failure (`-1 ENOENT …`). */
 const succeeded = (call: Call): boolean => !Str.startsWith("-1")(call.result)
 
+/** A failed call's result that found nothing at its path: no entry, or a component of it no directory. */
+const ABSENT = regex("^-1 (?:ENOENT|ENOTDIR) ")
+
+/** What a call found at its path (traces.ts Outcome): nothing where it failed for no entry (ABSENT), else something. */
+const outcomeOfCall = (call: Call): Outcome => (ABSENT.test(call.result) ? "absent" : "present")
+
 /** The calls whose path a child probes for its presence and kind: stats and accesses. */
 const PROBES: ReadonlySet<string> = new Set([
 	"newfstatat",
@@ -201,10 +215,12 @@ export const straceActsOf = (text: string): ChildActs => {
 	const made: Array<Made> = []
 	const read = (
 		kind: "file" | "directory" | "presence" | "link",
-		path: string | undefined
+		path: string | undefined,
+		outcome: Outcome
 	): void => {
 		if (path !== undefined && !isLive(path)) {
-			reads.set(`${kind}\u0000${path}`, { kind, path })
+			const one: KeyedRead = { kind, path, outcome }
+			reads.set(readKeyOf(one), one)
 		}
 	}
 	for (const call of callsOf(text)) {
@@ -217,29 +233,29 @@ export const straceActsOf = (text: string): ChildActs => {
 				continue
 			}
 			if (!succeeded(call)) {
-				read("presence", path)
+				read("presence", path, outcomeOfCall(call))
 				continue
 			}
-			read(Str.includes("O_DIRECTORY")(call.args) ? "directory" : "file", path)
+			read(Str.includes("O_DIRECTORY")(call.args) ? "directory" : "file", path, "present")
 			continue
 		}
 		if (call.name === "execve" || call.name === "execveat") {
-			read(succeeded(call) ? "file" : "presence", path)
+			read(succeeded(call) ? "file" : "presence", path, outcomeOfCall(call))
 			continue
 		}
 		if (call.name === "getdents64" || call.name === "getdents") {
 			const listed = DESCRIPTOR.exec(call.args)
 			if (listed !== null) {
-				read("directory", listed[1])
+				read("directory", listed[1], "present")
 			}
 			continue
 		}
 		if (PROBES.has(call.name)) {
-			read("presence", path)
+			read("presence", path, outcomeOfCall(call))
 			continue
 		}
 		if (LINK_READS.has(call.name)) {
-			read("link", path)
+			read("link", path, outcomeOfCall(call))
 			continue
 		}
 		if (MAKE_DIRECTORY.has(call.name) && path !== undefined && succeeded(call)) {
@@ -287,7 +303,7 @@ export const ownedOut = (acts: ChildActs): ChildActs => {
 	const kept = new Map<string, KeyedRead>()
 	for (const one of acts.reads) {
 		if (!isMade(one.path)) {
-			kept.set(`${one.kind}\u0000${one.path}`, one)
+			kept.set(readKeyOf(one), one)
 		}
 	}
 	return { reads: [...kept.values()], made: acts.made }

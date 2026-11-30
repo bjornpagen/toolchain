@@ -13,6 +13,7 @@ import {
 	simplestChooser,
 	translatedChooser
 } from "#source.ts"
+import { OUTCOMES } from "#traces.ts"
 
 /**
  * The seam between a search and the processes that evaluate its cases. A search (the parent's state machine) never
@@ -814,7 +815,8 @@ export type ChildrenCpu = typeof ChildrenCpu.Type
 /** A keyable read as it crosses from a worker to its parent (runner/strace.ts KeyedRead). */
 const TraceWire = Schema.Struct({
 	kind: Schema.Literals(RUNNER_READ_KINDS),
-	path: Schema.String
+	path: Schema.String,
+	outcome: Schema.Literals(OUTCOMES)
 })
 
 /** A worker's reads since its last drain as they cross to its parent (runner/observe.ts Drained). */

@@ -64,7 +64,8 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: '			case "internalModuleStat":\n				read("presence", pathOf(args[0]))\n',
+			original:
+				'			case "internalModuleStat":\n				read(\n					"presence",\n					pathOf(args[0]),\n					answer.kind === "answered" && typeof value === "number" && STAT_ABSENCES.has(value)\n						? "absent"\n						: "present"\n				)\n',
 			replacement: '			case "internalModuleStat":\n',
 			why: "The loader's status reads go unrecorded: a module's presence and a package's place among the node_modules directories are no key's, so a package placed nearer the importer would not end the pass; the property fails."
 		},
@@ -76,19 +77,19 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: `					read(\n						"presence",\n						path.resolve(\n							directory,\n							\`\${byMain ? String(main) : ""}\${loader.extensions[index] ?? ""}\`\n						)\n					)\n`,
+			original: '\t\t\t\t\tread("presence", candidate, foundBy(statusOf(candidate)))\n',
 			replacement: "",
 			why: "A package's legacy main candidates go unrecorded: a file placed where the loader looked before the one it runs would not end the pass; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: '					read("directory", pathOf(args[0]))\n',
-			replacement: "",
+			original: '					return answered("directory", name, args)\n',
+			replacement: "					return undefined\n",
 			why: "A directory listed goes unrecorded: its entries are no key's; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: '			read("link", at)\n			links += 1\n',
+			original: '			read("link", at, "present")\n			links += 1\n',
 			replacement: "			links += 1\n",
 			why: "realpath's walk reads a link's text unrecorded: a link pointed elsewhere would not end the pass; the property fails."
 		},

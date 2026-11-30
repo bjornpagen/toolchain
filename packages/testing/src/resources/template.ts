@@ -49,7 +49,7 @@ import { guardRecorded, type Observation } from "#runner/observe.ts"
 import { ObservationWire } from "#runner/protocol.ts"
 import { ModuleClosure, NeedFailed, WorkerIndex } from "#runner/services.ts"
 import type { KeyedRead } from "#runner/strace.ts"
-import { absoluteOf, placeOf, standingOf, TracedRead } from "#traces.ts"
+import { absoluteOf, placeOf, standingOf, standsSince, TracedRead } from "#traces.ts"
 
 /**
  * What determines what a template's build makes, besides its code: data, never a function or an instance, so it has
@@ -399,8 +399,8 @@ const identityOf = (
 /**
  * What a built template's comment keeps (COMMENT ON DATABASE, ensureBuilt): its declaration and its module's closure
  * hash; every read its build made (runner/collected.ts collectedOf), each by its place (traces.ts placeOf: under the
- * checkout from its root) with the digest of what it read once the build ended (traces.ts standingOf), in order of
- * kind, place and path; and the first observation past every key its build made (runner/observe.ts), none where it made
+ * checkout from its root) with what it found when it was made and the digest of what it read once the build ended
+ * (traces.ts standingOf), in order of kind, place, path and what it found; and the first observation past every key its build made (runner/observe.ts), none where it made
  * none.
  */
 const Kept = Schema.fromJsonString(
@@ -535,9 +535,9 @@ const buildBegan = (template: DatabaseTemplate): Effect.Effect<number, NeedFaile
 
 /**
  * The reads `reads` of a build as its template keeps them (Kept): each once, in order of kind, place and path, by its
- * place in the checkout at `checkout` (traces.ts placeOf) with the digest of what it reads now (traces.ts standingOf);
- * and whether any changed at or after `began`, when the build began (buildBegan), so that what the build read may not be
- * what its digest holds. A read of the PostgreSQL serving the member is none of them: the template lives on that
+ * place in the checkout at `checkout` (traces.ts placeOf) with what it found when it was made and the digest of what it
+ * reads now (traces.ts standingOf); and whether any no longer stands since `began`, when the build began (buildBegan;
+ * traces.ts standsSince), so that what the build read may not be what its digest holds. A read of the PostgreSQL serving the member is none of them: the template lives on that
  * server, and each opener's own connection to it reads it (runner/observe.ts guardServers). Weighed as the runner's
  * own work (runner/infrastructure.ts): reading a path's status to weigh it is no act of the property's.
  */
@@ -559,16 +559,17 @@ const weighedOf = (
 					continue
 				}
 				const place = placeOf(checkout, read.path)
-				const key = `${read.kind}\u0000${place.kind}\u0000${place.path}`
+				const key = `${read.kind}\u0000${place.kind}\u0000${place.path}\u0000${read.outcome}`
 				if (distinct.has(key)) {
 					continue
 				}
 				const standing = yield* standingOf(checkout, read.kind, read.path)
-				changed = changed || standing.changed >= began
+				changed = changed || !standsSince(read.outcome, standing, began)
 				distinct.set(key, {
 					kind: read.kind,
 					place: place.kind,
 					path: place.path,
+					outcome: read.outcome,
 					digest: standing.digest
 				})
 			}
@@ -633,7 +634,8 @@ const standingOn = (
 			guardRecorded(
 				Arr.map(kept.value.reads, (read) => ({
 					kind: read.kind,
-					path: absoluteOf(checkout, { kind: read.place, path: read.path })
+					path: absoluteOf(checkout, { kind: read.place, path: read.path }),
+					outcome: read.outcome
 				})),
 				kept.value.observed ?? undefined
 			)

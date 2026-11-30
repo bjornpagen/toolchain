@@ -1,7 +1,14 @@
 import { Array as Arr, type Context, Effect } from "effect"
 import { Digest } from "effect/crypto"
 import { element, finite } from "#gen.ts"
-import { absoluteOf, type KeyedRead, placeOf, standingOf } from "#traces.ts"
+import {
+	absoluteOf,
+	type KeyedRead,
+	type Outcome,
+	placeOf,
+	standingOf,
+	standsSince
+} from "#traces.ts"
 
 /**
  * What the reads property (traces.test.ts) reads: a repository written in a case's scratch directory, a read of one of
@@ -143,3 +150,83 @@ export const AFTER_A_MARK = [
 	"edited in place",
 	"edited, then restored with an older modification time"
 ] as const
+
+/**
+ * What a read found at its path and what happened to the path between the read and its keep (traces.ts standsSince),
+ * with whether the read stands: a path found present then edited, or deleted, does not; a path found absent stands
+ * while it is absent, a sibling made beside it (its directory's time moved) among them, and does not once it is made.
+ */
+export const KEPT_SINCE = [
+	{ found: "present", since: "edited", stands: false },
+	{ found: "present", since: "deleted", stands: false },
+	{ found: "absent", since: "untouched", stands: true },
+	{ found: "absent", since: "a sibling made beside it", stands: true },
+	{ found: "absent", since: "made", stands: false }
+] as const satisfies ReadonlyArray<Readonly<{ found: Outcome; since: string; stands: boolean }>>
+
+/** The read kinds a keep case reads its path by: a file's bytes, a directory's entries, a path's presence, a link's text. */
+export const KEPT_KINDS = [
+	"file",
+	"directory",
+	"presence",
+	"link"
+] as const satisfies ReadonlyArray<KeyedRead["kind"]>
+
+/** One keep case: a read's kind, and what it found and what happened since (KEPT_SINCE). */
+export type KeptCase = Readonly<{
+	kind: (typeof KEPT_KINDS)[number]
+	change: (typeof KEPT_SINCE)[number]
+}>
+
+/** Makes what a read of `kind` reads at `path`: a symbolic link, a directory of one entry, or a file. */
+const madeFor = (kind: KeptCase["kind"], path: string, text: string): void => {
+	const fs = process.getBuiltinModule("node:fs")
+	if (kind === "link") {
+		fs.symlinkSync(text, path)
+		return
+	}
+	if (kind === "directory") {
+		fs.mkdirSync(path)
+		fs.writeFileSync(`${path}/${text}`, "")
+		return
+	}
+	fs.writeFileSync(path, text)
+}
+
+/**
+ * A keep case run in `directory`: the path made as its read found it (present or not), the run's start marked after it
+ * (the mark's modification time, on the file system's clock), the read's path changed as the case says, and whether the
+ * read stands (standsSince) by what standingOf makes of the path then.
+ */
+export const keptOf = (directory: string, one: KeptCase) =>
+	Effect.gen(function* () {
+		const fs = process.getBuiltinModule("node:fs")
+		const at = `${directory}/kept`
+		fs.rmSync(at, { recursive: true, force: true })
+		fs.mkdirSync(at)
+		const path = `${at}/read`
+		if (one.change.found === "present") {
+			madeFor(one.kind, path, "first")
+		}
+		fs.writeFileSync(`${at}/mark`, "")
+		const began = fs.statSync(`${at}/mark`).mtimeMs
+		switch (one.change.since) {
+			case "edited":
+				fs.rmSync(path, { recursive: true, force: true })
+				madeFor(one.kind, path, "second")
+				break
+			case "deleted":
+				fs.rmSync(path, { recursive: true, force: true })
+				break
+			case "untouched":
+				break
+			case "a sibling made beside it":
+				fs.writeFileSync(`${at}/sibling`, "")
+				break
+			case "made":
+				madeFor(one.kind, path, "first")
+				break
+		}
+		const standing = yield* standingOf(directory, one.kind, path)
+		return standsSince(one.change.found, standing, began)
+	})
