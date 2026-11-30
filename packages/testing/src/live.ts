@@ -22,6 +22,7 @@ import {
 	type Overrun,
 	overrunText,
 	ownCpu,
+	mainThreadWork,
 	ownWork,
 	processWork,
 	type Reading,
@@ -662,12 +663,10 @@ export type CaseLimits = Readonly<{ caseHang: Duration.Input }>
  * yielding past the moment its guard would first judge it (CaseLimits) and watchdogGraceMillis more, with its work
  * over its hang limit (its CPU spent, or not moving over a whole hang limit of wall time: runner/work.ts), the process
  * ends with `report`, the case's hang verdict, on its stderr, since nothing on that
- * thread can stop it. A case that yields is the guard's to stop, and the watchdog never acts on it. `work` is the case's
- * own (ownWorkNow, begun as the case did), the one its guard reads too (runner/case.ts guarded), so a case begins its
- * work once, where its watchdog and its guard each began one: every work's beginning reads /proc.
+ * thread can stop it. A case that yields is the guard's to stop, and the watchdog never acts on it. It judges the main
+ * thread's own work (runner/work.ts mainThreadWork), which reads no file, so watching a case costs it none.
  */
 export const watchedCase = <A, E, R>(
-	work: TreeWork,
 	limits: CaseLimits,
 	report: () => string,
 	effect: Effect.Effect<A, E, R>
@@ -676,7 +675,7 @@ export const watchedCase = <A, E, R>(
 	return Effect.acquireUseRelease(
 		Effect.flatMap(liveMillis, (now) =>
 			Effect.sync(() => {
-				const judge = judgeOf(work, deadlineBound(hangMillis))
+				const judge = judgeOf(mainThreadWork(now), deadlineBound(hangMillis))
 				return watchdogOfProcess().watch({
 					hangsAt: now + hangMillis,
 					graceMillis: watchdogGraceMillis,
@@ -695,8 +694,24 @@ export const watchedCase = <A, E, R>(
  * so a guard begun here counts all of the work's and none of what came before.
  */
 export const ownWorkNow: Effect.Effect<TreeWork> = Effect.map(liveMillis, (wall) =>
-	ownWork(wall, ownCpu())
+	ownWork(wall, ownCpu(), wall)
 )
+
+/** Where a case's work began: the live clock and this process's CPU (ownCpu) then, two system calls and no file. */
+export type Begun = Readonly<{ wall: number; cpu: number }>
+
+/** A case's work beginning now (Begun). */
+export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => ({
+	wall,
+	cpu: ownCpu()
+}))
+
+/**
+ * The work that began at `begun`, made now (runner/work.ts ownWork read at the live clock's now): what a case's guard
+ * reads once the case has yielded, so a case that runs to its end synchronously reads no file (runner/case.ts guarded).
+ */
+export const workSince = (begun: Begun): Effect.Effect<TreeWork> =>
+	Effect.map(liveMillis, (now) => ownWork(begun.wall, begun.cpu, now))
 
 /**
  * Another process's work (runner/work.ts processWork), begun now: the pool's watch of a worker, `waited` the wall time

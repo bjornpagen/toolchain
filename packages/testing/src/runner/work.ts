@@ -59,13 +59,35 @@ export const TICK_MILLIS = millisPerSecond / PROC.ticksPerSecond
 /** node:fs's reads as they were before any guard: the runner's own reads of /proc, never a property's (runner/observe.ts). */
 const { readFileSync, readdirSync } = unwatched
 
+/**
+ * How many files and directories this module has read so far (textOf, entriesOf): what a work's readings cost the
+ * process it observes, which runner/case.test.ts holds to none for a case that runs to its end synchronously and to
+ * the same number for every case that yields.
+ */
+const readCount = (() => {
+	let reads = 0
+	return {
+		read: () => {
+			reads += 1
+		},
+		now: () => reads
+	}
+})()
+
+/** How many files and directories the guards' readings of works have read in this process so far (readCount). */
+export const workReads = (): number => readCount.now()
+
 /** A file's text, none when it cannot be read (a process gone, a system without /proc). */
-const textOf = (path: string): Option.Option<string> =>
-	Result.getSuccess(Result.try(() => readFileSync(path, "utf8")))
+const textOf = (path: string): Option.Option<string> => {
+	readCount.read()
+	return Result.getSuccess(Result.try(() => readFileSync(path, "utf8")))
+}
 
 /** A directory's entries, none when it cannot be read. */
-const entriesOf = (path: string): ReadonlyArray<string> =>
-	Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+const entriesOf = (path: string): ReadonlyArray<string> => {
+	readCount.read()
+	return Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+}
 
 /** A process's stat fields, by number, as /proc states them; none for a process gone or a system without /proc. */
 const fieldsOf = (pid: string): Option.Option<(field: number) => number> =>
@@ -864,20 +886,22 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
 }
 
 /**
- * This process's work, begun at `wall` on the live clock with `own` CPU (ownCpu, read before the work started), as its
- * guards read it, the case's guard and its watchdog alike (live.ts watchedCase), one work set for both: its own CPU,
- * every thread's, its waited-for children's (a synchronous spawn reaps them, the only reaping a held main thread does),
- * and its live descendants'; the work of the helpers its needs and the run's left running, carried (keptHelpers); and
- * the stir of the process itself beside its descendants', so a main thread the machine keeps from running, held or
- * between cases, takes that time out of its windows (standingOf) and is never stalled for it, while one that waits by its own choice is. Read when a guard first needs it, once the work has yielded, so work
- * that runs to its end synchronously reads no file; it reads /proc/self/stat and /proc/uptime once to begin, and no descendant, since
- * none the work started is counted until its first reading, all of whose CPU is the work's. Without /proc its own CPU
- * counts alone.
+ * This process's work, begun at `wall` on the live clock with `own` CPU (ownCpu, read as the work began), read at `now`
+ * on the live clock, its guard's (runner/case.ts guarded): its own CPU, every thread's, its waited-for children's, and
+ * its live descendants' started since it began; the work of the helpers its needs and the run's left running, carried
+ * (keptHelpers); and the stir of the process itself beside its descendants', so a main thread the machine keeps from
+ * running takes that time out of its windows (standingOf) and is never stalled for it, while one that waits by its own
+ * choice is. Its guard makes it once the work has yielded, `now` then, so work that runs to its end synchronously reads
+ * no file: its beginning on the boot clock is `now`'s less the live clock's time since `wall`, so a child the work
+ * started before it yielded is still its own; its reaped children's CPU, its runtime's threads' CPU and its stir are read
+ * at `now`, so a child it reaped before it first yielded counts none of its CPU, and what its runtime's threads spent
+ * before then counts as the work's. Without /proc its own CPU counts alone. A watchdog reads no such work: it judges a
+ * held main thread by that thread's own CPU (mainThreadWork).
  */
-export const ownWork = (wall: number, own: number): TreeWork => {
+export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 	const stirOwn = (): Stir => judgedStir("self")
 	const self = statOf("self")
-	const since = bootMillisNow()
+	const since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))
 	const reaped = (stat: Option.Option<(field: number) => number>) =>
 		Option.match(stat, { onNone: () => 0, onSome: reapedOf })
 	const kept = keptEffort()
@@ -940,6 +964,52 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 				})
 			)
 		)
+	}
+}
+
+/** This thread's own CPU so far, in milliseconds: process.threadCpuUsage, one system call and no file. */
+const threadCpu = (): number => {
+	const spent = process.threadCpuUsage()
+	return (spent.user + spent.system) / microsPerMilli
+}
+
+/**
+ * The main thread's work, begun at `wall` on the live clock, as a case's watchdog judges it (live.ts watchedCase): the
+ * thread's own CPU alone (threadCpu), which neither its runtime's threads nor its children move, so it reads no file to
+ * begin or at a reading. The watchdog acts only on a case that holds the main thread without yielding, whose work is
+ * that thread's: one that spends its CPU there is a runaway, one whose thread does not move (blocked in Atomics.wait,
+ * a synchronous read that never returns) is stalled. Its waits to run are not read, so a held thread the machine keeps
+ * from running for a whole window reads as stalled: one that holds the main thread past its deadline and the
+ * watchdog's grace is hung either way.
+ */
+export const mainThreadWork = (wall: number): TreeWork => {
+	const began = threadCpu()
+	const readingAt = (cpu: number): Effort => ({
+		cpu,
+		stir: noStir,
+		carried: 0,
+		moving: new Map([[JUDGED, cpu]]),
+		members: new Set([JUDGED]),
+		carriers: new Set()
+	})
+	return {
+		began: {
+			wall,
+			cpu: began,
+			waited: ownWaited(wall),
+			holding: waitsHolding(),
+			stir: noStir,
+			carried: 0,
+			runtime: 0,
+			moving: new Map([[JUDGED, began]]),
+			members: new Set([JUDGED]),
+			carriers: new Set()
+		},
+		waited: ownWaited,
+		holding: waitsHolding,
+		runtime: () => 0,
+		effort: () => readingAt(threadCpu()),
+		refresh: Effect.void
 	}
 }
 

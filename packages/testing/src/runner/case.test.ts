@@ -36,39 +36,41 @@ import { aimed, finite, int } from "#gen.ts"
 import { property, ReplayToken } from "#property.ts"
 import {
 	CASE_NEED_FAILURES,
+	caseEnds,
+	caseNeedFailures,
+	checkings,
 	CHECKINGS,
 	CHOICE_MEMBERS,
 	choosing,
-	caseNeedFailures,
-	checkings,
 	cycledReleases,
 	FAILED_CASE,
 	FAILED_OPEN,
 	FAILING_NEED,
 	failingInCases,
 	failingMidShrink,
+	graceMillis,
 	hanging,
 	hangingInAStep,
-	HUNG_STEP,
 	holdingHistories,
+	HUNG_STEP,
 	LATE_USES,
 	lateUses,
-	graceMillis,
 	lifetimes,
 	lifetimesOf,
 	needing,
 	pastTheGrace,
 	releasedAt,
-	shortReleases,
-	SYNC_PROPERTIES,
 	scheduledBy,
+	shortReleases,
 	slowOpens,
+	SYNC_PROPERTIES,
 	syncExhaustion,
 	syncProperties,
 	takenMembers,
 	UNOPENED_ENDINGS,
 	unopenedEndings,
-	usingLate
+	usingLate,
+	workReadsOver
 } from "#runner/case.fixtures.ts"
 import { holdingsOf } from "#runner/case.ts"
 import { runnerLimits } from "#runner/limits.ts"
@@ -647,6 +649,53 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
 			original: "\t\t\tif (started) {\n\t\t\t\treturn awaited\n\t\t\t}\n",
 			replacement: "",
 			why: "Every take of a choice's member opens it again, so a member a case takes twice holds two clones and builds its template twice; the member's opens count past one, and this property fails."
+		}
+	]
+})
+
+/**
+ * A case's guard costs it no file unless it yields: the bound of a case of a few draws and a check is microseconds of
+ * work, and a guard that read /proc as each case began cost an inline case of steer.test.ts#climbs's lock 4.1 ms of
+ * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
+ * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
+ * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
+ * yields reads as many as every other, so twice the cases read twice the files. A count, never a clock.
+ */
+export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
+	box: "inline searches of 8 and of 16 planted cases, each ending synchronously or after one yield, after one search that names the runtime's threads",
+	needs: {},
+	situations: [],
+	check: () => (end) =>
+		Effect.gen(function* () {
+			yield* workReadsOver(end, 8)
+			const few = yield* workReadsOver(end, 8)
+			const many = yield* workReadsOver(end, 16)
+			assert.deepEqual(
+				end === "synchronously" ? { few, many } : { perCase: many - few === few },
+				end === "synchronously" ? { few: 0, many: 0 } : { perCase: true },
+				end === "synchronously"
+					? "a case that runs to its end synchronously reads no file"
+					: `a case that yields reads as many files as every other: ${String(few)} over 8 cases, ${String(many)} over 16`
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "the bound: a guard reads nothing for a case that never yields, and the same for every case that does"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "\t\t\tconst begun = yield* begunNow\n",
+			replacement: "\t\t\tconst begun = yield* begunNow\n\t\t\tyield* workSince(begun)\n",
+			why: "The guard makes the case's work as the case begins, as it did, so every case reads /proc before it runs, a synchronous one among them; the property fails, the synchronous cases' reads more than none."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original: "\t\t\t\tconst judge = judgeOf(mainThreadWork(now), deadlineBound(hangMillis))\n",
+			replacement:
+				"\t\t\t\tconst judge = judgeOf(ownWork(now, ownCpu(), now), deadlineBound(hangMillis))\n",
+			why: "The watchdog judges the process's whole work, made as each case begins, as it did: every case reads /proc twice over before it runs; the property fails, the synchronous cases' reads more than none."
 		}
 	]
 })

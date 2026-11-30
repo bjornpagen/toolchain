@@ -160,7 +160,8 @@ child.stdout.on("data", (chunk) => {
 	said += chunk.toString("utf8")
 	if (work === undefined && said.includes("slept\\n")) {
 		ownAtBegin = ownCpu()
-		work = ownWork(Date.now(), ownAtBegin)
+		const at = Date.now()
+		work = ownWork(at, ownAtBegin, at)
 	}
 	if (work !== undefined && said.includes("worked\\n")) {
 		const reading = work.effort()

@@ -51,9 +51,10 @@ import {
 	awaitWithinGrace,
 	cpuMeter,
 	overrun,
-	ownWorkNow,
+	begunNow,
 	watchdogGraceMillis,
-	watchedCase
+	watchedCase,
+	workSince
 } from "#live.ts"
 import { mutate } from "#mutate.ts"
 import {
@@ -80,7 +81,6 @@ import {
 	deadlineBound,
 	type Overrun,
 	overrunText,
-	type TreeWork,
 	waitedOnNow,
 	waitedOnText
 } from "#runner/work.ts"
@@ -688,27 +688,23 @@ const runCase = <S, T, F extends string, E, R, K>(
 		const recorded = pool.pop() ?? recorder()
 		recorded.reset(chooser)
 		let drawnSketch: Option.Option<S> = Option.none()
-		return Effect.flatMap(ownWorkNow, (work) =>
-			watchedCase(
-				work,
-				{ caseHang },
-				() => blocked(drawnSketch, recorded.tape()),
-				runRecorded(
-					generator,
-					resolve,
-					property,
-					recorded,
-					pool,
-					under,
-					caseHang,
-					life,
-					keep,
-					sense,
-					(sketch) => {
-						drawnSketch = Option.some(sketch)
-					},
-					work
-				)
+		return watchedCase(
+			{ caseHang },
+			() => blocked(drawnSketch, recorded.tape()),
+			runRecorded(
+				generator,
+				resolve,
+				property,
+				recorded,
+				pool,
+				under,
+				caseHang,
+				life,
+				keep,
+				sense,
+				(sketch) => {
+					drawnSketch = Option.some(sketch)
+				}
 			)
 		)
 	})
@@ -725,8 +721,7 @@ const runRecorded = <S, T, F extends string, E, R, K>(
 	life: Life,
 	keep: (recorded: Recording) => K,
 	sense: Sense,
-	onDrawn: (sketch: S) => void,
-	work: TreeWork
+	onDrawn: (sketch: S) => void
 ): Effect.Effect<CaseRun<S, K>, never, Exclude<R, Scope.Scope>> =>
 	Effect.suspend(() => {
 		const sketch = generator(under.steering)(recorded.source)
@@ -797,12 +792,14 @@ const runRecorded = <S, T, F extends string, E, R, K>(
 			)
 		return Effect.uninterruptibleMask((restore) =>
 			Effect.gen(function* () {
+				const begun = yield* begunNow
 				const running = yield* Effect.forkDetach(settled, { startImmediately: true })
 				const ranThrough = running.pollUnsafe()
 				if (ranThrough !== undefined) {
 					const settledNow = settledOf(ranThrough)
 					return finish(settledNow)
 				}
+				const work = yield* workSince(begun)
 				const guards: ReadonlyArray<Effect.Effect<Settled>> = [
 					Effect.map(Fiber.await(running), settledOf),
 					Effect.map(

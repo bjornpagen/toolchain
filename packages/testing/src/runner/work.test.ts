@@ -169,7 +169,8 @@ export const anEarlierChildIsNoneOfTheWork = property.exhaust(finite(lateStarts)
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: '\tconst self = statOf("self")\n\tconst since = bootMillisNow()\n',
+			original:
+				'\tconst self = statOf("self")\n\tconst since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))\n',
 			replacement:
 				'\tconst self = statOf("self")\n\tconst since = Option.map(self, (field) => field(PROC.started) + (wall - performance.timeOrigin))\n',
 			why: "The work's beginning placed on the boot clock through the process's time origin lands as early as its Node began late, so a child started before the work counts all of its CPU as the work's; the property fails."
@@ -758,9 +759,9 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/**\n * Another process's work",
+					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/** This thread's own CPU so far",
 				replacement:
-					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/**\n * Another process's work",
+					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/** This thread's own CPU so far",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]

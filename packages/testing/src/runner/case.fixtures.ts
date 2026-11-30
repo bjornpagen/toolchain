@@ -18,8 +18,9 @@ import { needCacheOf } from "#runner/case.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
 import { runValuesOf } from "#runner/runs.ts"
-import { widths } from "#runner/search.fixtures.ts"
+import { fullRun, searchedAt, widths } from "#runner/search.fixtures.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
+import { workReads } from "#runner/work.ts"
 
 /**
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
@@ -678,3 +679,35 @@ export const choosing = (
 		})
 	}
 }
+
+/**
+ * How a planted case's check ends (endingProperty): at once, its effect running to its end synchronously, or once it
+ * has yielded to the scheduler, so its guard makes its work.
+ */
+export type CaseEnd = "synchronously" | "after a yield"
+
+/** Every way a planted case ends (CaseEnd). */
+export const caseEnds: Gen<CaseEnd> = element(["synchronously", "after a yield"] as const)
+
+/** A planted property of `cases` cases, each one's check ending as `end` says (CaseEnd) and reading nothing. */
+const endingProperty = (end: CaseEnd, cases: number): Property =>
+	property.exhaust(finite(int(1, cases)), {
+		box: `${String(cases)} cases that end ${end}`,
+		needs: {},
+		situations: [],
+		check: () => () => (end === "synchronously" ? Effect.void : Effect.yieldNow),
+		oracle: planted,
+		kept: [],
+		kills: []
+	})
+
+/**
+ * The files and directories the guards' readings of works read (runner/work.ts workReads) over an inline search of
+ * `cases` planted cases that end as `end` says.
+ */
+export const workReadsOver = (end: CaseEnd, cases: number) =>
+	Effect.gen(function* () {
+		const before = workReads()
+		yield* searchedAt(endingProperty(end, cases), fullRun(`work-reads/${end}`, 0))
+		return workReads() - before
+	})
