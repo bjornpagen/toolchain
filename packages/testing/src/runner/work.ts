@@ -138,7 +138,7 @@ const ranMillis = (pid: string): number =>
 /**
  * The CPU (ms) a process's runtime spent on its own helper threads (V8's platform workers, named `node-V8Worker`: its
  * garbage collector's and its compiler's), to the nanosecond (threadRanMillis), which follow the work of the process's
- * own threads and are none of a case's:
+ * own threads and are none of a case's, on either leg of a guard (standingOf):
  * an idle worker's spent 1.3 ms a second under load (a kill trial of pool.test.ts#workersLeaveNoChild on toolchain
  * 182542c0, 2026-11-28, 40 ms over 30 s), past the 1 ms a second that shows a case's progress (runner/limits.ts
  * stalledShareOfCpu), so a case blocked for good read as working. None for a process gone or a system without /proc.
@@ -557,7 +557,8 @@ const startedMillis = (pid: string): number =>
  * Counted as a case's, the observer's work read as the case's progress and spent its budget: of 192 planted threads
  * that only wait, under a 71 ms deadline, one read as working at its first answer and one spent its 71 ms by its
  * second, neither doing anything (~/.cache/metis/SLOP-FIXER-2-scratch/watchdog/probe4, r4-11 and r2-32, 2026-11-22). A
- * case's own worker threads and V8's helpers count: a held case's near none, a running one's real work.
+ * case's own worker threads count, a held case's near none, a running one's real work; V8's helpers are here too, and
+ * a guard leaves them out of both its legs (standingOf, runtimeOf).
  */
 export const ownCpu = (): number => {
 	const own = process.cpuUsage()
@@ -866,10 +867,12 @@ export const ownWork = (wall: number, own: number): TreeWork => {
 		},
 		refresh: Effect.andThen(
 			refreshBackends(() => [...tree(), ...helpers()]),
-			Effect.sync(() => {
-				backends(tree())
-				helping(helpers())
-			})
+			Effect.sync(() =>
+				observedRead(() => {
+					backends(tree())
+					helping(helpers())
+				})
+			)
 		)
 	}
 }
@@ -960,10 +963,12 @@ export const processWork = (
 		effort,
 		refresh: Effect.andThen(
 			refreshBackends(() => [...tree(), ...helpers()]),
-			Effect.sync(() => {
-				backends(tree())
-				helping(helpers())
-			})
+			Effect.sync(() =>
+				observedRead(() => {
+					backends(tree())
+					helping(helpers())
+				})
+			)
 		)
 	}
 }
@@ -1156,7 +1161,11 @@ const membersChanged = (before: Reading, after: Reading): boolean =>
 
 /**
  * A piece of work's standing at `now`, having begun at `began`, its current window begun at `window`, under `bound`: its
- * CPU budget and its stall window. A window is whole once a stall window of time the work could have run lies in it:
+ * CPU budget and its stall window. Both legs read its tree's CPU less its judged process's runtime's own threads
+ * (runtimeOf), one reading of its work for both: a runaway spends its budget on its own threads (an allocator's
+ * allocations among them, the main thread's), and the runtime's compiles of the runner's own cold code, which spent half
+ * of a cold worker's 150 ms budget for a case that only waits (explore.test.ts searchDeadlockIsHung, 65 to 83 ms of
+ * it, lane TEARDOWN, 2026-11-30), are no case's. A window is whole once a stall window of time the work could have run lies in it:
  * its wall time outside declared waits on work, less the time its processes waited on a runqueue (queuedBetween), so a
  * tree the machine starves is never whole. Its work moves by one process's CPU, at least progressOver, the busiest of
  * those it counts deciding (busiestBetween), by a process of its tree starting or ending (membersChanged), or by any
@@ -1170,7 +1179,7 @@ export const standingOf = (
 	input: Readonly<{ began: Reading; window: Reading; now: Reading; bound: Bound }>
 ): Standing => {
 	const { began, window, now, bound } = input
-	const spent = now.cpu - began.cpu
+	const spent = now.cpu - now.runtime - (began.cpu - began.runtime)
 	if (spent >= bound.cpu) {
 		return judged({ kind: "spent", spent, budget: bound.cpu })
 	}

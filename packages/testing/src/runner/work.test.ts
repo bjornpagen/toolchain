@@ -35,7 +35,7 @@
 import { Array as Arr, Effect, Option, Result } from "effect"
 import { assert } from "#assert.ts"
 import type { Reached } from "#features.ts"
-import { finite } from "#gen.ts"
+import { finite, int } from "#gen.ts"
 import { boundOver, ownWorkNow, spentOn, withinBound } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
@@ -68,6 +68,9 @@ import {
 	SLOW_DEADLINE,
 	slowCase,
 	slowShapes,
+	IDLE_CHILDREN,
+	idleTreeOf,
+	READING_SHARE,
 	STATED_CPU_SHORTFALL_MILLIS,
 	storageDirectory,
 	waitingCase,
@@ -308,7 +311,7 @@ export const declaredWaitIsNoStall = property.exhaust(finite(deadlocks), {
 })
 
 export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
-	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended",
+	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU or twice its CPU budget, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended",
 	needs: {},
 	situations: [],
 	check: () => (move) =>
@@ -328,10 +331,16 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, and its runtime's own threads, which follow its work and are none of it, move nothing"
+		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, and its runtime's own threads, which follow its work and are none of it, move nothing and spend none of its budget"
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\tconst spent = now.cpu - now.runtime - (began.cpu - began.runtime)\n",
+			replacement: "\tconst spent = now.cpu - began.cpu\n",
+			why: "The CPU leg counts the runtime's own threads, as it did, so a work its runtime's compiles and collections spend past its budget is judged a runaway, as a deadlocked case on a cold worker was, half its 150 ms budget the runtime's (explore.test.ts searchDeadlockIsHung, 2026-11-30); the property fails on the runtime spending past the budget."
+		},
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original: "\t\tMath.max(busiest, movedOf(before, after, key, cpu))\n",
@@ -696,6 +705,70 @@ export const fortyIdleEventLoopsAreStalledAndOneBusyChildAmongThemIsNot = proper
 					"\tArr.some(Arr.fromIterable(before.members), (key) => !after.members.has(key))\n",
 				replacement: "\tfalse\n",
 				why: "A child that ends moves nothing: a window in which the shell ended is stalled; the property fails on the child that ends."
+			}
+		]
+	}
+)
+
+/**
+ * A guard's readings of its work are none of its work: an idle case's guard refreshes its tree's backends and helpers
+ * and reads its work, a hundred or two hundred times over, and the work it reads grows by less than READING_SHARE of the
+ * CPU its main thread spent reading, its own threads' CPU less its runtime's (standingOf's reading). Each walk of the
+ * tree a reading takes is its observing (runner/backends.ts observed, runner/work.ts observedRead); counted as the
+ * case's, a deadlocked case's guard, reading again ever sooner as its CPU budget nears, spent the budget itself
+ * (explore.test.ts searchDeadlockIsHung, red on toolchain main at df6a23d1, 2026-11-30). Oracle: the specification,
+ * over the main thread's own CPU.
+ */
+export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
+	finite((source) => 100 * source.draw(int(1, 2))),
+	{
+		box: "an idle case's guard refreshing and reading its work a hundred or two hundred times",
+		needs: {},
+		situations: [],
+		check: () => (readings) =>
+			Effect.gen(function* () {
+				const work = yield* ownWorkNow
+				const tree = yield* idleTreeOf(IDLE_CHILDREN)
+				const before = readingOf(work, work.began.wall)
+				const thread = process.threadCpuUsage()
+				for (let at = 0; at < readings; at += 1) {
+					yield* work.refresh
+					readingOf(work, work.began.wall)
+				}
+				const spentThread = process.threadCpuUsage(thread)
+				const reading = (spentThread.user + spentThread.system) / 1000
+				const after = readingOf(work, work.began.wall)
+				tree.end()
+				const counted = after.cpu - after.runtime - (before.cpu - before.runtime)
+				assert.deepEqual(
+					{
+						counted:
+							counted < reading * READING_SHARE
+								? "less than the share of its readings"
+								: `${counted.toFixed(1)} ms of ${reading.toFixed(1)} ms of readings`
+					},
+					{ counted: "less than the share of its readings" }
+				)
+			}),
+		oracle: {
+			kind: "specification",
+			name: "the work a guard reads grows by none of the CPU its own readings take, every walk of its tree its observing"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original: "\t\tconst tree = observed(ledger, pids)\n",
+				replacement: "\t\tconst tree = pids()\n",
+				why: "A guard's walk of its tree for the backends it serves counts as the case's work, as it did; the property fails."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original:
+					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/**\n * Another process's work",
+				replacement:
+					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/**\n * Another process's work",
+				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]
 	}

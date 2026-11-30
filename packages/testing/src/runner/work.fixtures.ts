@@ -3,6 +3,7 @@ import { array, element, finite, type Gen, int, map } from "#gen.ts"
 import { boundOver, liveSleep, overrun, ownWorkNow, processWorkNow, waitingOn } from "#live.ts"
 import { type Property, property } from "#property.ts"
 import { type Limits, runnerLimits } from "#runner/limits.ts"
+import { unwatched } from "#runner/observe.ts"
 import { fullRun, type InnerRun } from "#runner/search.fixtures.ts"
 import {
 	type Bound,
@@ -238,6 +239,33 @@ export const runawayWork = (shape: Runaway): Effect.Effect<void> =>
 		{ discard: true }
 	)
 
+/**
+ * A runaway allocator's work: it allocates and drops arrays of a hundred thousand numbers until its main thread has
+ * spent its deadline's CPU many times over, yielding as it goes, so the garbage it makes keeps the runtime's collector
+ * threads at work beside it, whose CPU no leg counts (standingOf), and only its main thread's own allocation work spends
+ * its CPU budget; then it ends.
+ */
+export const allocatingWork = (shape: Runaway): Effect.Effect<void> =>
+	Effect.forEach(
+		Array.from(
+			{ length: (shape.deadline * shape.deadlines) / RUNAWAY_BURST_MILLIS },
+			(_, at) => at
+		),
+		() => Effect.andThen(allocated(RUNAWAY_BURST_MILLIS), Effect.yieldNow),
+		{ discard: true }
+	)
+
+/** Allocates and drops arrays until this process's own CPU has moved `millis` (ownCpu). */
+const allocated = (millis: number): Effect.Effect<void> =>
+	Effect.sync(() => {
+		const until = ownCpu() + millis
+		let kept = 0
+		while (ownCpu() < until) {
+			kept += Array.from({ length: 100_000 }, (_, at) => at).length
+		}
+		return kept
+	})
+
 /** An inner search whose one case is a runaway (runawayWork); then it passes. */
 export const runawayCase = (shape: Runaway): Property =>
 	property.explore(int(0, 9), {
@@ -386,6 +414,7 @@ export type OtherMove =
 	| "a holder of its backend's lock worked"
 	| "a holder of its backend's lock worked short of progress"
 	| "its runtime's threads worked"
+	| "its runtime's threads spent past its budget"
 	| "each of its many processes moved short of progress"
 	| "a child moved progress"
 	| "a child started"
@@ -403,6 +432,7 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"a holder of its backend's lock worked",
 			"a holder of its backend's lock worked short of progress",
 			"its runtime's threads worked",
+			"its runtime's threads spent past its budget",
 			"each of its many processes moved short of progress",
 			"a child moved progress",
 			"a child started",
@@ -489,6 +519,16 @@ export const windowOf = (
 					cpu: window.cpu + 4 * WINDOW_PROGRESS,
 					runtime: window.runtime + 4 * WINDOW_PROGRESS,
 					moving: moved(JUDGED, 4 * WINDOW_PROGRESS)
+				}
+			}
+		case "its runtime's threads spent past its budget":
+			return {
+				...stirred(quiet),
+				now: {
+					...later,
+					cpu: window.cpu + 2 * WINDOW_DEADLINE,
+					runtime: window.runtime + 2 * WINDOW_DEADLINE,
+					moving: moved(JUDGED, 2 * WINDOW_DEADLINE)
 				}
 			}
 		case "each of its many processes moved short of progress":
@@ -924,6 +964,49 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
 			return { verdict, spent: work.effort().cpu - work.began.cpu }
 		})
 	)
+
+/**
+ * The share of the CPU a guard's readings take of its main thread by which the work it reads may grow
+ * (work.test.ts aGuardsReadingsAreNoneOfItsWork): the midpoint between what the work grew by with every walk of its
+ * tree observed and with the cheaper of its two walks counted as the case's.
+ *
+ * @limitKind measured
+ * @owner the testing library's guard (runner/work.ts standingOf's reading)
+ * @unit a fraction of the main thread's CPU in a guard's readings
+ * @scope each case of aGuardsReadingsAreNoneOfItsWork, an idle case's tree of IDLE_CHILDREN children
+ * @evidence lane TEARDOWN's runs of the property alone, the walks observed and each counted again
+ *   (~/.cache/toolchain/TEARDOWN-scratch/dbg/share-t.log)
+ * @observed 2026-11-30 20:20 UTC
+ * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, load 400 to 530 from
+ *   other sessions; Node 26.13.1; the toolchain at e5a2a1ad with the stack beneath this change
+ * @workload 100 or 200 refreshes and readings of an idle case's work, its tree forty idle `cat`s
+ * @result every walk observed, 64 ms of 2,233 ms (2.9%); the tree's walk for its backends counted, 310 of 2,274 ms
+ *   (13.6%); the refresh's walk of its backends and helpers counted, 498 of 2,140 ms (23.3%)
+ * @decision the midpoint of 2.9% and 13.6%, a twelfth
+ * @revalidate a change to what a guard's reading reads, a Node upgrade, or another machine
+ */
+export const READING_SHARE = 1 / 12
+
+/** How many idle children an idle case's tree holds while its guard reads it, so each reading walks a tree of them. */
+export const IDLE_CHILDREN = 40
+
+/**
+ * `count` children of this process that wait on their input and spend nothing (`cat`, its input a pipe this process
+ * holds), started now, so a guard begun before them walks each at every reading; and their end.
+ */
+export const idleTreeOf = (count: number): Effect.Effect<Readonly<{ end: () => void }>> =>
+	Effect.sync(() => {
+		const children = Array.from({ length: count }, () =>
+			unwatched.spawn("cat", [], { stdio: ["pipe", "ignore", "ignore"] })
+		)
+		return {
+			end: () => {
+				for (const child of children) {
+					child.kill("SIGKILL")
+				}
+			}
+		}
+	})
 
 /**
  * A tree of forty idle event loops as a guard judges it (manyLoopsJudged), beside them one busy child, or a short-lived

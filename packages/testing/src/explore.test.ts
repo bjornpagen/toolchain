@@ -26,6 +26,7 @@ import { property } from "#property.ts"
 import {
 	deadlockedWork,
 	deadlocks,
+	allocatingWork,
 	runaways,
 	runawayWork,
 	SLOW_DEADLINE,
@@ -53,6 +54,33 @@ export const searchSlowIsNotHung = property.exhaust(finite(slowShapes), {
 			original: "overrun(work, deadlineBound(",
 			replacement: "overrun({ ...work, effort: () => work.began }, deadlineBound(",
 			why: "A search's case is judged by work that never moves, so it is hung once a hang limit of wall time passes, as the live clock judged it (pantry's test/inclusion-cycles at load 290): the slow case, whose CPU moves and stays a tenth of its limit, is hung; the slow-search property fails."
+		}
+	]
+})
+
+export const searchAllocatorIsHung = property.exhaust(finite(runaways), {
+	box: "a runaway allocator's hang limit and how many limits of CPU its main thread would spend, two shapes",
+	needs: {},
+	situations: [],
+	check: () => (shape) =>
+		Effect.gen(function* () {
+			const ended = yield* searchedOnce(allocatingWork(shape), shape.deadline)
+			assert.ok(
+				Str.startsWith("hung: ")(ended) && Str.includes(": its process tree spent ")(ended),
+				`the allocator is hung by the CPU leg its guard read: ${ended}`
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a search's case that allocates its hang limit's CPU over and over is hung on the CPU leg, its main thread's allocation work its own though the runtime's collector threads it keeps at work are left out"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\tconst spent = now.cpu - now.runtime - (began.cpu - began.runtime)\n",
+			replacement: "\tconst spent = now.runtime - began.runtime\n",
+			why: "The CPU leg reads only the runtime's own threads, so a case's main thread spends no budget, and an allocator that keeps its collector busy beside it runs past its limit, working in every window; the allocator property fails."
 		}
 	]
 })

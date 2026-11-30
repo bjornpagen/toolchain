@@ -735,7 +735,7 @@ const tablesOf = (ledger: BackendLedger): Effect.Effect<SocketTables> =>
 /** The ledger brought up to the sockets `pids` hold (scanned), and each of their backends asked of its server (Carriers). */
 const refreshed = (ledger: BackendLedger, pids: () => ReadonlyArray<string>): Effect.Effect<void> =>
 	Effect.gen(function* () {
-		const tree = pids()
+		const tree = observed(ledger, pids)
 		yield* scanned(ledger, tree, tablesOf(ledger))
 		const backends = observed(ledger, () => backendsIn(ledger, tree))
 		const answers = yield* Effect.forEach(
