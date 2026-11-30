@@ -94,8 +94,8 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: "					args: [...recorderArguments(to, given), ...start.args]\n",
-			replacement: "					args: start.args\n",
+			original: "					args: [...recorderArguments(to, given), ...recording.rest]\n",
+			replacement: "					args: recording.rest\n",
 			why: "A Node child's own Node child runs unrecorded: what it reads goes unkeyed; the property fails."
 		},
 		{
@@ -106,9 +106,15 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: "				recordsAlready(execArgv)\n					? options\n",
-			replacement: "				recordsAlready(execArgv) || true\n					? options\n",
+			original: '				recording.by === "another"\n					? options\n',
+			replacement: '				recording.by === "another" || true\n					? options\n',
 			why: "A worker thread started with arguments of its own runs unrecorded: what it reads goes unkeyed; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/recorder.ts",
+			original: "				if (file === null || !own.has(file)) {\n",
+			replacement: "				if (file !== undefined) {\n",
+			why: "A child handed this thread's own recorder arguments as they are (fork's child of its parent's execArgv) is taken as another recorder's: it runs naming a descriptor it holds at no number of its own, and what it reads goes unkeyed; the property fails."
 		}
 	]
 })

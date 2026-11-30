@@ -126,22 +126,47 @@ export const recorderArguments = (to: string, record: RecordStream): ReadonlyArr
 	]
 }
 
-/** Whether Node's arguments `args` already import the recorder, whatever record directory they name. */
-const recordsAlready = (args: ReadonlyArray<string>): boolean => {
-	let imports = false
-	for (const one of args) {
-		if (imports && URL.canParse(one)) {
-			const module = new URL(one)
+/**
+ * Who records a Node child started with Node's arguments `args` by a thread recording to the record files `own` (their
+ * RecordStream `file`s): another recorder, where they import the recorder for a record of none of them (a guard's,
+ * layered over this one, which gave the child its record); else this thread, its arguments `rest`, `args` less every
+ * copy of this thread's own recorder arguments they hand on as they are (its execArgv, which fork and a Worker take
+ * where they state none), whose descriptor the child holds at no number of its own: a child's record is always the one
+ * its start gives it (recordedStart, forked), never one forwarded.
+ */
+type Recording = Readonly<{ by: "this"; rest: ReadonlyArray<string> }> | Readonly<{ by: "another" }>
+
+/** Who records a Node child of Node's arguments `args`, started by a thread recording to the record files `own`. */
+const recordingOf = (args: ReadonlyArray<string>, own: ReadonlySet<string>): Recording => {
+	const rest: Array<string> = []
+	for (let index = 0; index < args.length; index += 1) {
+		const one = args[index]
+		const next = args[index + 1]
+		if (one === "--import" && next !== undefined && URL.canParse(next)) {
+			const module = new URL(next)
 			if (
 				module.protocol === RECORDER_MODULE.protocol &&
 				module.pathname === RECORDER_MODULE.pathname
 			) {
-				return true
+				const file = module.searchParams.get("file")
+				if (file === null || !own.has(file)) {
+					return { by: "another" }
+				}
+				if (rest.at(-1) === STRIPS_RECORDER && rest.at(-2) === "--import") {
+					rest.length -= 2
+				}
+				if (rest.at(-1) === "--expose-internals") {
+					rest.length -= 1
+				}
+				index += 1
+				continue
 			}
 		}
-		imports = one === "--import"
+		if (one !== undefined) {
+			rest.push(one)
+		}
 	}
-	return false
+	return { by: "this", rest }
 }
 
 /** What a read reads (runner/strace.ts KeyedRead's file-system kinds but `resolution`, which strace never reads). */
@@ -294,6 +319,8 @@ const install = (to: string, record: RecordStream): void => {
 		}
 	}
 	const sinks: Array<number> = []
+	/** The record files this thread records to (RecordStream `file`), whose arguments a child is never handed as they are. */
+	const files = new Set<string>()
 	const seen = new Set<string>()
 	/** A line's text appended to every record file. */
 	const appended = (text: string): void => {
@@ -312,10 +339,12 @@ const install = (to: string, record: RecordStream): void => {
 	const require = createRequire(import.meta.url)
 	const first = Reflect.ownKeys(require.cache).length === 0
 	const add = (added: RecordStream): void => {
-		if (isRecord(added)) {
-			sinks.push(added.fd)
-			original.writeSync(added.fd, lineText(["installed", first ? "first" : "late"]))
+		if (!isRecord(added)) {
+			return
 		}
+		sinks.push(added.fd)
+		files.add(added.file)
+		original.writeSync(added.fd, lineText(["installed", first ? "first" : "late"]))
 	}
 	add(record)
 	Reflect.set(globalThis, RECORDER_KEY, { add } satisfies Installed)
@@ -558,18 +587,20 @@ const install = (to: string, record: RecordStream): void => {
 		const runs = lookedUp(start.command, options)
 		const worker = launchedWorkerOf(start)
 		if (worker !== undefined && isSelf(lookedUp(worker.command, options))) {
-			if (!recordsAlready(worker.args)) {
+			const recording = recordingOf(worker.args, files)
+			if (recording.by === "this") {
 				recordedStart(call, args, start, (given) =>
-					workerLaunchOf(worker.command, [...recorderArguments(to, given), ...worker.args])
+					workerLaunchOf(worker.command, [...recorderArguments(to, given), ...recording.rest])
 				)
 			}
 			return
 		}
 		if (isSelf(runs)) {
-			if (!recordsAlready(start.args)) {
+			const recording = recordingOf(start.args, files)
+			if (recording.by === "this") {
 				recordedStart(call, args, start, (given) => ({
 					command: start.command,
-					args: [...recorderArguments(to, given), ...start.args]
+					args: [...recorderArguments(to, given), ...recording.rest]
 				}))
 			}
 			return
@@ -633,11 +664,15 @@ const install = (to: string, record: RecordStream): void => {
 		for (const one of isList(given) ? given : process.execArgv) {
 			execArgv.push(String(one))
 		}
-		if (!recordsAlready(execArgv)) {
+		const recording = recordingOf(execArgv, files)
+		if (recording.by === "this") {
 			const streamed = withStream(options, record.fd, "fork")
 			args[at] = {
 				...streamed.options,
-				execArgv: [...recorderArguments(to, { fd: streamed.at, file: record.file }), ...execArgv]
+				execArgv: [
+					...recorderArguments(to, { fd: streamed.at, file: record.file }),
+					...recording.rest
+				]
 			}
 		}
 		read("file", process.execPath)
@@ -654,11 +689,12 @@ const install = (to: string, record: RecordStream): void => {
 			for (const one of options?.execArgv ?? process.execArgv) {
 				execArgv.push(one)
 			}
+			const recording = recordingOf(execArgv, files)
 			super(
 				filename,
-				recordsAlready(execArgv)
+				recording.by === "another"
 					? options
-					: { ...options, execArgv: [...recorderArguments(to, record), ...execArgv] }
+					: { ...options, execArgv: [...recorderArguments(to, record), ...recording.rest] }
 			)
 		}
 	}
