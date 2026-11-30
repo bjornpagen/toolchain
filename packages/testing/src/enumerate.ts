@@ -1,4 +1,5 @@
 import { Effect, Option, Scheduler } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import type { Gen } from "#gen.ts"
 import {
 	type Generated,
@@ -54,9 +55,6 @@ export const enumerated = <A>(
 	return { generated, next: nextBranch(generated.tape) }
 }
 
-/** Milliseconds of a reading of a thread's CPU, user and system. */
-const cpuMillisOf = (spent: NodeJS.CpuUsage): number => (spent.user + spent.system) / 1000
-
 /** A space counted: how many cases it holds, and the branch of every `every`-th, from the first, in order. */
 export type Counted = Readonly<{ cases: number; starts: ReadonlyArray<Branch> }>
 
@@ -81,7 +79,7 @@ export const countWithin = (
 		let spent = 0
 		let branch: Option.Option<Branch> = Option.some(firstBranch)
 		while (Option.isSome(branch)) {
-			const began = process.threadCpuUsage()
+			const began = threadCpuNow()
 			for (let run = 0; run < yieldEvery && Option.isSome(branch); run += 1) {
 				if (cases % every === 0) {
 					starts.push({
@@ -92,7 +90,7 @@ export const countWithin = (
 				branch = enumerated(recorded, generator, branch.value).next
 				cases += 1
 			}
-			spent += cpuMillisOf(process.threadCpuUsage(began))
+			spent += threadCpuNow() - began
 			if (spent > cpuMillis) {
 				return Option.none()
 			}

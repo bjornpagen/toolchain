@@ -16,6 +16,7 @@ import {
 	Scope,
 	Struct
 } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import { countWithin } from "#enumerate.ts"
 import { failureText } from "#failure.ts"
 import { keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
@@ -767,11 +768,12 @@ export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never,
 					}))
 				case "count":
 					return Effect.suspend(() => {
-						const began = process.threadCpuUsage()
-						return Effect.map(readied.evaluate.count(work.count), (answer): Done => {
-							const spent = process.threadCpuUsage(began)
-							return { kind: "count", answer, cpu: (spent.user + spent.system) / 1000 }
-						})
+						const began = threadCpuNow()
+						return Effect.map(readied.evaluate.count(work.count), (answer): Done => ({
+							kind: "count",
+							answer,
+							cpu: threadCpuNow() - began
+						}))
 					})
 				case "list":
 					return Effect.map(readied.evaluate.list(work.list), (listed) => ({

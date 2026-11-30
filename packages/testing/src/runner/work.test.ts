@@ -727,7 +727,7 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 				const work = yield* ownWorkNow
 				const tree = yield* idleTreeOf(IDLE_CHILDREN)
 				const { reading, beyond } = yield* readingsBeyondIdle(work, readings)
-				tree.end()
+				yield* tree.end
 				assert.deepEqual(
 					{
 						counted:
@@ -753,9 +753,9 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/** This thread's own CPU so far",
+					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/**\n * The held main thread's work",
 				replacement:
-					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/** This thread's own CPU so far",
+					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/**\n * The held main thread's work",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]

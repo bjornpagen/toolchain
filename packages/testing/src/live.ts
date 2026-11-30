@@ -270,9 +270,11 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 	 * States this thread's CPU so far, in microseconds, for the main thread to leave out of its cases' (work.ts ownCpu),
 	 * each time the thread goes to sleep: whatever it spent since, its start among it, is stated before any case can read
 	 * it, so no case's window opens on CPU of this thread's that a later reading leaves out (stated only after a turn,
-	 * a planted case's windows read the thread's start, about 17 to 22 ms, as negative progress).
+	 * a planted case's windows read the thread's start, about 17 to 22 ms, as negative progress), read exactly as cpu.ts
+	 * threadCpuNow reads it (the process's usage read first brings this thread's runtime up to date).
 	 */
 	const stateOwnCpu = (): void => {
+		process.cpuUsage()
 		const spent = process.threadCpuUsage()
 		Atomics.store(stamps, layout.observed, BigInt(spent.user + spent.system))
 	}

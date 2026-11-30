@@ -1041,13 +1041,15 @@ export const READING_SHARE = 1 / 20
 
 /**
  * An idle work's readings against its unread growth: `readings` refreshes and readings of `work` back to back, the CPU
- * they took of this process's main thread, and what the work they read grew by beyond what it grows by over the same
- * wall time again with no reading (the work's own CPU less its runtime's, standingOf's reading), so whatever grows with
- * the wall time alone cancels.
+ * they took of this process's main thread, and what the work's own process grew by beyond what it grows by over the
+ * same wall time again with no reading (its CPU less its runtime's, as standingOf reads the judged process, Effort
+ * moving), so whatever grows with the wall time alone cancels, and its children, which a reading walks but whose own
+ * work (their start, after the work began) no reading makes, are none of it.
  */
 export const readingsBeyondIdle = (work: TreeWork, readings: number) =>
 	Effect.gen(function* () {
-		const grown = (from: Reading, to: Reading) => to.cpu - to.runtime - (from.cpu - from.runtime)
+		const own = (at: Reading) => (at.moving.get(JUDGED) ?? 0) - at.runtime
+		const grown = (from: Reading, to: Reading) => own(to) - own(from)
 		const before = readingOf(work, work.began.wall)
 		const timed = yield* stopwatch
 		const thread = process.threadCpuUsage()
@@ -1071,19 +1073,29 @@ export const IDLE_CHILDREN = 40
 
 /**
  * `count` children of this process that wait on their input and spend nothing (`cat`, its input a pipe this process
- * holds), started now, so a guard begun before them walks each at every reading; and their end.
+ * holds), started now, so a guard begun before them walks each at every reading; and their end, which kills each and
+ * waits until this process has reaped it, so what they spent is this process's reaped CPU (Effort moving, JUDGED)
+ * before their end returns, where a child reaped later was counted in the next case's readings: the 240 ms of forty
+ * children reaped inside case 1's readings were all but 62 ms of its 302 ms (lane TEARDOWN's replay, 2026-11-30).
  */
-export const idleTreeOf = (count: number): Effect.Effect<Readonly<{ end: () => void }>> =>
+export const idleTreeOf = (count: number): Effect.Effect<Readonly<{ end: Effect.Effect<void> }>> =>
 	Effect.sync(() => {
 		const children = Array.from({ length: count }, () =>
 			unwatched.spawn("cat", [], { stdio: ["pipe", "ignore", "ignore"] })
 		)
 		return {
-			end: () => {
-				for (const child of children) {
-					child.kill("SIGKILL")
-				}
-			}
+			end: Effect.forEach(
+				children,
+				(child) =>
+					Effect.callback<void>((resume) => {
+						child.once("exit", () => resume(Effect.void))
+						if (child.exitCode !== null || child.signalCode !== null) {
+							resume(Effect.void)
+						}
+						child.kill("SIGKILL")
+					}),
+				{ discard: true }
+			)
 		}
 	})
 

@@ -401,9 +401,9 @@ export const countedBesideBusyFibers = property.explore(busyCounts, {
 		{
 			file: "packages/testing/src/enumerate.ts",
 			original:
-				"\t\t\tspent += cpuMillisOf(process.threadCpuUsage(began))\n\t\t\tif (spent > cpuMillis) {\n\t\t\t\treturn Option.none()\n\t\t\t}\n\t\t\tyield* Effect.yieldNow",
+				"\t\t\tspent += threadCpuNow() - began\n\t\t\tif (spent > cpuMillis) {\n\t\t\t\treturn Option.none()\n\t\t\t}\n\t\t\tyield* Effect.yieldNow",
 			replacement:
-				"\t\t\tyield* Effect.yieldNow\n\t\t\tspent += cpuMillisOf(process.threadCpuUsage(began))\n\t\t\tif (spent > cpuMillis) {\n\t\t\t\treturn Option.none()\n\t\t\t}",
+				"\t\t\tyield* Effect.yieldNow\n\t\t\tspent += threadCpuNow() - began\n\t\t\tif (spent > cpuMillis) {\n\t\t\t\treturn Option.none()\n\t\t\t}",
 			why: "The count is charged with what ran while it yielded, as a deadline on the time that passes charges it: a busy fiber beside it makes a small space uncountable; this property fails."
 		}
 	]

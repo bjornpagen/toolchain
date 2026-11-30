@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import {
 	backendsOf,
 	carriersOf,
@@ -197,11 +198,11 @@ const queuedOf = (pid: string): number =>
  * Watchdog observing), so no guard counts its own reading of /proc as the work it reads.
  */
 const observedRead = <A>(read: () => A): A => {
-	const before = process.threadCpuUsage()
+	const before = threadCpuNow()
 	const answer = read()
-	const spent = process.threadCpuUsage(before)
+	const spent = threadCpuNow() - before
 	Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
-		watchdog.observing(spent.user + spent.system)
+		watchdog.observing(spent * 1000)
 	)
 	return answer
 }
@@ -912,7 +913,7 @@ export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 		holding: waitsHolding,
 		runtime: () => observedRead(ownRuntime),
 		effort: () => {
-			const reading = process.threadCpuUsage()
+			const reading = threadCpuNow()
 			const cpu = ownCpu() + reaped(statOf("self"))
 			const members = tree()
 			const descendants = kept(Arr.drop(members, 1))
@@ -922,9 +923,9 @@ export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 				stirPlus(stirPlus(stirOwn(), descendants.stir), served.stir),
 				helped.stir
 			)
-			const spent = process.threadCpuUsage(reading)
+			const spent = (threadCpuNow() - reading) * 1000
 			Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
-				watchdog.observing(spent.user + spent.system)
+				watchdog.observing(spent)
 			)
 			return {
 				cpu: cpu + descendants.cpu + served.cpu,
@@ -950,15 +951,9 @@ export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 	}
 }
 
-/** This thread's own CPU so far, in milliseconds: process.threadCpuUsage, one system call and no file. */
-const threadCpu = (): number => {
-	const spent = process.threadCpuUsage()
-	return (spent.user + spent.system) / microsPerMilli
-}
-
 /**
  * The held main thread's work, begun at `wall` on the live clock (`liveNow` its reading), as a case's watchdog judges it
- * (live.ts watchedCase): the thread's own CPU (threadCpu), which its runtime's threads do not move, and the work of the
+ * (live.ts watchedCase): the thread's own CPU (threadCpuNow), which its runtime's threads do not move, and the work of the
  * descendants it started since, all of each one's, so it reads no file to begin; a synchronous start is a declared wait
  * of the thread on its child (live.ts synchronousStartsWaited), so a window that held one is never whole: its beginning on the boot clock is placed at its first reading, the
  * boot clock's now less the live clock's time since `wall`. The watchdog acts only on a case that holds the main thread
@@ -969,7 +964,7 @@ const threadCpu = (): number => {
  * past its deadline and the watchdog's grace is hung either way.
  */
 export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork => {
-	const began = threadCpu()
+	const began = threadCpuNow()
 	const kept = keptEffort()
 	const since = (() => {
 		let placed: Option.Option<Option.Option<number>> = Option.none()
@@ -997,7 +992,7 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 		holding: waitsHolding,
 		runtime: () => 0,
 		effort: () => {
-			const cpu = threadCpu()
+			const cpu = threadCpuNow()
 			const descendants = kept(
 				Option.match(since(), { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
 			)

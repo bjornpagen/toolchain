@@ -1,5 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Record as Rec, Result, String as Str } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
 
 /**
@@ -423,10 +424,9 @@ const serversOf = (ledger: BackendLedger, tables: SocketTables): Servers => {
  * not a watchdog runs in it, so a guard outside a watched case subtracts it too.
  */
 const observed = <A>(ledger: BackendLedger, read: () => A): A => {
-	const before = process.threadCpuUsage()
+	const before = threadCpuNow()
 	const value = read()
-	const spent = process.threadCpuUsage(before)
-	ledger.observed += spent.user + spent.system
+	ledger.observed += (threadCpuNow() - before) * 1000
 	return value
 }
 
