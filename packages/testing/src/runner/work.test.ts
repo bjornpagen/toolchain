@@ -71,6 +71,7 @@ import {
 	IDLE_CHILDREN,
 	idleTreeOf,
 	READING_SHARE,
+	readingsBeyondIdle,
 	STATED_CPU_SHORTFALL_MILLIS,
 	storageDirectory,
 	waitingCase,
@@ -710,8 +711,11 @@ export const fortyIdleEventLoopsAreStalledAndOneBusyChildAmongThemIsNot = proper
 
 /**
  * A guard's readings of its work are none of its work: an idle case's guard refreshes its tree's backends and helpers
- * and reads its work, a hundred or two hundred times over, and the work it reads grows by less than READING_SHARE of the
- * CPU its main thread spent reading, its own threads' CPU less its runtime's (standingOf's reading). Each walk of the
+ * and reads its work, a hundred or two hundred times over, and the work it reads grows, beyond what it grows by over
+ * the same wall time again unread (work.fixtures.ts readingsBeyondIdle, so the process's background, which grows with
+ * the wall time, cancels), by less than READING_SHARE of the CPU its main thread spent reading, its own threads' CPU
+ * less its runtime's (standingOf's reading); a share it went past at load 262 by the background alone (census 6 at
+ * f1e6c800: 201.7 ms of 2,387.5 ms against a twelfth). Each walk of the
  * tree a reading takes is its observing (runner/backends.ts observed, runner/work.ts observedRead); counted as the
  * case's, a deadlocked case's guard, reading again ever sooner as its CPU budget nears, spent the budget itself
  * (explore.test.ts searchDeadlockIsHung, red on toolchain main at df6a23d1, 2026-11-30). Oracle: the specification,
@@ -727,23 +731,14 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			Effect.gen(function* () {
 				const work = yield* ownWorkNow
 				const tree = yield* idleTreeOf(IDLE_CHILDREN)
-				const before = readingOf(work, work.began.wall)
-				const thread = process.threadCpuUsage()
-				for (let at = 0; at < readings; at += 1) {
-					yield* work.refresh
-					readingOf(work, work.began.wall)
-				}
-				const spentThread = process.threadCpuUsage(thread)
-				const reading = (spentThread.user + spentThread.system) / 1000
-				const after = readingOf(work, work.began.wall)
+				const { reading, beyond } = yield* readingsBeyondIdle(work, readings)
 				tree.end()
-				const counted = after.cpu - after.runtime - (before.cpu - before.runtime)
 				assert.deepEqual(
 					{
 						counted:
-							counted < reading * READING_SHARE
+							beyond < reading * READING_SHARE
 								? "less than the share of its readings"
-								: `${counted.toFixed(1)} ms of ${reading.toFixed(1)} ms of readings`
+								: `${beyond.toFixed(1)} ms beyond its unread growth, of ${reading.toFixed(1)} ms of readings`
 					},
 					{ counted: "less than the share of its readings" }
 				)

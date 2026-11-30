@@ -1,6 +1,14 @@
 import { Array as Arr, Config, Duration, Effect, FileSystem, Option, String as Str } from "effect"
 import { array, element, finite, type Gen, int, map } from "#gen.ts"
-import { boundOver, liveSleep, overrun, ownWorkNow, processWorkNow, waitingOn } from "#live.ts"
+import {
+	boundOver,
+	liveSleep,
+	overrun,
+	ownWorkNow,
+	processWorkNow,
+	stopwatch,
+	waitingOn
+} from "#live.ts"
 import { type Property, property } from "#property.ts"
 import { type Limits, runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -12,7 +20,9 @@ import {
 	ownCpu,
 	progressOver,
 	type Reading,
-	type Stir
+	readingOf,
+	type Stir,
+	type TreeWork
 } from "#runner/work.ts"
 
 /**
@@ -985,26 +995,51 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
 	)
 
 /**
- * The share of the CPU a guard's readings take of its main thread by which the work it reads may grow
- * (work.test.ts aGuardsReadingsAreNoneOfItsWork): the midpoint between what the work grew by with every walk of its
- * tree observed and with the cheaper of its two walks counted as the case's.
+ * The share of the CPU a guard's readings take of its main thread by which the work it reads may grow beyond what the
+ * same idle work grows by over the same wall time unread (work.test.ts aGuardsReadingsAreNoneOfItsWork): the
+ * process's own background (its runtime's timers, its watchdog's CPU since its last stamp) grows with the wall time,
+ * not with the readings, so the unread span cancels it, and what is left is the readings' own CPU counted as the
+ * work's: none where every walk is observed, all of a walk's cost where one is counted again. The midpoint of none and
+ * the cheaper walk's measured share.
  *
- * @limitKind measured
+ * @limitKind derived
  * @owner the testing library's guard (runner/work.ts standingOf's reading)
  * @unit a fraction of the main thread's CPU in a guard's readings
  * @scope each case of aGuardsReadingsAreNoneOfItsWork, an idle case's tree of IDLE_CHILDREN children
- * @evidence lane TEARDOWN's runs of the property alone, the walks observed and each counted again
- *   (~/.cache/toolchain/TEARDOWN-scratch/dbg/share-t.log)
- * @observed 2026-11-30 20:20 UTC
- * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, load 400 to 530 from
- *   other sessions; Node 26.13.1; the toolchain at e5a2a1ad with the stack beneath this change
- * @workload 100 or 200 refreshes and readings of an idle case's work, its tree forty idle `cat`s
- * @result every walk observed, 64 ms of 2,233 ms (2.9%); the tree's walk for its backends counted, 310 of 2,274 ms
- *   (13.6%); the refresh's walk of its backends and helpers counted, 498 of 2,140 ms (23.3%)
- * @decision the midpoint of 2.9% and 13.6%, a twelfth
- * @revalidate a change to what a guard's reading reads, a Node upgrade, or another machine
+ * @from lane TEARDOWN's runs of the property alone with no unread span (~/.cache/toolchain/TEARDOWN-scratch/dbg/
+ *   share-t.log, 2026-11-30, cassowary at load 400 to 530): every walk observed, 2.9% of the readings' CPU, all of it
+ *   the background the unread span now cancels; the tree's walk for its backends counted again, 13.6%; the refresh's
+ *   walk of its backends and helpers counted again, 23.3%. The cheaper walk is 13.6% less 2.9%, 10.7% of a reading
+ * @derivation the midpoint of none and 10.7%, a twentieth
  */
-export const READING_SHARE = 1 / 12
+export const READING_SHARE = 1 / 20
+
+/**
+ * An idle work's readings against its unread growth: `readings` refreshes and readings of `work` back to back, the CPU
+ * they took of this process's main thread, and what the work they read grew by beyond what it grows by over the same
+ * wall time again with no reading (the work's own CPU less its runtime's, standingOf's reading), so whatever grows with
+ * the wall time alone cancels.
+ */
+export const readingsBeyondIdle = (work: TreeWork, readings: number) =>
+	Effect.gen(function* () {
+		const grown = (from: Reading, to: Reading) => to.cpu - to.runtime - (from.cpu - from.runtime)
+		const before = readingOf(work, work.began.wall)
+		const timed = yield* stopwatch
+		const thread = process.threadCpuUsage()
+		for (let at = 0; at < readings; at += 1) {
+			yield* work.refresh
+			readingOf(work, work.began.wall)
+		}
+		const spent = process.threadCpuUsage(thread)
+		const read = readingOf(work, work.began.wall)
+		const took = yield* timed.elapsed
+		yield* liveSleep(Duration.millis(took))
+		const unread = readingOf(work, work.began.wall)
+		return {
+			reading: (spent.user + spent.system) / 1000,
+			beyond: grown(before, read) - grown(read, unread)
+		}
+	})
 
 /** How many idle children an idle case's tree holds while its guard reads it, so each reading walks a tree of them. */
 export const IDLE_CHILDREN = 40
