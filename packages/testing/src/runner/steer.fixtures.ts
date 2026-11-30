@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { aimed, array, type Gen, int } from "#gen.ts"
+import { aimed, array, finite, type Gen, int, map } from "#gen.ts"
 import { type Case, type Property, property } from "#property.ts"
 import type { Limits } from "#runner/limits.ts"
 import { runnerLimits } from "#runner/limits.ts"
@@ -28,8 +28,108 @@ const MATCHED: ReadonlyArray<Matched> = [
 	"5 matched"
 ]
 
-/** Five magic values of 0..31: random search begins with all five once in 33 million cases. */
-export const magics: Gen<ReadonlyArray<number>> = array(int(0, 31), { min: 5, max: 5 })
+/** How many magic values a lock's progression holds, and the range each is of: five of 0..31. */
+const PROGRESSION = { values: 5, range: 32 } as const
+
+/**
+ * The step between a progression lock's magic values (progressionLocks): coprime to the range, so its five values are
+ * distinct and spread over it, none an end the mutation's lo and hi edits reach at once, and no two alike, so no
+ * structural edit that repeats a span climbs for it.
+ */
+const PROGRESSION_STEP = 13
+
+/**
+ * The locks climbs opens: the progressions of five magic values of 0..31 starting at 0 to 3, each the one before plus
+ * PROGRESSION_STEP, around the range ([0,13,26,7,20], [1,14,27,8,21], [2,15,28,9,22], [3,16,29,10,23]), which random search
+ * begins with once in 33 million cases each.
+ */
+export const progressionLocks = finite(
+	map(int(0, 3), (start) =>
+		Array.from(
+			{ length: PROGRESSION.values },
+			(_, at) => (start + PROGRESSION_STEP * at) % PROGRESSION.range
+		)
+	)
+)
+
+/**
+ * How many steered cases a progression lock's climb takes, at most (progressionLocks): the steered budget climbs holds
+ * each lock's search to, the climb's bound. The inner search's streams are its identity's ("lock/inner", run seed 0, one
+ * lane), so each lock's climb is one count, the same on every run, worker and machine, and a climb past the bound is a
+ * red of the steered search, never a case past its CPU.
+ *
+ * @limitKind measured
+ * @owner the steered phase's meta-tests (runner/steer.test.ts climbs)
+ * @unit steered cases of one inner search, at most
+ * @scope one inner steered search of one progression lock
+ * @evidence ~/.cache/toolchain/TOOLCHAIN2-logs/climb-counts-2.jsonl, a line per lock (the run's record
+ *   ~/.cache/toolchain-test/runs/3280743723-2933199.json), from `pnpm exec toolchain-test run
+ *   src/runner/climb-measure.test.ts` in packages/testing, a one-off property exhausting the four locks that ran climbs'
+ *   blind and unbounded steered searches of each and appended each verdict and its CPU (live.ts spentOn); the same over
+ *   twelve other locks, ~/.cache/toolchain/TOOLCHAIN2-logs/climb-counts.jsonl (run 55470574-2449178)
+ * @observed 2026-11-30 21:21 UTC (twelve locks) and 21:37 UTC (the four)
+ * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, 247 GiB, load 390 to
+ *   450 from other sessions; Node 26.13.1; the toolchain at b683876d
+ * @workload each of the four locks' climbs, the first again warm on its worker's retire
+ * @result steered cases 6,096, 7,472, 5,136 and 288, the first again 6,096; each blind search unreached after its 38
+ *   floor cases. The twelve others: 28,832 for [21,9,2,18,26] (climbs' floor case 27 on toolchain main, past its 60 s
+ *   of CPU), 64 to 7,504 for the rest
+ * @decision the most of the four, every lock's: one law for the family
+ * @revalidate a change to the steered phase, the seeds' picking or the mutation of a tape, which moves a climb
+ */
+const progressionClimb = 7472
+
+/**
+ * The CPU one inner case of a climb's searches may spend, the most measured of any (progressionClimb's runs: 3.95 to
+ * 4.19 ms a steered case warm, 5.77 and 6.37 ms a blind case of a worker's first lock, cold).
+ *
+ * @limitKind measured
+ * @owner the steered phase's meta-tests (runner/steer.test.ts climbs)
+ * @unit milliseconds of CPU per inner case, the case's process's all (process.cpuUsage less the observer's)
+ * @scope one case of a lock's blind or steered search, run in process at one lane
+ * @evidence ~/.cache/toolchain/TOOLCHAIN2-logs/climb-counts.jsonl and climb-counts-2.jsonl, each search's CPU over its
+ *   cases
+ * @observed 2026-11-30 21:21 and 21:37 UTC
+ * @environment as progressionClimb's
+ * @workload as progressionClimb's, and its twelve other locks
+ * @result 6.37 ms the most, the first blind search of a worker's first lock; 3.95 to 4.19 ms every steered one
+ * @decision the most measured
+ * @revalidate a change to the runner's in-process evaluation of a case (its per-case guard, far past the microseconds
+ *   a case of six draws should cost), or another machine
+ */
+const climbCaseMillis = 6.37
+
+/**
+ * How much of its CPU a climbs case may spend beyond what its searches' cases measure: twice, as the package's run budget
+ * (test.config.ts testingRunBudget) is twice its measured run.
+ *
+ * @limitKind derived
+ * @owner the steered phase's meta-tests (runner/steer.test.ts climbs)
+ * @unit times the measured CPU
+ * @scope one climbs case
+ * @derivation the package's own margin over a measured run, so one machine's load moves a climb no further than it moves
+ *   the run
+ * @from test.config.ts testingRunBudget
+ */
+const climbHeadroom = 2
+
+/**
+ * A climbs case's deadline, in milliseconds: its blind search's floor, its steered search's floor and a lock's climb
+ * at its bound (progressionClimb), each case at the most a case measured (climbCaseMillis), twice (climbHeadroom). The
+ * runner's minute (runner/limits.ts caseDeadlineMillis) held a climb whose steered budget had no bound, so the costliest
+ * case's own CPU, near the minute, decided its verdict: floor case 27 of [21,9,2,18,26], 28,832 steered cases, spent 60.3
+ * to 61.7 s of it in five gates of lane TEARDOWN (2026-11-30).
+ *
+ * @limitKind derived
+ * @owner the steered phase's meta-tests (runner/steer.test.ts climbs)
+ * @unit milliseconds of CPU, and of wall time outside declared waits, per case
+ * @scope each climbs case
+ * @derivation (2 floors of runnerLimits.floor + progressionClimb) cases × climbCaseMillis × climbHeadroom
+ * @from {@link progressionClimb}, {@link climbCaseMillis}, {@link climbHeadroom}, runner/limits.ts runnerLimits floor
+ */
+export const climbDeadline = Math.ceil(
+	(2 * runnerLimits.floor + progressionClimb) * climbCaseMillis * climbHeadroom
+)
 
 /** How many of `magic` the drawn values begin with. */
 const matchedOf = (magic: ReadonlyArray<number>, drawnValues: ReadonlyArray<number>): number => {
@@ -57,6 +157,9 @@ export const lockOf = (magic: ReadonlyArray<number>): Property =>
 
 /** The runner's limits with a steered budget of `steered`: none, or unbounded, what a lock's climb is held to. */
 export const steeredBy = (steered: number): Limits => ({ ...runnerLimits, steered })
+
+/** The steered budget climbs holds a lock's search to: the climb's bound (progressionClimb). */
+export const climbLimits = steeredBy(progressionClimb)
 
 /** A requirement of the turns oracle, by its place. */
 type Requirement = `r${number}`

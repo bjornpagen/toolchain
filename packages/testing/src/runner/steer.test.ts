@@ -1,10 +1,12 @@
 /**
  * The steered phase (runner/search.ts), against what it promises:
  *
- * - It climbs, one new note at a time, to a situation random search never reaches: over drawn locks of five magic
- *   values of 0..31, which random search meets once in 33 million cases, a search with no steered budget leaves the
- *   lock's requirement unreached, and one whose steered budget is unbounded opens it, within the case deadline. A
- *   capability of the search, its verdict the specification's.
+ * - It climbs, one new note at a time, to a situation random search never reaches: over locks of five magic values of
+ *   0..31 spread over the range (steer.fixtures.ts progressionLocks), which random search meets once in 33 million
+ *   cases, a search with no steered budget leaves the lock's requirement unreached, and one held to the family's
+ *   measured climb opens it within it (progressionClimb): the climb is deterministic, the inner search's streams its
+ *   identity's, so the verdict is a count's, never a case's CPU. A capability of the search, its verdict the
+ *   specification's.
  * - It takes turns: over drawn searches (1 to 12 requirements, windows of 1 to 8 cases, floors of 1 to 8 cases, steered
  *   budgets of 0 to 40, cases that never or sometimes reach a requirement), each case aims at one requirement pending
  *   as its window began, the window's aims are distinct while it holds no more cases than are pending, and with k
@@ -19,8 +21,10 @@ import { assert } from "#assert.ts"
 import { property } from "#property.ts"
 import { fullRun, searchedAt, unreachedOf, verdictKind } from "#runner/search.fixtures.ts"
 import {
+	climbDeadline,
+	climbLimits,
 	lockOf,
-	magics,
+	progressionLocks,
 	steeredBy,
 	type TurnFeature,
 	turnLimits,
@@ -30,17 +34,22 @@ import {
 	windowsOf
 } from "#runner/steer.fixtures.ts"
 
-export const climbs = property.explore(magics, {
+export const climbs = property.exhaust(progressionLocks, {
+	box: "the four progressions of five magic values of 0..31 a step of 13 apart, starting at 0 to 3",
 	needs: {},
 	situations: [],
+	caseDeadline: climbDeadline,
 	check: () => (magic) =>
 		Effect.gen(function* () {
 			const id = "lock/inner"
-			const blind = yield* searchedAt(lockOf(magic), { ...fullRun(id, 0), limits: steeredBy(0) })
+			const blind = yield* searchedAt(lockOf(magic), {
+				...fullRun(id, 0),
+				limits: steeredBy(0)
+			})
 			const steered = yield* searchedAt(lockOf(magic), {
 				...fullRun(id, 0),
 				reach: "witnesses",
-				limits: steeredBy(Number.POSITIVE_INFINITY)
+				limits: climbLimits
 			})
 			assert.deepEqual(
 				{ blind: unreachedOf(blind), steered: verdictKind(steered) },
@@ -49,7 +58,7 @@ export const climbs = property.explore(magics, {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a steered search climbs one new note at a time to a lock random search never opens"
+		name: "a steered search climbs one new note at a time to a lock random search never opens, within the family's measured climb"
 	},
 	kept: [],
 	kills: [
@@ -57,7 +66,7 @@ export const climbs = property.explore(magics, {
 			file: "packages/testing/src/runner/search.ts",
 			original: "between(counted.words, 0, FRESH_EVERY - 1) === 0",
 			replacement: "between(counted.words, 0, FRESH_EVERY - 1) >= 0",
-			why: "Every steered case is a fresh draw, never a mutant of a seed (steer-fresh-only, re-anchored from explore.ts to the new search's steered phase), so the steered search no longer climbs; the climb property fails, red by its own case deadline."
+			why: "Every steered case is a fresh draw, never a mutant of a seed (steer-fresh-only, re-anchored from explore.ts to the new search's steered phase), so the steered search no longer climbs; the climb property fails, the lock unreached within its climb."
 		}
 	]
 })
