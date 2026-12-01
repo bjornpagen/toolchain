@@ -107,8 +107,10 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: '				recording.by === "another"\n					? options\n',
-			replacement: '				recording.by === "another" || true\n					? options\n',
+			original:
+				'			return recording.by === "another"\n				? new Original(filename, options)\n',
+			replacement:
+				'			return recording.by === "another" || true\n				? new Original(filename, options)\n',
 			why: "A worker thread started with arguments of its own runs unrecorded: what it reads goes unkeyed; the property fails."
 		},
 		{

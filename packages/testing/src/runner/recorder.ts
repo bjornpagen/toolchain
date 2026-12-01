@@ -135,6 +135,83 @@ export const recorderArguments = (to: string, record: RecordStream): ReadonlyArr
 	]
 }
 
+/** The code of Node's refusal of a worker thread's stated arguments that act on the whole process. */
+const INVALID_EXEC_ARGV = "ERR_WORKER_INVALID_EXEC_ARGV"
+
+/**
+ * The arguments Node's refusal `failure` names (ERR_WORKER_INVALID_EXEC_ARGV, its message `…: <argument>, <argument>`,
+ * the one form Node states them in), none for any other failure.
+ */
+const refusedOf = (failure: unknown): ReadonlyArray<string> => {
+	const read = (key: string): unknown =>
+		typeof failure === "object" && failure !== null ? Reflect.get(failure, key) : undefined
+	const message = read("message")
+	if (read("code") !== INVALID_EXEC_ARGV || typeof message !== "string") {
+		return []
+	}
+	const named: Array<string> = []
+	let listed = false
+	let previous = ""
+	let part = ""
+	for (const character of message) {
+		if (!listed) {
+			listed = previous === ":" && character === " "
+			previous = character
+		} else if (character === ",") {
+			named.push(part)
+			part = ""
+		} else if (character !== " " || part !== "") {
+			part += character
+		}
+	}
+	if (part !== "") {
+		named.push(part)
+	}
+	return named
+}
+
+/**
+ * A worker thread's start under a recorder (`Worker`, Node's own): the thread started with the recorder's arguments
+ * and `rest`, its own; where it stated none (`stated` false), `rest` is its process's, less those Node refuses a
+ * thread, the arguments that act on the whole process: Node's parser names them as it refuses a start, before any thread
+ * runs, and the process keeps them for every later start, its arguments never changing. A refusal that names nothing
+ * new is the start's own, thrown as it is.
+ */
+const threadArgumentsOf = (Worker: typeof import("node:worker_threads").Worker) => {
+	const processOnly = new Set<string>()
+	const started = (
+		filename: string | URL,
+		options: WorkerOptions | undefined,
+		recorder: ReadonlyArray<string>,
+		rest: ReadonlyArray<string>,
+		stated: boolean
+	): InstanceType<typeof Worker> => {
+		const own: Array<string> = []
+		for (const one of rest) {
+			if (stated || !processOnly.has(one)) {
+				own.push(one)
+			}
+		}
+		try {
+			return new Worker(filename, { ...options, execArgv: [...recorder, ...own] })
+		} catch (failure) {
+			const owned = new Set(own)
+			let learned = false
+			for (const one of stated ? [] : refusedOf(failure)) {
+				if (owned.has(one)) {
+					processOnly.add(one)
+					learned = true
+				}
+			}
+			if (!learned) {
+				throw failure
+			}
+			return started(filename, options, recorder, rest, stated)
+		}
+	}
+	return started
+}
+
 /**
  * Who records a Node child started with Node's arguments `args` by a thread recording to the record files `own` (their
  * RecordStream `file`s): another recorder, where they import the recorder for a record of none of them (a guard's,
@@ -700,25 +777,33 @@ const install = (to: string, record: RecordStream): void => {
 		return undefined
 	}
 	wrapped(childHost, "fork", forked, asIs)
-	/** A worker thread, which runs its own modules: under this recorder, as its arguments (execArgv) start it. */
+	/**
+	 * A worker thread, which runs its own modules: under this recorder, as its arguments (execArgv) start it. A thread
+	 * that states none takes its process's, which Node hands it less the ones that act on the whole process (V8's and
+	 * Node's per-process options, --v8-pool-size and --disable-proto among them), which the process already runs under
+	 * and a thread's stated arguments may not hold: the recorder's start states them, so it hands the thread its
+	 * process's arguments less those, as Node's own parser tells them (threadArgumentsOf), where it handed every one and
+	 * each thread a recorded pool worker started died with ERR_WORKER_INVALID_EXEC_ARGV (budget.test.ts
+	 * aRunSpendsAtMostItsBudget and aGatedRunnerStatesNoBudgetByHand, 2026-11-30). A thread that states its arguments
+	 * starts with them as stated, Node refusing what it refuses as it would unrecorded.
+	 */
 	const threads = process.getBuiltinModule("node:worker_threads")
 	const Original = threads.Worker
 	const threadsHost: Record<string, unknown> = threads
-	threadsHost["Worker"] = class extends Original {
-		constructor(filename: string | URL, options: WorkerOptions | undefined) {
+	const started = threadArgumentsOf(Original)
+	threadsHost["Worker"] = new Proxy(Original, {
+		construct: (_, [filename, options]: [string | URL, WorkerOptions | undefined]) => {
+			const stated = options?.execArgv !== undefined
 			const execArgv: Array<string> = []
 			for (const one of options?.execArgv ?? process.execArgv) {
 				execArgv.push(one)
 			}
 			const recording = recordingOf(execArgv, files)
-			super(
-				filename,
-				recording.by === "another"
-					? options
-					: { ...options, execArgv: [...recorderArguments(to, record), ...recording.rest] }
-			)
+			return recording.by === "another"
+				? new Original(filename, options)
+				: started(filename, options, recorderArguments(to, record), recording.rest, stated)
 		}
-	}
+	})
 	wrapped(
 		process,
 		"dlopen",

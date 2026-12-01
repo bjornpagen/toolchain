@@ -1,7 +1,7 @@
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
 import { Checkout } from "#mutate/checkout.ts"
-import { property } from "#property.ts"
+import { property, ReplayToken } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
 	budgetedRun,
@@ -50,7 +50,14 @@ export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
 		kind: "specification",
 		name: "a run within both parts of its CPU budget ends as its properties do; a run past either fails, a line for each part it went past naming what its record says it spent and the part"
 	},
-	kept: [],
+	kept: [
+		{
+			token: ReplayToken("src/runner/budget.test.ts#aRunSpendsAtMostItsBudget:-:0"),
+			reason:
+				"the measured budget's run, whose worker thread a recorded pool worker started under its process's per-process arguments (--disable-proto=delete, --v8-pool-size), died with ERR_WORKER_INVALID_EXEC_ARGV, so the run exited 1 with no budget line (toolchain census 8 at 6e79703f, 2026-11-30)",
+			since: "2026-11-30"
+		}
+	],
 	kills: [
 		{
 			file: "packages/testing/src/runner/cli.ts",
@@ -75,6 +82,12 @@ export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
 			original: '\t\t\t\t\t\t...(spent.kind === "over" ? spent.lines : [])\n',
 			replacement: "",
 			why: "A run past its budget fails without saying why, so its gate names no cause; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/recorder.ts",
+			original: "\t\t\tfor (const one of stated ? [] : refusedOf(failure)) {\n",
+			replacement: "\t\t\tfor (const one of [] as ReadonlyArray<string>) {\n",
+			why: "A recorded process's worker thread that states no arguments of its own is started with every one of its process's, the per-process ones among them, as it was: Node refuses it, the consumer's workers die and its run exits 1; the property fails."
 		}
 	]
 })
@@ -345,7 +358,14 @@ export const aGatedRunnerStatesNoBudgetByHand = property.exhaust(handPlaces, {
 		kind: "specification",
 		name: "a runner a gate runs states a measured budget; by hand stands only where no gate reaches, and judges no number there"
 	},
-	kept: [],
+	kept: [
+		{
+			token: ReplayToken("src/runner/budget.test.ts#aGatedRunnerStatesNoBudgetByHand:-:1"),
+			reason:
+				"the nested directory's run, whose worker thread a recorded pool worker started under its process's per-process arguments (--disable-proto=delete, --v8-pool-size), died with ERR_WORKER_INVALID_EXEC_ARGV, so the run exited 1 (toolchain census 8 at 6e79703f, 2026-11-30)",
+			since: "2026-11-30"
+		}
+	],
 	kills: [
 		{
 			file: "packages/testing/src/runner/load.ts",
