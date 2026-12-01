@@ -49,6 +49,7 @@ import { sqlRawExecution } from "#oxlint/rules/sql-raw-execution.ts"
 import { sqlRawStatement } from "#oxlint/rules/sql-raw-statement.ts"
 import { testNoProseSearch } from "#oxlint/rules/test-no-prose-search.ts"
 import { testNoSpelledNames } from "#oxlint/rules/test-no-spelled-names.ts"
+import { testNoSqlTextSelection } from "#oxlint/rules/test-no-sql-text-selection.ts"
 
 /** Every rule of the plugin, by its name. */
 const PLUGIN_RULES = {
@@ -101,7 +102,8 @@ const PLUGIN_RULES = {
 	"sql-raw-execution": sqlRawExecution,
 	"sql-raw-statement": sqlRawStatement,
 	"test-no-prose-search": testNoProseSearch,
-	"test-no-spelled-names": testNoSpelledNames
+	"test-no-spelled-names": testNoSpelledNames,
+	"test-no-sql-text-selection": testNoSqlTextSelection
 } as const satisfies Readonly<Record<string, Rule>>
 
 /**

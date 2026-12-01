@@ -186,7 +186,7 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 		).pipe(Effect.ensuring(unitStopped(directory, unit)))
 		const printed = yield* Effect.mapError(
 			Schema.decodeEffect(Printed)(Str.trim(stdout)),
-			() => `the program printed no report: ${stdout} ${stderr}`
+			(error) => `the program printed no report (${error.message}): ${stdout} ${stderr}`
 		)
 		return {
 			reads:

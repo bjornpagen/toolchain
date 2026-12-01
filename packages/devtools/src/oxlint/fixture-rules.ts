@@ -6,12 +6,12 @@ import type { FixtureRules } from "#oxlint/prove.ts"
  * Every plugin rule the marked fixtures prove, with the options it runs under there. Paths point into the rule's own
  * fixture directory, so `<rule>/clean.tsx` is the file an exemption names, and `<rule>/grizzle/clean.tsx` the one of
  * the second set beneath it. no-comment is proven by its fixer cases (fixer-cases.ts) instead: a marker comment is a
- * comment it would strip. no-plant and single-permit-owners are proven by their searches (their rules' *.test.ts), a
- * marker comment being no-plant's own subject.
+ * comment it would strip. no-plant, single-permit-owners and test-no-sql-text-selection are proven by their searches
+ * (their rules' *.test.ts), a marker comment being no-plant's own subject.
  */
 export const FIXTURE_RULES: FixtureRules<
 	typeof plugin,
-	"no-comment" | "no-plant" | "single-permit-owners"
+	"no-comment" | "no-plant" | "single-permit-owners" | "test-no-sql-text-selection"
 > = {
 	"bearer-owners": { owners: ["bearer-owners/clean.tsx"] },
 	"brands-sole-mint": {
