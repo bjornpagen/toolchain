@@ -1,7 +1,7 @@
-import { Array as Arr } from "effect"
+import { Array as Arr, Option } from "effect"
 import { type Fraction, fraction, times } from "#chance.fixtures.ts"
-import { riskBoundOf } from "#features.ts"
-import { array, element, type Gen, int } from "#gen.ts"
+import { RISK_TARGET, riskBoundOf } from "#features.ts"
+import { array, element, type Gen, int, option } from "#gen.ts"
 
 /**
  * What the residual's properties (features.ts) share: the situations their cases note, and the exact distributions they
@@ -92,4 +92,67 @@ export const sequencesOf = (
 		)
 	}
 	return sequences
+}
+
+/** The features a drawn label stream's cases note, each at the one case it arrives at. */
+const ARRIVING = ["a", "b", "c", "d"] as const
+
+/**
+ * A rotating stream's labels, as a drawn shape: the case each of up to four features first and only appears at, 0 to
+ * 3,000, so a stream reaches something new in its opening round, after it, or past where it stops, and notes nothing
+ * when none arrives; and the case its property fails at, if any.
+ */
+export type LabelStream = Readonly<{
+	arrivals: ReadonlyArray<number>
+	failsAt: Option.Option<number>
+}>
+
+/** Label streams of up to four arrivals, each at a case 0 to 3,000, failing at a case 0 to 4,000 or never. */
+export const labelStreams: Gen<LabelStream> = (source) => ({
+	arrivals: source.draw(array(int(0, 3000), { min: 0, max: 4 })),
+	failsAt: source.draw(option(int(0, 4000)))
+})
+
+/** The features a stream's case `index` notes: each whose arrival it is. */
+export const notesAt = (stream: LabelStream, index: number): ReadonlySet<string> =>
+	new Set(
+		Arr.flatMap(stream.arrivals, (at, feature) =>
+			at === index ? [Arr.getUnsafe(ARRIVING, feature)] : []
+		)
+	)
+
+/**
+ * What a series of a stream's `count` cases from `from` sums up to, as a series' summary gives it (runner/series.ts):
+ * each feature noted in it, how many of its cases noted it (one) and its place among them.
+ */
+export const summaryOf = (
+	stream: LabelStream,
+	from: number,
+	count: number
+): ReadonlyArray<readonly [key: string, count: number, first: number]> =>
+	Arr.flatMap(stream.arrivals, (at, feature) =>
+		at >= from && at < from + count
+			? [[Arr.getUnsafe(ARRIVING, feature), 1, at - from] as const]
+			: []
+	)
+
+/**
+ * How many cases a rotating stream whose case i notes `notesAt(i)` runs, by the specification read case by case: the
+ * first count of cases after which the bound its residual line prints, riskBoundOf over the cases and those since the
+ * last that reached a key none before it had, is at most RISK_TARGET.
+ */
+export const rotatingLengthOf = (notesOf: (index: number) => ReadonlySet<string>): number => {
+	const seen = new Set<string>()
+	let lastNew = 0
+	for (let cases = 0; ; cases += 1) {
+		if (riskBoundOf(cases, cases - lastNew) <= RISK_TARGET) {
+			return cases
+		}
+		for (const key of notesOf(cases)) {
+			if (!seen.has(key)) {
+				seen.add(key)
+				lastNew = cases + 1
+			}
+		}
+	}
 }

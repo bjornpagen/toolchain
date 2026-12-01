@@ -103,7 +103,8 @@ export const runOfProcess = Effect.gen(function* () {
 								: { kind: "until-failure" },
 						corpus: fileCorpus(fileSystem, wire.fuzz.suite)
 					})
-				: Option.none()
+				: Option.none(),
+		reach: "full"
 	}
 	return processRun
 }).pipe(Effect.provide(NodeFileSystem.layer))

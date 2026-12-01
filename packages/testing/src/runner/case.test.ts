@@ -268,9 +268,9 @@ export const caseLifetimes = property.explore(
 				const inner = lifetimesOf(shape)
 				const verdict = yield* searchedAt(inner.property, {
 					...fullRun("case lifetimes/inner", 0),
+					reach: "witnesses",
 					limits: {
-						runs: shape.cases,
-						floor: 1,
+						floor: shape.cases + 1,
 						steered: 0,
 						window: runnerLimits.window,
 						deadline: shape.deadline

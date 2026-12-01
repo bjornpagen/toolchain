@@ -1,38 +1,20 @@
 /**
- * How many independent cases a search's rotating stream runs (runner/limits.ts): the run's fresh sample, the only one
- * the residual estimates from, and its budget for finding failures under test. A deeper search is a fuzz run with a
- * budget of its own.
+ * How many cases a search's floor stream runs (runner/limits.ts): the witnesses the suite's identity fixes. The
+ * rotating stream states no count: it runs until its bound meets the runner's target (features.ts rotatingRounds).
  *
  * @limitKind provisional
  * @owner the testing library's runner (runner/search.ts)
- * @unit cases per search per run
- * @scope one property's rotating stream in one run; every property runs its own
- * @guards without a budget a search's rotating stream draws cases until its test's deadline, so every test runs as
- *   long as it is allowed and its residual is estimated from whatever sample the clock left
- * @measure run the suites of grizzle, den, edullm and the toolchain, with every kill (property.ts Kill) in, at 50,
- *   150, 500 and 1,500 runs, several seeds each, and keep the smallest at which every kill fails its property, its run
- *   time stated beside
- * @origin the median of the runs the suites stated to explore (934, 990 and 1,095 statements in grizzle, den and
- *   edullm; medians 150, 160 and 150); surveyed 2026-11-16 with grep over the test trees of grizzle, den, edullm and
- *   the toolchain, when the runner (TESTSYS, 7a2cb07) replaced every suite's own number with one of its own: the value
- *   most of their statements chose, so a suite's search keeps the size it had. A survey of what authors chose is no
- *   measurement of what the number should be
- * @recorded 2026-11-16
- */
-const searchRuns = 150
-
-/**
- * How many cases a search's floor stream runs (runner/limits.ts): the witnesses the suite's identity fixes.
- *
- * @limitKind derived
- * @owner the testing library's runner (runner/search.ts)
  * @unit cases per search
  * @scope one property's floor stream, the same on every run seed; every property runs its own
- * @derivation a quarter of the rotating stream's runs, rounded up: the library's explore ran its floor so, and keeping
- *   the rule keeps every suite's floor holding the witnesses it held
- * @from {@link searchRuns}
+ * @guards a floor stream is a witness set a kill's verdict reads: without a count it has no end, and a count that moved
+ *   with anything but the property's identity would move every kill's verdict with it
+ * @measure run the suites of grizzle, den, edullm and the toolchain with every kill (property.ts Kill) in, at floors of
+ *   10, 20, 38 and 75 cases, and keep the smallest at which every kill fails its property's witnesses
+ * @origin a quarter, rounded up, of the 150 rotating cases the runner ran before its rotating stream ran to its bound,
+ *   so every suite's floor held the witnesses it held then
+ * @recorded 2026-11-30
  */
-const floorCases = Math.ceil(searchRuns / 4)
+const floorCases = 38
 
 /**
  * How many cases a search's steered phase may run while a required situation is still unreached (runner/limits.ts):
@@ -227,7 +209,6 @@ export const waitedWindows = 30
 
 /** The budgets one search runs under, and the bound its cases' orders carry: a case's deadline. */
 export type Limits = Readonly<{
-	runs: number
 	floor: number
 	steered: number
 	window: number
@@ -236,7 +217,6 @@ export type Limits = Readonly<{
 
 /** The runner's own budgets. */
 export const runnerLimits: Limits = {
-	runs: searchRuns,
 	floor: floorCases,
 	steered: steeredCases,
 	window: steeringWindow,

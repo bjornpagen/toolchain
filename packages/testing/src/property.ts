@@ -18,7 +18,7 @@ import type {
 } from "#commands.ts"
 import { statefulExplore } from "#commands.ts"
 import type { Oracle } from "#explore.ts"
-import { keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
+import { type FiniteVocabulary, keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
 import type { Aimed, FiniteSpace, Gen, Space, Steered } from "#gen.ts"
 import type { Interleaved, InterleaveSpec } from "#interleave.ts"
 import { interleaveExplore } from "#interleave.ts"
@@ -242,22 +242,19 @@ type Stated<S, F extends string, N extends Needs, E> = Readonly<{
 	 */
 	caseDeadline?: number
 	/**
-	 * Its own search budget, when the runner's (searchRuns, steeredCases) is wrong for it. Without one, the runner's.
+	 * Its own search budget, when the runner's (floorCases, steeredCases) is wrong for it. Without one, the runner's.
 	 */
 	budget?: Budget
 }>
 
 /**
- * A property's own search budget, plain counts: how many independent cases its rotating stream runs (`runs`; its floor
- * stream runs a quarter of them, rounded up, as the runner's floor is derived from the runner's runs), and how many
- * steered cases its search may run while a required situation is unreached (`steered`). An override cites its
- * evidence in the property's JSDoc: the count its suite stated before it was converted to a property, or a
- * measurement of what its situations or its failures need.
+ * A property's own witness budget, plain counts: how many cases its floor stream runs (`floor`), and how many steered
+ * cases its search may run while a required situation is unreached (`steered`). Both are fixed by the property's
+ * identity, the same on every run seed. Its rotating stream states no count: it runs until its bound meets the
+ * runner's target (features.ts rotatingRounds). An override cites its evidence in the property's JSDoc: the count its
+ * suite stated before it was converted to a property, or a measurement of what its situations or its kills need.
  */
-export type Budget = Readonly<{ runs: number; steered: number }>
-
-/** A floor stream's cases for a rotating stream of `runs`: a quarter of them, rounded up, as floorCases derives. */
-const floorOf = (runs: number) => Math.ceil(runs / 4)
+export type Budget = Readonly<{ floor: number; steered: number }>
 
 /**
  * What a sampled search's steered phase perceives beyond its notes: V8's block coverage of the files whose path ends
@@ -513,8 +510,7 @@ const citedIn =
 		limits: {
 			...run.limits,
 			deadline: cited.caseDeadline ?? run.limits.deadline,
-			runs: cited.budget?.runs ?? run.limits.runs,
-			floor: cited.budget === undefined ? run.limits.floor : floorOf(cited.budget.runs),
+			floor: cited.budget?.floor ?? run.limits.floor,
 			steered: cited.budget?.steered ?? run.limits.steered
 		}
 	})
@@ -544,7 +540,7 @@ export const property = {
 	/** A sampled search of `space`, steered toward its required situations. */
 	explore: <S, const F extends string, N extends Needs, E>(
 		space: Space<S> | Aimed<S, F> | Steered<S, F>,
-		spec: ExploreStated<S, F, N, E>
+		spec: ExploreStated<S, F, N, E> & FiniteVocabulary<F>
 	): Property => exploredAs("explore")({ ...spec, space }),
 	/** Every case of a finite space: passing is a proof inside the box it names. */
 	exhaust: <S, const F extends string, N extends Needs, E>(
@@ -572,7 +568,7 @@ export const property = {
 	/** Cases checked a batch at a time in one evaluation, still drawn and shrunk one by one. */
 	batched: <S, const F extends string, N extends Needs, E>(
 		space: Space<S> | Aimed<S, F>,
-		spec: BatchedSpec<S, F, N, E>
+		spec: BatchedSpec<S, F, N, E> & FiniteVocabulary<F>
 	): Property => {
 		const searched = searchedOf(spec.situations, spec.kept, { kind: "notes" })
 		const checkAll: BatchCheck<S, F, N, E> = spec.checkAll
@@ -624,7 +620,7 @@ export const property = {
 	/** Concurrent sessions run under every order or a drawn schedule (interleave.ts). */
 	interleave: <C, S extends string, M, O, Q, A, W, N extends Needs, const F extends string, E, J>(
 		space: Space<C> | Aimed<C, F | Interleaved>,
-		spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J>
+		spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J> & FiniteVocabulary<F>
 	): Property => exploredAs("interleave")(interleaveExplore(space, spec)),
 	/**
 	 * Programs of a machine's commands run against the real system and its model (commands.ts): drawn whole, or, for a
@@ -643,7 +639,7 @@ export const property = {
 		W extends ReactiveMix<CommandName<PR>> = ReactiveMix<CommandName<PR>>
 	>(
 		machine: StatefulMachine<M, PP, V, PR, O, X, W, N, F, E>,
-		spec: StatefulSpec<PP, V, PR, O, N, F>
+		spec: StatefulSpec<PP, V, PR, O, N, F> & FiniteVocabulary<F>
 	): Property => statefulExplore(machine, spec, exploredAs("stateful"))
 } as const
 

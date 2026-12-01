@@ -33,7 +33,7 @@ const exploration = (coverage: Coverage<"a">): Exploration<number, number, "a"> 
 	literal: Formatter.format,
 	coverage,
 	kept: [],
-	runs: 4,
+	floor: 1,
 	shrink: boundedShrink(0),
 	steerEvery: 4,
 	caseHang: Duration.seconds(1)

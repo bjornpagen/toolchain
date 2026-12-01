@@ -306,7 +306,7 @@ export const silentBeforeReadying = property.exhaust(finite(boolean), {
 		kind: "specification",
 		name: "a unit sent to a worker that can no longer say anything is reported lost within a load's bound and the silence grace"
 	},
-	budget: { runs: 2, steered: 0 },
+	budget: { floor: 1, steered: 0 },
 	kept: [],
 	kills: [
 		{
@@ -377,7 +377,7 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 		kind: "specification",
 		name: "a unit lost with a worker the pool ended names the leg of its watch that fired, the CPU its tree spent or how little it moved over how much wall time against which bound, and the last message the worker sent"
 	},
-	budget: { runs: 2, steered: 0 },
+	budget: { floor: 1, steered: 0 },
 	kept: [],
 	kills: [
 		{
@@ -463,7 +463,7 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 			kind: "specification",
 			name: "a worker silenced while it runs a property's first evaluation again at its retire is ended, the retire answering with the report of its end, and the next unit runs on its replacement"
 		},
-		budget: { runs: 2, steered: 0 },
+		budget: { floor: 1, steered: 0 },
 		kept: [],
 		kills: [
 			{
@@ -598,7 +598,7 @@ export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 		kind: "specification",
 		name: "a worker that sends a message the pool's protocol does not read is ended by the pool at once, its unit lost with the report saying why, and one that speaks the protocol passes"
 	},
-	budget: { runs: 2, steered: 0 },
+	budget: { floor: 1, steered: 0 },
 	kept: [],
 	kills: [
 		{
@@ -652,7 +652,7 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 		kind: "specification",
 		name: "a case that waits, declared, on a resource other processes hold spends no stall: past its deadline and its pool's bound and grace in wall time, spending nothing, it is neither hung by its own guard nor killed by its pool, and passes"
 	},
-	budget: { runs: 2, steered: 0 },
+	budget: { floor: 1, steered: 0 },
 	kept: [
 		{
 			token: ReplayToken("src/runner/pool.test.ts#declaredWaitKept:-:0"),

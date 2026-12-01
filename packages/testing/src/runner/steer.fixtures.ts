@@ -161,14 +161,30 @@ export const steeredBy = (steered: number): Limits => ({ ...runnerLimits, steere
 /** The steered budget climbs holds a lock's search to: the climb's bound (progressionClimb). */
 export const climbLimits = steeredBy(progressionClimb)
 
-/** A requirement of the turns oracle, by its place. */
-type Requirement = `r${number}`
+/** The requirements of the turns oracle, by their places: a closed vocabulary, as a sampled property's must be. */
+const REQUIREMENTS = [
+	"r0",
+	"r1",
+	"r2",
+	"r3",
+	"r4",
+	"r5",
+	"r6",
+	"r7",
+	"r8",
+	"r9",
+	"r10",
+	"r11"
+] as const
 
-/** The most requirements a turns search requires. */
-const MOST_REQUIRED = 12
+/** A requirement of the turns oracle. */
+type Requirement = (typeof REQUIREMENTS)[number]
+
+/** The most requirements a turns search requires: every one there is. */
+const MOST_REQUIRED = REQUIREMENTS.length
 
 /** The requirement at `place`. */
-const requirementAt = (place: number): Requirement => `r${place}`
+const requirementAt = (place: number): Requirement => Arr.getUnsafe(REQUIREMENTS, place)
 
 /**
  * A drawn turns search: it requires the first `pending` requirements, steers every `window` cases, runs a floor of
@@ -236,9 +252,8 @@ export const turnsOf = (
 	}
 }
 
-/** The limits of a turns search: no rotating case, its floor, steered budget and window. */
+/** The limits of a turns search, run at its witnesses alone: its floor, steered budget and window. */
 export const turnLimits = (shape: TurnShape): Limits => ({
-	runs: 0,
 	floor: shape.floor,
 	steered: shape.budget,
 	window: shape.window,

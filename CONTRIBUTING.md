@@ -361,6 +361,15 @@ To measure `n`:
 5. Write `n` as `@limitKind measured` beside the spec (its evidence, the run, the peak, the decision), and run the tier
    on `perWorker` once more. A 53200 says measure again.
 
+A search's rotating stream states no count. It runs in rounds until the bound its residual line prints ("at most p at
+95%", features.ts riskBoundOf, over its independent cases and those since the last that reached a situation none before
+it had) is at most RISK_TARGET (0.02, held to the rotating finds of grizzle's census), stopping at the first case where
+it is: 451 cases for a property whose cases note nothing, more after each case that reaches something new. Its length is a function of
+its cases' labels alone, at any width. It always ends: a sampled property's features are a closed vocabulary
+(features.ts FiniteVocabulary), so a feature typed `string` or as a pattern (`size ${number}`) is a type error and at
+most as many cases as the vocabulary has keys reach something new. A property's budget states its witnesses alone,
+`budget: { floor, steered }`.
+
 `toolchain-test fuzz <fuzztime>` runs each round at reach `rotating`: a property's rotating stream alone, under a fresh
 seed, since its kept tokens, floor and steered phase are the same on every seed and every run and push checks them. A
 fuzz time in `ms`, `s`, `m` or `h` is of the run's CPU (its own, its workers' and their children's), never of wall time,

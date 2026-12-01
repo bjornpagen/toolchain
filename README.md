@@ -14,6 +14,36 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a rotating stream runs to its bound (2026-12-01)
+
+A property's rotating stream ran the count its budget stated, `budget: { runs, steered }`, or the runner's 150: numbers
+each suite measured once or inherited. Now no property states it. The stream runs in rounds until the bound its
+residual line prints ("at most p at 95%") is at most 0.02 (features.ts RISK_TARGET), stopping at the first case where
+it is: 451 cases for a property whose cases note nothing, more after each case that reaches something new, so its
+length is a function of its cases' labels alone. Its witnesses stay as they were:
+
+- **`Budget` is `{ floor, steered }`** (property.ts). `floor` is the floor stream's count, which was a quarter of
+  `runs`, rounded up; the runner's is 38, as before. `runs` is gone from `Budget`, from the runner's `Limits` and from
+  `explore.ts`'s `Exploration` (which states `floor`), with no option to state it.
+- **A sampled property's features are a closed vocabulary** (features.ts FiniteVocabulary on `property.explore`,
+  `batched`, `interleave` and `stateful`): a feature typed `string`, or as a pattern such as `size ${number}`, is a type
+  error, since it could note a new key at every case and never let the stream's bound fall. A finite template over
+  literal unions (`${Kind} ${"kept" | "rewritten"}`) stays a closed vocabulary.
+- A run reads fewer rotating cases where a property stated more than its labels need, and more where it stated fewer,
+  as few as one: a run's CPU moves with it.
+
+Before you move `vendor/toolchain` past this section, run the codemod from the repository's root, then its formatter:
+
+```
+node vendor/toolchain/packages/testing/scripts/codemod/budgets.ts --repo . --report budgets.tsv
+pnpm format
+```
+
+It rewrites every budget literal (an object literal of `runs` and `steered` alone) to `floor: ⌈runs / 4⌉`, or
+`floor: Math.ceil(<count> / 4)` where the count is no numeral, and lists each in the TSV. Then give each sampled property
+whose features are a `string` or a pattern a closed union, measure a whole run of each package with a `test.config.ts`
+again, and state its run budget anew (Consumer migration: a run's budget holds two parts no width changes).
+
 ## Consumer migration: grizzle's entries are imported as namespaces (2026-11-27)
 
 A module reached grizzle's names in as many ways as it chose: named imports, type-only ones, aliases, re-exports. The

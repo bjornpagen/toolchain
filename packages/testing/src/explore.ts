@@ -34,6 +34,7 @@ import {
 	type Reached,
 	type Residual,
 	residualOf,
+	rotatingRounds,
 	type SpaceCoverage,
 	type SteeringPhase,
 	situationsOf,
@@ -77,6 +78,7 @@ import {
 	replayTokenOf,
 	TapeCase
 } from "#replay.ts"
+import type { Reach } from "#runner/protocol.ts"
 import {
 	deadlineBound,
 	type Overrun,
@@ -132,13 +134,15 @@ export type SeedSource = "environment" | "fresh"
  * The run every test process of one run shares. Global setup chooses it once, so every suite of a run shares one seed
  * and one failure names the whole run: rerunning with that seed reproduces it. A replay names the one suite whose
  * streams give way to one case, drawn under the steering its token records. A fuzz run names the one suite it fuzzes;
- * every other suite runs as under test.
+ * every other suite runs as under test. Its reach is which phases a search runs: every phase (`full`), or its
+ * witnesses alone (kept cases, the floor and steered phase), as a check of one case's guard runs its floor's case.
  */
 export type ProcessRun = Readonly<{
 	seed: number
 	source: SeedSource
 	replay: Option.Option<Replay>
 	fuzz: Option.Option<Fuzz>
+	reach: Extract<Reach, "full" | "witnesses">
 }>
 
 /** The run an exploration draws from, as the test it runs in sees it: the process's run. */
@@ -298,9 +302,9 @@ export type Oracle =
  * - `literal` prints a sketch as source the suite can paste into its kept cases, and must read back as the same sketch;
  * - `coverage` is what the search must reach, and the steered phase that reaches what the floor stream misses: the
  *   floor's and the steered phase's cases alone decide it, so it passes on every run seed or on none;
- * - `runs` is the rotating stream's cases, the run's fresh sample, and the floor stream runs a quarter as many: the
- *   suite's budget for finding failures under test, never a dial for coverage, where a longer search is a fuzz run
- *   with a budget of its own;
+ * - `floor` is the floor stream's cases, the witnesses its label fixes; the rotating stream, the run's fresh sample,
+ *   states no count: it runs until its bound meets the runner's target (features.ts rotatingRounds), and a longer
+ *   search is a fuzz run with a budget of its own;
  * - `concurrency` is how many cases run at once, one at a time where the suite leaves it out (oneAtATime), as cases
  *   that share state the property does not isolate must run;
  * - `steerEvery` is how many cases pass between the snapshots a steered generator reads (Steered), a constant of the suite, so the
@@ -317,7 +321,7 @@ export type Exploration<S, T, F extends string> = Readonly<{
 	literal: (sketch: S) => string
 	coverage: Coverage<F>
 	kept: ReadonlyArray<Kept<S, F>>
-	runs: number
+	floor: number
 	shrink: ShrinkBudget
 	concurrency?: number
 	steerEvery: number
@@ -1435,7 +1439,7 @@ export const explore = <S, T, F extends string, E, R>(
 				})
 
 			const fuzzing = Option.filter(run.fuzz, (fuzz) => fuzz.suite === spec.suite)
-			const floorCases = Math.max(1, Math.ceil(spec.runs / 4))
+			const floorCases = spec.floor
 
 			/** The floor stream, its cases run by `runOne` and each passing case handed to `passed`. */
 			const floorStream = <K>(
@@ -1595,26 +1599,40 @@ export const explore = <S, T, F extends string, E, R>(
 				}
 			}
 
-			const rotating = rotatingSeed(run.seed, floor)
-			for (let windowStart = 0; windowStart < spec.runs; windowStart += spec.steerEvery) {
-				const indices = Array.from(
-					{ length: Math.min(windowStart + spec.steerEvery, spec.runs) - windowStart },
-					(_, i) => windowStart + i
-				)
-				const window = yield* casesOf(
-					indices,
-					(index) => caseOf(randomChooser(wordsOf(caseSeed(rotating, index))), unsteered),
-					concurrency
-				)
-				for (const [offset, caseRun] of window) {
-					yield* settle(
-						caseRun,
-						`the rotating stream (seed ${hex(rotating)}), case ${windowStart + offset}`,
-						unsteered,
-						independentTally
-					)
-				}
+			if (run.reach === "witnesses") {
+				return explored()
 			}
+			const rotating = rotatingSeed(run.seed, floor)
+			yield* rotatingRounds(independentTally, (from, count) =>
+				Effect.as(
+					Effect.gen(function* () {
+						for (
+							let windowStart = from;
+							windowStart < from + count;
+							windowStart += spec.steerEvery
+						) {
+							const indices = Array.from(
+								{ length: Math.min(windowStart + spec.steerEvery, from + count) - windowStart },
+								(_, i) => windowStart + i
+							)
+							const window = yield* casesOf(
+								indices,
+								(index) => caseOf(randomChooser(wordsOf(caseSeed(rotating, index))), unsteered),
+								concurrency
+							)
+							for (const [offset, caseRun] of window) {
+								yield* settle(
+									caseRun,
+									`the rotating stream (seed ${hex(rotating)}), case ${windowStart + offset}`,
+									unsteered,
+									independentTally
+								)
+							}
+						}
+					}),
+					Option.none()
+				)
+			)
 			return explored()
 		})
 	)

@@ -8,7 +8,7 @@ import { boundedShrink } from "#shrink.ts"
 /**
  * How a search whose case, whatever its value, does `work` ends under a hang limit of `hang` milliseconds (explore.ts
  * explore, as `searched` runs a Vitest suite's search): `explored`, `hung: ` and its hang report, or `failed: ` and its
- * failure. It runs its floor stream's one case and no rotating case, in this process, under the runner's inner seed
+ * failure. It runs its floor stream's one case alone (reach `witnesses`), in this process, under the runner's inner seed
  * (runner/work.fixtures.ts INNER_SEED), and shrinks nothing.
  */
 export const searchedOnce = (work: Effect.Effect<void>, hang: number): Effect.Effect<string> =>
@@ -20,7 +20,7 @@ export const searchedOnce = (work: Effect.Effect<void>, hang: number): Effect.Ef
 			literal: Formatter.format,
 			coverage: noCoverage,
 			kept: [],
-			runs: 0,
+			floor: 1,
 			shrink: boundedShrink(0),
 			steerEvery: 1,
 			caseHang: Duration.millis(hang)
@@ -33,7 +33,8 @@ export const searchedOnce = (work: Effect.Effect<void>, hang: number): Effect.Ef
 				seed: INNER_SEED,
 				source: "environment",
 				replay: Option.none(),
-				fuzz: Option.none()
+				fuzz: Option.none(),
+				reach: "witnesses"
 			})
 		),
 		Effect.map((done): string => done.kind),

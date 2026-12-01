@@ -426,10 +426,10 @@ export const wakingCase = (shape: Deadlock): Property =>
 /** The seed every inner search runs at: its cases' values decide nothing of what they do. */
 export const INNER_SEED = 1
 
-/** One run of an inner search under `deadline`, its streams cut to a case each. */
+/** One run of an inner search under `deadline`: its witnesses alone, its floor cut to one case. */
 export const innerRun = (id: string, seed: number, deadline: number): InnerRun => {
-	const limits: Limits = { ...runnerLimits, deadline, runs: 1, floor: 1, steered: 0 }
-	return { ...fullRun(id, seed), limits }
+	const limits: Limits = { ...runnerLimits, deadline, floor: 1, steered: 0 }
+	return { ...fullRun(id, seed), reach: "witnesses", limits }
 }
 
 /**

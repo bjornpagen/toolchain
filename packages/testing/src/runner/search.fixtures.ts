@@ -1,5 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Order, type Scope, String as Str } from "effect"
+import { rotatingLengthOf } from "#features.fixtures.ts"
 import { type Residual, residualOf, tallyOf } from "#features.ts"
 import {
 	type Aimed,
@@ -320,21 +321,38 @@ const RESIDUES = [
 	"residue 6"
 ] as const
 
-/** The situation a streamed case of `value` notes. */
+/** The residue a streamed case of `value` notes. */
 const residueOf = (value: number) => Arr.getUnsafe(RESIDUES, value % RESIDUES.length)
 
-/** A drawn streamed inner search: its rotating cases, window, width and run seed, and the values its property fails on. */
+/** The rare situations a streamed inner search's cases note: each of the values 0, 1 and 2, one case in a hundred. */
+const RARE = ["value 0", "value 1", "value 2"] as const
+
+/** What a streamed inner search's case may note. */
+type StreamedFeature = (typeof RESIDUES)[number] | (typeof RARE)[number]
+
+/**
+ * The situations a streamed case of `value` notes: its residue modulo seven, and the value itself when it is a rare
+ * one, so a stream often reaches something new past its opening round and runs more rounds.
+ */
+const notesOfValue = (value: number): ReadonlySet<StreamedFeature> =>
+	new Set<StreamedFeature>([residueOf(value), ...Option.toArray(Arr.get(RARE, value))])
+
+/**
+ * The most cases a streamed inner search's rotating stream can run to its bound, past what any of its streams reaches:
+ * ten situations, each new one restarting the run of cases its bound needs.
+ */
+const STREAMED_MOST = 4000
+
+/** A drawn streamed inner search: its window, width and run seed, and the values its property fails on. */
 export type StreamedShape = Readonly<{
-	runs: number
 	window: number
 	width: number
 	seed: number
 	failing: ReadonlyArray<number>
 }>
 
-/** Streamed inner searches: up to 60 rotating cases, windows of 1 to 16, and none to two failing values of 0..99. */
+/** Streamed inner searches: windows of 1 to 16, and none to two failing values of 0..99. */
 export const streamedShapes: Gen<StreamedShape> = (source) => ({
-	runs: source.draw(int(0, 60)),
 	window: source.draw(int(1, 16)),
 	width: source.draw(widths),
 	seed: source.draw(seeds),
@@ -342,8 +360,8 @@ export const streamedShapes: Gen<StreamedShape> = (source) => ({
 })
 
 /**
- * An inner exploration over 0..99 whose property records every value it sees, notes its residue modulo seven, and
- * fails on each of `failing`.
+ * An inner exploration over 0..99 whose property records every value it sees, notes what it reaches (notesOfValue),
+ * and fails on each of `failing`.
  */
 export const streamed = (
 	failing: ReadonlyArray<number>
@@ -354,10 +372,10 @@ export const streamed = (
 		property: property.explore(streamSpace, {
 			needs: {},
 			situations: RESIDUES,
-			check: (_resources, c) => (value) =>
+			check: (_resources, c: Case<StreamedFeature>) => (value) =>
 				Effect.suspend(() => {
 					seen.push(value)
-					c.note(residueOf(value))
+					c.noteAll(notesOfValue(value))
 					return Arr.contains(failing, value) ? Effect.die("a failing value") : Effect.void
 				}),
 			oracle: planted,
@@ -367,9 +385,17 @@ export const streamed = (
 	}
 }
 
-/** The values of a streamed inner search's rotating stream under `id` and `seed`: its first `runs` cases, in order. */
-export const streamOf = (id: string, shape: StreamedShape): ReadonlyArray<number> =>
-	sample(streamSpace, rotatingSeed(shape.seed, floorSeed(id)), shape.runs)
+/**
+ * The values of a streamed inner search's rotating stream under `id` and `seed`, in order: its first cases through the
+ * first after which its bound meets the runner's target, read case by case (features.fixtures.ts rotatingLengthOf).
+ */
+export const streamOf = (id: string, shape: StreamedShape): ReadonlyArray<number> => {
+	const values = sample(streamSpace, rotatingSeed(shape.seed, floorSeed(id)), STREAMED_MOST)
+	return Arr.take(
+		values,
+		rotatingLengthOf((index) => notesOfValue(Arr.getUnsafe(values, index)))
+	)
+}
 
 /** Where a falsified case was found in its stream: the place its finding names. */
 const AT_CASE = regex(", case (?<at>\\d+)$")
@@ -386,7 +412,7 @@ export const rotatingCaseOf = (verdict: Verdict): Option.Option<number> =>
 export const residualOfValues = (values: ReadonlyArray<number>): Residual => {
 	const tally = tallyOf("independent")
 	for (const value of values) {
-		tally.add(new Set([residueOf(value)]))
+		tally.add(notesOfValue(value))
 	}
 	return residualOf(tally.tally())
 }
@@ -480,27 +506,32 @@ export const rareByDraw = (magic: number, kept: ReadonlyArray<Kept>): Property =
 		kills: []
 	})
 
-/** A batched inner search's shape: its window, its batches, whether it requires the residues, its kept values. */
+/**
+ * A batched inner search's shape: its window, its batches, whether it requires the residues, its kept values, its floor
+ * and steered budget.
+ */
 export type BatchedShape = Readonly<{
 	window: number
 	batches: number
 	required: boolean
 	kept: ReadonlyArray<number>
-	runs: number
+	floor: number
+	steered: number
 	width: number
 	seed: number
 }>
 
 /**
  * Batched inner searches over 0..99: windows of 1 to 40 cases checked in 1 to 8 batches, required residues or none, up
- * to four kept values, up to 60 rotating cases.
+ * to four kept values, a floor of up to 15 cases and a steered budget of up to 60.
  */
 export const batchedShapes: Gen<BatchedShape> = (source) => ({
 	window: source.draw(int(1, 40)),
 	batches: source.draw(int(1, 8)),
 	required: source.draw(boolean),
 	kept: source.draw(array(streamSpace, { min: 0, max: 4 })),
-	runs: source.draw(int(0, 60)),
+	floor: source.draw(int(0, 15)),
+	steered: source.draw(int(0, 60)),
 	width: source.draw(widths),
 	seed: source.draw(seeds)
 })
@@ -950,17 +981,23 @@ export const steeredSketches: Gen<SteeredSketch> = (source) => ({
 	width: source.draw(widths)
 })
 
-/** The situations a steered-case inner search requires: "s0" and `more` after it. */
-export const steeredSituations = (more: number): Arr.NonEmptyReadonlyArray<string> => [
+/** The situations a steered-case inner search may require: a closed vocabulary, as a sampled property's must be. */
+const STEERED_SITUATIONS = ["s0", "s1", "s2", "s3", "s4"] as const
+
+/** A situation a steered-case inner search may require. */
+type SteeredSituation = (typeof STEERED_SITUATIONS)[number]
+
+/** The situations a steered-case inner search requires: "s0" and `more` after it, up to four. */
+export const steeredSituations = (more: number): Arr.NonEmptyReadonlyArray<SteeredSituation> => [
 	"s0",
-	...Array.from({ length: more }, (_, index) => `s${index + 1}`)
+	...Arr.take(Arr.drop(STEERED_SITUATIONS, 1), more)
 ]
 
 /** A value of the steered-case inner searches: the situations its case reaches, beside a draw of 0..9. */
-type Reaching = Readonly<{ reaches: ReadonlyArray<string>; value: number }>
+type Reaching = Readonly<{ reaches: ReadonlyArray<SteeredSituation>; value: number }>
 
 /** A draw of 0..9 whose case reaches `reaches`. */
-const reaching = (reaches: ReadonlyArray<string>): Gen<Reaching> =>
+const reaching = (reaches: ReadonlyArray<SteeredSituation>): Gen<Reaching> =>
 	map(int(0, 9), (value) => ({ reaches, value }))
 
 /**
@@ -968,8 +1005,8 @@ const reaching = (reaches: ReadonlyArray<string>): Gen<Reaching> =>
  * reaches and fails once it reaches every one, printed as the situations it reached.
  */
 const reachingSearch = (
-	situations: Arr.NonEmptyReadonlyArray<string>,
-	space: Aimed<Reaching, string> | Steered<Reaching, string>
+	situations: Arr.NonEmptyReadonlyArray<SteeredSituation>,
+	space: Aimed<Reaching, SteeredSituation> | Steered<Reaching, SteeredSituation>
 ): Property =>
 	property.explore(space, {
 		needs: {},
@@ -991,7 +1028,7 @@ const reachingSearch = (
  * The steered inner search: a case reaches every required situation its steering holds pending, none unsteered, so
  * one steered case before any is reached reaches them all.
  */
-export const steeredSearch = (situations: Arr.NonEmptyReadonlyArray<string>): Property =>
+export const steeredSearch = (situations: Arr.NonEmptyReadonlyArray<SteeredSituation>): Property =>
 	reachingSearch(
 		situations,
 		steered((steering) =>
@@ -1005,7 +1042,7 @@ export const steeredSearch = (situations: Arr.NonEmptyReadonlyArray<string>): Pr
 	)
 
 /** The aimed inner search over the same situations: a case aimed at a situation reaches it alone. */
-export const aimedOneSearch = (situations: Arr.NonEmptyReadonlyArray<string>): Property =>
+export const aimedOneSearch = (situations: Arr.NonEmptyReadonlyArray<SteeredSituation>): Property =>
 	reachingSearch(
 		situations,
 		aimed(

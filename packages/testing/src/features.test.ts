@@ -8,21 +8,38 @@
  *   distribution of each run's seen situations and its last new case.
  * - Its estimate is Good–Turing's: the expectation of the singletons over the cases equals the missing mass one case
  *   earlier, over every sequence of up to 5 cases. Oracle: the identity, by exact enumeration.
+ * - A rotating stream (rotatingRounds) runs exactly to the first case after which its bound meets RISK_TARGET, never
+ *   before and never past it, its first round at case 0, whether its cases are tallied one by one or summed
+ *   up a series at a time, and stops at its first failing case. Its length is a function of its labels alone. Oracle:
+ *   the specification, read case by case (features.fixtures.ts rotatingLengthOf).
  */
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
 import { fraction, plus, times } from "#chance.fixtures.ts"
 import {
 	BOUND_RUNS,
+	labelStreams,
 	missesOf,
 	NOTED,
 	notedCases,
+	notesAt,
 	RISK_SHAPES,
 	type RiskShape,
+	rotatingLengthOf,
 	sequencesOf,
+	summaryOf,
 	weightings
 } from "#features.fixtures.ts"
-import { RISK_BOUND_MISS, type Risk, residualOf, riskBoundOf, tallyOf } from "#features.ts"
+import {
+	casesToTarget,
+	RISK_BOUND_MISS,
+	type Risk,
+	residualOf,
+	riskBoundOf,
+	rotatingRounds,
+	type TallyBuilder,
+	tallyOf
+} from "#features.ts"
 import { finite, int } from "#gen.ts"
 import { type Case, property } from "#property.ts"
 
@@ -195,3 +212,118 @@ export const goodTuring = property.exhaust(
 		]
 	}
 )
+
+/** What a drawn label stream reaches, as the rotating-stream property notes it. */
+type StreamShape =
+	| "nothing noted"
+	| "an arrival in the opening round"
+	| "an arrival after the opening round"
+	| "an arrival past the stop"
+	| "a failure before the stop"
+
+export const rotatingStreamRunsToItsBound = property.explore(labelStreams, {
+	needs: {},
+	situations: [
+		"nothing noted",
+		"an arrival in the opening round",
+		"an arrival after the opening round",
+		"an arrival past the stop",
+		"a failure before the stop"
+	],
+	check: (_resources, c: Case<StreamShape>) => (stream) =>
+		Effect.gen(function* () {
+			const length = rotatingLengthOf((index) => notesAt(stream, index))
+			const opening = casesToTarget(0, 0)
+			const failing = Option.filter(stream.failsAt, (at) => at < length)
+			if (stream.arrivals.length === 0) {
+				c.note("nothing noted")
+			}
+			for (const at of stream.arrivals) {
+				if (at < opening) {
+					c.note("an arrival in the opening round")
+				} else if (at < length) {
+					c.note("an arrival after the opening round")
+				} else {
+					c.note("an arrival past the stop")
+				}
+			}
+			if (Option.isSome(failing)) {
+				c.note("a failure before the stop")
+			}
+			/** A stream's run: the rounds asked, each case tallied by `add`, through the first failing case. */
+			const ran = (
+				add: (tally: TallyBuilder<"independent">, from: number, count: number) => void
+			) =>
+				Effect.gen(function* () {
+					const tally = tallyOf("independent")
+					const starts: Array<number> = []
+					const found = yield* rotatingRounds(tally, (from, count) =>
+						Effect.sync(() => {
+							starts.push(from)
+							const fails = Option.filter(stream.failsAt, (at) => at >= from && at < from + count)
+							add(
+								tally,
+								from,
+								Option.match(fails, { onNone: () => count, onSome: (at) => at - from })
+							)
+							return fails
+						})
+					)
+					return { cases: tally.tally().cases, opensAtZero: starts[0] === 0, found }
+				})
+			const oneByOne = yield* ran((tally, from, count) => {
+				for (let index = from; index < from + count; index += 1) {
+					tally.add(notesAt(stream, index))
+				}
+			})
+			const summed = yield* ran((tally, from, count) => {
+				tally.addCases(count, summaryOf(stream, from, count))
+			})
+			const expected = {
+				cases: Option.getOrElse(failing, () => length),
+				opensAtZero: true,
+				found: failing
+			}
+			assert.deepEqual({ oneByOne, summed }, { oneByOne: expected, summed: expected })
+		}),
+	oracle: {
+		kind: "specification",
+		name: "the first count of cases after which riskBoundOf, read case by case, is at most RISK_TARGET, or the first failing case before it"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/features.ts",
+			original:
+				"\t\t\tconst found = yield* round(cases, count)\n\t\t\tif (Option.isSome(found)) {\n\t\t\t\treturn found\n\t\t\t}\n",
+			replacement: "\t\t\treturn yield* round(cases, count)\n",
+			why: "The stream stops after its opening round, whatever it reached there: a stream that reached something new runs short of its bound; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original:
+				"\t\t\tconst found = yield* round(cases, count)\n\t\t\tif (Option.isSome(found)) {\n\t\t\t\treturn found\n\t\t\t}\n",
+			replacement:
+				"\t\t\tconst found = yield* round(cases, count)\n\t\t\tif (Option.isSome(found)) {\n\t\t\t\treturn Option.none()\n\t\t\t}\n",
+			why: "A stream that stops at a failing case reports none: its failure is dropped and its search passes; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\twhile (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {",
+			replacement: "\twhile (riskBoundOf(cases + more, cases + more) > RISK_TARGET) {",
+			why: "A round's count reads every case as reaching nothing new, so a stream that reached something new stops at once, short of its bound; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\twhile (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {",
+			replacement: "\twhile (riskBoundOf(cases + more - 1, sinceNew + more - 1) > RISK_TARGET) {",
+			why: "Each round runs one case past the first whose bound meets the target, so a stream runs past its bound; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\t\t\t\t\tlastNew = Math.max(lastNew, cases + first + 1)",
+			replacement: "\t\t\t\t\tlastNew = Math.max(lastNew, cases + first)",
+			why: "A series' summary places each new key one case early, so a stream summed up a series at a time stops a case before one tallied case by case; the rotating-stream property fails."
+		}
+	]
+})

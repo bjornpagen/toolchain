@@ -70,7 +70,8 @@
 		"bench": "vitest bench --run",
 		"mutate": "toolchain-test mutate",
 		"pg": "toolchain-pg",
-		"codemod": "node scripts/codemod/main.ts"
+		"codemod": "node scripts/codemod/main.ts",
+		"codemod:budgets": "node scripts/codemod/budgets.ts"
 	},
 	"dependencies": {
 		"@effect/platform-node": "catalog:",

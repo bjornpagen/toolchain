@@ -1,4 +1,4 @@
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import type { Gen } from "#gen.ts"
 import { floorSeed } from "#random.ts"
 import type { Sense } from "#sense.ts"
@@ -8,10 +8,28 @@ import { sample } from "#source.ts"
 export type Reached<F extends string> = F | readonly [first: F, second: F]
 
 /**
- * A suite's vocabulary of situations, as a closed union of literals. A plain `string` is refused, so a misspelt feature
- * is a type error, never a requirement nothing can meet.
+ * A suite's vocabulary of situations, as a closed union of literals: each member a literal, a plain `string` and a
+ * pattern (`size ${number}`, `${string} read`) dropped, so naming one is a type error, a misspelt feature never a
+ * requirement nothing can meet, and the keys a property notes are a finite set, which ends its rotating stream
+ * (rotatingRounds). A record keyed by a literal needs that key, which an object of no keys lacks; one keyed by `string`
+ * or a pattern is an index signature, which such an object fills.
  */
-export type ClosedVocabulary<F extends string> = string extends F ? never : F
+export type ClosedVocabulary<F extends string> = F extends string
+	? Readonly<Record<string, never>> extends Record<F, true>
+		? never
+		: F
+	: never
+
+/**
+ * What a property that samples (explore, batched, interleave, stateful) states beside its spec: nothing when every
+ * feature it notes is a literal, and an unsatisfiable `features` field naming the fault when one is a `string` or a
+ * pattern, which could note a new key at every case and so never let its rotating stream's bound fall.
+ */
+export type FiniteVocabulary<F extends string> = [F] extends [ClosedVocabulary<F>]
+	? unknown
+	: Readonly<{
+			features: "a sampled property's features are a closed union of literals, never a string or a pattern"
+		}>
 
 /**
  * A search's required situations: one or more, each a feature or an ordered pair. Features are the suite's own model of
@@ -215,6 +233,84 @@ export type Risk =
  */
 export const riskBoundOf = (cases: number, sinceNew: number): number =>
 	sinceNew === 0 ? 1 : 1 - (RISK_BOUND_MISS / cases) ** (1 / sinceNew)
+
+/**
+ * The bound a rotating stream runs to (rotatingRounds): it stops at its first case after which riskBoundOf, the bound
+ * its residual line prints, is at most this. A stream whose cases note nothing stops at 451 cases, where
+ * 1 − (0.05 / 451)^(1 / 451) ≤ 0.02 first holds: the fewest any stream runs, where a stream of one length fixed in
+ * advance would take 149 (the rule of three's 3 / 0.02), since riskBoundOf spreads its miss over every length the
+ * stream can stop at. The bound is on a situation no case reached, never on a bug inside one a case did: a stream
+ * stopped there runs no case past it, so the target is held to the rotating finds a census made.
+ *
+ * @limitKind measured
+ * @owner the testing library's runner (features.ts rotatingRounds)
+ * @unit chance that the next independent case reaches a situation no case reached, at 95%
+ * @scope one property's rotating stream in one run; every property's stream runs to it
+ * @evidence ~/.cache/grizzle/GATE5-logs/census9-test.log, grizzle census 9's run (its residual line for each of 1,440
+ *   properties, and its rotating finds), read by ~/.cache/grizzle/TESTRES-audit/audit.mjs into
+ *   ~/.cache/grizzle/TESTRES-audit/runs-before-after.tsv: each property's length at a target, its last new case plus
+ *   what the bound then needs, computed from its line without a run
+ * @observed 2026-11-30 18:32 to 21:18 UTC (census 9), read 2026-12-01
+ * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, 247 GiB; grizzle
+ *   18c86fb2 with the toolchain at 82e8b751, each rotating stream its stated count or the runner's 150
+ * @workload every grizzle property, 457,819 rotating cases; its rotating finds at cases 1 (races), 6 (lock-table,
+ *   world-model), 56 (page-keys), 63 (agreement #reordered), 67 (generated-pk), 208 (sql audit, whose stream still
+ *   reached new situations at case 300) and 587 (check/roundtrip's generatedQueriesRoundTrip, under its stated 800 runs,
+ *   its last new situation at case 208 in a passing run)
+ * @result at 0.05, 283,360 cases, 397 properties fewer than before, 176 below half, and the roundtrip find past its
+ *   length (about 383); at 0.02, 706,768 cases, 141 fewer, 81 below half, the roundtrip find inside its length
+ *   (about 680); at 0.01, 1,474,261 cases, 75 fewer, 27 below half
+ * @decision 0.02 (grizzle main's ruling, 2026-12-01): its lengths reach every census 9 rotating find, where 0.05's
+ *   miss the roundtrip find, at half the cases of 0.01; its 81 properties below half are findings for their owners
+ *   (~/.cache/grizzle-release/status/RUNS-BELOW-HALF.md)
+ * @revalidate a later census's rotating find at a case past its property's length under this target
+ */
+export const RISK_TARGET = 0.02
+
+/**
+ * How many more independent cases a rotating stream runs before it asks again, after `cases` whose last `sinceNew`
+ * reached no situation an earlier case had not: 0 when riskBoundOf(cases, sinceNew) is already at most RISK_TARGET,
+ * otherwise the fewest m such that m more cases reaching nothing new bring riskBoundOf(cases + m, sinceNew + m) to it.
+ * The bound rises with `cases` and falls with `sinceNew`, so a case that reaches something new, which sets `sinceNew` to
+ * 0, leaves every later prefix's bound above what it would have been: no prefix inside those m cases but their last can
+ * meet the target. Running exactly them and asking again stops a stream at its first case whose bound meets the target,
+ * never before it and never past it. The count always exists: riskBoundOf(cases + m, sinceNew + m) is
+ * 1 − exp(−ln((cases + m) / RISK_BOUND_MISS) / (sinceNew + m)), which falls to 0 as m grows.
+ */
+export const casesToTarget = (cases: number, sinceNew: number): number => {
+	let more = 0
+	while (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {
+		more += 1
+	}
+	return more
+}
+
+/**
+ * Runs a rotating stream until its bound meets RISK_TARGET: each round asks casesToTarget of the tally how many cases
+ * are still needed at least, and `round(from, count)` runs the stream's cases `from` to `from + count`, each adding to
+ * the tally as it passes (its notes one by one, or a series' summary at once), or stops at the first that fails with
+ * what it found. Its length is a function of the stream's labels alone, whatever runs a round or summarizes its cases:
+ * the first case after which riskBoundOf meets RISK_TARGET (casesToTarget). It ends on every stream whose cases note
+ * situations of a finite vocabulary of K keys (a property's features are a closed union, FiniteVocabulary): at most K
+ * cases reach something new, each round that ends without one is the last, so at most K + 1 rounds run.
+ */
+export const rotatingRounds = <A, E, R>(
+	tally: TallyBuilder<"independent">,
+	round: (from: number, count: number) => Effect.Effect<Option.Option<A>, E, R>
+): Effect.Effect<Option.Option<A>, E, R> =>
+	Effect.gen(function* () {
+		for (;;) {
+			const { cases, sinceNew } = tally.tally()
+			const count = casesToTarget(cases, sinceNew)
+			if (count === 0) {
+				return Option.none()
+			}
+			const found = yield* round(cases, count)
+			if (Option.isSome(found)) {
+				return found
+			}
+		}
+	})
 
 /**
  * What a suite has not yet seen, from independent cases alone: the risk that the next case reaches a situation no case

@@ -34,7 +34,8 @@
  */
 import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
-import { boolean, characterOf, finite, int, string } from "#gen.ts"
+import { casesToTarget } from "#features.ts"
+import { boolean, characterOf, element, finite, int, string } from "#gen.ts"
 import { type Case, property, ReplayToken } from "#property.ts"
 import { replayTokenOf } from "#replay.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
@@ -101,9 +102,9 @@ import {
 	lossShapes
 } from "#runner/search.fixtures.ts"
 
-/** A drawn inner search's limits and run: its rotating cases, floor, window, width and run seed. */
+/** A drawn inner search's reach, limits and run: its floor, window, width and run seed. */
 type StreamShape = Readonly<{
-	runs: number
+	reach: "full" | "witnesses"
 	floor: number
 	window: number
 	width: number
@@ -112,7 +113,7 @@ type StreamShape = Readonly<{
 
 export const streams = property.explore(
 	(source): StreamShape => ({
-		runs: source.draw(int(0, 48)),
+		reach: source.draw(element(["full", "witnesses"] as const)),
 		floor: source.draw(int(1, 12)),
 		window: source.draw(int(1, 16)),
 		width: source.draw(widths),
@@ -120,24 +121,19 @@ export const streams = property.explore(
 	}),
 	{
 		needs: {},
-		situations: ["no rotating case", "several rotating windows", "a floor of several windows"],
+		situations: ["the witnesses alone", "a rotating stream", "a floor of several windows"],
 		check: (_resources, c) => (shape) =>
 			Effect.gen(function* () {
-				if (shape.runs === 0) {
-					c.note("no rotating case")
-				}
-				if (shape.runs > shape.window) {
-					c.note("several rotating windows")
-				}
+				const rotating = shape.reach === "full" ? casesToTarget(0, 0) : 0
+				c.note(shape.reach === "full" ? "a rotating stream" : "the witnesses alone")
 				if (shape.floor > shape.window) {
 					c.note("a floor of several windows")
 				}
 				const verdict = yield* searchedAt(passing, {
 					id: "streams/inner",
 					seed: shape.seed,
-					reach: "full",
+					reach: shape.reach,
 					limits: {
-						runs: shape.runs,
 						floor: shape.floor,
 						steered: 0,
 						window: shape.window,
@@ -156,16 +152,16 @@ export const streams = property.explore(
 							})
 						: Option.none(),
 					Option.some({
-						cases: shape.floor + shape.runs,
+						cases: shape.floor + rotating,
 						floor: shape.floor,
 						steered: 0,
-						independent: shape.runs
+						independent: rotating
 					})
 				)
 			}),
 		oracle: {
 			kind: "specification",
-			name: "the floor runs its limit's cases and the rotating stream its runs, which alone the residual counts"
+			name: "the floor runs its limit's cases and the rotating stream, at a full reach only, the cases a stream noting nothing runs to its bound, which alone the residual counts"
 		},
 		kept: [],
 		kills: [
@@ -193,16 +189,17 @@ export const seriesPerWorker = property.explore(
 		check: (_resources, c) => (shape) =>
 			Effect.gen(function* () {
 				const limits = {
-					runs: shape.stream,
 					floor: shape.stream,
 					steered: 0,
 					window: shape.window,
 					deadline: runnerLimits.deadline
 				}
+				const opening = casesToTarget(0, 0)
 				const streamSize = Math.max(shape.window, Math.ceil(shape.stream / shape.width))
+				const openingSize = Math.max(shape.window, Math.ceil(opening / shape.width))
 				const windows = Math.ceil(shape.space / shape.window)
 				const spaceSize = Math.max(1, Math.ceil(windows / shape.width)) * shape.window
-				if (streamSize > shape.window) {
+				if (streamSize > shape.window || openingSize > shape.window) {
 					c.note("a stream cut by its workers")
 				}
 				if (spaceSize > shape.window) {
@@ -232,8 +229,8 @@ export const seriesPerWorker = property.explore(
 						exhaustedCases: exhausted.verdict.kind === "exhausted" ? exhausted.verdict.cases : -1
 					},
 					{
-						explored: cutsKey([cutOf(shape.stream, streamSize), cutOf(shape.stream, streamSize)]),
-						exploredCases: 2 * shape.stream,
+						explored: cutsKey([cutOf(shape.stream, streamSize), cutOf(opening, openingSize)]),
+						exploredCases: shape.stream + opening,
 						exhausted: cutsKey([cutOf(shape.space, spaceSize)]),
 						exhaustedCases: shape.space
 					}
@@ -274,12 +271,7 @@ export const batchedWindows = property.explore(batchedShapes, {
 			const group = Math.ceil(shape.window / shape.batches)
 			const run = {
 				...fullRun(id, shape.seed),
-				limits: {
-					...runnerLimits,
-					runs: shape.runs,
-					floor: Math.ceil(shape.runs / 4),
-					steered: shape.runs
-				},
+				limits: { ...runnerLimits, floor: shape.floor, steered: shape.steered },
 				stall: needStallMillis,
 				width: shape.width
 			}
@@ -568,9 +560,9 @@ export const keptObservations = property.explore(
 	}
 )
 
-/** A drawn inner search's limits for the steering property: its rotating runs, floor and window. */
+/** A drawn inner search's reach and limits for the steering property: its floor and window. */
 type PhaseShape = Readonly<{
-	runs: number
+	reach: "full" | "witnesses"
 	floor: number
 	window: number
 	kept: number
@@ -579,7 +571,7 @@ type PhaseShape = Readonly<{
 
 export const steeringPhases = property.explore(
 	(source): PhaseShape => ({
-		runs: source.draw(int(0, 48)),
+		reach: source.draw(element(["full", "witnesses"] as const)),
 		floor: source.draw(int(1, 12)),
 		window: source.draw(int(1, 16)),
 		kept: source.draw(int(0, 9)),
@@ -587,12 +579,11 @@ export const steeringPhases = property.explore(
 	}),
 	{
 		needs: {},
-		situations: ["no rotating case", "a floor past its first window", "a rotating failure"],
+		situations: ["the witnesses alone", "a floor past its first window", "a rotating failure"],
 		check: (_resources, c) => (shape) =>
 			Effect.gen(function* () {
 				const id = "steering phases/inner"
 				const limits = {
-					runs: shape.runs,
 					floor: shape.floor,
 					steered: runnerLimits.steered,
 					window: shape.window,
@@ -601,7 +592,11 @@ export const steeringPhases = property.explore(
 				const inner = aimRecorder([
 					keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [shape.kept] })
 				])
-				yield* searchedAt(inner.property, { ...fullRun(id, shape.seed), limits })
+				yield* searchedAt(inner.property, {
+					...fullRun(id, shape.seed),
+					reach: shape.reach,
+					limits
+				})
 				const aimedFloor = Math.min(shape.window, shape.floor)
 				if (shape.floor > shape.window) {
 					c.note("a floor past its first window")
@@ -610,10 +605,10 @@ export const steeringPhases = property.explore(
 					false,
 					...copiesOf(true, aimedFloor),
 					...copiesOf(false, shape.floor - aimedFloor),
-					...copiesOf(false, shape.runs)
+					...copiesOf(false, shape.reach === "full" ? casesToTarget(0, 0) : 0)
 				])
-				if (shape.runs === 0) {
-					c.note("no rotating case")
+				if (shape.reach === "witnesses") {
+					c.note("the witnesses alone")
 					return
 				}
 				c.note("a rotating failure")
@@ -642,7 +637,12 @@ export const steeringPhases = property.explore(
 
 export const rotatingSeries = property.explore(streamedShapes, {
 	needs: {},
-	situations: ["every case passes", "a failing case", "several series at once"],
+	situations: [
+		"every case passes",
+		"a failing case",
+		"several series at once",
+		"rounds past the opening one"
+	],
 	check: (_resources, c) => (shape) =>
 		Effect.gen(function* () {
 			const id = "rotating series/inner"
@@ -651,15 +651,18 @@ export const rotatingSeries = property.explore(streamedShapes, {
 				id,
 				seed: shape.seed,
 				reach: "rotating",
-				limits: { ...runnerLimits, runs: shape.runs, window: shape.window },
+				limits: { ...runnerLimits, window: shape.window },
 				stall: needStallMillis,
 				width: shape.width
 			})
 			const values = streamOf(id, shape)
 			const failingAt = Arr.findFirstIndex(values, (value) => Arr.contains(shape.failing, value))
 			c.note(Option.isSome(failingAt) ? "a failing case" : "every case passes")
-			if (shape.width > 1 && shape.runs > shape.window) {
+			if (shape.width > 1 && values.length > shape.window) {
 				c.note("several series at once")
+			}
+			if (values.length > casesToTarget(0, 0)) {
+				c.note("rounds past the opening one")
 			}
 			assert.deepEqual(
 				verdict.kind === "explored"
@@ -680,7 +683,7 @@ export const rotatingSeries = property.explore(streamedShapes, {
 				Option.match(failingAt, {
 					onNone: () => ({
 						kind: "explored",
-						cases: shape.runs,
+						cases: values.length,
 						residual: Option.some(residualOfValues(values)),
 						seen: Arr.sort(values, Order.Number),
 						at: Option.none<number>()
@@ -697,10 +700,18 @@ export const rotatingSeries = property.explore(streamedShapes, {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "the rotating stream runs its first runs cases, leaves the residual they leave one by one, and is falsified at its first failing case, at any width"
+		name: "the rotating stream runs its first cases through the first after which its bound meets the target, read case by case (features.fixtures.ts rotatingLengthOf), leaves the residual they leave one by one, and is falsified at its first failing case, at any width"
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original:
+				"\t\t\t\t\t\t\tconst series = from === 0 ? openingSeries : rotatingSeriesOf(from, count)",
+			replacement:
+				"\t\t\t\t\t\t\tconst series = from === 0 ? openingSeries : rotatingSeriesOf(0, count)",
+			why: "A round past the opening one runs the stream's first cases again in place of its next ones, so a stream that reached something new in its opening round never draws past it; this property fails."
+		},
 		{
 			file: "packages/testing/src/runner/series.ts",
 			original: '\t\t\torderOf(series, { kind: "random", seed, skip: 0 }, from.drawn, "nothing")',
@@ -1026,7 +1037,7 @@ export const replayFidelity = property.explore(fidelitySketches, {
 
 export const ownBudget = property.explore(
 	(source) => ({
-		runs: source.draw(int(0, 60)),
+		floor: source.draw(int(0, 15)),
 		steered: source.draw(int(0, 40)),
 		seed: source.draw(seeds),
 		width: source.draw(widths)
@@ -1043,7 +1054,7 @@ export const ownBudget = property.explore(
 					oracle: { kind: "specification", name: "a property that states its own budget" },
 					kept: [],
 					kills: [],
-					budget: { runs: shape.runs, steered: shape.steered }
+					budget: { floor: shape.floor, steered: shape.steered }
 				})
 				const passingInner = property.explore(int(0, 9), {
 					needs: {},
@@ -1052,7 +1063,7 @@ export const ownBudget = property.explore(
 					oracle: { kind: "specification", name: "a property that states its own budget" },
 					kept: [],
 					kills: [],
-					budget: { runs: shape.runs, steered: shape.steered }
+					budget: { floor: shape.floor, steered: shape.steered }
 				})
 				const run = { ...fullRun("own budget/inner", shape.seed), width: shape.width }
 				const unreached = yield* searchedAt(inner, run)
@@ -1067,29 +1078,22 @@ export const ownBudget = property.explore(
 						rotating: passed.kind === "explored" ? passed.residual.cases : -1
 					},
 					{
-						witnessed: Option.some({ floor: Math.ceil(shape.runs / 4), steered: shape.steered }),
-						rotating: shape.runs
+						witnessed: Option.some({ floor: shape.floor, steered: shape.steered }),
+						rotating: casesToTarget(0, 0)
 					}
 				)
 			}),
 		oracle: {
 			kind: "specification",
-			name: "a property's own budget replaces the runner's: its floor a quarter of its runs rounded up, its steered phase its own count"
+			name: "a property's own budget replaces the runner's: its floor and its steered phase its own counts, its rotating stream running to its bound as every property's does"
 		},
 		kept: [],
 		kills: [
 			{
 				file: "packages/testing/src/property.ts",
-				original:
-					"\t\t\tfloor: cited.budget === undefined ? run.limits.floor : floorOf(cited.budget.runs),",
+				original: "\t\t\tfloor: cited.budget?.floor ?? run.limits.floor,",
 				replacement: "\t\t\tfloor: run.limits.floor,",
-				why: "A property's own runs leave its floor at the runner's, so a property that restores its suite's old count of cases still runs the runner's floor of witnesses; this property fails."
-			},
-			{
-				file: "packages/testing/src/property.ts",
-				original: "\t\t\truns: cited.budget?.runs ?? run.limits.runs,",
-				replacement: "\t\t\truns: run.limits.runs,",
-				why: "A property's own runs are ignored, so its rotating stream runs the runner's count, however many cases its suite stated before; this property fails."
+				why: "A property's own floor is ignored, so a property that keeps its suite's old count of witnesses runs the runner's floor; this property fails."
 			},
 			{
 				file: "packages/testing/src/property.ts",

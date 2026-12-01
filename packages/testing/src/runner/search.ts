@@ -1,6 +1,14 @@
 import { Array as Arr, Effect, Fiber, Option, Result, String as Str } from "effect"
 import { nextBranch } from "#enumerate.ts"
-import { residualOf, type SteeringPhase, type Tally, tallyOf, turnsOf } from "#features.ts"
+import {
+	casesToTarget,
+	residualOf,
+	rotatingRounds,
+	type SteeringPhase,
+	type Tally,
+	tallyOf,
+	turnsOf
+} from "#features.ts"
 import { mutate } from "#mutate.ts"
 import {
 	between,
@@ -973,8 +981,8 @@ const seriesSizeOf = (run: SearchRun, count: number, window: number): number =>
 	Math.max(window, Math.ceil(count / run.evaluator.workers))
 
 /**
- * A stream's first `count` cases as series (their case seeds) of seriesSizeOf's size, each to be drawn, run and summed
- * up by the process it is sent to (runner/series.ts) under the stream's steering.
+ * A stream's `count` cases from its case `from` as series (their case seeds) of seriesSizeOf's size, each to be drawn,
+ * run and summed up by the process it is sent to (runner/series.ts) under the stream's steering.
  */
 const streamSeriesOf = (
 	run: SearchRun,
@@ -982,12 +990,13 @@ const streamSeriesOf = (
 	count: number,
 	window: number,
 	group: number,
-	drawn: Drawn
+	drawn: Drawn,
+	from: number
 ): StreamSeries => {
 	const series: Array<readonly [number, SeriesOrder]> = []
 	const size = seriesSizeOf(run, count, window)
-	for (let start = 0; start < count;) {
-		const indices = indicesOf(start, size, count)
+	for (let start = from; start < from + count;) {
+		const indices = indicesOf(start, size, from + count)
 		series.push([
 			start,
 			{
@@ -1071,10 +1080,12 @@ export const oneByOne: Batching = { window: 1, group: 1 }
 /**
  * An exploration's search, its cases drawn and checked as `batching` says: kept tokens first, all sent at once; then the witnesses, the floor stream and, while
  * a required situation is unreached, the steered phase grown from it, both fixed by the property's identity; then,
- * for a full run, the rotating stream, fresh each run seed. A property that requires situations runs its witnesses in
- * windows of the runner's steering window, each drawn under the snapshot of what was pending when its window began,
- * since each window's aims read the tallies before it. Its rotating stream, and both streams of a property that
- * requires none (whose floor is steered toward nothing), depend on no result: each is sent at once, every series of it
+ * for a full run, the rotating stream, fresh each run seed, in rounds until its bound meets the runner's target
+ * (features.ts rotatingRounds), so its length is a function of its cases' labels alone. A property that requires
+ * situations runs its witnesses in windows of the runner's steering window, each drawn under the snapshot of what was
+ * pending when its window began, since each window's aims read the tallies before it. Its rotating stream's opening
+ * round, which no stream runs fewer cases than (casesToTarget(0, 0)), and both streams of a property that requires none
+ * (whose floor is steered toward nothing), depend on no result: each is sent at once, every series of it
  * (a window's case seeds or more, seriesSizeOf, drawn, run and summed up by the process it is sent to,
  * runner/series.ts), the second as soon
  * as the property starts when no witness window precedes it, so a property's queued work is its whole sample and
@@ -1110,15 +1121,15 @@ export const exploreSearch =
 			const measures = measuring()
 			let cases = 0
 			const rotating = rotatingSeed(run.seed, floor)
-			const rotatingSeries = phases.rotating
-				? streamSeriesOf(run, rotating, limits.runs, unit, group, { kind: "unsteered" })
-				: []
+			const rotatingSeriesOf = (from: number, count: number) =>
+				streamSeriesOf(run, rotating, count, unit, group, { kind: "unsteered" }, from)
+			const openingSeries = phases.rotating ? rotatingSeriesOf(0, casesToTarget(0, 0)) : []
 			const floorSeries = required
 				? []
-				: streamSeriesOf(run, floor, floorCases, unit, group, { kind: "steered", pending: [] })
+				: streamSeriesOf(run, floor, floorCases, unit, group, { kind: "steered", pending: [] }, 0)
 			const floorSent = yield* Effect.forkChild(dispatched(run, floorSeries))
-			const rotatingSent = yield* Effect.forkChild(
-				required ? Effect.succeedNone : Effect.asSome(dispatched(run, rotatingSeries))
+			const openingSent = yield* Effect.forkChild(
+				required ? Effect.succeedNone : Effect.asSome(dispatched(run, openingSeries))
 			)
 			const witnessedAndSampled: Effect.Effect<Verdict> = Effect.gen(function* () {
 				if (required) {
@@ -1250,26 +1261,32 @@ export const exploreSearch =
 				}
 
 				if (phases.rotating) {
-					const sent = yield* Fiber.join(rotatingSent)
-					const rotatingSummaries = yield* Option.match(sent, {
-						onNone: () => dispatched(run, rotatingSeries),
-						onSome: Effect.succeed
-					})
-					const independent = yield* judgedStream(
-						run,
-						rotatingSeries,
-						rotatingSummaries,
-						{
-							phase: "independent",
-							drawn: { kind: "unsteered" },
-							where: (place) => `the rotating stream (seed ${hex(rotating)}), case ${place}`
-						},
-						independentTally.addCases,
-						measures
+					const opened = yield* Fiber.join(openingSent)
+					const found = yield* rotatingRounds(independentTally, (from, count) =>
+						Effect.gen(function* () {
+							const series = from === 0 ? openingSeries : rotatingSeriesOf(from, count)
+							const summaries = yield* Option.match(from === 0 ? opened : Option.none(), {
+								onNone: () => dispatched(run, series),
+								onSome: Effect.succeed
+							})
+							const independent = yield* judgedStream(
+								run,
+								series,
+								summaries,
+								{
+									phase: "independent",
+									drawn: { kind: "unsteered" },
+									where: (place) => `the rotating stream (seed ${hex(rotating)}), case ${place}`
+								},
+								independentTally.addCases,
+								measures
+							)
+							cases += independent.passed
+							return independent.found
+						})
 					)
-					cases += independent.passed
-					if (Option.isSome(independent.found)) {
-						return failed(independent.found.value)
+					if (Option.isSome(found)) {
+						return failed(found.value)
 					}
 				}
 				return {
@@ -1282,7 +1299,7 @@ export const exploreSearch =
 				}
 			})
 			return yield* witnessedAndSampled.pipe(
-				Effect.ensuring(Effect.andThen(Fiber.interrupt(floorSent), Fiber.interrupt(rotatingSent)))
+				Effect.ensuring(Effect.andThen(Fiber.interrupt(floorSent), Fiber.interrupt(openingSent)))
 			)
 		})
 
