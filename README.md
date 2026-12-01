@@ -35,12 +35,15 @@ length is a function of its cases' labels alone. Its witnesses stay as they were
 Before you move `vendor/toolchain` past this section, run the codemod from the repository's root, then its formatter:
 
 ```
-node vendor/toolchain/packages/testing/scripts/codemod/budgets.ts --repo . --report budgets.tsv
+node vendor/toolchain/packages/testing/scripts/codemod/budgets.ts --repo . --report budgets.tsv --docs budget-docs.tsv
 pnpm format
 ```
 
 It rewrites every budget literal (an object literal of `runs` and `steered` alone) to `floor: ⌈runs / 4⌉`, or
-`floor: Math.ceil(<count> / 4)` where the count is no numeral, and lists each in the TSV. Then give each sampled property
+`floor: Math.ceil(<count> / 4)` where the count is no numeral, and lists each in the TSV. It restates the docs too: every
+JSDoc paragraph `@derivation runs N, <why>; <the rest>` becomes `@derivation floor ⌈N / 4⌉, the floor stream it ran, and
+the rotating stream runs to its bound (RISK_TARGET); <the rest>`, and every other comment line still naming a runs
+count is listed in the docs TSV for a person to reword. Then give each sampled property
 whose features are a `string` or a pattern a closed union, measure a whole run of each package with a `test.config.ts`
 again, and state its run budget anew (Consumer migration: a run's budget holds two parts no width changes).
 

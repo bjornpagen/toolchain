@@ -4,10 +4,11 @@ import { Array as Arr, Console, Effect, FileSystem, Option, Path, String as Str 
 import { Flag, Command } from "effect/cli"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import * as ts from "typescript/ast"
+import { docsRewritten } from "#codemod/budget-docs.ts"
 import { lineOf, type Parsed, openParser, textOf, unparenthesized } from "#codemod/syntax.ts"
 
 /**
- * `node packages/testing/scripts/codemod/budgets.ts --repo <checkout> --report <file.tsv>`: rewrites every property
+ * `node packages/testing/scripts/codemod/budgets.ts --repo <checkout> --report <file.tsv> --docs <docs.tsv>`: rewrites every property
  * budget of a repository off `runs`, in place, in the checkout named. A budget is an object literal whose properties
  * are `runs` and `steered` and nothing else (property.ts Budget, as `budget:` states it or a constant holds it); its
  * `runs: N` becomes `floor: ⌈N / 4⌉`, the floor stream it ran (the runner's floor was a quarter of the runs, rounded
@@ -15,7 +16,10 @@ import { lineOf, type Parsed, openParser, textOf, unparenthesized } from "#codem
  * as a number becomes `floor: Math.ceil(<count> / 4)`. It reads every TypeScript module `git ls-files` lists (a
  * submodule's files are its own repository's), writes each it changes, and lists every rewrite in the report, a TSV of
  * the module, the line, the top-level declaration that holds the budget, the runs it stated and the floor it keeps.
- * Format the modules it wrote with the repository's formatter afterwards.
+ * Each module's budget docs follow (budget-docs.ts): every `@derivation runs N` paragraph is restated to the floor it
+ * keeps and the rotating stream run to its bound, and every other comment line still naming a `runs` count is listed in
+ * the `--docs` TSV (module, line, text) for a person to reword. Format the modules it wrote with the repository's
+ * formatter afterwards.
  */
 
 /** One budget rewritten: where it stands, what holds it, and the runs it stated beside the floor it keeps. */
@@ -109,6 +113,7 @@ const field = (text: string): string => Str.replaceAll("\n", " ")(Str.replaceAll
 const run = Effect.fn("codemod.budgets")(function* (input: {
 	readonly repo: string
 	readonly report: string
+	readonly docs: string
 }) {
 	const fs = yield* FileSystem.FileSystem
 	const path = yield* Path.Path
@@ -125,34 +130,50 @@ const run = Effect.fn("codemod.budgets")(function* (input: {
 		Effect.gen(function* () {
 			const text = yield* fs.readFileString(path.join(repo, file))
 			if (!Str.includes("runs")(text)) {
-				return []
+				return { budgets: [], restated: 0, left: [] }
 			}
 			const rewritten = rewrittenOf(parser.parse(file, text))
-			if (Arr.isReadonlyArrayNonEmpty(rewritten.rewrites)) {
-				yield* fs.writeFileString(path.join(repo, file), rewritten.text)
+			const documented = docsRewritten(rewritten.text)
+			if (documented.text !== text) {
+				yield* fs.writeFileString(path.join(repo, file), documented.text)
 			}
-			return Arr.map(rewritten.rewrites, (rewrite) =>
-				Arr.join(
-					Arr.map([file, String(rewrite.line), rewrite.owner, rewrite.runs, rewrite.floor], field),
-					"\t"
+			return {
+				budgets: Arr.map(rewritten.rewrites, (rewrite) =>
+					Arr.join(
+						Arr.map(
+							[file, String(rewrite.line), rewrite.owner, rewrite.runs, rewrite.floor],
+							field
+						),
+						"\t"
+					)
+				),
+				restated: documented.restated,
+				left: Arr.map(documented.left, (l) =>
+					Arr.join(Arr.map([file, String(l.line), l.text], field), "\t")
 				)
-			)
+			}
 		})
 	)
-	const lines = Arr.flatten(rows)
+	const lines = Arr.flatMap(rows, (r) => r.budgets)
+	const left = Arr.flatMap(rows, (r) => r.left)
+	const restated = Arr.reduce(rows, 0, (n, r) => n + r.restated)
 	yield* fs.writeFileString(
 		path.resolve(input.report),
 		`${Arr.join(["file\tline\towner\truns\tfloor", ...lines], "\n")}\n`
 	)
+	yield* fs.writeFileString(
+		path.resolve(input.docs),
+		`${Arr.join(["file\tline\ttext", ...left], "\n")}\n`
+	)
 	const modules = Arr.dedupe(Arr.map(lines, (line) => Arr.getUnsafe(Str.split(line, "\t"), 0)))
 	yield* Console.log(
-		`budgets: ${lines.length} budgets rewritten off runs in ${modules.length} modules; report ${path.resolve(input.report)}`
+		`budgets: ${lines.length} budgets rewritten off runs in ${modules.length} modules; report ${path.resolve(input.report)}; ${restated} @derivation paragraphs restated, ${left.length} doc lines left naming runs in ${path.resolve(input.docs)}`
 	)
 }, Effect.scoped)
 
 const budgets = Command.make(
 	"budgets",
-	{ repo: Flag.String("repo"), report: Flag.String("report") },
+	{ repo: Flag.String("repo"), report: Flag.String("report"), docs: Flag.String("docs") },
 	run
 )
 
