@@ -27,6 +27,7 @@ import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-t
 import type { Exceptions } from "#workspace/rules.ts"
 import { readsText, testSystemFindings } from "#workspace/test-system.ts"
 import { tsconfigFindings, workspaceFixtureMismatches } from "#workspace/tsconfigs.ts"
+import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-components.ts"
 
 /**
  * The workspace gate: the checks of the repository as a whole, run once at its root, which read its JSON and its file
@@ -48,6 +49,8 @@ import { tsconfigFindings, workspaceFixtureMismatches } from "#workspace/tsconfi
  * package, which no exception excuses; the catalog agreement (workspace/catalog-agreement.ts): every pnpm workspace in
  * the tree at any depth, its own or a submodule's, states each entry it shares with the root's at the root's versions,
  * with the root's release-age exclusions of it, a versioned one naming the root's versions alone, which no exception
+ * excuses; the components law (workspace/tsgo-components.ts): every component @effect/tsgo patches that the repository
+ * installs, tsrs among them, is at a version the installed @effect/tsgo ships a patched build of, which no exception
  * excuses; and the core lint set (workspace/core-lint.ts): every oxlint configuration the repository holds, a vendored
  * package's among them, loads the dev tools' plugin and holds every core rule at error, as oxlint resolves it, which no
  * exception excuses either.
@@ -208,6 +211,7 @@ const checkRepository = Effect.gen(function* () {
 		root: Option.map(workspace, (text) => ({ file: rootWorkspace, text })),
 		vendored: vendoredWorkspaces
 	})
+	const components = yield* installedComponents
 	const findings = [
 		...Arr.filter(
 			[
@@ -223,6 +227,7 @@ const checkRepository = Effect.gen(function* () {
 		),
 		...bannedPackages,
 		...catalogAgreement,
+		...tsgoComponentFindings(components),
 		...(yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored]))
 	]
 	yield* Console.log(renderFindings({ tool: "workspace-gate", root, findings }))

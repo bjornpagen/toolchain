@@ -14,6 +14,30 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: one typecheck run checks several projects (2026-12-01)
+
+`toolchain-typecheck` takes one `-p <tsconfig>` for each project it checks, in one run: each is checked from scratch by
+a tsrs of its own, all at once, each with its own build info and its part of the task's threads, and each project's
+output is printed whole, then its verdict (`toolchain-typecheck: <tsconfig> passed`, or `failed with exit status N`).
+The run answers the first status that is no pass. Before you move `vendor/toolchain` past this section:
+
+1. **Replace each script that starts one check in the background and joins the exit statuses by hand**
+   (`sh -c 'toolchain-typecheck -p a & toolchain-typecheck -p b; wait'`) with one run naming every project:
+   `toolchain-typecheck -p src/tsconfig.json -p tsconfig.json`.
+2. **Delete any `tsBuildInfoFile` a tsconfig states**: each check's build info is the run's own, so none is read.
+
+## Consumer migration: every component @effect/tsgo patches is one it ships (2026-12-01)
+
+@effect/tsgo runs the Effect-patched build of the installed typescript, tsrs and oxlint when it ships one, and
+otherwise, without a word, the latest build it ships: @effect/tsgo 0.74.1 ships tsrs2, tsrs4 and tsrs5, so over the
+toolchain's tsrs3 its `effect-tsgo tsrs` would check every program with another compiler. The workspace gate's
+`tsgo-components` law reads the installed @effect/tsgo's table of what it ships (its platform package's
+`lib/upstream.json`) and refuses every component installed at a version the table does not list, and an install with no
+tsrs. No exception excuses it. Before you move `vendor/toolchain` past this section:
+
+1. **Move @effect/tsgo and the components it patches in one commit**, each at a version the table lists:
+   `pnpm workspace-gate` names each one that is not.
+
 ## Consumer migration: every runner a package holds runs wherever the package does (2026-12-01)
 
 A runner nested in a package (a directory with its own `test.config.ts` and no `package.json`, such as metis's
