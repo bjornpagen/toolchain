@@ -251,46 +251,61 @@ export const settledHere = (planted: Planted, seed: number) =>
 	)
 
 /**
- * The case deadline of the search that puts the watchdog's thread to sleep before a planted runaway (watchdogAsleep):
- * four of the watchdog's graces, so the thread sleeps until four graces past that search's first case's start. The
- * property requires that moment to come past the runaway's moment and grace, counted from when the planted search
- * began (dueBeforeTheThreadWakes), which holds while the search waits less than three graces less the runaway's
- * deadline (at most 480 ms, plantedOf) for the thread; a thread left asleep that long, waiting its grace once it wakes,
- * then ends the process past the property's bound. It is no limit: any multiple of the grace from three up separates
- * the two, and four leaves the wait a grace.
+ * The case deadline of the search that starts the watchdog's thread (watchdogAsleep): a grace, the span the watchdog
+ * itself names, so the thread, which says it will wake at that search's first case's moment, wakes of itself a grace
+ * after that case began, finds no case in flight, and sleeps on with no wake of its own (watchdogWaitsForACase). It is
+ * no limit: any deadline the first case's wait for the thread to start stays under will do (that wait spent 2.6 ms of
+ * CPU at the median and 190.9 at most, PLANTED_DEADLINE_MILLIS's evidence), and each millisecond of it is one the
+ * program waits before its planted search.
  */
-const asleepDeadlineMillis = 4 * watchdogGraceMillis
+const asleepDeadlineMillis = watchdogGraceMillis
 
 /**
  * The live clock's time, in milliseconds since the epoch, the scale the watchdog states its wake moments in
- * (watchdogWakes): what the watchdog's own property measures its lateness by, the one verdict whose oracle is a span of
- * wall time, since the watchdog ends a main thread that holds without yielding past a grace of it (live.ts
- * watchdogGraceMillis). No other test reads the clock (oxlint.config.ts).
+ * (watchdogWakes): what the watchdog's own property measures a runaway's moment by, since the watchdog ends a main
+ * thread that holds without yielding past a grace of it (live.ts watchdogGraceMillis). No other test reads the clock
+ * (oxlint.config.ts).
  */
 const wallNow = Clock.currentTimeMillis.pipe(
 	Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
 )
 
 /**
- * Waits, yielding a millisecond at a time, until the process's watchdog thread has said when it will next wake of
- * itself. Run as a case, the thread's first, the moment it says is that case's own: it reads the earliest moment of the
- * cases in flight when it starts.
+ * Waits, yielding a millisecond at a time, until the process's watchdog thread says `said` of when it will next wake of
+ * itself: some moment, or none.
  */
-const untilTheWatchdogSleeps: Effect.Effect<void> = Effect.suspend(() =>
-	Effect.flatMap(watchdogWakes, (wakes) =>
-		Option.isSome(wakes)
-			? Effect.void
-			: Effect.andThen(liveSleep(Duration.millis(1)), untilTheWatchdogSleeps)
+const untilTheWatchdogSays = (
+	said: (wakes: Option.Option<number>) => boolean
+): Effect.Effect<void> =>
+	Effect.suspend(() =>
+		Effect.flatMap(watchdogWakes, (wakes) =>
+			said(wakes)
+				? Effect.void
+				: Effect.andThen(liveSleep(Duration.millis(1)), untilTheWatchdogSays(said))
+		)
 	)
-)
+
+/**
+ * Waits until the process's watchdog thread has said when it will next wake of itself. Run as a case, the thread's
+ * first, the moment it says is that case's own: it reads the earliest moment of the cases in flight when it starts.
+ */
+const untilTheWatchdogSleeps: Effect.Effect<void> = untilTheWatchdogSays(Option.isSome)
+
+/**
+ * Waits, once watchdogAsleep has run, until the process's watchdog thread has woken of itself at that search's first
+ * case's moment and, with no case in flight, says it will wake of itself never: from then on it sleeps with no timeout
+ * of its own, so only a case whose moment it is told of wakes it. A thread that said a moment says none again only so,
+ * since a case's moment it is woken for is said as the moment it wakes at.
+ */
+const watchdogWaitsForACase: Effect.Effect<void> = untilTheWatchdogSays(Option.isNone)
 
 /**
  * A search under asleepDeadlineMillis whose cases wait until the watchdog's thread sleeps until a moment of its own. Its
  * first case starts the process's watchdog and waits until the thread sleeps until that case's moment; its end, and
- * every later case's start and end, each coming later than that moment or never, wake no thread: the thread sleeps on
- * until the first case's moment, so a planted runaway after the search comes due before the thread would wake of
- * itself, and the thread must be woken for it. Without the wait the thread may start only once the runaway holds the
- * main thread and read the runaway's moment as its first, which needs no wake-up.
+ * every later case's start and end, each coming later than that moment or never, wake no thread, so the thread wakes
+ * of itself at the first case's moment, with no case in flight, and sleeps on with no wake of its own
+ * (watchdogWaitsForACase). Without the wait the thread may start only once the runaway holds the main thread and read
+ * the runaway's moment as its first, which needs no wake-up.
  */
 const watchdogAsleep: Property = property.exhaust(finite(values), {
 	box: "every value from 0 to 9",
@@ -303,22 +318,26 @@ const watchdogAsleep: Property = property.exhaust(finite(values), {
 })
 
 /**
- * The program this module is when run: it puts the watchdog's thread to sleep until a later moment of its own
- * (watchdogAsleep), then prints the moment its planted search begins and the moment the thread then said it would wake,
- * exhausts the planted search inline under its case deadline and the given run seed, and prints how the search ended. A
- * runaway ends the process instead, by its watchdog, which prints its report.
+ * The program this module is when run: it starts the watchdog's thread (watchdogAsleep) and prints how that search
+ * ended, waits until the thread sleeps with no wake of its own (watchdogWaitsForACase), then prints the moment its
+ * planted search begins and when the thread then said it would wake (none), exhausts the planted search inline under its
+ * case deadline and the given run seed, and prints how the search ended. A runaway ends the process instead, by its
+ * watchdog, which prints its report: only the runaway's own moment, told to the thread, wakes it, so a watchdog that
+ * is not told never ends it, whatever the machine's load.
  */
 const searchedAsProgram = (planted: Planted, seed: number) =>
 	Effect.runPromise(
 		Effect.scoped(
 			Effect.gen(function* () {
-				yield* searchInline(watchdogAsleep, {
+				const asleep = yield* searchInline(watchdogAsleep, {
 					id: `${idOf(planted)} after the watchdog sleeps`,
 					seed,
 					reach: "full",
 					limits: { ...runnerLimits, deadline: asleepDeadlineMillis },
 					stall: needStallMillis
 				})
+				yield* Console.log(`asleep: ${asleep.kind}`)
+				yield* watchdogWaitsForACase
 				const began = yield* wallNow
 				const wakes = yield* watchdogWakes
 				yield* Console.log(`began: ${began}`)
@@ -398,8 +417,14 @@ const SILENT_LINE = regex("its main thread spending(?<silent>[ .0-9]*) ms in the
 /** The line the program prints as its search begins: the moment, in milliseconds since the epoch. */
 const BEGAN_LINE = regex("^began: (?<moment>\\d+)$", "m")
 
-/** The line the program prints as its search begins: when the watchdog's thread said it would next wake, if it did. */
-const WAKES_LINE = regex("^wakes: (?<moment>\\d+)$", "m")
+/**
+ * The line the program prints as its search begins: when the watchdog's thread said it would next wake of itself, a
+ * moment or none.
+ */
+const WAKES_LINE = regex("^wakes: (?<moment>\\d+|none)$", "m")
+
+/** The line the program prints once the search that starts the watchdog's thread ends: how it ended. */
+const ASLEEP_LINE = regex("^asleep: (?<ending>\\S+)$", "m")
 
 /**
  * A planted program's run under a seed, from the program at `program`, to its end: what it printed (when its planted
@@ -452,7 +477,11 @@ export const programRun = (program: string, planted: Planted, seed: number) =>
 		const ended = yield* wallNow
 		return {
 			began: Option.map(Option.fromNullishOr(BEGAN_LINE.exec(run.stdout)?.groups.moment), Number),
-			wakes: Option.map(Option.fromNullishOr(WAKES_LINE.exec(run.stdout)?.groups.moment), Number),
+			wakes: Option.map(
+				Option.fromNullishOr(WAKES_LINE.exec(run.stdout)?.groups.moment),
+				(moment) => (moment === "none" ? Option.none<number>() : Option.some(Number(moment)))
+			),
+			asleep: Option.fromNullishOr(ASLEEP_LINE.exec(run.stdout)?.groups.ending),
 			ended,
 			ending: Option.fromNullishOr(ENDED_LINE.exec(run.stdout)?.groups.ending),
 			replay: Option.fromNullishOr(REPLAY_LINE.exec(run.stderr)?.groups.token),

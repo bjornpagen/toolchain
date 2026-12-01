@@ -1,8 +1,11 @@
 /**
  * The watchdog (live.ts), over planted searches (blocking.fixtures.ts), a runaway's in a program of its own, since it
- * ends its process, once the watchdog's thread sleeps until a later moment of its own, past the runaway's moment and
- * grace (a situation every runaway's case requires, from the moment the thread said, so the thread must be woken for
- * it), started from the checkout (Checkout.dir, so a mutant of live.ts reaches it on disk), every other one
+ * ends its process, once the watchdog's thread, started by a search before it and woken of itself at that search's
+ * first case's moment, sleeps with no wake of its own (a situation every runaway's case requires, the thread having
+ * said it wakes never, so only the runaway's moment, told to it, wakes it: a watchdog not told sleeps on and the
+ * runaway's case is hung under any load, where a thread that woke of itself four graces after the search began ended
+ * the runaway late, which only a wall-clock verdict could tell, so the kill of the telling survived toolchain censuses
+ * 6 and 9), started from the checkout (Checkout.dir, so a mutant of live.ts reaches it on disk), every other one
  * in the case's own process: a body that loops or backtracks forever from a drawn threshold must end its process with
  * the hang report, naming the first case at the threshold in a replay token, once its case deadline and the watchdog's
  * grace have passed, its report stating what the watchdog decided by: the grace it waited past the moment, which is
@@ -84,10 +87,8 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 						leg: ran.leg,
 						id: token.suite,
 						replayed: generate(recorder(), values, replayChooserOf(token.replayed)).value,
-						dueBeforeTheThreadWakes: Option.map(
-							Option.all([ran.began, ran.wakes]),
-							([began, wakes]) => wakes > began + moment
-						),
+						asleep: ran.asleep,
+						wakes: ran.wakes,
 						pastItsMoment: Option.map(ran.began, (began) => ran.ended - began >= moment),
 						judgedByItsGrace: Option.map(
 							ran.graced,
@@ -102,7 +103,8 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 						leg: Option.some(legOfBody(planted.body)),
 						id: idOf(planted),
 						replayed: planted.threshold,
-						dueBeforeTheThreadWakes: Option.some(true),
+						asleep: Option.some("exhausted"),
+						wakes: Option.some(Option.none<number>()),
 						pastItsMoment: Option.some(true),
 						judgedByItsGrace: Option.some(true)
 					}
@@ -143,7 +145,7 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 			file: "packages/testing/src/live.ts",
 			original: "\t\tif (moment < Number(Atomics.load(stamps, LAYOUT.wakes))) {",
 			replacement: "\t\tif (false) {",
-			why: "A case whose moment comes before the moment the watchdog's thread will wake of itself never wakes it, so a runaway after cases under a longer deadline runs on past its moment and a grace; the property fails."
+			why: "A case whose moment comes before the moment the watchdog's thread will wake of itself never wakes it, so a runaway begun while the thread sleeps with no wake of its own is never ended, and its case is hung; the property fails."
 		},
 		{
 			file: "packages/testing/src/live.ts",
