@@ -755,13 +755,14 @@ export const workSince = (begun: Begun): Effect.Effect<TreeWork> =>
 	Effect.map(liveMillis, (now) => ownWork(begun.wall, begun.cpu, now, begun.mark))
 
 /**
- * Another process's work (runner/work.ts processWork), begun now: the pool's watch of a worker, `waited` the wall time
- * the worker's declared waits held it (a WaitLedger's).
+ * Another process's work (runner/work.ts processWork), begun now: the pool's watch of a worker, `told` what the worker
+ * told the pool of its declared waits and its observers (a ToldLedger's).
  */
 export const processWorkNow = (
 	pid: Option.Option<number>,
-	waited: (wall: number) => number
-): Effect.Effect<TreeWork> => Effect.map(liveMillis, (wall) => processWork(pid, wall, waited))
+	told: ToldLedger
+): Effect.Effect<TreeWork> =>
+	Effect.map(liveMillis, (wall) => processWork(pid, wall, told.waited, told.observers))
 
 /**
  * A meter of this process tree's CPU from now (ownWorkNow: its own, its reaped children's and its descendants' started
@@ -773,20 +774,24 @@ export const cpuMeter: Effect.Effect<Effect.Effect<number>> = Effect.map(ownWork
 )
 
 /**
- * Another process's declared waits as its parent learns of them (runner/protocol.ts FromWorker waiting and waited):
- * `entered` when its first wait opens, `left` when its last closes, each at the live clock's reading then, and `waited`
- * the wall milliseconds they held it by a reading (runner/work.ts waitedBy), what a watch of the process
- * (processWorkNow) counts none of in its stall leg.
+ * What another process tells its parent of its work (runner/protocol.ts FromWorker waiting, waited and observing, as
+ * runner/work.ts Told states them): `entered` when its first declared wait opens, `left` when its last closes, each at
+ * the live clock's reading then, and `waited` the wall milliseconds they held it by a reading (runner/work.ts
+ * waitedBy), what a watch of the process (processWorkNow) counts none of in its stall leg; `observing` the CPU (ms) its
+ * observers had spent when it told, and `observers` the last told, what the watch counts none of in its work.
  */
-export type WaitLedger = Readonly<{
+export type ToldLedger = Readonly<{
 	entered: Effect.Effect<void>
 	left: Effect.Effect<void>
 	waited: (wall: number) => number
+	observing: (cpu: number) => void
+	observers: () => number
 }>
 
-/** A WaitLedger of no wait yet. */
-export const waitLedger = (): WaitLedger => {
+/** A ToldLedger of no wait and no observing yet. */
+export const toldLedger = (): ToldLedger => {
 	let waits: Waits = noWaits
+	let observers = 0
 	return {
 		entered: Effect.map(liveMillis, (wall) => {
 			waits = waitEntered(waits, wall)
@@ -794,7 +799,11 @@ export const waitLedger = (): WaitLedger => {
 		left: Effect.map(liveMillis, (wall) => {
 			waits = waitLeft(waits, wall)
 		}),
-		waited: (wall) => waitedBy(waits, wall)
+		waited: (wall) => waitedBy(waits, wall),
+		observing: (cpu) => {
+			observers = cpu
+		},
+		observers: () => observers
 	}
 }
 

@@ -754,9 +754,9 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\tEffect.sync(() =>\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t)\n\t\t)\n\t}\n}\n\n/**\n * The held main thread's work",
+					"\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t\tobserversTold()\n\t\t\t})\n\t\t)\n\t}\n}\n",
 				replacement:
-					"\t\t\tEffect.sync(() => {\n\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t})\n\t\t)\n\t}\n}\n\n/**\n * The held main thread's work",
+					"\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t\tobserversTold()\n\t\t\t})\n\t\t)\n\t}\n}\n",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]

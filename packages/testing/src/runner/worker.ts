@@ -56,7 +56,7 @@ import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { runOfLabel } from "#runner/stack.ts"
 import { childrenCpuNow, childrenSince } from "#runner/usage.ts"
-import { helpersStated, ownCpu, reportWaitsTo, sessionsSpent } from "#runner/work.ts"
+import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
 import { startProcessCoverage } from "#sense.ts"
 
 /**
@@ -129,7 +129,7 @@ const main = Effect.gen(function* () {
 	const scope = yield* Scope.Scope
 	const platform = yield* Effect.context<NodeServices.NodeServices>()
 	const closures = askedClosuresOf(root, (module) => send({ kind: "closure", module }))
-	reportWaitsTo(sendNow)
+	reportTo(sendNow)
 	const runner = Context.add(
 		Context.add(
 			Context.merge(Context.make(WorkerIndex, { index, workers }), platform),

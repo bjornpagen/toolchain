@@ -19,8 +19,8 @@ import {
 	overrun,
 	processWorkNow,
 	stopwatch,
-	type WaitLedger,
-	waitLedger,
+	type ToldLedger,
+	toldLedger,
 	watchdogGraceMillis
 } from "#live.ts"
 import { type Served, servedArgv } from "#mutate/pool.ts"
@@ -187,7 +187,7 @@ type Worker = {
 	output: string
 	heard: Option.Option<Readonly<{ kind: string; at: number }>>
 	ended: Option.Option<Ending>
-	waits: WaitLedger
+	told: ToldLedger
 	usage: { started: number; reported: number }
 	occupiedSince: number
 	readyingMillis: number
@@ -463,11 +463,11 @@ const boundOf = (unit: Unit, phase: Phase, stall: number, bounding: Bounding): B
 }
 
 /**
- * A worker's work from now, as the pool watches it (live.ts processWorkNow): its process tree's CPU and stir, and the
- * wall time its declared waits held it, which the worker told the pool of (WaitLedger).
+ * A worker's work from now, as the pool watches it (live.ts processWorkNow): its process tree's CPU and stir less its
+ * observers' CPU, and the wall time its declared waits held it, both of which the worker told the pool of (ToldLedger).
  */
 const watchedWork = (worker: Worker) =>
-	processWorkNow(Option.fromUndefinedOr(worker.child.pid), worker.waits.waited)
+	processWorkNow(Option.fromUndefinedOr(worker.child.pid), worker.told)
 
 /** A bound with the silence grace on each leg: past it, the worker's own guards have failed. */
 const graced = (bound: Bound): Bound => ({
@@ -897,7 +897,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				output: "",
 				heard: Option.none(),
 				ended: Option.none(),
-				waits: waitLedger(),
+				told: toldLedger(),
 				usage: { started: 0, reported: 0 },
 				occupiedSince: now,
 				readyingMillis: 0,
@@ -1238,10 +1238,13 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								)
 								return
 							case "waiting":
-								yield* worker.waits.entered
+								yield* worker.told.entered
 								return
 							case "waited":
-								yield* worker.waits.left
+								yield* worker.told.left
+								return
+							case "observing":
+								worker.told.observing(received.cpu)
 								return
 							case "retired": {
 								const rerun = received.rerun

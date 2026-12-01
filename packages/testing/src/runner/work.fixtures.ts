@@ -15,6 +15,7 @@ import {
 	liveSleep,
 	overrun,
 	ownWorkNow,
+	toldLedger,
 	processWorkNow,
 	stopwatch,
 	waitingOn
@@ -1010,7 +1011,7 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
 			)
 			const line = linesOf(child.stdout)
 			yield* line("ready")
-			const work = yield* processWorkNow(Option.fromUndefinedOr(child.pid), () => 0)
+			const work = yield* processWorkNow(Option.fromUndefinedOr(child.pid), toldLedger())
 			child.stdin.write("go\n")
 			const verdict = yield* Effect.raceFirst(
 				Effect.as(line("done"), "answered" as const),
@@ -1233,7 +1234,7 @@ export const manyLoopsJudged = (
 						parent.stdout.off("data", listen)
 					})
 				})
-			const work = yield* processWorkNow(Option.fromUndefinedOr(parent.pid), () => 0)
+			const work = yield* processWorkNow(Option.fromUndefinedOr(parent.pid), toldLedger())
 			parent.stdin.write("go\n")
 			yield* heard("ready\n")
 			const readyAt = yield* liveNow

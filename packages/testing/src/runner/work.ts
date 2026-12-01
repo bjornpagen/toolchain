@@ -632,11 +632,20 @@ const startedMillis = (pid: string): number =>
  */
 export const ownCpu = (): number => {
 	const own = process.cpuUsage()
+	return (own.user + own.system) / microsPerMilli - observersCpu()
+}
+
+/**
+ * The CPU (ms) this process has spent observing its work, which its own guards leave out of it (ownCpu): its watchdog
+ * thread's and every reading its guards made (the watchdog's observing, the backends ledger's observed), all of it the
+ * runner's, none a case's.
+ */
+const observersCpu = (): number => {
 	const observed = Option.match(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), {
 		onNone: () => 0,
 		onSome: (watchdog) => watchdog.observed()
 	})
-	return (own.user + own.system - observed - observedMicros()) / microsPerMilli
+	return (observed + observedMicros()) / microsPerMilli
 }
 
 /** The CPU (ms) of the children a process has waited for. */
@@ -829,25 +838,30 @@ export const waitedBy = (waits: Waits, wall: number): number =>
 	waits.spent + (waits.open > 0 ? wall - waits.since : 0)
 
 /**
- * A change of a process's declared waits that its pool is told of (runner/protocol.ts FromWorker): its first wait on
- * work opened (`waiting`), or its last one closed (`waited`).
+ * What a process tells its pool of its work, which the pool watches from outside it (runner/protocol.ts FromWorker): its
+ * first declared wait on work opened (`waiting`), its last one closed (`waited`), and the CPU (ms) its observers have
+ * spent so far (`observing`, observersCpu), which the pool leaves out of the process's work as its own guards do.
  */
-export type WaitChange = Readonly<{ kind: "waiting" }> | Readonly<{ kind: "waited" }>
+export type Told =
+	| Readonly<{ kind: "waiting" }>
+	| Readonly<{ kind: "waited" }>
+	| Readonly<{ kind: "observing"; cpu: number }>
 
 /** An open declared wait: its own id, and what it waits on (`on`, its name). */
 type OpenWait = Readonly<{ id: number; on: string }>
 
 /**
  * A process's declared waits, each open one (its name: a template's build), the name of the last that closed, the next
- * wait's id, and where it reports each change of them: to its pool, in a worker (runner/worker.ts), since the pool
- * watches the worker from outside it; nowhere in a process no pool watches.
+ * wait's id, the observers' CPU (ms) it last told, and where it tells each (Told): to its pool, in a worker
+ * (runner/worker.ts), since the pool watches the worker from outside it; nowhere in a process no pool watches.
  */
 type ProcessWaits = {
 	waits: Waits
 	open: ReadonlyArray<OpenWait>
 	last: Option.Option<string>
 	next: number
-	report: Option.Option<(change: WaitChange) => void>
+	observing: number
+	report: Option.Option<(told: Told) => void>
 }
 
 declare global {
@@ -861,6 +875,7 @@ const processWaits = (): ProcessWaits => {
 		open: [],
 		last: Option.none(),
 		next: 0,
+		observing: 0,
 		report: Option.none()
 	}
 	return globalThis.bjornpagenTestingWaits
@@ -917,9 +932,26 @@ export const sessionsSpent = (): number => {
 	return spent
 }
 
-/** This process's declared waits are reported to `report` from now on, at each change. */
-export const reportWaitsTo = (report: (change: WaitChange) => void): void => {
+/** What this process tells of its work (Told) goes to `report` from now on. */
+export const reportTo = (report: (told: Told) => void): void => {
 	processWaits().report = Option.some(report)
+}
+
+/**
+ * This process's observers' CPU told, once it has grown a tick (TICK_MILLIS, the grain the pool reads a process's CPU
+ * at, off its stat) past what was last told: so the pool's reading of the process holds less than a tick of its
+ * observers' work, finer than it reads, and an observer that reads often costs a message no more than once a tick of its
+ * CPU. The message is its observing, as its readings are. Told after each reading a guard of the process makes.
+ */
+const observersTold = (): void => {
+	const ledger = processWaits()
+	Option.map(ledger.report, (report) => {
+		const cpu = observersCpu()
+		if (cpu - ledger.observing >= TICK_MILLIS) {
+			ledger.observing = cpu
+			observedRead(() => report({ kind: "observing", cpu }))
+		}
+	})
 }
 
 /**
@@ -1070,6 +1102,7 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 			Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
 				watchdog.observing(spent)
 			)
+			observersTold()
 			return {
 				cpu: cpu + descendants.cpu + served.cpu,
 				stir,
@@ -1084,12 +1117,13 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 		},
 		refresh: Effect.andThen(
 			refreshBackends(() => [...tree(), ...helpers()]),
-			Effect.sync(() =>
+			Effect.sync(() => {
 				observedRead(() => {
 					backends(tree())
 					helping(helpers())
 				})
-			)
+				observersTold()
+			})
 		)
 	}
 }
@@ -1156,14 +1190,19 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
  * Another process's work, begun at `wall` on the live clock (the pool's watch of a worker): its own CPU, its waited-for
  * children's, and its live descendants' started since, the work of the helpers its needs and the run's left running,
  * carried (keptHelpers), the wall time `waited` says it spent in declared waits on work, and the stir of the worker
- * itself beside its descendants', the work set its own guards read (ownWork). A process this one
+ * itself beside its descendants', the work set its own guards read (ownWork): as they do, it leaves out the CPU its
+ * observers spent, `observers` as the process last told it (Told observing), so a worker whose only work is its guards'
+ * readings and its watchdog moves by less than a tick, where it read at about 1.3 ms a second under census load, above
+ * the pool's floor of a graced window, and a pool that ignored its declared waits let it be (pool.test.ts
+ * declaredWaitKept's kill survived census 7, TOOLCHAIN5's reading, 2026-11-30). A process this one
  * cannot read (none started, gone, or no /proc) reads as spending nothing, so its work never moves and a guard ends it
  * after one deadline of wall time outside its waits, as the live clock did.
  */
 export const processWork = (
 	pid: Option.Option<number>,
 	wall: number,
-	waited: (wall: number) => number
+	waited: (wall: number) => number,
+	observers: () => number
 ): TreeWork => {
 	const since = bootMillisNow()
 	const own = () =>
@@ -1207,9 +1246,11 @@ export const processWork = (
 				onNone: () => noStir,
 				onSome: (id) => judgedStir(String(id))
 			})
-			const judged = Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) })
+			const observed = observers()
+			const judged =
+				Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) }) - observed
 			return {
-				cpu: own() + theirs.cpu + served.cpu,
+				cpu: own() - observed + theirs.cpu + served.cpu,
 				stir: stirPlus(stirPlus(stirPlus(its, theirs.stir), served.stir), helped.stir),
 				carried: served.carried + helped.carried,
 				moving: movingPlus(

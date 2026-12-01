@@ -664,7 +664,7 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 	kills: [
 		{
 			file: "packages/testing/src/runner/pool.ts",
-			original: "\t\t\t\t\t\t\t\tyield* worker.waits.entered\n",
+			original: "\t\t\t\t\t\t\t\tyield* worker.told.entered\n",
 			replacement: "",
 			why: "The pool ignores a worker's declared waits, so it kills a worker whose case waits on another process's lease past its bound and grace, as the stall leg killed SELECTWHOLE's thirteen; the case is lost and the property fails."
 		},
