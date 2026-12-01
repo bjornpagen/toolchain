@@ -63,7 +63,6 @@ import {
 	computedWeights,
 	corruptionCase,
 	corruptionsOf,
-	DRAWN_FEATURES,
 	drawsFor,
 	farDraws,
 	firstLetters,
@@ -953,7 +952,6 @@ export const compositions = property.exhaust(finite(compositionBox), {
 /** Live, stale and wild values: every kind drawn, and printed without touching a hostile value. */
 export const lswKinds = property.explore(boundaryAimed, {
 	needs: {},
-	situations: DRAWN_FEATURES,
 	check: (_resources, c) => (value) =>
 		Effect.sync(() => {
 			Formatter.format(value)

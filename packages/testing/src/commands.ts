@@ -5,6 +5,7 @@ import type {
 	CheckContext,
 	ExploreSpec,
 	ExploreStated,
+	RequiredSituations,
 	Needs,
 	Resources,
 	Space
@@ -610,6 +611,7 @@ export type StatefulSpec<
 	>,
 	"check" | "show"
 > &
+	RequiredSituations<StatefulFeature<NoInfer<PP>, NoInfer<V>, NoInfer<PR>, NoInfer<O>, F>> &
 	Readonly<{ size: Size }>
 
 /**

@@ -215,8 +215,7 @@ const SEARCHES: readonly [Search, ...Array<Search>] = [
 		reads: true
 	})),
 	{
-		call: (space) =>
-			`property.explore(aimed(${space}, [["a situation", constant(1)]]), { situations: [] })`,
+		call: (space) => `property.explore(aimed(${space}, { "a situation": constant(1) }), {})`,
 		reads: true
 	},
 	{

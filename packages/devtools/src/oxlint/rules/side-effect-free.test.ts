@@ -32,32 +32,6 @@ import {
 /** Reports exactly what its contract refuses in a marked function, and nothing else. */
 export const markedFunctionRefusals = property.explore(programs, {
 	needs: {},
-	situations: [
-		"a proven site in a marked function",
-		"an outer variable written in a marked function",
-		"an outer variable read in a marked function",
-		"a property written in a marked function",
-		"a property changed in a marked function",
-		"a property deleted in a marked function",
-		"a parameter called in a marked function",
-		"a global called in a marked function",
-		"a global's method called in a marked function",
-		"a builtin call no proof covers in a marked function",
-		"Math.random called in a marked function",
-		"a value frozen it does not build in a marked function",
-		"toString called on a value in a marked function",
-		"an unproven constant read in a marked function",
-		"a callback literal that breaks the contract in a marked function",
-		"a callback no proof covers in a marked function",
-		"what a call returns called in a marked function",
-		"an unlisted import called in a marked function",
-		"a forbidden node in a marked function",
-		"a callback literal that breaks the contract outside a marked function",
-		"a callback no proof covers outside a marked function",
-		"an unmarked function",
-		"a misplaced mark",
-		"a program of several functions"
-	],
 	check: (_resources, c) => (program) =>
 		Effect.sync(() => {
 			c.noteAll(featuresOf(program))

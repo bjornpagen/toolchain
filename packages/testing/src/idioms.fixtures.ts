@@ -491,27 +491,39 @@ export type BoundaryFeature = DrawnFeature<"closed scope">
 /** A boundary value: live, stale from a closed scope, or wild. */
 type Boundary = Drawn<number, "closed scope">
 
-/** Every feature a boundary value names. */
-export const DRAWN_FEATURES: Arr.NonEmptyReadonlyArray<BoundaryFeature> = [
-	"live",
-	"stale closed scope",
-	...Arr.map(WILD_KINDS, (kind): BoundaryFeature => `wild ${kind}`)
-]
-
 export const boundaryValue: Gen<Boundary> = lsw({
 	live: int(0, 9),
 	stale: Option.some(map(int(0, 9), (value) => ({ value, from: "closed scope" as const }))),
 	wild: WILD_KINDS
 })
 
-/** A boundary value aimed at every wild kind it names: for each, a wild value of that kind alone. */
-export const boundaryAimed: Aimed<Boundary, BoundaryFeature> = aimed(
-	boundaryValue,
-	Arr.map(WILD_KINDS, (kind: WildKind): readonly [BoundaryFeature, Gen<Boundary>] => [
-		`wild ${kind}`,
-		map(wild([kind]), (drawn): Boundary => ({ kind: "wild", wild: drawn }))
-	])
-)
+/** A wild value of `kind` alone. */
+const wildOf = (kind: WildKind): Gen<Boundary> =>
+	map(wild([kind]), (drawn): Boundary => ({ kind: "wild", wild: drawn }))
+
+/** A boundary value aimed at every feature it names: a live value, a stale one, and a wild value of each kind alone. */
+export const boundaryAimed: Aimed<Boundary, BoundaryFeature> = aimed(boundaryValue, {
+	live: map(int(0, 9), (value): Boundary => ({ kind: "live", value })),
+	"stale closed scope": map(int(0, 9), (value): Boundary => ({
+		kind: "stale",
+		value,
+		from: "closed scope"
+	})),
+	"wild null": wildOf("null"),
+	"wild undefined": wildOf("undefined"),
+	"wild negative-zero": wildOf("negative-zero"),
+	"wild nan": wildOf("nan"),
+	"wild infinity": wildOf("infinity"),
+	"wild bigint-for-number": wildOf("bigint-for-number"),
+	"wild number-for-bigint": wildOf("number-for-bigint"),
+	"wild lone-surrogate": wildOf("lone-surrogate"),
+	"wild nul-character": wildOf("nul-character"),
+	"wild symbol": wildOf("symbol"),
+	"wild function": wildOf("function"),
+	"wild proxy": wildOf("proxy"),
+	"wild throwing-getter": wildOf("throwing-getter"),
+	"wild anything": wildOf("anything")
+})
 
 /** Up to two boundary values in a list, which a shrink deletes one of only by deleting its item. */
 export const boundaryList: Gen<ReadonlyArray<Boundary>> = array(boundaryValue, { min: 0, max: 2 })

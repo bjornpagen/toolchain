@@ -227,8 +227,6 @@ export type Kill = Readonly<{ file: string; original: string; replacement: strin
 
 /** What every kind of property states. */
 type Stated<S, F extends string, N extends Needs, E> = Readonly<{
-	/** The required situations: each must be reached by a witness case. Empty for none. */
-	situations: ReadonlyArray<Reached<F>>
 	needs: N
 	check: Check<S, F, N, E>
 	oracle: Oracle
@@ -241,9 +239,15 @@ type Stated<S, F extends string, N extends Needs, E> = Readonly<{
 	 * short for its honest work: a Limit, with the evidence that its cases take that long. Without one, the runner's.
 	 */
 	caseDeadline?: number
-	/**
-	 * Its own search budget, when the runner's (floorCases, steeredCases) is wrong for it. Without one, the runner's.
-	 */
+}>
+
+/**
+ * What a property states of its required situations, where its space does not state them (Situated): the situations,
+ * each to be reached by a witness case (empty for none), and its own search budget, when the runner's (floorCases,
+ * steeredCases) is wrong for it; without one, the runner's.
+ */
+export type RequiredSituations<F extends string> = Readonly<{
+	situations: ReadonlyArray<Reached<F>>
 	budget?: Budget
 }>
 
@@ -251,10 +255,53 @@ type Stated<S, F extends string, N extends Needs, E> = Readonly<{
  * A property's own witness budget, plain counts: how many cases its floor stream runs (`floor`), and how many steered
  * cases its search may run while a required situation is unreached (`steered`). Both are fixed by the property's
  * identity, the same on every run seed. Its rotating stream states no count: it runs until its bound meets the
- * runner's target (features.ts rotatingRounds). An override cites its evidence in the property's JSDoc: the count its
+ * runner's target (features.ts rotatingRounds). An aimed space states the steered count itself, one case per aim
+ * (gen.ts Aimed), so its property's budget is its floor alone (Situated).
+ *
+ * Every budget is owned by its property's search, counts cases, and bounds one run of the property on any run seed
+ * (its floor, its steered phase; its rotating stream runs to its bound): its owner, unit and scope, which its docs
+ * do not restate. An override cites its evidence in the property's JSDoc (`@limitKind`, `@derivation`): the count its
  * suite stated before it was converted to a property, or a measurement of what its situations or its kills need.
  */
 export type Budget = Readonly<{ floor: number; steered: number }>
+
+/**
+ * What a property states of its situations and its budget, by its space (`P`). Over an aimed space, its floor alone:
+ * its situations are its aims' keys and its steered budget one case per aim (gen.ts Aimed), read off the space, so it
+ * states neither and its budget's docs state only its floor. Over any other space, its required situations and,
+ * when the runner's is wrong for it, its budget.
+ */
+export type Situated<P, F extends string> =
+	P extends Readonly<{ kind: "aimed" }>
+		? Readonly<{ budget?: Readonly<{ floor: number }> }>
+		: RequiredSituations<F>
+
+/**
+ * The situations a property requires and the budget it runs under (Situated): an aimed space's aims' keys, in order,
+ * and one steered case per aim beside its stated floor or the runner's; any other space's as stated.
+ */
+const situatedOf = <S, F extends string>(
+	space: Space<S> | Aimed<S, F> | Steered<S, F>,
+	stated: Readonly<{
+		situations?: ReadonlyArray<Reached<F>>
+		budget?: Readonly<{ floor: number; steered?: number }>
+	}>
+): Readonly<{ situations: ReadonlyArray<Reached<F>>; budget: CitedBudget }> => {
+	const floor = stated.budget === undefined ? {} : { floor: stated.budget.floor }
+	if (typeof space !== "function" && space.kind === "aimed") {
+		return {
+			situations: Arr.map(space.aims, ([situation]) => situation),
+			budget: { ...floor, steered: space.aims.length }
+		}
+	}
+	return {
+		situations: stated.situations ?? [],
+		budget: {
+			...floor,
+			...(stated.budget?.steered === undefined ? {} : { steered: stated.budget.steered })
+		}
+	}
+}
 
 /**
  * What a sampled search's steered phase perceives beyond its notes: V8's block coverage of the files whose path ends
@@ -271,12 +318,17 @@ export type Guide = Readonly<{ blocks: Arr.NonEmptyReadonlyArray<string> }>
 export type ExploreStated<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
 	Readonly<{ guide?: Guide }>
 
-/** A sampled search with its space, as a harness that builds one states it (interleave.ts, commands.ts). */
+/** A sampled search with its space and its situations, as a harness that builds one states it (interleave.ts, commands.ts). */
 export type ExploreSpec<S, F extends string, N extends Needs, E> = ExploreStated<S, F, N, E> &
-	Readonly<{ space: Space<S> | Aimed<S, F> | Steered<S, F> }>
+	Readonly<{
+		situations: ReadonlyArray<Reached<F>>
+		budget?: CitedBudget
+		space: Space<S> | Aimed<S, F> | Steered<S, F>
+	}>
 
 /** What an exhaustion states beside its finite space: the box it proves the property inside, in words. */
 export type ExhaustSpec<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
+	RequiredSituations<F> &
 	Readonly<{ box: string }>
 
 /**
@@ -476,31 +528,44 @@ const spaceUnderOf =
 		}
 	}
 
-/** An explored property of `kind`: its cases one an evaluation, its search an exploration. */
+/** An explored property of `kind` as a harness states it, under the budget it states. */
 const exploredAs =
 	(kind: "explore" | "interleave" | "stateful") =>
-	<S, F extends string, N extends Needs, E>(spec: ExploreSpec<S, F, N, E>): Property => {
-		const searched = searchedOf(spec.situations, spec.kept, senseOf(spec.guide))
-		const drawing: Drawing<S, F> = {
-			situations: spec.situations,
-			spaceUnder: spaceUnderOf(spec.space),
-			print: printOf(spec.show)
-		}
-		return new Property({
-			kind,
-			needs: spec.needs,
-			guide: searched.guide,
-			oracle: spec.oracle,
-			kept: spec.kept,
-			kills: spec.kills,
-			...boundedBy(spec, exploreSearch(searched, oneByOne), searched),
-			keep: keepingOf(drawing, aimPlacesOf(spec.space, spec.situations)),
-			ready: casesReadied(drawing, spec.needs, spec.check)
-		})
+	<S, F extends string, N extends Needs, E>(spec: ExploreSpec<S, F, N, E>): Property =>
+		exploredUnder(kind, spec, spec.budget ?? {})
+
+/**
+ * An explored property of `kind` under `budget`: its cases one an evaluation, its search an exploration.
+ */
+const exploredUnder = <S, F extends string, N extends Needs, E>(
+	kind: "explore" | "interleave" | "stateful",
+	spec: ExploreSpec<S, F, N, E>,
+	budget: CitedBudget
+): Property => {
+	const searched = searchedOf(spec.situations, spec.kept, senseOf(spec.guide))
+	const drawing: Drawing<S, F> = {
+		situations: spec.situations,
+		spaceUnder: spaceUnderOf(spec.space),
+		print: printOf(spec.show)
 	}
+	return new Property({
+		kind,
+		needs: spec.needs,
+		guide: searched.guide,
+		oracle: spec.oracle,
+		kept: spec.kept,
+		kills: spec.kills,
+		...boundedBy({ ...spec, budget }, exploreSearch(searched, oneByOne), searched),
+		keep: keepingOf(drawing, aimPlacesOf(spec.space, spec.situations)),
+		ready: casesReadied(drawing, spec.needs, spec.check)
+	})
+}
+
+/** The witness budget a property runs under, each count the runner's where it has none. */
+type CitedBudget = Readonly<{ floor?: number; steered?: number }>
 
 /** The runner's limits a property may replace with its own, each the runner's where it states none. */
-type Cited = Readonly<{ caseDeadline?: number; budget?: Budget }>
+type Cited = Readonly<{ caseDeadline?: number; budget?: CitedBudget }>
 
 /** A search run under the limits a property states in place of the runner's, and the runner's otherwise. */
 const citedIn =
@@ -538,10 +603,19 @@ const batchingOf = (spec: Readonly<{ window: number; batches: number }>): Batchi
 
 export const property = {
 	/** A sampled search of `space`, steered toward its required situations. */
-	explore: <S, const F extends string, N extends Needs, E>(
-		space: Space<S> | Aimed<S, F> | Steered<S, F>,
-		spec: ExploreStated<S, F, N, E> & FiniteVocabulary<F>
-	): Property => exploredAs("explore")({ ...spec, space }),
+	explore: <
+		S,
+		const F extends string,
+		N extends Needs,
+		E,
+		P extends Space<S> | Aimed<S, F> | Steered<S, F>
+	>(
+		space: P & (Space<S> | Aimed<S, F> | Steered<S, F>),
+		spec: ExploreStated<S, F, N, E> & Situated<P, F> & FiniteVocabulary<F>
+	): Property => {
+		const { situations, budget } = situatedOf(space, spec)
+		return exploredUnder("explore", { ...spec, situations, budget, space }, budget)
+	},
 	/** Every case of a finite space: passing is a proof inside the box it names. */
 	exhaust: <S, const F extends string, N extends Needs, E>(
 		space: FiniteSpace<S>,
@@ -566,14 +640,15 @@ export const property = {
 		})
 	},
 	/** Cases checked a batch at a time in one evaluation, still drawn and shrunk one by one. */
-	batched: <S, const F extends string, N extends Needs, E>(
-		space: Space<S> | Aimed<S, F>,
-		spec: BatchedSpec<S, F, N, E> & FiniteVocabulary<F>
+	batched: <S, const F extends string, N extends Needs, E, P extends Space<S> | Aimed<S, F>>(
+		space: P & (Space<S> | Aimed<S, F>),
+		spec: BatchedSpec<S, F, N, E> & Situated<P, F> & FiniteVocabulary<F>
 	): Property => {
-		const searched = searchedOf(spec.situations, spec.kept, { kind: "notes" })
+		const situated = situatedOf(space, spec)
+		const searched = searchedOf(situated.situations, spec.kept, { kind: "notes" })
 		const checkAll: BatchCheck<S, F, N, E> = spec.checkAll
 		const drawing: Drawing<S, F> = {
-			situations: spec.situations,
+			situations: situated.situations,
 			spaceUnder: spaceUnderOf(space),
 			print: printOf(spec.show)
 		}
@@ -584,8 +659,12 @@ export const property = {
 			oracle: spec.oracle,
 			kept: spec.kept,
 			kills: spec.kills,
-			...boundedBy(spec, exploreSearch(searched, batchingOf(spec)), searched),
-			keep: keepingOf(drawing, aimPlacesOf(space, spec.situations)),
+			...boundedBy(
+				{ ...spec, budget: situated.budget },
+				exploreSearch(searched, batchingOf(spec)),
+				searched
+			),
+			keep: keepingOf(drawing, aimPlacesOf(space, situated.situations)),
 			ready: batchesReadied(drawing, spec.needs, checkAll)
 		})
 	},
@@ -596,7 +675,7 @@ export const property = {
 	 */
 	exhaustBatched: <S, const F extends string, N extends Needs, E>(
 		space: FiniteSpace<S>,
-		spec: BatchedSpec<S, F, N, E> & Readonly<{ box: string }>
+		spec: BatchedSpec<S, F, N, E> & RequiredSituations<F> & Readonly<{ box: string }>
 	): Property => {
 		const searched = searchedOf(spec.situations, spec.kept, { kind: "notes" })
 		const checkAll: BatchCheck<S, F, N, E> = spec.checkAll
@@ -618,10 +697,32 @@ export const property = {
 		})
 	},
 	/** Concurrent sessions run under every order or a drawn schedule (interleave.ts). */
-	interleave: <C, S extends string, M, O, Q, A, W, N extends Needs, const F extends string, E, J>(
-		space: Space<C> | Aimed<C, F | Interleaved>,
-		spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J> & FiniteVocabulary<F>
-	): Property => exploredAs("interleave")(interleaveExplore(space, spec)),
+	interleave: <
+		C,
+		S extends string,
+		M,
+		O,
+		Q,
+		A,
+		W,
+		N extends Needs,
+		const F extends string,
+		E,
+		J,
+		P extends Space<C> | Aimed<C, F | Interleaved>
+	>(
+		space: P & (Space<C> | Aimed<C, F | Interleaved>),
+		spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J> &
+			Situated<P, F | Interleaved> &
+			FiniteVocabulary<F>
+	): Property => {
+		const { situations, budget } = situatedOf(space, spec)
+		return exploredUnder(
+			"interleave",
+			interleaveExplore(space, { ...spec, situations, budget }),
+			budget
+		)
+	},
 	/**
 	 * Programs of a machine's commands run against the real system and its model (commands.ts): drawn whole, or, for a
 	 * reactive machine, step by step over a mix that may read its case's steering as an explored space does.

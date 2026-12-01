@@ -1089,7 +1089,7 @@ export type InterleaveSpec<
 	F extends string,
 	E,
 	J
-> = Omit<ExploreSpec<C, F | Interleaved, N, never>, "check" | "space"> &
+> = Omit<ExploreSpec<C, F | Interleaved, N, never>, "check" | "space" | "situations" | "budget"> &
 	Readonly<{
 		sessions: (value: C) => Interleave<S, M, Q>
 		driver: (
@@ -1120,7 +1120,8 @@ export const interleaveExplore = <
 	J
 >(
 	space: Space<C> | Aimed<C, F | Interleaved>,
-	spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J>
+	spec: InterleaveSpec<C, S, M, O, Q, A, W, N, F, E, J> &
+		Pick<ExploreSpec<C, F | Interleaved, N, never>, "situations" | "budget">
 ): ExploreSpec<C, F | Interleaved, N, E | J | AfterCycle | InterleavingFailed> => {
 	const { sessions, driver, strategy, judge, ...stated } = spec
 	return {

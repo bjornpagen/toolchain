@@ -27,6 +27,8 @@
  * - An aimed case is the case that ran: the one its failure prints, its token replays, and its kept token runs again.
  * - A steered space reads its case's whole steering: one floor case reaches every pending situation where an aimed
  *   space's reaches its turn's alone, and its token replays it under the pending set it was drawn under.
+ * - An aimed space's steered budget is its aims': under any steered budget the runner states, from none to many past
+ *   its aims, its search reaches every aim's situation and runs at most one steered case per aim.
  * - Replay fidelity: every failure replays alone from its token as the same case under the same steering, is found at
  *   any width, a witness's on every run seed, and its token kept fails as kept.
  *
@@ -36,6 +38,7 @@ import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { casesToTarget } from "#features.ts"
 import { boolean, characterOf, element, finite, int, string } from "#gen.ts"
+import { assertThat, atMost, eq } from "#matcher.ts"
 import { type Case, property, ReplayToken } from "#property.ts"
 import { replayTokenOf } from "#replay.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
@@ -45,6 +48,8 @@ import {
 	aimedSearch,
 	batchedOf,
 	batchedShapes,
+	aimedBudgetRun,
+	aimedBudgetSketches,
 	aimedSketches,
 	aimRecorder,
 	caseOf,
@@ -54,6 +59,8 @@ import {
 	drawsFrom,
 	drawsOnce,
 	endless,
+	EVERY_AIMED,
+	everyAimedSearch,
 	evaluationsAt,
 	failsAfter,
 	fidelityRun,
@@ -978,6 +985,32 @@ export const steeredCase = property.explore(steeredSketches, {
 			replacement:
 				"\t\t\t\treturn space.under(Option.map(steering, (pending) => ({ ...pending, has: pending.aimed })))",
 			why: "A steered space is handed its turn's aim alone, not every pending situation (property.ts spaceUnderOf), so its one floor case reaches one situation and leaves the rest unreached; the steered case property fails."
+		}
+	]
+})
+
+export const aimedSteeredIsOnePerAim = property.explore(aimedBudgetSketches, {
+	needs: {},
+	situations: [],
+	check: () => (sketch) =>
+		Effect.gen(function* () {
+			const verdict = yield* searchedAt(everyAimedSearch, aimedBudgetRun(sketch))
+			assertThat(verdict.kind, eq("explored"), "every aim's situation is reached")
+			if (verdict.kind === "explored") {
+				assertThat(verdict.steered, atMost(EVERY_AIMED), "at most one steered case per aim")
+			}
+		}),
+	oracle: {
+		kind: "universal",
+		name: "an aimed space's search reaches every aim's situation in at most one steered case per aim, under any steered budget the runner states"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/property.ts",
+			original: "\t\t\tbudget: { ...floor, steered: space.aims.length }",
+			replacement: "\t\t\tbudget: floor",
+			why: "An aimed property runs under the runner's steered budget, not one case per aim (property.ts situatedOf): a budget of none leaves a situation the floor missed unreached, and one past a window of aims runs more steered cases than aims; the derived-budget property fails."
 		}
 	]
 })

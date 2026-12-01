@@ -487,34 +487,58 @@ const thenRead =
 		return [[{ key, action }], [{ key: read(key), action: "read" }], ...source.draw(programs)]
 	}
 
+/** A program that reads a key no round wrote, before rounds of its own. */
+const unwrittenPrograms: Gen<Program> = (source) => [
+	[{ key: source.draw(keys), action: "read" }],
+	...source.draw(programs)
+]
+
+/** A program whose first round passes two keys one closure apart, before rounds of its own. */
+const pairedPrograms: Gen<Program> = (source) => {
+	const key = source.draw(keys)
+	return [
+		[
+			{ key, action: "pass" },
+			{ key: { ...key, closure: 1 - key.closure }, action: "pass" }
+		],
+		...source.draw(programs)
+	]
+}
+
 /**
- * Programs, aimed at what a read meets after one write of its key's property: a pass under the same key, a corrupt
- * record, a pass under a key one property, closure, seed policy, toolchain or environment away, a failure after a pass, and a
- * pass read after a newer pass of its property.
+ * Programs, aimed at every situation a read or a round meets: a pass under the same key, a key never written, a pass
+ * cleared by a failure, a pass beside a newer pass of its property, a corrupt record, a pass under a key one property,
+ * closure, toolchain, environment, seed policy or edit away, and two passes written in one round.
  */
-export const aimedPrograms = aimed<Program, CacheSituation>(programs, [
-	["a pass read back", thenRead("pass", (key) => key)],
-	["a corrupt record refused", thenRead("corrupt", (key) => key)],
-	[
-		"a key whose property alone differs from a pass read as none",
-		thenRead("pass", (key) => ({ ...key, property: 1 - key.property }))
-	],
-	[
-		"a key whose closure alone differs from a pass read as none",
-		thenRead("pass", (key) => ({ ...key, closure: 1 - key.closure }))
-	],
-	[
-		"a key whose seed policy alone differs from a pass read as none",
-		thenRead("pass", (key) => ({ ...key, seeds: 1 - key.seeds }))
-	],
-	[
-		"a key whose toolchain alone differs from a pass read as none",
-		thenRead("pass", (key) => ({ ...key, toolchain: 1 - key.toolchain }))
-	],
-	[
-		"a key whose environment alone differs from a pass read as none",
-		thenRead("pass", (key) => ({ ...key, environment: 1 - key.environment }))
-	],
-	["a key read as none after a failure cleared its pass", clearedPrograms],
-	["a pass read beside another pass of its property", keptPrograms]
-])
+export const aimedPrograms = aimed<Program, CacheSituation>(programs, {
+	"a pass read back": thenRead("pass", (key) => key),
+	"a key never passed read as none": unwrittenPrograms,
+	"a key read as none after a failure cleared its pass": clearedPrograms,
+	"a pass read beside another pass of its property": keptPrograms,
+	"a corrupt record refused": thenRead("corrupt", (key) => key),
+	"a key whose property alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		property: 1 - key.property
+	})),
+	"a key whose closure alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		closure: 1 - key.closure
+	})),
+	"a key whose toolchain alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		toolchain: 1 - key.toolchain
+	})),
+	"a key whose environment alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		environment: 1 - key.environment
+	})),
+	"a key whose seed policy alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		seeds: 1 - key.seeds
+	})),
+	"a key whose edit alone differs from a pass read as none": thenRead("pass", (key) => ({
+		...key,
+		edit: Option.isNone(key.edit) ? Option.some({ mutant: 0, content: 0 }) : Option.none()
+	})),
+	"passes of distinct keys written at once": pairedPrograms
+})

@@ -987,12 +987,24 @@ const conditionalWorkspaces =
 		chain: source.draw(boolean)
 	})
 
-/** Generated workspaces, aimed at the conditionals the floor rarely makes decisive. */
-export const aimedWorkspaces = aimed<Workspace, LoadSituation>(workspaces, [
-	["a conditional Node's own condition chooses", conditionalWorkspaces("import", false)],
-	["a conditional the config's condition chooses", conditionalWorkspaces("custom", true)],
-	["a conditional that falls to its default", conditionalWorkspaces("require", true)]
-])
+/**
+ * Generated workspaces, aimed at what module 0 loads: each conditional by a workspace that makes it decisive, which
+ * the floor rarely does, and every other situation by the generated workspaces, which reach it on most draws.
+ */
+export const aimedWorkspaces = aimed<Workspace, LoadSituation>(workspaces, {
+	"a type-only import Node never loads": workspaces,
+	"an inline type import that loads its module": workspaces,
+	"an import cycle": workspaces,
+	"the library's export pattern by self-reference": workspaces,
+	"an imports map naming a bare package": workspaces,
+	"a conditional the config's condition chooses": conditionalWorkspaces("custom", true),
+	"a conditional Node's own condition chooses": conditionalWorkspaces("import", false),
+	"a conditional that falls to its default": conditionalWorkspaces("require", true),
+	"an external's own dependency Node loads beside it": workspaces,
+	"a built-in named bare": workspaces,
+	"a JSON module": workspaces,
+	"a dynamic import": workspaces
+})
 
 /** What a workspace exercises of what Node loads from its module 0, by the model. */
 export type LoadSituation =

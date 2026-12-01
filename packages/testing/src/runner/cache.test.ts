@@ -26,20 +26,6 @@ import { repositoryKeyOf } from "#runner/cache.ts"
  */
 export const verdictsAreWhatWasLastRecorded = property.explore(aimedPrograms, {
 	needs: { digest: digests, directory: scratch },
-	situations: [
-		"a pass read back",
-		"a key never passed read as none",
-		"a key read as none after a failure cleared its pass",
-		"a pass read beside another pass of its property",
-		"a corrupt record refused",
-		"a key whose property alone differs from a pass read as none",
-		"a key whose closure alone differs from a pass read as none",
-		"a key whose toolchain alone differs from a pass read as none",
-		"a key whose environment alone differs from a pass read as none",
-		"a key whose seed policy alone differs from a pass read as none",
-		"a key whose edit alone differs from a pass read as none",
-		"passes of distinct keys written at once"
-	],
 	check:
 		({ digest, directory }, c) =>
 		(program) =>

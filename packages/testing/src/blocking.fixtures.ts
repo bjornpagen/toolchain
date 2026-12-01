@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { regex } from "arkregex"
 import { Array as Arr, Clock, Console, Duration, Effect, Option, String as Str } from "effect"
-import { array, element, finite, type Gen, int } from "#gen.ts"
+import { type Aims, array, element, finite, type Gen, int } from "#gen.ts"
 import { liveSleep, type Silence, watchdogGraceMillis, watchdogWakes } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { type Property, property } from "#property.ts"
@@ -550,16 +550,15 @@ export const settlingRuns: Gen<PlantedRun> = (source) => source.draw(runOf(sourc
 export type BodySituation = `a body that ${Body}`
 
 /** Each body's situation, aimed at by a planted search of that body. */
-export const bodyAims: ReadonlyArray<readonly [BodySituation, Gen<PlantedRun>]> = Arr.map(
-	BODIES,
-	(body) => [`a body that ${body}`, runOf(body)] as const
-)
-
-/** Every body's situation. */
-export const BODY_SITUATIONS: ReadonlyArray<BodySituation> = Arr.map(
-	bodyAims,
-	([situation]) => situation
-)
+export const bodyAims: Aims<PlantedRun, BodySituation> = {
+	"a body that loop": runOf("loop"),
+	"a body that backtrack": runOf("backtrack"),
+	"a body that waits": runOf("waits"),
+	"a body that returns": runOf("returns"),
+	"a body that pauses": runOf("pauses"),
+	"a body that sleeps": runOf("sleeps"),
+	"a body that blocks": runOf("blocks")
+}
 
 /**
  * A case in flight as the main thread holds it when the watchdog asks: whether it has passed the moment its guard would

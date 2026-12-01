@@ -14,6 +14,49 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: an aimed space states its situations and its steered budget (2026-12-01)
+
+A property over an aimed space wrote its situations three times (the feature union, a `*Situations` roster, the aims'
+switch or pair list), paired them with `Arr.map(roster, (s) => [s, aimAt(s)] as const)`, stated them again as
+`situations`, stated `steered: roster.length`, and copied the proof that one steered case per situation suffices into
+its budget's docs. Now the aims are one record and the runner reads the rest off it:
+
+- **`aimed(space, aims)` takes a record keyed by situation** (gen.ts `Aims<A, F> = { readonly [S in F]: Space<A> }`):
+  `aimed(base, { "a mark": markGen, "a point": pointGen })`. The keys are the situations, in order (a replay token's
+  places among them); a situation has an aim because it is a key. The pair list is gone, and with it pair situations as
+  aims: a pair a property requires is reached by its space, which a steered space can aim at. explore.ts's `aimed` draw
+  takes the same record.
+- **A property over an aimed space states neither `situations` nor `steered`** (property.ts Situated): `explore`,
+  `batched` and `interleave` read its situations off the aims' keys and run its steered phase for one case per aim,
+  whatever the runner's steered budget is. Its budget is `{ floor }` alone, or none. Stating `situations`, or
+  `steered` in its budget, is a type error. Each aim must reach its situation on every draw: one that misses fails the
+  property as unreached, so the count is never a guess. A property over any other space states its situations and
+  budget as before; so does `stateful` and `exhaust`, whose features are their machine's or their box's.
+- **Budget docs state only the property's own facts.** The steered count's derivation is stated once, at gen.ts
+  `Aimed`; a property's budget docs state its floor's evidence alone. Owner, unit and scope are the Budget type's
+  (property.ts Budget), not each property's.
+- **`steeredAt(space, aims)`** (gen.ts), with the same record, is a steered space aimed at some of its property's
+  situations: the rest are reached by its draws, so its property states its situations and its steered budget,
+  measured, as before. It is what a property that aims at only some situations, or states a steered budget other than
+  its aims' count, is until it aims at every one. A test of the runner's steering under a budget of its own uses
+  `steered((steering) => …)`.
+
+Before you move `vendor/toolchain` past this section, run the codemod from the repository's root, then the
+formatter:
+
+```
+node vendor/toolchain/packages/testing/scripts/codemod/aimed.ts --repo . --report aimed.tsv
+pnpm format
+```
+
+It reads every `aimed(space, pairs)` whose pairs it can (a literal list of `[situation, space]`, a roster mapped to
+`[situation, <its space>]`, spreads of those, or a name bound to any of them, in its module or imported) and writes the
+record in their order. Where every property that reads the space states situations equal to its aims' keys, in order,
+and a steered budget of their count (or none), the space stays `aimed` and each such property's `situations` and
+`steered` go, with its `@derivation`'s steered clause and its budget block's generic `@owner`, `@unit` and `@scope`;
+every other space becomes `steeredAt`, its properties untouched, so every case stream stays as it was. A roster no
+module reads any more is deleted, with its imports. What it cannot read is listed in the report for a person.
+
 ## Consumer migration: a verdict states its own timeline; the queue goes longest chain first (2026-12-01)
 
 Every search of a run starts at once, so a verdict's "after N s" was where its last round stood in the run's queue,

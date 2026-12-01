@@ -360,14 +360,13 @@ export const drawnReplay = property.explore(sessionSets, {
 
 /** Every session a run started is released, however the run ends, so no reset meets one left open. */
 export const everyStartedSessionReleased = property.explore(
-	aimed(releaseCases(Option.none()), [
-		["a run pruned", releaseCases(Option.some("every order"))],
-		["a run refused", releaseCases(Option.some("every order, the second refused"))],
-		["a judged run left a session part-way", releaseCases(Option.some("a script"))]
-	]),
+	aimed(releaseCases(Option.none()), {
+		"a run pruned": releaseCases(Option.some("every order")),
+		"a run refused": releaseCases(Option.some("every order, the second refused")),
+		"a judged run left a session part-way": releaseCases(Option.some("a script"))
+	}),
 	{
 		needs: {},
-		situations: ["a run pruned", "a run refused", "a judged run left a session part-way"],
 		check: (_resources, c) => (released) =>
 			Effect.gen(function* () {
 				const driver = lockManager<Named>()

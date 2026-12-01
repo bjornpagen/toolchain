@@ -25,7 +25,6 @@
 import { Array as Arr, Effect, Option, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import {
-	BODY_SITUATIONS,
 	bodyAims,
 	endingOf,
 	idOf,
@@ -54,7 +53,6 @@ import { generate, recorder } from "#source.ts"
 
 export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 	needs: { checkout: Checkout.dir },
-	situations: BODY_SITUATIONS,
 	check:
 		({ checkout }, c) =>
 		({ planted, seed }) =>

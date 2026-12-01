@@ -654,9 +654,8 @@ export const aimRecorder = (
 	const aims: Array<boolean> = []
 	return {
 		aims,
-		property: property.explore(aimed(tagged(false), [["x", tagged(true)]]), {
+		property: property.explore(aimed(tagged(false), { x: tagged(true) }), {
 			needs: {},
-			situations: ["x"],
 			check: (_resources, c) => (drawnCase) =>
 				Effect.sync(() => {
 					aims.push(drawnCase.aimed)
@@ -677,9 +676,8 @@ export const aimRecorder = (
  */
 export const failsAfter = (floor: number): Property => {
 	let checked = 0
-	return property.explore(aimed(tagged(false), [["x", tagged(true)]]), {
+	return property.explore(aimed(tagged(false), { x: tagged(true) }), {
 		needs: {},
-		situations: ["x"],
 		check: (_resources, c) => (drawnCase) =>
 			Effect.suspend(() => {
 				checked += 1
@@ -947,9 +945,8 @@ export const aimedSketches: Gen<AimedSketch> = (source) => ({
  * that reaches "rare" and fails, printed as the number.
  */
 export const aimedSearch = (sketch: AimedSketch, kept: ReadonlyArray<Kept>): Property =>
-	property.explore(aimed(int(0, 9), [["rare", constant(sketch.aimedAt)]]), {
+	property.explore(aimed(int(0, 9), { rare: constant(sketch.aimedAt) }), {
 		needs: {},
-		situations: ["rare"],
 		check: (_resources, c) => (value) =>
 			Effect.gen(function* () {
 				if (value === sketch.aimedAt) {
@@ -1041,15 +1038,78 @@ export const steeredSearch = (situations: Arr.NonEmptyReadonlyArray<SteeredSitua
 		)
 	)
 
-/** The aimed inner search over the same situations: a case aimed at a situation reaches it alone. */
+/**
+ * The inner search over the same situations whose case reaches its turn's situation alone, as an aimed space's case
+ * does: a steered space, so the run's own steered budget holds, which an aimed space's aims would fix (gen.ts Aimed).
+ */
 export const aimedOneSearch = (situations: Arr.NonEmptyReadonlyArray<SteeredSituation>): Property =>
 	reachingSearch(
 		situations,
-		aimed(
-			reaching([]),
-			Arr.map(situations, (situation) => [situation, reaching([situation])] as const)
+		steered((steering) =>
+			reaching(
+				Option.match(steering, {
+					onNone: () => [],
+					onSome: (pending) =>
+						Arr.take(
+							Arr.filter(situations, (situation) => pending.aimed(situation)),
+							1
+						)
+				})
+			)
 		)
 	)
+
+/**
+ * What the derived-budget oracle draws: an inner search's identity, the runner's floor, steered budget and steering
+ * window it runs under (the steered budget anywhere from none to many past its aims), and the width it runs at.
+ */
+export type AimedBudgetSketch = Readonly<{
+	label: string
+	floor: number
+	steered: number
+	window: number
+	width: number
+}>
+
+export const aimedBudgetSketches: Gen<AimedBudgetSketch> = (source) => ({
+	label: source.draw(labels),
+	floor: source.draw(int(0, 8)),
+	steered: source.draw(int(0, 40)),
+	window: source.draw(int(1, 8)),
+	width: source.draw(widths)
+})
+
+/**
+ * An inner search aimed at every steered-case situation, each aim reaching its own alone: its space states its
+ * situations and the runner derives its steered budget, one case per aim, whatever the runner's own is.
+ */
+export const everyAimedSearch: Property = property.explore(
+	aimed(reaching([]), {
+		s0: reaching(["s0"]),
+		s1: reaching(["s1"]),
+		s2: reaching(["s2"]),
+		s3: reaching(["s3"]),
+		s4: reaching(["s4"])
+	}),
+	{
+		needs: {},
+		check: (_resources, c) => (value) => Effect.sync(() => c.noteAll(value.reaches)),
+		oracle: planted,
+		kept: [],
+		kills: []
+	}
+)
+
+/** The run of a derived-budget sketch: its witnesses alone, under its runner limits, at its width. */
+export const aimedBudgetRun = (sketch: AimedBudgetSketch): InnerRun => ({
+	...fullRun(sketch.label, 0),
+	reach: "witnesses",
+	limits: { ...runnerLimits, floor: sketch.floor, steered: sketch.steered, window: sketch.window },
+	width: sketch.width
+})
+
+/** How many aims everyAimedSearch's space has: the steered cases its search may run. */
+export const EVERY_AIMED = STEERED_SITUATIONS.length
 
 /** How the replay oracle's inner property fails: on a seventh of its values; on a high draw of a case aimed at "rare";
  * or on a high draw from a case that reached "rare". */
@@ -1111,18 +1171,23 @@ const failingCheck =
 			}
 		})
 
-/** The inner search a fidelity sketch names, keeping `kept`: an exploration aimed at "rare", or an exhaustion of
- * 0..59, which nothing steers. */
+/** The inner search a fidelity sketch names, keeping `kept`: an exploration steered at "rare", under the sketch's
+ * steered budget, or an exhaustion of 0..59, which nothing steers. */
 export const fidelitySearch = (sketch: FidelitySketch, kept: ReadonlyArray<Kept>): Property =>
 	sketch.search === "explore"
-		? property.explore(aimed(fidelityOf(false), [["rare", fidelityOf(true)]]), {
-				needs: {},
-				situations: ["rare"],
-				check: failingCheck(sketch.failing),
-				oracle: planted,
-				kept,
-				kills: []
-			})
+		? property.explore(
+				steered<FidelityCase, "rare">((steering) =>
+					fidelityOf(Option.exists(steering, (pending) => pending.aimed("rare")))
+				),
+				{
+					needs: {},
+					situations: ["rare"],
+					check: failingCheck(sketch.failing),
+					oracle: planted,
+					kept,
+					kills: []
+				}
+			)
 		: property.exhaust(
 				finite(map(int(0, 59), (value): FidelityCase => ({ value, aimed: false }))),
 				{

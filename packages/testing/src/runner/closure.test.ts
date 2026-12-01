@@ -40,20 +40,6 @@ import { moduleClosureAt } from "#runner/module-closure.ts"
  */
 export const closureIsWhatNodeLoads = property.explore(aimedWorkspaces, {
 	needs: { hashing, directory: scratch },
-	situations: [
-		"a type-only import Node never loads",
-		"an inline type import that loads its module",
-		"an import cycle",
-		"the library's export pattern by self-reference",
-		"an imports map naming a bare package",
-		"a conditional the config's condition chooses",
-		"a conditional Node's own condition chooses",
-		"a conditional that falls to its default",
-		"an external's own dependency Node loads beside it",
-		"a built-in named bare",
-		"a JSON module",
-		"a dynamic import"
-	],
 	check:
 		({ hashing: services, directory }, c) =>
 		(workspace) =>

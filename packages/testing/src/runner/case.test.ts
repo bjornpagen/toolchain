@@ -244,16 +244,13 @@ export const synchronousCases = property.explore(
 )
 
 export const caseLifetimes = property.explore(
-	aimed(lifetimes(shortReleases), [
-		["a hung case's cleanup past the grace", lifetimes(pastTheGrace)]
-	]),
+	aimed(lifetimes(shortReleases), {
+		"cases beside the blocking one": lifetimes(shortReleases),
+		"a cleanup that takes time": lifetimes(shortReleases),
+		"a hung case's cleanup past the grace": lifetimes(pastTheGrace)
+	}),
 	{
 		needs: {},
-		situations: [
-			"cases beside the blocking one",
-			"a cleanup that takes time",
-			"a hung case's cleanup past the grace"
-		],
 		check: (_resources, c) => (shape) =>
 			Effect.gen(function* () {
 				if (shape.cases > 1 && shape.width > 1) {

@@ -20,7 +20,9 @@ export type DocsRewritten = Readonly<{
 }>
 
 /** A JSDoc line: its indentation and the text after `* `, or none for any other line. */
-const docLine = (line: string): Option.Option<Readonly<{ indent: string; body: string }>> => {
+export const docLine = (
+	line: string
+): Option.Option<Readonly<{ indent: string; body: string }>> => {
 	const trimmed = Str.trimStart(line)
 	if (!Str.startsWith("* ")(trimmed) && trimmed !== "*") {
 		return Option.none()
@@ -32,11 +34,11 @@ const docLine = (line: string): Option.Option<Readonly<{ indent: string; body: s
 }
 
 /** Whether a doc line opens a tag or closes its comment, ending the paragraph before it. */
-const endsParagraph = (body: string, line: string): boolean =>
+export const endsParagraph = (body: string, line: string): boolean =>
 	Str.startsWith("@")(body) || Str.endsWith("*/")(Str.trim(line))
 
 /** Words laid out on lines of at most `width` characters, the first after `first`, the rest after `rest`. */
-const wrapped = (
+export const wrapped = (
 	words: ReadonlyArray<string>,
 	first: string,
 	rest: string,

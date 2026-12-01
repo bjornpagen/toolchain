@@ -9,6 +9,7 @@ import {
 	Fiber,
 	Formatter,
 	Option,
+	Record as Rec,
 	type Scope,
 	Schema,
 	String as Str
@@ -46,7 +47,7 @@ import {
 	unreachedOf
 } from "#features.ts"
 import { type Corpus, describeBudget, type Fuzz, spent } from "#fuzz.ts"
-import type { Gen } from "#gen.ts"
+import type { Aims, Gen } from "#gen.ts"
 import {
 	abandon,
 	awaitWithinGrace,
@@ -242,23 +243,26 @@ export const sketched = <S, T>(
 })
 
 /**
- * The property takes the generated value, drawn by `generator` unless the case's turn aims at a situation `aims` names
- * (Pending `aimed`), which the generator beside it draws instead: a case constructed to reach it, so the cases of one
- * window aim at distinct requirements.
+ * The property takes the generated value, drawn by `generator` unless the case's turn aims at a situation, a key of
+ * `aims` (gen.ts Aims), whose generator draws it instead: a case constructed to reach it, so the cases of one window
+ * aim at distinct requirements.
  */
 export const aimed = <T, const F extends string>(
 	generator: Gen<T>,
-	aims: ReadonlyArray<readonly [Reached<F>, Gen<T>]>
-): Draw<T, T, F> => ({
-	generator: (steering) =>
-		Option.match(
-			Option.flatMap(steering, (pending) =>
-				Arr.findFirst(aims, ([situation]) => pending.aimed(situation))
+	aims: Aims<T, F>
+): Draw<T, T, F> => {
+	const entries = Rec.toEntries(aims)
+	return {
+		generator: (steering) =>
+			Option.match(
+				Option.flatMap(steering, (pending) =>
+					Arr.findFirst(entries, ([situation]) => pending.aimed(situation))
+				),
+				{ onNone: () => generator, onSome: ([, aim]) => aim }
 			),
-			{ onNone: () => generator, onSome: ([, aim]) => aim }
-		),
-	resolve: (value) => value
-})
+		resolve: (value) => value
+	}
+}
 
 /** The property takes what `resolve` makes of the sketch `generator` draws under the case's steering. */
 export const steered = <S, T, F extends string>(

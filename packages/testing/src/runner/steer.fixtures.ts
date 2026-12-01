@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { aimed, array, finite, type Gen, int, map } from "#gen.ts"
+import { array, finite, type Gen, int, map, steered } from "#gen.ts"
 import { type Case, type Property, property } from "#property.ts"
 import type { Limits } from "#runner/limits.ts"
 import { runnerLimits } from "#runner/limits.ts"
@@ -217,9 +217,10 @@ const turnedBy =
 	(source) => ({ value: source.draw(int(0, 3)), aim })
 
 /**
- * A turns search of `shape`, and what each case it checked was aimed at, in the order checked: each requirement's aim
- * draws its case, which notes that requirement when it reaches (a value of 0), so a case's turn is what it was drawn
- * for. Every other case is drawn unaimed.
+ * A turns search of `shape`, and what each case it checked was aimed at, in the order checked: a case whose turn aims at
+ * a requirement is drawn for it, and notes that requirement when it reaches (a value of 0), so a case's turn is what it
+ * was drawn for. Every other case is drawn unaimed. Its space is steered, not aimed, so its steered budget is the
+ * shape's own, which an aimed space's aims would fix (gen.ts Aimed).
  */
 export const turnsOf = (
 	shape: TurnShape
@@ -229,9 +230,12 @@ export const turnsOf = (
 	return {
 		seen,
 		property: property.explore(
-			aimed(
-				turnedBy(Option.none()),
-				Arr.map(places, (place) => [requirementAt(place), turnedBy(Option.some(place))] as const)
+			steered<Turned, Requirement>((steering) =>
+				turnedBy(
+					Option.flatMap(steering, (pending) =>
+						Arr.findFirst(places, (place) => pending.aimed(requirementAt(place)))
+					)
+				)
 			),
 			{
 				needs: {},

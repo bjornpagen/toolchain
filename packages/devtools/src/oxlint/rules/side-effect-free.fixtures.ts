@@ -1,4 +1,5 @@
 import {
+	type Aims,
 	aimed,
 	array,
 	boolean,
@@ -359,22 +360,60 @@ const outsideMarked = (site: Site): ReadonlyArray<Feature> =>
 		? [`${site.refusal} outside a marked function`]
 		: []
 
+/** A program whose first function is marked and breaks `refusal`. */
+const brokenInMarked = (refusal: Refusal): Gen<Program> =>
+	programOf(functionOf(marked, brokenSites(refusal)))
+
+/** A program whose first function is unmarked and breaks `refusal`, which the rule reports there too. */
+const brokenOutside = (refusal: Anywhere): Gen<Program> =>
+	programOf(functionOf(unmarked, brokenSites(refusal)))
+
+/** Programs of up to three functions, each marked or not, of up to three sites each. */
+const anyProgram = programOf(functionOf(anyMark, anySite))
+
 /**
  * The marked-function property's space: programs of up to three functions, each marked or not, of up to three sites
- * each; aimed, for each clause a site may break, at a program whose first function is marked and breaks it, and for
- * each clause of a callback, at a program whose first function is unmarked and breaks it, which the rule reports there
- * too.
+ * each; aimed, for each clause a site may break, at a program whose first function is marked and breaks it, for each
+ * clause of a callback, at a program whose first function is unmarked and breaks it, which the rule reports there too,
+ * and for the shapes most programs have (a proven site, an unmarked function, a misplaced mark, several functions), at
+ * the programs themselves.
  */
-export const programs = aimed(programOf(functionOf(anyMark, anySite)), [
-	...Arr.map(REFUSALS, (refusal): readonly [Feature, Gen<Program>] => [
-		`${refusal} in a marked function`,
-		programOf(functionOf(marked, brokenSites(refusal)))
-	]),
-	...Arr.map(ANYWHERE, (refusal): readonly [Feature, Gen<Program>] => [
-		`${refusal} outside a marked function`,
-		programOf(functionOf(unmarked, brokenSites(refusal)))
-	])
-])
+export const programs = aimed(anyProgram, {
+	"a proven site in a marked function": anyProgram,
+	"an outer variable written in a marked function": brokenInMarked("an outer variable written"),
+	"an outer variable read in a marked function": brokenInMarked("an outer variable read"),
+	"a property written in a marked function": brokenInMarked("a property written"),
+	"a property changed in a marked function": brokenInMarked("a property changed"),
+	"a property deleted in a marked function": brokenInMarked("a property deleted"),
+	"a parameter called in a marked function": brokenInMarked("a parameter called"),
+	"a global called in a marked function": brokenInMarked("a global called"),
+	"a global's method called in a marked function": brokenInMarked("a global's method called"),
+	"a builtin call no proof covers in a marked function": brokenInMarked(
+		"a builtin call no proof covers"
+	),
+	"Math.random called in a marked function": brokenInMarked("Math.random called"),
+	"a value frozen it does not build in a marked function": brokenInMarked(
+		"a value frozen it does not build"
+	),
+	"toString called on a value in a marked function": brokenInMarked("toString called on a value"),
+	"an unproven constant read in a marked function": brokenInMarked("an unproven constant read"),
+	"a callback literal that breaks the contract in a marked function": brokenInMarked(
+		"a callback literal that breaks the contract"
+	),
+	"a callback no proof covers in a marked function": brokenInMarked("a callback no proof covers"),
+	"what a call returns called in a marked function": brokenInMarked("what a call returns called"),
+	"an unlisted import called in a marked function": brokenInMarked("an unlisted import called"),
+	"a forbidden node in a marked function": brokenInMarked("a forbidden node"),
+	"a callback literal that breaks the contract outside a marked function": brokenOutside(
+		"a callback literal that breaks the contract"
+	),
+	"a callback no proof covers outside a marked function": brokenOutside(
+		"a callback no proof covers"
+	),
+	"an unmarked function": anyProgram,
+	"a misplaced mark": anyProgram,
+	"a program of several functions": anyProgram
+} satisfies Aims<Program, Feature>)
 
 /** A proof's own module: the proven functions and constant as the options claim them, or one claim broken. */
 export type Home = Readonly<{ code: string; reports: number; broken: boolean }>

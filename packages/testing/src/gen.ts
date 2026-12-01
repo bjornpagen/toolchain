@@ -1,6 +1,6 @@
-import { Array as Arr, Option, Schema } from "effect"
+import { Array as Arr, Option, Record as Rec, Schema } from "effect"
 import { enumerated, firstBranch, nextBranch } from "#enumerate.ts"
-import type { Pending, Reached } from "#features.ts"
+import type { Pending } from "#features.ts"
 import {
 	forcedChooser,
 	type Generated,
@@ -107,21 +107,38 @@ export const element = <const A>(values: ReadonlyArray<A> & Readonly<{ 0: A }>):
 	} as const)
 
 /**
- * A space whose cases aim at the required situations still pending: a case whose turn aims at a situation `aims` names
- * is drawn from the space beside it, a case constructed to reach it, and every other case from `space`. The cases of one
+ * For each situation a property requires, the space that reaches it on every draw: one record whose keys are the
+ * situations, so they are written once, there, and a situation has an aim by construction (no roster beside it to
+ * forget one in). Its keys' order is the situations' order, a replay token's places among them.
+ */
+export type Aims<A, F extends string> = { readonly [S in F]: Space<A> }
+
+/**
+ * A space whose cases aim at the required situations still pending: a case whose turn aims at a situation is drawn
+ * from that situation's aim, a case constructed to reach it, and every other case from `space`. The cases of one
  * steering window aim at distinct pending requirements (features.ts Turns).
+ *
+ * A property over an aimed space states neither its situations nor its steered budget: the runner reads both off the
+ * space (property.ts situatedOf). Its situations are the aims' keys, in order. Its steered budget is one case per
+ * situation: each aim reaches its situation on every draw, and the turns aim a window's cases at distinct pending
+ * situations, so no situation is pending after as many steered cases as there are aims. An aim that misses its
+ * situation fails the property as unreached, so the count is never a guess.
  */
 export type Aimed<A, F extends string> = Readonly<{
 	kind: "aimed"
 	space: Space<A>
-	aims: ReadonlyArray<readonly [Reached<F>, Space<A>]>
+	aims: ReadonlyArray<readonly [F, Space<A>]>
 }>
 
-/** A space aimed at pending situations: `space`, and for each situation of `aims` the space that reaches it. */
+/** A space aimed at its situations: `space`, and for each situation, a key of `aims`, the space that reaches it. */
 export const aimed = <A, const F extends string>(
 	space: Space<A>,
-	aims: ReadonlyArray<readonly [Reached<F>, Space<A>]>
-): Aimed<A, F> => ({ kind: "aimed", space, aims })
+	aims: Aims<A, F>
+): Aimed<A, F> => ({
+	kind: "aimed",
+	space,
+	aims: Rec.toEntries(aims)
+})
 
 /**
  * A space read of its case's steering (features.ts Pending): none for a case of the rotating stream; for a case of the
@@ -139,6 +156,27 @@ export type Steered<A, F extends string> = Readonly<{
 export const steered = <A, const F extends string>(
 	under: (steering: Option.Option<Pending<F>>) => Space<A>
 ): Steered<A, F> => ({ kind: "steered", under })
+
+/**
+ * A steered space aimed at some of its property's situations: a case whose turn aims at a situation, a key of `aims`,
+ * is drawn from that situation's space, and every other case from `space`, so a situation `aims` leaves out is reached
+ * by the draws alone. A steered space, so its property states its situations and its steered budget, measured, where
+ * aiming at every situation (aimed) derives both.
+ */
+export const steeredAt = <A, const F extends string>(
+	space: Space<A>,
+	aims: Aims<A, F>
+): Steered<A, F> => {
+	const entries = Rec.toEntries(aims)
+	return steered((steering) =>
+		Option.match(
+			Option.flatMap(steering, (pending) =>
+				Arr.findFirst(entries, ([situation]) => pending.aimed(situation))
+			),
+			{ onNone: () => space, onSome: ([, aim]) => aim }
+		)
+	)
+}
 
 /**
  * `space`, and beside it the values regressions recorded, each reachable only through its replay token: every case a
