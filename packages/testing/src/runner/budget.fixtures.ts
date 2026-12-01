@@ -38,6 +38,10 @@ const Recorded = Schema.fromJsonString(
 		report: Schema.Struct({
 			run: Schema.Finite,
 			metered: Schema.Finite,
+			pooled: Schema.Finite,
+			workersStarted: Schema.Finite,
+			readying: Schema.Finite,
+			workersOther: Schema.Finite,
 			workerStarts: Schema.Array(Schema.Finite),
 			rows: Schema.Array(
 				Schema.Struct({ label: Schema.String, imports: Schema.Array(Schema.Finite) })
@@ -330,9 +334,12 @@ export const WIDTH_PARTITION_SHARE = 1 / 2
 /** A width a run is made at beside one worker, and the shape of the cases each of its properties runs. */
 export type WidthRun = Readonly<{ workers: number; shape: "many short cases" | "few long cases" }>
 
+/** The most workers a width case runs on: four, one for each of the consumer's properties. */
+const WIDEST = 4
+
 /** Two or four workers, and each shape: xp's many short cases, mastery-narration's few long ones. */
 export const widthRuns = finite((source): WidthRun => ({
-	workers: source.draw(element([2, 4] as const)),
+	workers: source.draw(element([2, WIDEST] as const)),
 	shape: source.draw(element(["many short cases", "few long cases"] as const))
 }))
 
@@ -344,31 +351,89 @@ const workText = (rounds: number): string =>
 	`let total = 0; for (let round = 0; round < ${String(rounds)}; round++) { const items = Array.from({ length: 2000 }, (_, at) => (at * 7919) % 1009); items.sort((a, b) => a - b); total += items.reduce((sum, item) => sum + item, 0) }; if (total < 0) throw new Error("negative")`
 
 /**
- * The width consumer's files: its manifest, its runner config (unjudgedConfig), and four test modules of one property
- * each, so a run of more workers spreads them (runner/schedule.ts keeps a module's properties together): many short
- * cases each (explore's), or few long ones (an exhaustion of three).
+ * The width consumer's layout: the budget consumers' (layout) with a lockfile, so the run's parent can hash a module's
+ * closure (runner/module-closure.ts finds its workspace by the lockfile nearest above its root).
+ */
+const widthLayout: Layout = { ...layout, lockfile: true }
+
+/**
+ * How many modules each of the width consumer's chains holds (widthFiles): enough that the run's parent's walk of one
+ * chain, which each worker the run forks asks for once (walkedNeed), costs more of the parent's CPU while its pools run
+ * than the worker's own start and readying cost it, so a wider run's pooled CPU grows past everything else it spends
+ * beyond the narrower run's, by construction, and a run part that counts it grows past the partition's share.
+ *
+ * @limitKind provisional
+ * @owner the testing library's budget properties (budget.test.ts aRunsPartHoldsNoWidth)
+ * @unit modules in one chain, each of about 1.3 kB
+ * @scope each of the four chains of each width consumer
+ * @guards fewer, and a wider run's pooled CPU may grow by less than its workers' starts and readyings, so a run part that
+ *   counts the parent's CPU while its pools run grows by less than the partition's share of its side spend and the
+ *   property cannot tell it apart: the kill census of 2026-11-30 at toolchain 0d007fc1 and at 8dc4da26 found the
+ *   property's kill surviving with no chain (every witness passed), its parent's per-worker machinery cheaper than the
+ *   starts beside it
+ * @measure the property asserts what this must make true (aRunsPartHoldsNoWidth `walks`): the wider run's pooled CPU
+ *   grown past its workers' starts, readyings and other work grown, each run's record stating both; a case red there
+ *   asks for more modules
+ * @origin set at 3,000 on 2026-11-30 against a worker's start of about 0.8 s (WORKER_START_BUDGET's evidence) and a
+ *   parse and hash of a module of this size of well under a millisecond of the parent's CPU: about 1 to 3 s a chain
+ * @recorded 2026-11-30
+ */
+const CHAIN_MODULES = 3000
+
+/**
+ * Module `at` of chain `chain`, `chains/<chain>/link-<at>.ts`: a table of a hundred numbers beside it, so parsing it is
+ * a module's work, and an import of the next module of the chain but for the last.
+ */
+const linkFile = (chain: number, at: number): readonly [string, string] => [
+	`chains/${String(chain)}/link-${String(at)}.ts`,
+	`${at < CHAIN_MODULES ? `import { link as next } from "./link-${String(at + 1)}.ts"\n\n` : ""}export const table = [${Arr.join(
+		Array.from({ length: 100 }, (_, cell) => String((at * 7919 + cell * 104_729) % 1_000_003)),
+		", "
+	)}]\n\nexport const link = ${at < CHAIN_MODULES ? "next" : String(chain)} + table.length\n`
+]
+
+/**
+ * The width consumer's need that walks a chain of its own on each worker: its open asks the run's parent for the closure
+ * hash of the first module of the chain its worker's index names (ModuleClosure hashOf), which the parent walks once a
+ * run, every module of the chain parsed and hashed in the parent while its pools run; no test module imports a chain,
+ * so no verdict key reads one. A run on one worker walks one chain, one on two or four as many as it forks workers.
+ */
+const walkedNeed = `import { Effect } from "effect"\nimport { ModuleClosure, WorkerIndex } from "@bjornpagen/testing/property"\n\nexport const walked = {\n\tkey: "budget walked",\n\tbudget: 60000,\n\trunNeeds: [],\n\topen: Effect.gen(function* () {\n\t\tconst closures = yield* ModuleClosure\n\t\tconst worker = yield* WorkerIndex\n\t\tconst hash = yield* closures.hashOf(new URL(\`../chains/\${String(worker.index)}/link-1.ts\`, import.meta.url).href)\n\t\treturn Effect.succeed(hash)\n\t})\n}\n`
+
+/**
+ * The width consumer's files: its manifest and lockfile's layout (widthLayout), its runner config (unjudgedConfig), a
+ * chain of CHAIN_MODULES modules for each worker the widest run forks, the need that walks its worker's chain
+ * (walkedNeed), and four test modules of one property each over it, so a run of more workers spreads them
+ * (runner/schedule.ts keeps a module's properties together): many short cases each (explore's), or few long ones (an
+ * exhaustion of three).
  */
 const widthFiles = (shape: WidthRun["shape"]): ReadonlyArray<readonly [string, string]> => [
-	["package.json", manifestOf(layout)],
+	["package.json", manifestOf(widthLayout)],
 	["test.config.ts", unjudgedConfig],
+	["test/walked.ts", walkedNeed],
+	...Array.from({ length: WIDEST * CHAIN_MODULES }, (_, at) =>
+		linkFile(Math.floor(at / CHAIN_MODULES), (at % CHAIN_MODULES) + 1)
+	),
 	...Array.from({ length: 4 }, (_, at): readonly [string, string] => [
 		`test/part${String(at)}.test.ts`,
 		shape === "many short cases"
-			? `import { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nexport const part${String(at)} = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => () => Effect.sync(() => { ${workText(4)} }),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
-			: `import { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\n\nexport const part${String(at)} = property.exhaust(finite((source) => source.draw(int(0, 2))), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: () => () => Effect.sync(() => { ${workText(400)} }),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
+			? `import { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { walked } from "./walked.ts"\n\nexport const part${String(at)} = property.explore(int(0, 9), {\n\tneeds: { walked },\n\tsituations: [],\n\tcheck: ({ walked: hash }) => () => Effect.flatMap(hash, () => Effect.sync(() => { ${workText(4)} })),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
+			: `import { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { walked } from "./walked.ts"\n\nexport const part${String(at)} = property.exhaust(finite((source) => source.draw(int(0, 2))), {\n\tneeds: { walked },\n\tsituations: [],\n\tcheck: ({ walked: hash }) => () => Effect.flatMap(hash, () => Effect.sync(() => { ${workText(400)} })),\n\toracle: { kind: "specification", name: "a sort sums" },\n\tkept: [],\n\tkills: []\n})\n`
 	])
 ]
 
 /**
  * What the width consumer's runs at one worker and at `workers` spent, as their records say: each run's run part, and
  * everything else it spent (its workers' starts and readyings, its parent's CPU while its pools ran and its run needs'
- * opens).
+ * opens); and how much more the wider run's parent spent while its pools ran, and its workers spent beyond their cases.
  */
 type WidthSeen = Readonly<{
 	narrow: number
 	wide: number
 	narrowRest: number
 	wideRest: number
+	pooledGrown: number
+	workersGrown: number
 }>
 
 /**
@@ -384,15 +449,19 @@ export const widthSeen = (
 	Effect.gen(function* () {
 		const narrowConsumer = `${narrowDirectory}/consumer`
 		const wideConsumer = `${wideDirectory}/consumer`
-		yield* consumerIn(narrowConsumer, layout, library, widthFiles(run.shape))
-		yield* consumerIn(wideConsumer, layout, library, widthFiles(run.shape))
+		yield* consumerIn(narrowConsumer, widthLayout, library, widthFiles(run.shape))
+		yield* consumerIn(wideConsumer, widthLayout, library, widthFiles(run.shape))
 		const narrow = yield* recordOn(narrowDirectory, narrowConsumer, 1)
 		const wide = yield* recordOn(wideDirectory, wideConsumer, run.workers)
+		const workersOwn = (spent: Spent): number =>
+			spent.workersStarted + spent.readying + spent.workersOther
 		return {
 			narrow: narrow.run,
 			wide: wide.run,
 			narrowRest: narrow.metered - narrow.run,
-			wideRest: wide.metered - wide.run
+			wideRest: wide.metered - wide.run,
+			pooledGrown: wide.pooled - narrow.pooled,
+			workersGrown: workersOwn(wide) - workersOwn(narrow)
 		} satisfies WidthSeen
 	})
 

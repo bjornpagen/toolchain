@@ -237,8 +237,13 @@ export const aWorkerStartsWithinItsBudget = property.exhaust(startWorkers, {
  * own so a wider run spreads them, run on one worker and on two or four, each property's cases many and short (xp's
  * shape) or few and long (mastery-narration's). A wider run forks, feeds and watches more workers, which its parent's
  * CPU while its pools run holds (runner/usage.ts RunUsage `pooled`), so its run part grows by less than half of what it
- * spends beyond the narrower run's in all. Its properties stay one on each worker however wide (a module's cases keep to
- * one), so the first cases each worker runs cold are as many at each width; aRunsPartHoldsNoWarmUp states their part.
+ * spends beyond the narrower run's in all. Each worker's need asks the parent for the closure walk of a chain of its own
+ * (budget.fixtures.ts walkedNeed), so the wider run's pooled CPU grows by about a walk for each worker it forks more, past
+ * what its workers' starts and readyings grow by, which the property states first (`walks`): a run part that counted
+ * the pooled CPU would then grow past the partition's share, by construction, where without the walks the parent's
+ * per-worker machinery cost less than the starts beside it and the kill survived (census 7, 2026-11-30). Its properties
+ * stay one on each worker however wide (a module's cases keep to one), so the first cases each worker runs cold are as
+ * many at each width; aRunsPartHoldsNoWarmUp states their part.
  * Each run writes the consumer from the checkout's own library (Checkout.dir). Oracle: the specification, over each
  * run's own record.
  */
@@ -258,12 +263,19 @@ export const aRunsPartHoldsNoWidth = property.exhaust(widthRuns, {
 				const beside = seen.wideRest - seen.narrowRest
 				assert.deepEqual(
 					{
+						walks:
+							seen.pooledGrown > seen.workersGrown
+								? "the parent's walks grew its pooled CPU past its workers' own"
+								: `pooled grew ${String(seen.pooledGrown)} ms, the workers' own ${String(seen.workersGrown)} ms`,
 						run:
 							grown < beside * WIDTH_PARTITION_SHARE
 								? "grown by less than half of what the wider run spent beside it"
 								: `${String(seen.narrow)} ms on one worker, ${String(seen.wide)} ms on ${String(run.workers)}, ${String(beside)} ms more beside it`
 					},
-					{ run: "grown by less than half of what the wider run spent beside it" }
+					{
+						walks: "the parent's walks grew its pooled CPU past its workers' own",
+						run: "grown by less than half of what the wider run spent beside it"
+					}
 				)
 			}),
 	oracle: {
