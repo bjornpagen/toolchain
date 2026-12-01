@@ -30,6 +30,7 @@
 		"./mutate": "./src/mutate.ts",
 		"./mutants": "./src/mutants.ts",
 		"./lsw": "./src/lsw.ts",
+		"./matcher": "./src/matcher.ts",
 		"./oracle": "./src/oracle.ts",
 		"./random": "./src/random.ts",
 		"./scope": "./src/scope.ts",

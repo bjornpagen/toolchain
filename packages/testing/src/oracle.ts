@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Equal, Formatter, Hash, Option, Schema } from "effect"
+import { bagDifference } from "#matcher.ts"
 
 /**
  * How two answers may differ and still agree: a difference in words, or none. A test asserts exactly what its contract
@@ -35,85 +36,37 @@ export const ordered =
  */
 export const structuralHash = (item: unknown): number => Hash.hash(item)
 
-/** Items grouped by their key, each group in the order its items come: what a set comparison compares within. */
-const groupsOf = <A>(
-	key: (item: A) => number,
-	values: ReadonlyArray<A>
-): ReadonlyMap<number, ReadonlyArray<A>> => {
-	const groups = new Map<number, Array<A>>()
-	for (const value of values) {
-		const at = key(value)
-		const group = groups.get(at)
-		if (group === undefined) {
-			groups.set(at, [value])
-		} else {
-			group.push(value)
-		}
-	}
-	return groups
-}
-
-/** The first item of `values` a later item of its own group repeats, by `item`, if one does. */
-const repeatOf = <A>(
-	item: Equivalence<A>,
-	values: ReadonlyArray<A>,
-	groups: ReadonlyMap<number, ReadonlyArray<A>>,
-	key: (item: A) => number
-): Option.Option<A> =>
-	Arr.findFirst(values, (value) => {
-		const group = groups.get(key(value)) ?? []
-		const at = group.indexOf(value)
-		return Arr.some(Arr.drop(group, at + 1), (later) => Option.isNone(item(value, later)))
-	})
-
-/** Whether `value` has an equal, by `item`, in the group of `groups` its key names. */
-const heldIn = <A>(
-	item: Equivalence<A>,
-	groups: ReadonlyMap<number, ReadonlyArray<A>>,
-	key: (item: A) => number,
-	value: A
-): boolean => Arr.some(groups.get(key(value)) ?? [], (other) => Option.isNone(item(value, other)))
-
 /**
  * The same items, in any order, each compared by `item`, where neither side holds an item twice: an answer that repeats
  * an item is not the set its contract names, so a repeat on either side is a difference, which names the repeated item,
  * and never folds away. It is the one unordered comparison: no answer is a multiset. `key` hashes an item consistently
  * with `item`, so items `item` finds equal have one key (structuralHash is that key for `exact`, and for a row
- * compared by its columns' own equality a hash of their canonical forms). Items are grouped by key and compared only
- * within their group, so a comparison takes time linear in the answers when keys spread, and a repeat or a difference
- * is found without comparing every pair.
+ * compared by its columns' own equality a hash of their canonical forms). The comparison is matcher.ts's bagDifference,
+ * which tallies each side by key and compares only within a key's group, so it takes time linear in the answers when
+ * keys spread, and finds a repeat or a difference without comparing every pair.
  */
 export const set =
 	<A>(key: (item: NoInfer<A>) => number, item: Equivalence<A>): Equivalence<ReadonlyArray<A>> =>
 	(left, right) => {
-		const leftGroups = groupsOf(key, left)
-		const rightGroups = groupsOf(key, right)
-		const repeated = Arr.findFirst(
-			[
-				["left", left, leftGroups],
-				["right", right, rightGroups]
-			] as const,
-			([, values, groups]) => Option.isSome(repeatOf(item, values, groups, key))
+		const difference = bagDifference(key, (one: A, other: A) => Option.isNone(item(one, other)))(
+			left,
+			right
+		)
+		const repeated = Option.orElse(
+			Option.map(difference.repeatedActual, (value) => ["left", value] as const),
+			() => Option.map(difference.repeatedExpected, (value) => ["right", value] as const)
 		)
 		return Option.match(repeated, {
-			onNone: () => {
-				const onlyLeft = Arr.filter(left, (value) => !heldIn(item, rightGroups, key, value))
-				const onlyRight = Arr.filter(
-					right,
-					(value) => !heldIn((one, other) => item(other, one), leftGroups, key, value)
-				)
-				return Arr.isReadonlyArrayEmpty(onlyLeft) && Arr.isReadonlyArrayEmpty(onlyRight)
+			onSome: ([side, value]) =>
+				Option.some(
+					`${side} holds ${Formatter.format(value)} more than once, and a set holds an item once`
+				),
+			onNone: () =>
+				Arr.isReadonlyArrayEmpty(difference.extra) && Arr.isReadonlyArrayEmpty(difference.missing)
 					? Option.none()
 					: Option.some(
-							`only left: ${Formatter.format(onlyLeft)}; only right: ${Formatter.format(onlyRight)}`
+							`only left: ${Formatter.format(Arr.map(difference.extra, (t) => t.element))}; only right: ${Formatter.format(Arr.map(difference.missing, (t) => t.element))}`
 						)
-			},
-			onSome: ([side, values, groups]) =>
-				Option.map(
-					repeatOf(item, values, groups, key),
-					(value) =>
-						`${side} holds ${Formatter.format(value)} more than once, and a set holds an item once`
-				)
 		})
 	}
 

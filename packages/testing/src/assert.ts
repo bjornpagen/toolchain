@@ -2,6 +2,7 @@ import { AssertionError } from "node:assert"
 import strict from "node:assert/strict"
 import { inspect, isDeepStrictEqual } from "node:util"
 import { Array as Arr, Effect, Option, Record as Rec, String as Str } from "effect"
+import { assertThat, isMatcher, Matcher, setOf } from "#matcher.ts"
 
 export { AssertionError } from "node:assert"
 
@@ -125,27 +126,9 @@ export const assert: Assert = {
  */
 const isList = (value: unknown): value is ReadonlyArray<unknown> => Arr.isArray(value)
 
-/**
- * A pattern that stands for every value it accepts, inside an expected value of `like`, `matchesObject`, `contains`,
- * `lacks` or `containsEqual`. Its values come only from `matchers`.
- */
-class Matcher {
-	readonly description: string
-	readonly test: (value: unknown) => boolean
-	constructor(description: string, test: (value: unknown) => boolean) {
-		this.description = description
-		this.test = test
-	}
-	[inspect.custom](): string {
-		return this.description
-	}
-}
-
-export type { Matcher }
-
 /** An expected value at the actual value's type, with a Matcher allowed in place of any part of it. */
 export type Pattern<T> =
-	| Matcher
+	| Matcher<unknown>
 	| (T extends ReadonlyArray<infer E>
 			? ReadonlyArray<Pattern<E>>
 			: T extends object
@@ -158,7 +141,7 @@ export type Pattern<T> =
  * would be optional, and a plain value such as a string would pass for one.
  */
 export type PartialPattern<T> =
-	| Matcher
+	| Matcher<unknown>
 	| ([T] extends [Option.Option<infer A>]
 			? Option.Option<PartialPattern<A>>
 			: T extends ReadonlyArray<infer E>
@@ -166,8 +149,6 @@ export type PartialPattern<T> =
 				: T extends object
 					? { readonly [K in keyof T]?: PartialPattern<T[K]> }
 					: T)
-
-const isMatcher = (value: unknown): value is Matcher => value instanceof Matcher
 
 /**
  * Every property of a non-null object reads as some value, which `unknown` describes, so this claims no more than it
@@ -220,7 +201,7 @@ const ownKeys = (value: object): Array<PropertyKey> =>
  */
 const agrees = (actual: unknown, pattern: unknown, partial: boolean): boolean => {
 	if (isMatcher(pattern)) {
-		return pattern.test(actual)
+		return pattern.explain(actual).matched
 	}
 	if (Option.isOption(pattern)) {
 		return (
@@ -260,6 +241,10 @@ const agrees = (actual: unknown, pattern: unknown, partial: boolean): boolean =>
 	return Arr.every(keys, (key) => key in actual && agrees(actual[key], pattern[key], partial))
 }
 
+/** A pattern of `matchers`: a Matcher of any value, its negation the description's. */
+const pattern = (description: string, test: (value: unknown) => boolean): Matcher<unknown> =>
+	new Matcher(description, `not ${description}`, (value) => ({ matched: test(value), why: "" }))
+
 export const matchers = {
 	/**
 	 * Any value of the class, or for a primitive class (String, Number, BigInt, Boolean, Symbol, Function, Object)
@@ -267,8 +252,8 @@ export const matchers = {
 	 */
 	any: (
 		type: (abstract new (...args: never) => unknown) | BigIntConstructor | SymbolConstructor
-	): Matcher =>
-		new Matcher(`matchers.any(${type.name})`, (value) => {
+	): Matcher<unknown> =>
+		pattern(`matchers.any(${type.name})`, (value) => {
 			if (type === String) {
 				return typeof value === "string" || value instanceof String
 			}
@@ -293,11 +278,11 @@ export const matchers = {
 			return type !== BigInt && type !== Symbol && value instanceof type
 		}),
 	/** Any value but null and undefined. */
-	anything: (): Matcher =>
-		new Matcher("matchers.anything()", (value) => value !== null && value !== undefined),
+	anything: (): Matcher<unknown> =>
+		pattern("matchers.anything()", (value) => value !== null && value !== undefined),
 	/** An array holding, for each expected element, some element equal to it under `like`, in any order. */
-	arrayContaining: (expected: ReadonlyArray<unknown>): Matcher =>
-		new Matcher(
+	arrayContaining: (expected: ReadonlyArray<unknown>): Matcher<unknown> =>
+		pattern(
 			`matchers.arrayContaining(${inspect(expected)})`,
 			(value) =>
 				isList(value) &&
@@ -306,8 +291,8 @@ export const matchers = {
 				)
 		),
 	/** An object with at least the expected properties, each equal under `like`. */
-	objectContaining: (expected: Readonly<Record<string, unknown>>): Matcher =>
-		new Matcher(
+	objectContaining: (expected: Readonly<Record<string, unknown>>): Matcher<unknown> =>
+		pattern(
 			`matchers.objectContaining(${inspect(expected)})`,
 			(value) =>
 				isKeyed(value) &&
@@ -316,13 +301,13 @@ export const matchers = {
 					([key, item]) => key in value && agrees(value[key], item, false)
 				)
 		),
-	stringContaining: (expected: string): Matcher =>
-		new Matcher(
+	stringContaining: (expected: string): Matcher<unknown> =>
+		pattern(
 			`matchers.stringContaining(${inspect(expected)})`,
 			(value) => typeof value === "string" && Str.includes(expected)(value)
 		),
-	stringMatching: (expected: RegExp | string): Matcher =>
-		new Matcher(
+	stringMatching: (expected: RegExp | string): Matcher<unknown> =>
+		pattern(
 			`matchers.stringMatching(${inspect(expected)})`,
 			(value) =>
 				typeof value === "string" &&
@@ -354,9 +339,9 @@ export const assertionFailed = (
 }
 
 /** Whether the collection holds `needle`: an element identical to it (===), or one the Matcher accepts. */
-const found = <T>(haystack: ReadonlyArray<T> | ReadonlySet<T>, needle: T | Matcher): boolean => {
+const found = <T>(haystack: ReadonlyArray<T> | ReadonlySet<T>, needle: T | Matcher<T>): boolean => {
 	for (const item of haystack) {
-		if (isMatcher(needle) ? needle.test(item) : item === needle) {
+		if (isMatcher(needle) ? needle.explain(item).matched : item === needle) {
 			return true
 		}
 	}
@@ -366,7 +351,7 @@ const found = <T>(haystack: ReadonlyArray<T> | ReadonlySet<T>, needle: T | Match
 /** `haystack` holds `needle`, by identity (===) or by a Matcher. */
 export function contains<T>(
 	haystack: ReadonlyArray<T> | ReadonlySet<T>,
-	needle: NoInfer<T> | Matcher,
+	needle: NoInfer<T> | Matcher<NoInfer<T>>,
 	...why: Why
 ): void {
 	if (!found(haystack, needle)) {
@@ -383,7 +368,7 @@ export function contains<T>(
 /** `haystack` does not hold `needle`, in the sense of `contains`. */
 export function lacks<T>(
 	haystack: ReadonlyArray<T> | ReadonlySet<T>,
-	needle: NoInfer<T> | Matcher,
+	needle: NoInfer<T> | Matcher<NoInfer<T>>,
 	...why: Why
 ): void {
 	if (found(haystack, needle)) {
@@ -516,53 +501,15 @@ export const failureOf = <E, R>(effect: Effect.Effect<unknown, E, R>): Effect.Ef
 	})
 
 /**
- * `actual` holds the elements of `expected`, each once, in any order: equality of sets, each element compared as
- * deepStrictEqual compares, where neither side holds an element twice, since an answer that repeats an element is no
- * set and a repeat is never folded away. It states an unordered result's contract, where sorting both sides would order
- * objects by their text and compare an order the contract leaves open. Matching is greedy, which is exact for an
- * equivalence relation.
+ * `actual` holds the elements of `expected`, each once, in any order: `assertThat(actual, setOf(expected))`, equality
+ * of sets, where a side that repeats an element is no set and fails naming the repeat.
  */
 export function unorderedEqual<T>(
 	actual: ReadonlyArray<T>,
 	expected: ReadonlyArray<NoInfer<T>>,
 	...why: Why
 ): void {
-	for (const [side, elements] of [
-		["actual", actual],
-		["expected", expected]
-	] as const) {
-		const repeated = Arr.findFirst(elements, (element, at) =>
-			Arr.some(Arr.drop(elements, at + 1), (later) => isDeepStrictEqual(element, later))
-		)
-		if (Option.isSome(repeated)) {
-			assertionFailed(
-				why,
-				actual,
-				expected,
-				"unorderedEqual",
-				`Expected each element once, in any order: the ${side} side holds ${inspect(repeated.value, { depth: 8 })} more than once.`
-			)
-		}
-	}
-	const unmatched = [...expected]
-	const extra: Array<T> = []
-	for (const element of actual) {
-		const at = Arr.findFirstIndex(unmatched, (wanted) => isDeepStrictEqual(element, wanted))
-		if (Option.isNone(at)) {
-			extra.push(element)
-		} else {
-			unmatched.splice(at.value, 1)
-		}
-	}
-	if (extra.length > 0 || unmatched.length > 0) {
-		assertionFailed(
-			why,
-			actual,
-			expected,
-			"unorderedEqual",
-			`Expected the same elements, each once, in any order.\n\nextra: ${inspect(extra, { depth: 8 })}\nmissing: ${inspect(unmatched, { depth: 8 })}`
-		)
-	}
+	assertThat(actual, setOf(expected), ...why)
 }
 
 /** deepStrictEqual, with `matchers` patterns standing for the values they accept. */

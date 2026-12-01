@@ -49,9 +49,9 @@ export const setComparison = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/oracle.ts",
-				original: "([, values, groups]) => Option.isSome(repeatOf(item, values, groups, key))",
-				replacement: "() => false",
-				why: "A set comparison never looks for a repeat, so an answer that repeats an item agrees with one that holds it once."
+				original: "const repeated = Option.orElse(",
+				replacement: "const repeated = Option.none()\n\t\tconst unread = Option.orElse(",
+				why: "A set comparison never looks for a repeat, so two answers that each repeat an item agree as the set they are not."
 			}
 		]
 	}
@@ -90,12 +90,10 @@ export const setComparisonCost = property.explore(
 		kept: [],
 		kills: [
 			{
-				file: "packages/testing/src/oracle.ts",
-				original:
-					"): boolean => Arr.some(groups.get(key(value)) ?? [], (other) => Option.isNone(item(value, other)))",
-				replacement:
-					"): boolean => Arr.some(Arr.flatten(Array.from(groups.values())), (other) => Option.isNone(item(value, other)))",
-				why: "Every item is compared with every item of the other side, not only with those of its key's group."
+				file: "packages/testing/src/matcher.ts",
+				original: "const k = key(element)",
+				replacement: "const k = [key(element)][1]",
+				why: "Every item lands in one group, so each is compared with every class of its side and the other's, not only with those of its key's group."
 			}
 		]
 	}

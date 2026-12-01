@@ -56,6 +56,7 @@ export default defineRunner({
 		"src/traces.test.ts",
 		"src/workers.test.ts",
 		"src/oracle.test.ts",
+		"src/matcher.test.ts",
 		"src/seeds.test.ts",
 		"src/interleave.test.ts",
 		"src/commands.test.ts",

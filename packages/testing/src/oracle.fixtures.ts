@@ -8,9 +8,17 @@ export type Item = (typeof ITEMS)[number]
 
 /**
  * How the second answer differs from the first, a permutation of it: not at all; one item of either side repeated,
- * the duplicated row a set's answer must never hide; one item dropped; or one item added that the first lacks.
+ * the duplicated row a set's answer must never hide, or of both, so the two hold it equally often and only the repeat
+ * itself tells them from a set; one item dropped; or one item added that the first lacks.
  */
-export const CHANGES = ["none", "repeat left", "repeat right", "drop", "add"] as const
+export const CHANGES = [
+	"none",
+	"repeat left",
+	"repeat right",
+	"repeat both",
+	"drop",
+	"add"
+] as const
 
 export type Change = (typeof CHANGES)[number]
 
@@ -28,6 +36,11 @@ export const answersOf = (
 			return [[...left, ...Arr.take(Arr.drop(left, at), 1)], right]
 		case "repeat right":
 			return [left, [...right, ...Arr.take(Arr.drop(right, at), 1)]]
+		case "repeat both":
+			return [
+				[...left, ...Arr.take(Arr.drop(left, at), 1)],
+				[...right, ...Arr.take(Arr.drop(left, at), 1)]
+			]
 		case "drop":
 			return [left, Arr.remove(right, at)]
 		case "add":
@@ -64,6 +77,11 @@ const answersOfNumbers = (
 			return [[...left, ...Arr.take(Arr.drop(left, at), 1)], right]
 		case "repeat right":
 			return [left, [...right, ...Arr.take(Arr.drop(right, at), 1)]]
+		case "repeat both":
+			return [
+				[...left, ...Arr.take(Arr.drop(left, at), 1)],
+				[...right, ...Arr.take(Arr.drop(left, at), 1)]
+			]
 		case "drop":
 			return [left, Arr.remove(right, at)]
 		case "add":

@@ -70,10 +70,11 @@ export default defineConfig(
 		},
 		overrides: [
 			{
-				files: ["packages/testing/src/assert.ts"],
+				files: ["packages/testing/src/assert.ts", "packages/testing/src/matcher.ts"],
 				rules: active({
 					/** A boxed primitive is an object of its wrapper class, which no typeof check sees: `matchers.any(String)`
-					 * accepts both, and a pattern compares a boxed one whole. */
+					 * accepts both, and a pattern compares a boxed one whole; canonicalKey reads a Map, a Set, a Date, a
+					 * RegExp and an Error by what deep strict equality compares of each. */
 					"unicorn/no-instanceof-builtins": "off"
 				})
 			},

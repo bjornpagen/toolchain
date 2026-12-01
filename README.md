@@ -970,13 +970,31 @@ that return their value (`defined`, `nonEmpty`, `assertVariant`, `assertNot`) an
    `assert.isAtMost(a, b)` `assert.ok(a <= b)` (and isAtLeast, isAbove, isBelow), `assert.lengthOf(x, n)`
    `assert.equal(x.length, n)`, `assert.notMatch` `assert.doesNotMatch`, `assert.include` on a text `containsText` and on
    a list `contains`; `assertSameMembers`, `sameMembers` and `sameDeepMembers` are `unorderedEqual`, which refuses a
-   repeated element: a comparison of lists that hold repeats sorts both sides first.
+   repeated element: a comparison of lists that hold repeats is `assertThat(actual, multisetOf(expected))`
+   (`@bjornpagen/testing/matcher`), never both sides sorted.
 2. **State a comparison's type where its sides differ.** An expected value no longer widens the comparison: a brand
    against its base type, a mutable array against a readonly one, a literal widened to `string` is a type error. Give
    the comparison its type (`assert.deepEqual<ReadonlyArray<string>>(...)`, `assert.deepEqual<typeof expected>(...)`)
    or pin the literal (`Option.some("unopened" as const)`).
 3. **grizzle** keeps its own assertions, those that read its types (succeeded, refused, throwsDefect and the rest), in
    test/support/assert.ts, built on `assertionFailed` and `Why`; everything else it imports from the door.
+
+## Consumer migration: matchers (2026-12-01)
+
+`@bjornpagen/testing/matcher` (src/matcher.ts) is gMock's matcher vocabulary: a test states the property it claims as
+a matcher, which describes itself and its negation and explains a mismatch (which element, which field, which part of a
+composite), and `assertThat(actual, matcher, ...why)` reports gMock's Expected, Actual and Which. A plain value where a
+matcher is taken stands for `eq` of it. The vocabulary: `eq`, `anything`, `not`, `allOf`, `anyOf`, `oneOf` (an
+outcome among a legal set), `where` (a part of a value: gMock's ResultOf), `fieldsAre` (the stated fields only),
+`atMost`, `atLeast`, `between`, `hasSubstr`, `matchesPattern`, `truly`; over a collection `containsElement`, `each`,
+`sizeIs`, `isEmpty`, `elementsAre` (an order that is the contract), `multisetOf` and `setOf` (equality of multisets
+and of sets over values, a repeat on either side of a set a mismatch, both in time linear in the lists: each value is
+grouped by `canonicalKey`, a key deep strict equality respects, and compared only within its group), and, over
+matchers, `unorderedElementsAre`, `isSupersetOf` and `isSubsetOf` (paired by a maximum bipartite matching, never
+greedily); `matches(m)` is the predicate. `unorderedEqual` is `assertThat(actual, setOf(expected))`, oracle.ts's `set`
+compares by the same tallies (`bagDifference`), and the door's patterns (`like`, `matchesObject`, `contains`) take
+these matchers. Before you move `vendor/toolchain` past this section: nothing breaks; a comparison that sorts both sides
+to compare a set or a multiset becomes `setOf` or `multisetOf`.
 
 ## Consumer migration: a check that every test module loads (2026-11-19)
 

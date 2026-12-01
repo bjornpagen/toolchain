@@ -1,5 +1,5 @@
 import { Array as Arr, Option } from "effect"
-import { array, element, type Gen, int } from "#gen.ts"
+import { array, constant, element, type Gen, int, oneOf } from "#gen.ts"
 import { by, equivalence, exact, ordered, set, structuralHash } from "#oracle.ts"
 
 /**
@@ -17,14 +17,35 @@ export type Answer = ReadonlyArray<number>
 
 const answers: Gen<Answer> = array(int(0, 3), { min: 0, max: 3 })
 
-/** A comparison, the first side's answer, and up to three more sides'. */
+/**
+ * A comparison, the first side's answer, and up to three more sides', each drawn afresh or the first's own, so a set
+ * comparison meets two sides that repeat an item equally often, which only the repeat tells from a set.
+ */
 export const agreements: Gen<
 	Readonly<{ comparison: Comparison; first: Answer; rest: ReadonlyArray<Answer> }>
-> = (source) => ({
-	comparison: source.draw(element(COMPARISONS)),
-	first: source.draw(answers),
-	rest: source.draw(array(answers, { min: 0, max: 3 }))
-})
+> = (source) => {
+	const comparison = source.draw(element(COMPARISONS))
+	const first = source.draw(answers)
+	return {
+		comparison,
+		first,
+		rest: source.draw(array(oneOf([answers, constant(first)]), { min: 0, max: 3 }))
+	}
+}
+
+/** Whether a set comparison's first side repeats an item and a later side is that very answer. */
+export const repeatsAlike = (
+	comparison: Comparison,
+	first: Answer,
+	rest: ReadonlyArray<Answer>
+): boolean =>
+	comparison === "set" &&
+	new Set(first).size < first.length &&
+	Arr.some(
+		rest,
+		(answer) =>
+			answer.length === first.length && Arr.every(answer, (item, at) => item === first[at])
+	)
 
 /** Each comparison as the library spells it. */
 export const equivalenceOf = (comparison: Comparison) => {

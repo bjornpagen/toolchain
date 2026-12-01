@@ -4,19 +4,35 @@
  * comparison's definition, side by side against the first.
  */
 import { Array as Arr, Effect, Exit, Option } from "effect"
-import { agreements, agreesOf, type Answer, COMPARISONS, equivalenceOf } from "#agree.fixtures.ts"
+import {
+	agreements,
+	agreesOf,
+	type Answer,
+	COMPARISONS,
+	equivalenceOf,
+	repeatsAlike
+} from "#agree.fixtures.ts"
 import { assert } from "#assert.ts"
 import { agree, type Side } from "#oracle.ts"
 import { property } from "#property.ts"
 
 export const agreesBySide = property.explore(agreements, {
 	needs: {},
-	situations: [...COMPARISONS, "agreed", "disagreed", "a later side disagreed"],
+	situations: [
+		...COMPARISONS,
+		"agreed",
+		"disagreed",
+		"a later side disagreed",
+		"two sides of a set repeat an item alike"
+	],
 	check:
 		(_resources, c) =>
 		({ comparison, first, rest }) =>
 			Effect.gen(function* () {
 				c.note(comparison)
+				if (repeatsAlike(comparison, first, rest)) {
+					c.note("two sides of a set repeat an item alike")
+				}
 				const head: Side<Answer> = ["side 0", first]
 				const sides = Arr.prepend(
 					Arr.map(rest, (answer, at): Side<Answer> => [`side ${at + 1}`, answer]),
@@ -47,9 +63,9 @@ export const agreesBySide = property.explore(agreements, {
 	kills: [
 		{
 			file: "packages/testing/src/oracle.ts",
-			original: "\t\t\t([, values, groups]) => Option.isSome(repeatOf(item, values, groups, key))",
-			replacement: "\t\t\t() => false",
-			why: "A side repeating an item agrees as a set; the agree property fails."
+			original: "const repeated = Option.orElse(",
+			replacement: "const repeated = Option.none()\n\t\tconst unread = Option.orElse(",
+			why: "Two sides repeating an item alike agree as a set; the agree property fails."
 		}
 	]
 })
