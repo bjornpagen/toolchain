@@ -15,7 +15,7 @@ import { runsAtOnce, shortBackendsRun } from "#runner/session-backends.fixtures.
  * backend of the first case a worker runs again at the property's retire among them (runner/protocol.ts Rerun), and the
  * part of its run part its cases spent at least what each case's first run's did, and the lines it fails on name what it recorded. Each case writes the consumer from
  * the checkout's own library (Checkout.dir, so a kill's mutant is in it), with a cluster of its own, and runs it in a
- * unit of systemd's. Oracle: each backend's own CPU, read off /proc/<pid>/stat by the case that opened it.
+ * unit of systemd's. Oracle: each backend's own user-mode CPU (what a budget counts, cpu.ts work), read off /proc/<pid>/stat by the case that opened it.
  */
 export const shortBackendsAreCounted = property.exhaust(
 	finite((source) => source.draw(int(1, 3))),
@@ -55,7 +55,7 @@ export const shortBackendsAreCounted = property.exhaust(
 				}),
 		oracle: {
 			kind: "specification",
-			name: "a run's backends' CPU holds every backend it was served, each as it read its own CPU off /proc before it closed"
+			name: "a run's backends' CPU holds every backend it was served, each as it read its own user-mode CPU off /proc before it closed"
 		},
 		kept: [],
 		kills: [
@@ -81,7 +81,7 @@ export const shortBackendsAreCounted = property.exhaust(
  * backend and counts forty million rows on it while its light run, at once on the family's one member, holds a backend
  * of its own open; each run's JSON record's backends hold at least its own backend's CPU, and the light run's hold less
  * than what the heavy backend spent while the light one was open, which a run counting its member's backends whole
- * would hold. Oracle: each backend's own CPU, read off /proc/<pid>/stat by the cases.
+ * would hold. Oracle: each backend's own user-mode CPU (what a budget counts, cpu.ts work), read off /proc/<pid>/stat by the cases.
  */
 export const runsAtOnceCountTheirOwn = property.exhaust(
 	finite((source) => source.draw(int(1, 1))),

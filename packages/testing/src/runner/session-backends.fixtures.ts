@@ -17,13 +17,13 @@ const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/ru
 /**
  * The consumer's property, `cases` cases: each opens a session of its own on a clone of an empty template (a backend
  * of its own, which ends with the case's scope), counts twenty million rows on it, reads the backend's own CPU off
- * /proc/<pid>/stat (its user and system ticks, at 100 a second) just before the session closes, and appends it to
+ * /proc/<pid>/stat (its user ticks, at 100 a second: the work a budget counts, cpu.ts `work`) just before the session closes, and appends it to
  * spent.txt in ms beside the case's value: a backend that lives a second or two inside one case, under any reading the
  * budget meter takes. A worker runs the first case it ran again as the property retires (runner/protocol.ts Rerun), so
  * one value's line comes twice, the first its search's case.
  */
 const propertyOf = (cases: number) =>
-	`import { appendFileSync, readFileSync } from "node:fs"\nimport { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { pgOwnerSession } from "@bjornpagen/testing/pg-session"\nimport { property } from "@bjornpagen/testing/property"\nimport { Database, Template } from "@bjornpagen/testing/resources"\n\nconst empty = Template.database({ declaredIn: import.meta, name: "empty", content: {}, from: Template.cluster, budget: ${String(plantedBudget)}, build: () => Effect.void })\n\nexport const short = property.exhaust(finite((source) => source.draw(int(1, ${String(cases)}))), {\n\tneeds: { db: Database.fresh(empty) },\n\tsituations: [],\n\tcheck: ({ db }) => (value) => Effect.scoped(Effect.gen(function* () {\n\t\tconst clone = yield* db\n\t\tconst session = yield* pgOwnerSession("short")(clone.member, clone.name)\n\t\tconst [[pid]] = yield* session.query("SELECT pg_catalog.pg_backend_pid()::text", [])\n\t\tyield* session.query("SELECT count(*)::text FROM pg_catalog.generate_series(1, 20000000)", [])\n\t\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\t\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\t\tappendFileSync(new URL("../spent.txt", import.meta.url), \`\${value} \${(Number(fields[11]) + Number(fields[12])) * 10}\\n\`)\n\t})),\n\toracle: { kind: "specification", name: "a backend of its own counts twenty million rows" },\n\tkept: [],\n\tkills: []\n})\n`
+	`import { appendFileSync, readFileSync } from "node:fs"\nimport { Effect } from "effect"\nimport { finite, int } from "@bjornpagen/testing/gen"\nimport { pgOwnerSession } from "@bjornpagen/testing/pg-session"\nimport { property } from "@bjornpagen/testing/property"\nimport { Database, Template } from "@bjornpagen/testing/resources"\n\nconst empty = Template.database({ declaredIn: import.meta, name: "empty", content: {}, from: Template.cluster, budget: ${String(plantedBudget)}, build: () => Effect.void })\n\nexport const short = property.exhaust(finite((source) => source.draw(int(1, ${String(cases)}))), {\n\tneeds: { db: Database.fresh(empty) },\n\tsituations: [],\n\tcheck: ({ db }) => (value) => Effect.scoped(Effect.gen(function* () {\n\t\tconst clone = yield* db\n\t\tconst session = yield* pgOwnerSession("short")(clone.member, clone.name)\n\t\tconst [[pid]] = yield* session.query("SELECT pg_catalog.pg_backend_pid()::text", [])\n\t\tyield* session.query("SELECT count(*)::text FROM pg_catalog.generate_series(1, 20000000)", [])\n\t\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\t\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\t\tappendFileSync(new URL("../spent.txt", import.meta.url), \`\${value} \${Number(fields[11]) * 10}\\n\`)\n\t})),\n\toracle: { kind: "specification", name: "a backend of its own counts twenty million rows" },\n\tkept: [],\n\tkills: []\n})\n`
 
 /**
  * The run's backends' CPU, its run part and of it the parent's and its run needs' opens, and each property's imports, as
@@ -106,8 +106,8 @@ export const shortBackendsRun = (directory: string, library: string, cases: numb
 		})
 	)
 
-/** The consumer's module that reads a backend's CPU off its /proc stat (its user and system ticks, at 100 a second), in ms. */
-const CPU_MODULE = `import { readFileSync } from "node:fs"\n\nexport const cpuOf = (pid) => {\n\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\treturn (Number(fields[11]) + Number(fields[12])) * 10\n}\n`
+/** The consumer's module that reads a backend's CPU off its /proc stat (its user ticks, at 100 a second: the work a budget counts, cpu.ts `work`), in ms. */
+const CPU_MODULE = `import { readFileSync } from "node:fs"\n\nexport const cpuOf = (pid) => {\n\tconst stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8")\n\tconst fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")\n\treturn Number(fields[11]) * 10\n}\n`
 
 /**
  * The heavy run's property, one case: it opens a backend of its own, names it in heavy-pid, counts forty million rows
