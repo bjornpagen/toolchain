@@ -15,12 +15,17 @@
  *   four or more a worker, spreads too: a unit's work is how long it holds its worker, as the pool saw it.
  * - The pool is as wide as its work: a run of one module whose work is no more than its readying forks one worker, at
  *   any width, where a pool forked whole up front starts every worker it may have.
+ * - The queue is a list schedule by remaining critical path: on a pool in counted steps whose every worker holds every
+ *   module, chains of one-step rounds end at the bound max(longest chain, ⌈work / workers⌉), which no schedule beats
+ *   (Hu's highest-level-first, optimal on chains of unit rounds), and chains of rounds of any length end within
+ *   Graham's bound work / workers + (1 − 1 / workers) · longest chain, so a long sequential search starts early and is
+ *   never starved behind independent units.
  *
  * Oracles are stated per property.
  */
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
-import { element, int } from "#gen.ts"
+import { boolean, element, int } from "#gen.ts"
 import { assertThat, setOf } from "#matcher.ts"
 import { property } from "#property.ts"
 import {
@@ -34,7 +39,10 @@ import {
 	simulate,
 	spreadStates,
 	type SpreadState,
+	stepped,
+	steppedChains,
 	tripBound,
+	unitChains,
 	workloads
 } from "#runner/schedule.fixtures.ts"
 import { messageWorkMillis } from "#runner/schedule.ts"
@@ -110,9 +118,9 @@ export const cheapReadiedOnce = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"\t\t\t\t\t() => oldestOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)",
-			replacement: "\t\t\t\t\t() => oldestOf(queue.keys(), () => true)",
-			why: "An idle worker takes the oldest queued unit whoever holds its module, as the pool did before it kept to its modules: every idle worker imports and readies a module whose work it cannot pay for (GZ-UNIT-A's runner at about twice Vitest's CPU); a cheap module is readied by more than one worker, and this property fails."
+				"\t\t\t\t\t\tmostCriticalOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)",
+			replacement: "\t\t\t\t\t\tmostCriticalOf(queue.keys(), () => true)",
+			why: "An idle worker takes the most critical queued unit whoever holds its module, as the pool did before it kept to its modules: every idle worker imports and readies a module whose work it cannot pay for (GZ-UNIT-A's runner at about twice Vitest's CPU); a cheap module is readied by more than one worker, and this property fails."
 		},
 		{
 			file: "packages/testing/src/runner/schedule.ts",
@@ -433,3 +441,64 @@ export const tripsSpread = property.explore(tripBound, {
 		}
 	]
 })
+
+export const longestChainFirst = property.explore(
+	(source) =>
+		source.draw(boolean)
+			? { kind: "unit" as const, chains: source.draw(unitChains) }
+			: { kind: "stepped" as const, chains: source.draw(steppedChains) },
+	{
+		needs: {},
+		situations: [
+			"unit rounds",
+			"rounds of several steps",
+			"one worker",
+			"more chains than workers",
+			"a chain longer than the work's share"
+		],
+		check:
+			(_resources, c) =>
+			({ kind, chains }) =>
+				Effect.sync(() => {
+					c.note(kind === "unit" ? "unit rounds" : "rounds of several steps")
+					if (chains.workers === 1) {
+						c.note("one worker")
+					}
+					if (chains.chains.length > chains.workers) {
+						c.note("more chains than workers")
+					}
+					const ran = stepped(chains)
+					if (ran.longest > Math.ceil(ran.work / chains.workers)) {
+						c.note("a chain longer than the work's share")
+					}
+					assert.equal(
+						ran.ran,
+						Arr.reduce(chains.chains, 0, (sum, units) => sum + units.length),
+						"every round of every chain ran"
+					)
+					const bound = Math.max(ran.longest, Math.ceil(ran.work / chains.workers))
+					if (kind === "unit") {
+						assert.equal(ran.makespan, bound, "chains of unit rounds end at the bound")
+					} else {
+						assert.ok(
+							ran.makespan <= ran.work / chains.workers + (1 - 1 / chains.workers) * ran.longest,
+							`chains end within Graham's bound: ${ran.makespan} steps against ${bound} at best`
+						)
+					}
+				}),
+		oracle: {
+			kind: "specification",
+			name: "the queue is a list schedule by remaining critical path: unit chains end at max(longest chain, ⌈work / workers⌉), any chains within Graham's bound"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original:
+					"\tconst chainOf = (unit: Scheduled): number => (1 + unit.ahead) * chainWorkOf(unit)",
+				replacement: "\tconst chainOf = (unit: Scheduled): number => -unit.id",
+				why: "The queue goes oldest first, as it did before it read a unit's chain: a long sequential search's next round queues behind every independent unit queued before it (grizzle's census 9: chains of rounds waiting on their module's one worker straggled to the run's end), so two workers given a chain of three unit rounds and three single rounds take four steps where three suffice; this property fails."
+			}
+		]
+	}
+)

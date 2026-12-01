@@ -101,14 +101,14 @@ const widthEvaluator = (
 				onNone: () => Effect.die(`no lane ${lane} of ${width}`),
 				onSome: (evaluator) =>
 					Effect.map(
-						evaluator.evaluate([batch], () => false),
+						evaluator.evaluate([batch], () => false, 0),
 						(results) => Arr.flatten(results)
 					)
 			})
 		const drawn = (series: SeriesOrder, lane: number) =>
 			Option.match(Arr.get(lanes, lane), {
 				onNone: () => Effect.die(`no lane ${lane} of ${width}`),
-				onSome: (evaluator) => evaluator.series([series])
+				onSome: (evaluator) => evaluator.series([series], 0)
 			})
 		const evaluator: Evaluator = {
 			evaluate: (batches, stop) =>
@@ -142,12 +142,12 @@ const widthEvaluator = (
 			count: (order) =>
 				Option.match(Arr.get(lanes, 0), {
 					onNone: () => Effect.die(`no lane 0 of ${width}`),
-					onSome: (lane) => lane.count(order)
+					onSome: (lane) => lane.count(order, 0)
 				}),
 			list: (series) =>
 				Option.match(Arr.get(lanes, 0), {
 					onNone: () => Effect.die(`no lane 0 of ${width}`),
-					onSome: (lane) => lane.list(series)
+					onSome: (lane) => lane.list(series, 0)
 				}),
 			width: Effect.succeed(width),
 			workers: width
@@ -187,12 +187,12 @@ export const seriesCutAt = (
 		const cuts: Array<ReadonlyArray<number>> = []
 		const recording: Evaluator = {
 			...evaluator,
-			series: (orders) =>
+			series: (orders, ahead) =>
 				Effect.andThen(
 					Effect.sync(() => {
 						cuts.push(Arr.map(orders, (series) => workOf({ kind: "series", series }).cases))
 					}),
-					evaluator.series(orders)
+					evaluator.series(orders, ahead)
 				)
 		}
 		const verdict = yield* inner.search({
@@ -588,12 +588,12 @@ export const evaluationsAt = (
 		const sent: Array<ReadonlyArray<number>> = []
 		const recording: Evaluator = {
 			...evaluator,
-			evaluate: (batches, stop) =>
+			evaluate: (batches, stop, ahead) =>
 				Effect.andThen(
 					Effect.sync(() => {
 						sent.push(Arr.map(batches, (batch) => batch.length))
 					}),
-					evaluator.evaluate(batches, stop)
+					evaluator.evaluate(batches, stop, ahead)
 				)
 		}
 		const verdict = yield* inner.search({
@@ -1298,14 +1298,14 @@ export const lossSearched = (shape: LossShape) =>
 		const alone = shape.losing === "every unit" ? lostWhereLosing : passedWhereLosing
 		const loser: Evaluator = {
 			...evaluator,
-			evaluate: (batches, stop) =>
+			evaluate: (batches, stop, ahead) =>
 				Effect.map(
-					evaluator.evaluate(batches, (result) => stop(alone(result))),
+					evaluator.evaluate(batches, (result) => stop(alone(result)), ahead),
 					Arr.map(Arr.map(alone))
 				),
-			series: (orders) =>
+			series: (orders, ahead) =>
 				Effect.map(
-					evaluator.series(orders),
+					evaluator.series(orders, ahead),
 					Arr.map((ran): SeriesRan =>
 						ran.stopped.kind === "stopped"
 							? {

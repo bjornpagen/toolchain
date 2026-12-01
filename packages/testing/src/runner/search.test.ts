@@ -1134,7 +1134,8 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/search.ts",
-			original: "\t\t\treturn Effect.flatMap(run.evaluator.list(sent.series), (listed) =>\n",
+			original:
+				"\t\t\treturn Effect.flatMap(run.evaluator.list(sent.series, ISOLATION_AFTER_LIST), (listed) =>\n",
 			replacement:
 				'\t\t\treturn Effect.flatMap(Effect.succeed({ kind: "listed" as const, cases: [] }), (listed) =>\n',
 			why: "A series' lost case is never isolated, so it is named by no token, as every lost case was before; the property fails on the rotating stream and the exhaustion."

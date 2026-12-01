@@ -108,7 +108,8 @@ import { type Width, widthOf, workerPoolFlag } from "#workers.ts"
 
 /**
  * One unit of work: a batch of one property's orders or a series of its cases, the property and the module it is
- * declared in, how many cases it holds (a series, those its source names), and where what it gives back goes.
+ * declared in, how many cases it holds (a series, those its source names), how many dependent rounds its search's plan
+ * holds after its round (protocol.ts Evaluator), and where what it gives back goes.
  */
 type Unit = Readonly<{
 	id: number
@@ -116,6 +117,7 @@ type Unit = Readonly<{
 	property: string
 	module: string
 	cases: number
+	ahead: number
 	done: Deferred.Deferred<Done>
 }>
 
@@ -639,6 +641,49 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			}
 		}
 		const broken = new Set<number>()
+		/** Each answered unit's span on its worker, its readying included (heldBy's span), until its round reads it. */
+		const spans = new Map<number, number>()
+
+		/**
+		 * Each property's rounds out at once (a stage of its chain): since when, how many are out, and the longest span on a
+		 * worker of a unit of any of them so far. A search sends its rounds one after another, but for an exploration's
+		 * floor sent beside its rotating stream's opening: rounds out together are one stage of its chain, whose critical
+		 * path is their longest unit's span, never their sum.
+		 */
+		const stages = new Map<string, { since: number; out: number; longest: number }>()
+
+		/** A round of `property` was queued now: it opens a stage of its chain, or joins the stage still out. */
+		const roundOpened = (property: string) => {
+			const stage = stages.get(property)
+			if (stage === undefined) {
+				stages.set(property, { since: now, out: 1, longest: 0 })
+				return
+			}
+			stage.out += 1
+		}
+
+		/**
+		 * A round of `property` was read through at `ended`, its longest unit's span on a worker `longest`: the stage ends
+		 * with its last round, one round of the property's chain, its longest span the chain's, the rest of its wall time
+		 * queued (Timeline).
+		 */
+		const roundClosed = (property: string, longest: number, ended: number) => {
+			const stage = stages.get(property)
+			if (stage === undefined) {
+				return
+			}
+			stage.longest = Math.max(stage.longest, longest)
+			stage.out -= 1
+			if (stage.out > 0) {
+				return
+			}
+			stages.delete(property)
+			spent(property, {
+				rounds: 1,
+				chainWall: stage.longest,
+				queuedWall: Math.max(0, ended - stage.since - stage.longest)
+			})
+		}
 		let unitIds = 0
 		let closing = false
 
@@ -1197,6 +1242,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								const unit = Arr.findFirst(worker.sent, (sent) => sent.id === received.unit)
 								if (Option.isSome(unit)) {
 									yield* closed(worker)
+									spans.set(unit.value.id, Math.max(0, now - worker.occupiedSince))
 									const held = heldBy(worker)
 									scheduler.occupied(
 										worker.index,
@@ -1341,7 +1387,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			).pipe(Effect.uninterruptible)
 		)
 
-		const enqueue = (work: Work): Unit => {
+		const enqueue = (work: Work, ahead: number): Unit => {
 			unitIds += 1
 			const { property, cases } = workOf(work)
 			const unit: Unit = {
@@ -1350,6 +1396,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				property,
 				module: moduleOfLabel(property),
 				cases,
+				ahead,
 				done: Deferred.makeUnsafe<Done>()
 			}
 			scheduler.enqueue(unit)
@@ -1357,23 +1404,38 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		}
 
 		/**
-		 * Queues units and gives back what each gave, in order, through the first that `stops`: the units after it that
-		 * have not started are taken out of the queue, and those that have run to their end are not read. A search that
-		 * stops waiting (a witness that failed while its rotating stream was out) takes its unstarted units out too.
+		 * Queues one round of a search, `ahead` dependent rounds after it in its plan, and gives back what each unit gave,
+		 * in order, through the first that `stops`: the units after it that have not started are taken out of the queue,
+		 * and those that have run to their end are not read. A search that stops waiting (a witness that failed while its
+		 * rotating stream was out) takes its unstarted units out too. The round adds to its property's timeline (Timed):
+		 * one round, its longest unit's span on a worker to its chain, and the rest of its wall time, from queued to its
+		 * last unit read, to its time queued.
 		 */
 		const ranInOrder = <A>(
 			works: ReadonlyArray<Work>,
+			ahead: number,
 			read: (done: Done) => A,
 			stops: (read: A) => boolean
 		): Effect.Effect<ReadonlyArray<readonly [Unit, A]>> =>
 			Effect.gen(function* () {
 				now = yield* clock.elapsed
-				const units = Arr.map(works, enqueue)
+				const units = Arr.map(works, (work) => enqueue(work, ahead))
+				Option.map(Arr.head(units), (first) => roundOpened(first.property))
 				for (const module of new Set(Arr.map(units, (unit) => unit.module))) {
 					afterQueued(scheduler, view, apply, module)
 				}
 				grow()
 				const given: Array<readonly [Unit, A]> = []
+				const timed = Effect.flatMap(clock.elapsed, (ended) =>
+					Effect.sync(() => {
+						let longest = 0
+						for (const unit of units) {
+							longest = Math.max(longest, spans.get(unit.id) ?? 0)
+							spans.delete(unit.id)
+						}
+						Option.map(Arr.head(units), (first) => roundClosed(first.property, longest, ended))
+					})
+				)
 				return yield* Effect.gen(function* () {
 					for (const [at, unit] of units.entries()) {
 						const answered = yield* Deferred.await(unit.done)
@@ -1390,15 +1452,17 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						Effect.sync(() => {
 							scheduler.drop(new Set(Arr.map(Arr.drop(units, given.length), (other) => other.id)))
 						})
-					)
+					),
+					Effect.ensuring(timed)
 				)
 			})
 
 		const evaluator: Evaluator = {
-			evaluate: (batches, stop) =>
+			evaluate: (batches, stop, ahead) =>
 				Effect.map(
 					ranInOrder(
 						Arr.map(batches, (batch): Work => ({ kind: "cases", batch })),
+						ahead,
 						resultsOf,
 						(results) => Arr.some(results, stop)
 					),
@@ -1417,27 +1481,28 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						return marked
 					}
 				),
-			series: (orders) =>
+			series: (orders, ahead) =>
 				Effect.map(
 					ranInOrder(
 						Arr.map(orders, (series): Work => ({ kind: "series", series })),
+						ahead,
 						seriesRanOf,
 						(ran) => ran.stopped.kind === "stopped"
 					),
 					Arr.map(([, ran]) => ran)
 				),
-			count: (order) =>
+			count: (order, ahead) =>
 				Effect.map(
-					ranInOrder([{ kind: "count", count: order }], countAnswerOf, () => false),
+					ranInOrder([{ kind: "count", count: order }], ahead, countAnswerOf, () => false),
 					(given): CountAnswer =>
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(uncounted, lostOtherwise) }),
 							onSome: ([, answer]) => answer
 						})
 				),
-			list: (series) =>
+			list: (series, ahead) =>
 				Effect.map(
-					ranInOrder([{ kind: "list", list: series }], listedOf, () => false),
+					ranInOrder([{ kind: "list", list: series }], ahead, listedOf, () => false),
 					(given): Listed =>
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(unlisted, lostOtherwise) }),

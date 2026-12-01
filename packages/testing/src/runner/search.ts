@@ -192,12 +192,14 @@ const orderOf = (run: SearchRun, draw: Draw, ordering: Ordering): CaseOrder => (
 
 /**
  * A window's results, in case order, its orders evaluated `ordering.group` to a batch (a batched property's size, one
- * otherwise): one result per order up to the first that did not pass, which ends it.
+ * otherwise): one result per order up to the first that did not pass, which ends it. `ahead` is how many dependent
+ * rounds the search's plan holds after it (protocol.ts Evaluator).
  */
 const windowOf = (
 	run: SearchRun,
 	draws: ReadonlyArray<Draw>,
-	ordering: Ordering
+	ordering: Ordering,
+	ahead: number
 ): Effect.Effect<ReadonlyArray<CaseResult>> =>
 	Effect.map(
 		run.evaluator.evaluate(
@@ -205,7 +207,8 @@ const windowOf = (
 				Arr.map(draws, (draw) => orderOf(run, draw, ordering)),
 				ordering.group
 			),
-			stops
+			stops,
+			ahead
 		),
 		Arr.flatten
 	)
@@ -286,17 +289,19 @@ const shrinkingOf = (shrunk: Ordered<CaseResult, Unopened>): Shrinking => {
 }
 
 /** Shrink candidates' verdicts, judged together: each its values forced, under the steering its failure was drawn
- * under, alone in its evaluation. */
+ * under, alone in its evaluation; `ahead`, the rounds the shrink's budget leaves after them (shrink.ts shrinkInOrder). */
 const candidatesOf =
 	(run: SearchRun, drawn: Drawn) =>
 	(
-		candidates: Arr.NonEmptyReadonlyArray<Float64Array>
+		candidates: Arr.NonEmptyReadonlyArray<Float64Array>,
+		ahead: number
 	): Effect.Effect<ReadonlyArray<Judged<CaseResult, Unopened>>> =>
 		Effect.map(
 			windowOf(
 				run,
 				Arr.map(candidates, (values): Draw => ({ chooser: { kind: "forced", values }, drawn })),
-				plainly("nothing")
+				plainly("nothing"),
+				ahead
 			),
 			Arr.map(judgedOf)
 		)
@@ -455,7 +460,7 @@ const witnessOf = (
 						"a batch of cases evaluated together"
 					)
 		case "series":
-			return Effect.flatMap(run.evaluator.list(sent.series), (listed) =>
+			return Effect.flatMap(run.evaluator.list(sent.series, ISOLATION_AFTER_LIST), (listed) =>
 				listed.kind === "listed"
 					? isolated(
 							run,
@@ -479,6 +484,9 @@ const witnessOf = (
 			})
 	}
 }
+
+/** The rounds a series' list has after it at least: its cases' isolation, one of them alone (isolated). */
+const ISOLATION_AFTER_LIST = 1
 
 /** A case's naming (witnessOf): its witness, or the finding of another of its cases that its isolation met first. */
 type Witnessed =
@@ -509,14 +517,15 @@ const isolated = (
 ): Effect.Effect<Witnessed> =>
 	Effect.gen(function* () {
 		let ran = 0
-		for (const first of cases) {
+		for (const [at, first] of cases.entries()) {
 			let next: Option.Option<Isolating> = Option.some(first)
 			while (Option.isSome(next)) {
 				const one = next.value
 				next = Option.none()
 				const order = isolatedOrder(run, one)
-				const result = yield* Effect.map(run.evaluator.evaluate([[order]], stops), (batches) =>
-					Arr.head(Arr.flatten(batches))
+				const result = yield* Effect.map(
+					run.evaluator.evaluate([[order]], stops, cases.length - 1 - at),
+					(batches) => Arr.head(Arr.flatten(batches))
 				)
 				ran += 1
 				if (Option.isNone(result)) {
@@ -756,7 +765,7 @@ const tokenRun = (
 		onFailure: (why) =>
 			Effect.succeed<TokenRan>({ kind: "found", finding: staleFinding(phase, where, why, token) }),
 		onSuccess: (replayed) =>
-			Effect.flatMap(run.evaluator.evaluate([[tokenOrderOf(run, replayed)]], stops), (batches) =>
+			Effect.flatMap(run.evaluator.evaluate([[tokenOrderOf(run, replayed)]], stops, 0), (batches) =>
 				Option.match(Arr.head(Arr.flatten(batches)), {
 					onNone: () => Effect.die(`${run.id}: ${where} came back with no result`),
 					onSome: (result) => judgedToken(run, replayed, result, phase, where, true)
@@ -771,12 +780,13 @@ const failed = (finding: Finding): Verdict => ({ kind: "failed", finding })
  * The kept tokens' cases, in the order kept, before any stream, all sent at once, `group` to a batch (a batched
  * property's evaluation, one otherwise), as a window's cases are: the first that does not pass as kept is the finding.
  * A batch whose case fails ends the evaluation, and every case before it in kept order was judged, so the cases after
- * it, unrun, are never read.
+ * it, unrun, are never read. `ahead` is how many dependent rounds the search's plan holds after them.
  */
 const keptFinding = (
 	run: SearchRun,
 	searched: Searched,
-	group: number
+	group: number,
+	ahead: number
 ): Effect.Effect<Option.Option<Finding>> =>
 	Effect.gen(function* () {
 		const read = yield* Effect.forEach(searched.kept, (kept) =>
@@ -794,7 +804,7 @@ const keptFinding = (
 			group
 		)
 		const evaluated = Arr.isReadonlyArrayNonEmpty(batches)
-			? yield* run.evaluator.evaluate(batches, stops)
+			? yield* run.evaluator.evaluate(batches, stops, ahead)
 			: []
 		const results = Arr.flatten(evaluated)
 		let ran = 0
@@ -903,7 +913,8 @@ const translated = (run: SearchRun, replayed: TapeCase): Effect.Effect<Translati
 					}
 				]
 			],
-			stops
+			stops,
+			0
 		),
 		(batches): Translation =>
 			Option.match(Arr.head(Arr.flatten(batches)), {
@@ -949,6 +960,52 @@ const unreachedOf = (
 /** A window's indices from `start`, `size` of them at most, below `end`. */
 const indicesOf = (start: number, size: number, end: number): ReadonlyArray<number> =>
 	Array.from({ length: Math.max(0, Math.min(size, end - start)) }, (_, offset) => start + offset)
+
+/**
+ * The dependent rounds an exploration's plan holds (protocol.ts Evaluator), as its search sends them: after its kept tokens;
+ * after each window of a floor stream drawn in windows (a property that requires situations, each window drawn under
+ * the snapshot the one before it left), by the window's place; after each window of its steered phase, by its place.
+ * A property that requires situations runs its floor in windows, then its steered phase at its budget's windows at
+ * most, then its rotating stream's opening round; one that requires none sends its floor and its rotating stream's
+ * opening at once, one round. A rotating round past the opening runs only when a case reached something new, so no
+ * plan counts it.
+ */
+type ExplorationPlan = Readonly<{
+	afterKept: number
+	afterFloorWindow: (place: number) => number
+	afterSteeredWindow: (place: number) => number
+}>
+
+/** An exploration's plan (ExplorationPlan), from what its search runs: its phases, its floor, its steered budget, its window. */
+const explorationPlan = (
+	required: boolean,
+	phases: Readonly<{ witnesses: boolean; rotating: boolean }>,
+	floorCases: number,
+	steeredCases: number,
+	window: number
+): ExplorationPlan => {
+	const rotating = phases.rotating ? 1 : 0
+	if (!required) {
+		return {
+			afterKept: floorCases > 0 || phases.rotating ? 1 : 0,
+			afterFloorWindow: () => 0,
+			afterSteeredWindow: () => 0
+		}
+	}
+	const floorWindows = Math.ceil(floorCases / window)
+	const steeredWindows = phases.witnesses ? Math.ceil(steeredCases / window) : 0
+	return {
+		afterKept: floorWindows + steeredWindows + rotating,
+		afterFloorWindow: (place) => floorWindows - 1 - place + steeredWindows + rotating,
+		afterSteeredWindow: (place) => steeredWindows - 1 - place + rotating
+	}
+}
+
+/** The rounds an exhaustion's plan holds after its kept tokens: its count, then its space's series. */
+const EXHAUSTION_AFTER_KEPT = 2
+
+/** The rounds an exhaustion's plan holds after its count: its space's series, sent at once. */
+const EXHAUSTION_AFTER_COUNT = 1
 
 /** The phases of an exploration each reach runs: its witnesses (kept tokens, floor, steered phase), its rotating stream. */
 const PHASES: Readonly<Record<Reach, Readonly<{ witnesses: boolean; rotating: boolean }>>> = {
@@ -1015,12 +1072,19 @@ const streamSeriesOf = (
 	return series
 }
 
-/** Sends every series of a stream at once; the evaluator gives back their summaries in order through the first that stopped. */
+/**
+ * Sends every series of a stream at once, as one round with `ahead` dependent rounds after it in the search's plan; the
+ * evaluator gives back their summaries in order through the first that stopped.
+ */
 const dispatched = (
 	run: SearchRun,
-	series: StreamSeries
+	series: StreamSeries,
+	ahead: number
 ): Effect.Effect<ReadonlyArray<SeriesRan>> =>
-	run.evaluator.series(Arr.map(series, ([, order]) => order))
+	run.evaluator.series(
+		Arr.map(series, ([, order]) => order),
+		ahead
+	)
 
 /**
  * A stream's summaries read in stream order into `noted` and `measures` through its first case that stopped: how many
@@ -1101,16 +1165,19 @@ export const exploreSearch =
 		Effect.gen(function* () {
 			const { group } = batching
 			const phases = PHASES[run.reach]
-			const kept = phases.witnesses ? yield* keptFinding(run, searched, group) : Option.none()
-			if (Option.isSome(kept)) {
-				return failed(kept.value)
-			}
 			const { situations } = searched
 			const { limits } = run
 			const floorCases = phases.witnesses ? limits.floor : 0
 			const window = Math.max(limits.window, batching.window)
 			const unit = Math.max(limits.window, group)
 			const required = Arr.isReadonlyArrayNonEmpty(situations)
+			const plan = explorationPlan(required, phases, floorCases, limits.steered, window)
+			const kept = phases.witnesses
+				? yield* keptFinding(run, searched, group, plan.afterKept)
+				: Option.none()
+			if (Option.isSome(kept)) {
+				return failed(kept.value)
+			}
 			const keep = required ? "tape" : "nothing"
 			const floor = floorSeed(run.id)
 			const floorTally = tallyOf("floor")
@@ -1127,9 +1194,9 @@ export const exploreSearch =
 			const floorSeries = required
 				? []
 				: streamSeriesOf(run, floor, floorCases, unit, group, { kind: "steered", pending: [] }, 0)
-			const floorSent = yield* Effect.forkChild(dispatched(run, floorSeries))
+			const floorSent = yield* Effect.forkChild(dispatched(run, floorSeries, 0))
 			const openingSent = yield* Effect.forkChild(
-				required ? Effect.succeedNone : Effect.asSome(dispatched(run, openingSeries))
+				required ? Effect.succeedNone : Effect.asSome(dispatched(run, openingSeries, 0))
 			)
 			const witnessedAndSampled: Effect.Effect<Verdict> = Effect.gen(function* () {
 				if (required) {
@@ -1144,7 +1211,12 @@ export const exploreSearch =
 							chooser: randomOf(floor, index),
 							drawn: { kind: "steered", pending: turnAt(offset) }
 						}))
-						const results = yield* windowOf(run, draws, { keep, sense: notesOnly, group })
+						const results = yield* windowOf(
+							run,
+							draws,
+							{ keep, sense: notesOnly, group },
+							plan.afterFloorWindow(start / window)
+						)
 						for (const [offset, result] of results.entries()) {
 							const draw = Arr.getUnsafe(draws, offset)
 							const found = yield* findingOf(run, result, {
@@ -1220,11 +1292,12 @@ export const exploreSearch =
 							})
 							return { chooser, drawn: { kind: "steered", pending: turnAt(offset) } }
 						})
-						const results = yield* windowOf(run, draws, {
-							keep: "tape",
-							sense: searched.guide,
-							group
-						})
+						const results = yield* windowOf(
+							run,
+							draws,
+							{ keep: "tape", sense: searched.guide, group },
+							plan.afterSteeredWindow(start / window)
+						)
 						for (const [offset, result] of results.entries()) {
 							const draw = Arr.getUnsafe(draws, offset)
 							const found = yield* findingOf(run, result, {
@@ -1266,7 +1339,7 @@ export const exploreSearch =
 						Effect.gen(function* () {
 							const series = from === 0 ? openingSeries : rotatingSeriesOf(from, count)
 							const summaries = yield* Option.match(from === 0 ? opened : Option.none(), {
-								onNone: () => dispatched(run, series),
+								onNone: () => dispatched(run, series, 0),
 								onSome: Effect.succeed
 							})
 							const independent = yield* judgedStream(
@@ -1320,16 +1393,19 @@ export const exhaustSearch =
 	(searched: Searched, box: string, group: number) =>
 	(run: SearchRun): Effect.Effect<Verdict> =>
 		Effect.gen(function* () {
-			const kept = yield* keptFinding(run, searched, group)
+			const kept = yield* keptFinding(run, searched, group, EXHAUSTION_AFTER_KEPT)
 			if (Option.isSome(kept)) {
 				return failed(kept.value)
 			}
 			const perSeries = Math.max(run.limits.window, group)
-			const counted = yield* run.evaluator.count({
-				property: run.id,
-				every: perSeries,
-				cpu: run.limits.deadline
-			})
+			const counted = yield* run.evaluator.count(
+				{
+					property: run.id,
+					every: perSeries,
+					cpu: run.limits.deadline
+				},
+				EXHAUSTION_AFTER_COUNT
+			)
 			if (counted.kind === "uncountable") {
 				return failed({ kind: "uncountable", box, deadline: run.limits.deadline })
 			}
@@ -1366,7 +1442,7 @@ export const exhaustSearch =
 				group,
 				deadline: run.limits.deadline
 			}))
-			const ran = yield* run.evaluator.series(orders)
+			const ran = yield* run.evaluator.series(orders, 0)
 			for (const [at, summary] of ran.entries()) {
 				cases += summary.passed
 				tally.addCases(summary.passed, summary.notes)

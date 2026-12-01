@@ -64,7 +64,8 @@ export const fakeProperty = (seen: Ref.Ref<Seen>, guide: Sense): Property =>
 				yield* Ref.update(seen, (s) => ({ ...s, reaches: [...s.reaches, run.reach] }))
 				const results = yield* run.evaluator.evaluate(
 					[oneCase(run.id, run.limits.deadline)],
-					() => true
+					() => true,
+					0
 				)
 				return Arr.some(Arr.flatten(results), (result) => result.outcome.kind !== "passed")
 					? {

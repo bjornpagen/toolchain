@@ -633,15 +633,28 @@ export const unopenedResult = (need: string, message: string): CaseResult =>
  * once, the most a search's sample can spread over, which a search cuts its streams and spaces into no more series
  * than. Two exist: the pool (a worker a core) and inline (this process, one batch at a time), and a search finds the
  * same on either.
+ *
+ * Each of `evaluate`, `series`, `count` and `list` is one round of its search, and says how many dependent rounds its
+ * search's plan still holds after it (`ahead`): rounds whose cases it cannot draw until this one's results are read.
+ * A plan states what its budgets bound and its own structure fixes: a witness window's later windows and the steered
+ * phase at its budget, a rotating stream's opening round, an enumeration's series after its count, a shrink's
+ * candidates left in its budget. A round a result alone calls for (a rotating round past the opening, which runs only
+ * when a case reached something new) is counted by no plan before it, so `ahead` is 0 at a search's last planned round.
+ * The pool orders its queue by it (runner/schedule.ts Scheduled), so a long chain of rounds is never starved behind
+ * independent units. It moves when work runs, never what it finds.
  */
 export type Evaluator = Readonly<{
 	evaluate: (
 		batches: ReadonlyArray<Batch>,
-		stop: (result: CaseResult) => boolean
+		stop: (result: CaseResult) => boolean,
+		ahead: number
 	) => Effect.Effect<ReadonlyArray<ReadonlyArray<CaseResult>>>
-	series: (orders: ReadonlyArray<SeriesOrder>) => Effect.Effect<ReadonlyArray<SeriesRan>>
-	count: (order: CountOrder) => Effect.Effect<CountAnswer>
-	list: (series: SeriesOrder) => Effect.Effect<Listed>
+	series: (
+		orders: ReadonlyArray<SeriesOrder>,
+		ahead: number
+	) => Effect.Effect<ReadonlyArray<SeriesRan>>
+	count: (order: CountOrder, ahead: number) => Effect.Effect<CountAnswer>
+	list: (series: SeriesOrder, ahead: number) => Effect.Effect<Listed>
 	width: Effect.Effect<number>
 	workers: number
 }>

@@ -96,7 +96,8 @@ export const workersLeaveNoChild = property.exhaust(finite(leavings), {
 						})
 						const results = yield* pool.evaluator.evaluate(
 							[plantedCase(leaving, runnerLimits.deadline)],
-							() => true
+							() => true,
+							0
 						)
 						const written = yield* fs.readFileString(file)
 						const pids = Arr.map(Str.split("\n")(written), Number)
@@ -184,7 +185,8 @@ export const loadsNever = property.exhaust(finite(boolean), {
 							stall: 1000,
 							bounding: "summed"
 						}),
-						(pool) => pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true)
+						(pool) =>
+							pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
 					)
 				)
 				assert.deepEqual(
@@ -239,7 +241,8 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 						})
 						const results = yield* pool.evaluator.evaluate(
 							[shortCase(slowlyWorkingProperty(inChild), SLOW_WORKER_DEADLINE)],
-							() => true
+							() => true,
+							0
 						)
 						return Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
 					})
@@ -290,12 +293,14 @@ export const silentBeforeReadying = property.exhaust(finite(boolean), {
 						})
 						const silenced = yield* pool.evaluator.evaluate(
 							[shortCase(planted.silences, runnerLimits.deadline)],
-							() => true
+							() => true,
+							0
 						)
 						yield* pool.retire(planted.silences)
 						const next = yield* pool.evaluator.evaluate(
 							[shortCase(planted.next, runnerLimits.deadline)],
-							() => true
+							() => true,
+							0
 						)
 						return Arr.map(Arr.flatten([...silenced, ...next]), (result) => result.outcome.kind)
 					})
@@ -347,12 +352,14 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 						const silencer = silencerOf(silence)
 						const silenced = yield* pool.evaluator.evaluate(
 							[shortCase(silencer, runnerLimits.deadline)],
-							() => true
+							() => true,
+							0
 						)
 						yield* pool.retire(silencer)
 						const next = yield* pool.evaluator.evaluate(
 							[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
-							() => true
+							() => true,
+							0
 						)
 						return Arr.flatten([...silenced, ...next])
 					})
@@ -441,12 +448,14 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 							})
 							const ran = yield* pool.evaluator.evaluate(
 								[shortCase(runAgainOf(silence), SLOW_WORKER_DEADLINE)],
-								() => true
+								() => true,
+								0
 							)
 							const reports = yield* pool.retire(runAgainOf(silence))
 							const next = yield* pool.evaluator.evaluate(
 								[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
-								() => true
+								() => true,
+								0
 							)
 							return { outcomes: Arr.flatten([...ran, ...next]), reports }
 						})
@@ -515,7 +524,8 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 							Effect.gen(function* () {
 								const ran = yield* pool.evaluator.evaluate(
 									[shortCase(id, runnerLimits.deadline)],
-									() => true
+									() => true,
+									0
 								)
 								yield* pool.retire(id)
 								const observed = yield* pool.observed(id)
@@ -574,7 +584,8 @@ export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 						})
 						const evaluated = yield* pool.evaluator.evaluate(
 							[shortCase(speakerOf(unread), UNREAD_DEADLINE)],
-							() => true
+							() => true,
+							0
 						)
 						return Arr.flatten(evaluated)
 					})
@@ -637,7 +648,7 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 							bounding: "summed"
 						})
 						const results = yield* pool.evaluator
-							.evaluate([shortCase(WAITS_DECLARED, deadline)], () => true)
+							.evaluate([shortCase(WAITS_DECLARED, deadline)], () => true, 0)
 							.pipe(
 								waitingOn(
 									"pool.test.ts declaredWaitKept's pool, its case in a declared wait of its own"
@@ -710,11 +721,14 @@ export const countedOnAWorker = property.exhaust(finite(countsEvery), {
 							bounding: "summed"
 						}),
 						(pool) =>
-							pool.evaluator.count({
-								property: COUNTED,
-								every,
-								cpu: runnerLimits.deadline
-							})
+							pool.evaluator.count(
+								{
+									property: COUNTED,
+									every,
+									cpu: runnerLimits.deadline
+								},
+								0
+							)
 					)
 				)
 				const here = yield* countWithin(countedValues, runnerLimits.deadline, every)
@@ -783,11 +797,13 @@ export const openDiesUnopened = property.exhaust(finite(boolean), {
 						})
 						const dying = yield* pool.evaluator.evaluate(
 							[shortCase(dyingProperty(thrown), runnerLimits.deadline)],
-							() => false
+							() => false,
+							0
 						)
 						const next = yield* pool.evaluator.evaluate(
 							[shortCase(silencing(false).next, runnerLimits.deadline)],
-							() => false
+							() => false,
+							0
 						)
 						return Arr.map(Arr.flatten([...dying, ...next]), (result) =>
 							result.outcome.kind === "unopened"
@@ -943,7 +959,7 @@ export const workersTakeTheirPlaces = property.exhaust(
 								bounding: "summed"
 							}),
 							(pool) =>
-								pool.evaluator.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false)
+								pool.evaluator.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false, 0)
 						)
 					)
 					assert.deepEqual(
@@ -1059,7 +1075,8 @@ export const startsNever = property.exhaust(finite(boolean), {
 							stall: 1000,
 							bounding: "summed"
 						}),
-						(pool) => pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true)
+						(pool) =>
+							pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
 					)
 				)
 				assert.deepEqual(
@@ -1116,7 +1133,8 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 							Effect.map(
 								pool.evaluator.evaluate(
 									[shortCase(SLOW_START_PROPERTY, SLOW_WORKER_DEADLINE)],
-									() => true
+									() => true,
+									0
 								),
 								(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
 							)
@@ -1312,7 +1330,7 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 						stall: needStallMillis,
 						bounding: "summed"
 					})
-					const results = yield* pool.evaluator.evaluate([helperCaseOf(run.home)], () => true)
+					const results = yield* pool.evaluator.evaluate([helperCaseOf(run.home)], () => true, 0)
 					assert.deepEqual(
 						Arr.map(Arr.flatten(results), (result) => result.outcome.kind),
 						["passed"]

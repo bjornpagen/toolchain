@@ -14,6 +14,25 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a verdict states its own timeline; the queue goes longest chain first (2026-12-01)
+
+Every search of a run starts at once, so a verdict's "after N s" was where its last round stood in the run's queue,
+never what it cost (grizzle's census 9: print-once's verdict at 3,188 s for 3.7 s on the workers). A verdict line now
+states the property's own timeline (runner/usage.ts Timeline), and the run's JSON rows hold its fields where they held
+`toVerdict`:
+
+- **`queued`**: the wall time its search's rounds spent in the pool beyond their longest unit's span on a worker.
+- **on the workers** (`wall`): its units' and its readyings' wall time on the workers, as before.
+- **CPU** (`cpu`): its cases', its readyings' and their children's, as before.
+- **its chain** (`rounds`, `chain`): how many rounds its search ran one after another (each a call of the evaluator;
+  rounds out at once count once), and their critical path, each round's longest unit's span on a worker summed.
+
+The pool's queue is a list schedule by remaining critical path: each round says how many dependent rounds its search's
+plan holds after it (protocol.ts Ahead), and a worker takes the unit whose chain, its work and as much again for each
+round ahead, is longest, ties oldest first (runner/schedule.ts Scheduled), so a long sequential search (kept, floor,
+steered windows, each reading the snapshot before it) starts early and is never starved behind independent units.
+A script that read `toVerdict` or a line's "its verdict after" reads the timeline's fields; nothing else changes.
+
 ## Consumer migration: one typecheck run checks several projects (2026-12-01)
 
 `toolchain-typecheck` takes one `-p <tsconfig>` for each project it checks, in one run: each is checked from scratch by

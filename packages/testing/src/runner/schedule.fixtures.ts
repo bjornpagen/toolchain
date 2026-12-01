@@ -256,6 +256,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					property: search.property,
 					module: search.module,
 					cases: 1,
+					ahead: search.windows.length - search.next,
 					caseMillis: search.caseMillis,
 					importing: search.importing,
 					opening: search.opening,
@@ -518,7 +519,7 @@ export const spreadIn = (
 	scheduler.occupied(2, "o#p", 1, 10 * state.other.caseMillis + 100)
 	scheduler.occupied(2, "o#p", 1, state.other.caseMillis)
 	scheduler.finished("o#p", 1, state.other.caseMillis, state.other.caseMillis)
-	scheduler.hand(2, [{ id: 0, property: "o#p", module: "o", cases: 1 }])
+	scheduler.hand(2, [{ id: 0, property: "o#p", module: "o", cases: 1, ahead: 0 }])
 	for (const [at, drawn] of state.properties.entries()) {
 		const property = `m#p${at}`
 		if (drawn.measured) {
@@ -533,17 +534,17 @@ export const spreadIn = (
 		}
 		for (let unit = 0; unit < drawn.sent; unit += 1) {
 			ids += 1
-			sent.push({ id: ids, property, module: "m", cases: 1 })
+			sent.push({ id: ids, property, module: "m", cases: 1, ahead: 0 })
 		}
 		for (let unit = 0; unit < drawn.queued; unit += 1) {
 			ids += 1
-			scheduler.enqueue({ id: ids, property, module: "m", cases: 1 })
+			scheduler.enqueue({ id: ids, property, module: "m", cases: 1, ahead: 0 })
 		}
 	}
 	scheduler.hand(0, sent)
 	for (let unit = 0; unit < state.other.queued; unit += 1) {
 		ids += 1
-		scheduler.enqueue({ id: ids, property: "o#p", module: "o", cases: 1 })
+		scheduler.enqueue({ id: ids, property: "o#p", module: "o", cases: 1, ahead: 0 })
 	}
 	const view: View<Scheduled> = {
 		workers: 3,
@@ -580,7 +581,131 @@ export const messageTaken = (state: MessageState): number => {
 	const scheduler = schedulerOf<Scheduled>(state.workers)
 	scheduler.finished("m#p", 20, 20 * state.meanMillis, 20 * state.meanMillis)
 	for (const [at, cases] of state.units.entries()) {
-		scheduler.enqueue({ id: at + 1, property: "m#p", module: "m", cases })
+		scheduler.enqueue({ id: at + 1, property: "m#p", module: "m", cases, ahead: 0 })
 	}
 	return Option.match(scheduler.take(0, "m"), { onNone: () => 0, onSome: (units) => units.length })
+}
+
+/**
+ * A pool in counted steps, the list-scheduling model (Graham): `workers` workers, every one holding every module and
+ * having readied every property, so the scheduler's choice is its priority alone; and chains, each a property's search
+ * of dependent rounds of one unit, each unit its count of steps. Every step, each idle worker is given what the
+ * scheduler chooses (feedAll), each busy worker runs one step of its unit, and a chain's next unit is queued the step
+ * its last ends, before any worker chooses again.
+ */
+export type Chains = Readonly<{ workers: number; chains: ReadonlyArray<ReadonlyArray<number>> }>
+
+/** Chains of unit steps: one to six workers, one to twelve chains of one to eight units of one step each. */
+export const unitChains: Gen<Chains> = (source) => ({
+	workers: source.draw(int(1, 6)),
+	chains: source.draw(
+		array((inner) => Array.from({ length: inner.draw(int(1, 8)) }, () => 1), { min: 1, max: 12 })
+	)
+})
+
+/** Chains of one to six workers, one to ten chains of one to six units of one to five steps each. */
+export const steppedChains: Gen<Chains> = (source) => ({
+	workers: source.draw(int(1, 6)),
+	chains: source.draw(array(array(int(1, 5), { min: 1, max: 6 }), { min: 1, max: 10 }))
+})
+
+/**
+ * What a run of chains in counted steps came to: its makespan in steps, its work (every unit's steps), its longest
+ * chain (its units' steps), and how many units ran.
+ */
+export type Stepped = Readonly<{ makespan: number; work: number; longest: number; ran: number }>
+
+/** Runs `chains` on a pool in counted steps (Chains), every module held by every worker from the first step. */
+export const stepped = ({ workers, chains }: Chains): Stepped => {
+	const scheduler = schedulerOf<Scheduled>(workers)
+	let ids = 0
+	const next = Arr.map(chains, () => 0)
+	const chainOfModule = new Map<string, number>(
+		Arr.map(chains, (_, chain) => [`m${chain}`, chain] as const)
+	)
+	const queueNext = (chain: number) => {
+		const units = chains[chain] ?? []
+		const at = next[chain] ?? 0
+		Option.map(Arr.get(units, at), (steps) => {
+			next[chain] = at + 1
+			ids += 1
+			scheduler.enqueue({
+				id: ids,
+				property: `m${chain}#p`,
+				module: `m${chain}`,
+				cases: steps,
+				ahead: units.length - at - 1
+			})
+		})
+	}
+	for (let worker = 0; worker < workers; worker += 1) {
+		scheduler.hand(
+			worker,
+			Arr.map(chains, (_, chain) => ({
+				id: 0,
+				property: `m${chain}#p`,
+				module: `m${chain}`,
+				cases: 0,
+				ahead: 0
+			}))
+		)
+	}
+	const running: Array<Option.Option<Readonly<{ unit: Scheduled; left: number }>>> = Array.from(
+		{ length: workers },
+		() => Option.none()
+	)
+	const view: View<Scheduled> = {
+		workers,
+		sentOf: (worker) =>
+			Option.match(running[worker] ?? Option.none(), {
+				onNone: () => [],
+				onSome: ({ unit }) => [unit]
+			}),
+		unstartedOf: () => [],
+		stealable: () => false,
+		idle: (worker) => Option.isNone(running[worker] ?? Option.none())
+	}
+	const apply: Apply<Scheduled> = (worker, choice) => {
+		if (choice.kind === "take") {
+			running[worker] = Option.some({
+				unit: Arr.headNonEmpty(choice.units),
+				left: Arr.headNonEmpty(choice.units).cases
+			})
+		}
+	}
+	for (const [chain] of chains.entries()) {
+		queueNext(chain)
+	}
+	let step = 0
+	let ran = 0
+	while (scheduler.queued() > 0 || Arr.some(running, Option.isSome)) {
+		feedAll(scheduler, view, apply)
+		step += 1
+		for (let worker = 0; worker < workers; worker += 1) {
+			Option.map(running[worker] ?? Option.none(), ({ unit, left }) => {
+				if (left > 1) {
+					running[worker] = Option.some({ unit, left: left - 1 })
+					return
+				}
+				running[worker] = Option.none()
+				ran += 1
+				queueNext(chainOfModule.get(unit.module) ?? -1)
+			})
+		}
+	}
+	return {
+		makespan: step,
+		work: Arr.reduce(
+			chains,
+			0,
+			(sum, units) => sum + Arr.reduce(units, 0, (all, one) => all + one)
+		),
+		longest: Arr.reduce(chains, 0, (most, units) =>
+			Math.max(
+				most,
+				Arr.reduce(units, 0, (all, one) => all + one)
+			)
+		),
+		ran
+	}
 }

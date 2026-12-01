@@ -16,15 +16,18 @@ import type { ChildrenCpu } from "#runner/protocol.ts"
  * property's CPU is its cases', its readyings' and their children's, and what is left of a worker's CPU (messaging,
  * collection between cases, its time after its last report) is the workers' own line.
  *
- * Wall time: what a property held the workers, and when its verdict landed. A case that waits (on a database, a child,
- * a lock) spends wall time its CPU does not show: grizzle's database tier at 5374a0575 ran 343 minutes while its
- * workers' CPU, all of them together, came to 380 minutes, so CPU alone hid which properties the run waited for
+ * Wall time: what a property held the workers, and how its search spent its own time. A case that waits (on a database,
+ * a child, a lock) spends wall time its CPU does not show: grizzle's database tier at 5374a0575 ran 343 minutes while
+ * its workers' CPU, all of them together, came to 380 minutes, so CPU alone hid which properties the run waited for
  * (~/.cache/trunk-cache/grizzle/xdg/toolchain-test/runs/2219874524-2251814.json). A property's wall time on the
  * workers is its units' (each from the moment its worker started it, given it or done with the unit before, to its
  * answer, or to its worker's end for a unit the worker died in, its readyings in that span taken out, on the parent's
- * clock, the measure the scheduling weighs a unit's work by) and its readyings' (as its workers measured them); its
- * time to its verdict is its search's, from its start to its verdict, and since every search of a run starts at once,
- * it is also when the verdict landed in the run.
+ * clock, the measure the scheduling weighs a unit's work by) and its readyings' (as its workers measured them). Every
+ * search of a run starts at once, so the time from a search's start to its verdict is where its last round stood in
+ * the run's queue, never what it cost (grizzle's census 9: print-once's verdict at 3,188 s for 3.7 s on the workers);
+ * a property's timeline (Timeline) states its own time instead, part by part: each round of its search (Evaluator),
+ * its longest unit's span on a worker, its readying included, which summed over its rounds is its chain's critical
+ * path, and the rest of the round's wall time, from queued to its last unit read, its time queued.
  */
 
 /**
@@ -82,7 +85,8 @@ export const childrenSince = (before: Option.Option<number>): ChildrenCpu =>
  * importing its module as it readied it, what the run's import budget bounds), and the CPU of the backends its worker's
  * sessions opened, as the worker counted them (runner/work.ts sessionsSpent); and of its cases alone, their children's
  * and their backends' as the worker counted them as each unit ended, what the run part holds beside its cases' CPU
- * (ms).
+ * (ms); and its search's rounds (each a call of the evaluator), their longest units' spans on the workers summed (its
+ * chain's critical path), and the rest of their wall time, queued (ms).
  */
 export type PropertyUsage = Readonly<{
 	label: string
@@ -99,6 +103,9 @@ export type PropertyUsage = Readonly<{
 	backends: number
 	casesChildrenCpu: number
 	casesBackends: number
+	rounds: number
+	chainWall: number
+	queuedWall: number
 }>
 
 /** A property's usage of no case, no readying and no time, which every cost it spent adds to. */
@@ -116,7 +123,10 @@ export const unused = (label: string): PropertyUsage => ({
 	imports: [],
 	backends: 0,
 	casesChildrenCpu: 0,
-	casesBackends: 0
+	casesBackends: 0,
+	rounds: 0,
+	chainWall: 0,
+	queuedWall: 0
 })
 
 /** Two usages of one property, summed. */
@@ -134,14 +144,40 @@ export const summed = (before: PropertyUsage, cost: PropertyUsage): PropertyUsag
 	imports: [...before.imports, ...cost.imports],
 	backends: before.backends + cost.backends,
 	casesChildrenCpu: before.casesChildrenCpu + cost.casesChildrenCpu,
-	casesBackends: before.casesBackends + cost.casesBackends
+	casesBackends: before.casesBackends + cost.casesBackends,
+	rounds: before.rounds + cost.rounds,
+	chainWall: before.chainWall + cost.chainWall,
+	queuedWall: before.queuedWall + cost.queuedWall
 })
 
 /**
- * A property's run as the report reads it beside its usage: its label (`<id>`, or `<id>@small-stack`) and its search's
- * wall time, from its start to its verdict (ms).
+ * A property's timeline in a run, every time in ms, its own and never its place in the run (usage.ts's head): its time
+ * queued (each round's wall time but its longest unit's span on a worker, summed over its rounds), its wall time on the
+ * workers (its units' and its readyings'), its CPU (its cases', its readyings' and their children's), and its chain:
+ * how many rounds its search ran, one after another, and their critical path, each round's longest unit's span on a
+ * worker summed. Rounds out at once (an exploration's floor beside its rotating stream's opening) are one round of its
+ * chain, their longest unit's span its length (runner/pool.ts stages), so its time queued and its chain together are
+ * its search's time in the pool, and what is left of its time to its verdict is its own steering between rounds.
  */
-type Landed = Readonly<{ label: string; millis: number }>
+export type Timeline = Readonly<{
+	queued: number
+	onWorker: number
+	cpu: number
+	rounds: number
+	chain: number
+}>
+
+/** A property's timeline (Timeline), from what its pools measured of it. */
+export const timelineOf = (usage: PropertyUsage): Timeline => ({
+	queued: usage.queuedWall,
+	onWorker: usage.casesWall + usage.readyingWall,
+	cpu: usage.casesCpu + usage.readyingCpu + usage.childrenCpu,
+	rounds: usage.rounds,
+	chain: usage.chainWall
+})
+
+/** A property's run as the report reads it beside its usage: its label (`<id>`, or `<id>@small-stack`). */
+type Landed = Readonly<{ label: string }>
 
 /** One worker process: the CPU it took to start (ms), and its CPU when it last reported (ms). */
 export type WorkerUsage = Readonly<{ started: number; reported: number }>
@@ -175,7 +211,7 @@ export type RunUsage = Readonly<{ parent: number; runNeeds: number; pooled: numb
  * their children's) and its cases' CPU per case; what the budget meter read of its readyings, of its cases and of each
  * opening, and its session backends' CPU (runner/work.ts sessionsSpent); its wall time on the workers (its units' and its readyings'), its
  * units' wall time per case, its share of every property's wall time on the workers and the share of every line before
- * it too; and its search's wall time, from its start to its verdict.
+ * it too; and the rest of its timeline (Timeline): its time queued, its rounds and its chain's critical path.
  */
 const UsageRow = Schema.Struct({
 	label: Schema.String,
@@ -198,7 +234,9 @@ const UsageRow = Schema.Struct({
 	wallPerCase: Schema.Finite,
 	wallShare: Schema.Finite,
 	wallCumulative: Schema.Finite,
-	toVerdict: Schema.Finite
+	queued: Schema.Finite,
+	rounds: Schema.Finite,
+	chain: Schema.Finite
 })
 
 /**
@@ -252,15 +290,12 @@ export const usageJson = Schema.encodeEffect(Schema.fromJsonString(UsageRecord))
 const usageOf = (
 	landed: ReadonlyArray<Landed>,
 	pooled: ReadonlyArray<PropertyUsage>
-): ReadonlyArray<PropertyUsage & Landed> => {
+): ReadonlyArray<PropertyUsage> => {
 	const byLabel = new Map<string, PropertyUsage>()
 	for (const one of pooled) {
 		byLabel.set(one.label, summed(byLabel.get(one.label) ?? unused(one.label), one))
 	}
-	return Arr.map(landed, (ran) => ({
-		...(byLabel.get(ran.label) ?? unused(ran.label)),
-		millis: ran.millis
-	}))
+	return Arr.map(landed, (ran) => byLabel.get(ran.label) ?? unused(ran.label))
 }
 
 /** A property's wall time on the workers beside its label, as the report sorts them. */
@@ -314,7 +349,9 @@ export const reportOf = (usage: RunUsage, landed: ReadonlyArray<Landed>): UsageR
 				wallPerCase: per(one.casesWall, one.cases),
 				wallShare: share,
 				wallCumulative: before + share,
-				toVerdict: one.millis
+				queued: one.queuedWall,
+				rounds: one.rounds,
+				chain: one.chainWall
 			}
 		] as const
 	})
@@ -369,7 +406,7 @@ const PRINTED_LONGEST = 20
 /**
  * The report's lines: the run's CPU and where it went; every property's wall time on the workers; then the longest
  * properties on the workers, one line each, with its share of every property's wall time and the share of every line
- * above it too, its cases and its units' wall time per case, its CPU and its time to its verdict.
+ * above it too, its cases and its units' wall time per case, its CPU, its time queued and its chain.
  */
 export const usageLines = (report: UsageReport): ReadonlyArray<string> => [
 	`CPU ${seconds(report.total)}: parent ${seconds(report.parent)}, workers ${seconds(report.workers)} (starting ${seconds(report.workersStarted)}, readying ${seconds(report.readying)}, cases ${seconds(report.cases)}, the rest ${seconds(report.workersOther)}), ${childrenText(report)}; its backends ${seconds(report.backends)}, ${seconds(report.metered)} with them, ${seconds(report.run)} of it beyond the workers' starts and readyings, the run needs' opens and the pools' span, what its run budget bounds`,
@@ -377,7 +414,7 @@ export const usageLines = (report: UsageReport): ReadonlyArray<string> => [
 	...Arr.map(
 		Arr.take(report.rows, PRINTED_LONGEST),
 		(row) =>
-			`  ${percent(row.wallShare)} (${percent(row.wallCumulative)}) ${seconds(row.wall)}: ${row.cases} cases at ${row.wallPerCase.toFixed(1)} ms, readying ${seconds(row.readyingWall)}; CPU ${seconds(row.cpu)}; its verdict after ${seconds(row.toVerdict)}; ${row.label}`
+			`  ${percent(row.wallShare)} (${percent(row.wallCumulative)}) ${seconds(row.wall)}: ${row.cases} cases at ${row.wallPerCase.toFixed(1)} ms, readying ${seconds(row.readyingWall)}; CPU ${seconds(row.cpu)}; queued ${seconds(row.queued)}; its chain ${row.rounds} rounds, ${seconds(row.chain)}; ${row.label}`
 	)
 ]
 
@@ -413,9 +450,6 @@ export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 	return Arr.isReadonlyArrayNonEmpty(lines) ? { kind: "over", lines } : { kind: "within" }
 }
 
-/**
- * What a property's verdict line adds as it lands: its search's wall time to its verdict, and its wall time on the
- * workers so far (ms).
- */
-export const landedText = (toVerdict: number, wall: number): string =>
-	`its verdict after ${seconds(toVerdict)}, ${seconds(wall)} on the workers`
+/** What a property's verdict line adds as it lands: its timeline (Timeline), part by part. */
+export const timelineText = (timeline: Timeline): string =>
+	`queued ${seconds(timeline.queued)}, ${seconds(timeline.onWorker)} on the workers, CPU ${seconds(timeline.cpu)}; its chain ${timeline.rounds} rounds, ${seconds(timeline.chain)}`

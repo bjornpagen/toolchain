@@ -622,11 +622,15 @@ const speculated = (
  * the width. A candidate already judged in this shrink, or not smaller than the best, is passed over unjudged and
  * uncounted. It ends when a round of every pass accepts nothing (`minimal`) or `budget` candidates have been judged, or
  * at the first candidate in candidate order that `judge` could not judge (`unjudged`), uncounted, with the best so far.
+ * Each round is judged with how many rounds the budget leaves after it at most (`ahead`: the candidates left past this
+ * round's, each round judging one at least; a complete shrink's unbounded), the chain an evaluator orders its queue by
+ * (runner/protocol.ts Evaluator).
  */
 export const shrinkInOrder = <X, U, R>(
 	failing: Failing<X>,
 	judge: (
-		candidates: Arr.NonEmptyReadonlyArray<Float64Array>
+		candidates: Arr.NonEmptyReadonlyArray<Float64Array>,
+		ahead: number
 	) => Effect.Effect<ReadonlyArray<Judged<X, U>>, never, R>,
 	width: Effect.Effect<number, never, R>,
 	budget: ShrinkBudget
@@ -668,7 +672,10 @@ export const shrinkInOrder = <X, U, R>(
 				return { best: { tape: best.tape, failure: best.failure }, candidates, ended: "minimal" }
 			}
 			const proposed = ahead.proposed
-			const verdicts = yield* judge(Arr.map(proposed, (candidate) => candidate.values))
+			const verdicts = yield* judge(
+				Arr.map(proposed, (candidate) => candidate.values),
+				Math.max(0, room() - proposed.length)
+			)
 			for (const [at, candidate] of proposed.entries()) {
 				const verdict = Arr.get(verdicts, at)
 				if (Option.isNone(verdict)) {

@@ -68,7 +68,8 @@ const heldAsProgram = (root: string, held: string, pidFile: string, childFile: s
 							}
 						]
 					],
-					() => true
+					() => true,
+					0
 				)
 			)
 			for (;;) {

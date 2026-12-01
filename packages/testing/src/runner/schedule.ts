@@ -12,7 +12,11 @@ import { widthOf } from "#workers.ts"
  * further worker pays once whatever the needs share is in place (a template built once on the cluster, which only the
  * first worker waits for). What a further worker spends readying a module's queued work is its import and the opening
  * of every property queued there, each of which it readies in turn; a module with a queued property no worker has
- * readied yet has no measured readying. An idle worker takes queued units of a module it holds first; else of a module
+ * readied yet has no measured readying. Among the queued units a worker may take, it takes the most critical first: the
+ * unit whose property's search has the longest remaining chain behind it (its unit and the dependent rounds its plan
+ * still holds after it, each reckoned at the unit's work; Scheduled.ahead), the classic list-scheduling priority, so a
+ * long sequential search is never starved behind short independent units that could run beside it at any time; units
+ * of equal chains go oldest first. An idle worker takes queued units of a module it holds first; else of a module
  * no worker holds, which some worker must ready; else of a module whose queued work, past what its holders drain
  * within the time a further worker would spend readying it, covers that time, so a module spreads to another worker
  * only when the work that worker finds left once it is ready is at least what it spent getting ready. Stealing keeps the same order: half a busy worker's unstarted units of a module the thief
@@ -52,10 +56,20 @@ import { widthOf } from "#workers.ts"
 export const messageWorkMillis = 12
 
 /**
- * A unit as scheduling sees it: its id, which orders the queue (a unit queued earlier has a smaller id, a unit put back
- * keeps its id), its property (a run label), the module that property is declared in, and how many cases it holds.
+ * A unit as scheduling sees it: its id (a unit queued earlier has a smaller id, a unit put back keeps its id), its
+ * property (a run label), the module that property is declared in, how many cases it holds, and `ahead`: how many
+ * dependent rounds its property's search still runs after the round this unit belongs to, as the search's plan bounds
+ * them (protocol.ts Evaluator), none for a search's last round. Its chain is its own work and as much again for each
+ * round ahead (chainOf): what is left of the search's critical path once the unit is taken, which orders the queue,
+ * longest first, ties by id.
  */
-export type Scheduled = Readonly<{ id: number; property: string; module: string; cases: number }>
+export type Scheduled = Readonly<{
+	id: number
+	property: string
+	module: string
+	cases: number
+	ahead: number
+}>
 
 /** What starting a worker takes, as the workers measured it: milliseconds of wall time, and of its CPU. */
 export type Start = Readonly<{ millis: number; cpu: number }>
@@ -91,9 +105,9 @@ export type Apply<U> = (worker: number, choice: Choice<U>) => void
 
 /** The pool's scheduling state and its choices, for a pool of `workers` workers. */
 export type Scheduler<U extends Scheduled> = Readonly<{
-	/** Queues a new unit, after every unit queued so far. */
+	/** Queues a new unit, at its place in its property's queue (its round, then its id). */
 	enqueue: (unit: U) => void
-	/** Puts units back in the queue, each at its place by id: they were queued before the units queued after them. */
+	/** Puts units back in the queue, each at its place in its property's queue (its round, then its id). */
 	requeue: (units: ReadonlyArray<U>) => void
 	/** Takes these units out of the queue, unrun: their search no longer reads them. */
 	drop: (ids: ReadonlySet<number>) => void
@@ -116,7 +130,10 @@ export type Scheduler<U extends Scheduled> = Readonly<{
 	 * further worker's share of it pays for its start and readying. A pool sized to its work forks no more.
 	 */
 	wanted: (view: View<U>, starting: Option.Option<Start>) => number
-	/** One message of the module's oldest queued property for `worker`, out of the queue, its module held from now on. */
+	/**
+	 * One message of the module's most critical queued property for `worker` (its longest chain, Scheduled), out of the
+	 * queue, its module held from now on.
+	 */
 	take: (worker: number, module: string) => Option.Option<Arr.NonEmptyReadonlyArray<U>>
 	/** The steal of idle worker `thief` from `victim` alone: its unstarted tail, as far as the thief may take it. */
 	stealFrom: (thief: number, victim: number, view: View<U>) => Choice<U>
@@ -193,23 +210,32 @@ type CaseSum = { count: number; millis: number; cpu: number }
 const byId = Order.mapInput(Order.Number, (unit: Scheduled) => unit.id)
 
 /**
- * One module's queue: its units by property, each oldest first, its queued cases by property, its unit count, and its
- * oldest unit (`head`), kept as the queue changes, since every choice reads it for every module.
+ * Units of one property as its queue holds them: the most rounds ahead first (an earlier round of its search before a
+ * later one), then oldest first.
+ */
+const byRound = Order.combine(
+	Order.mapInput(Order.flip(Order.Number), (unit: Scheduled) => unit.ahead),
+	byId
+)
+
+/**
+ * One module's queue: its units by property, each property's in its round order (byRound), its queued cases by
+ * property, and its unit count.
  */
 type ModuleQueue<U> = {
 	readonly byProperty: Map<string, Array<U>>
 	readonly cases: Map<string, number>
 	units: number
-	head: Option.Option<U>
 }
 
-/** Inserts a unit into units ordered by id, at its place. */
-const insertById = <U extends Scheduled>(units: Array<U>, unit: U) => {
+/** Inserts a unit into a property's units, ordered by round (byRound), at its place. */
+const insertByRound = <U extends Scheduled>(units: Array<U>, unit: U) => {
 	let low = 0
 	let high = units.length
 	while (low < high) {
 		const middle = (low + high) >>> 1
-		if ((units[middle]?.id ?? 0) < unit.id) {
+		const other = units[middle]
+		if (other !== undefined && byRound(other, unit) < 0) {
 			low = middle + 1
 		} else {
 			high = middle
@@ -217,6 +243,16 @@ const insertById = <U extends Scheduled>(units: Array<U>, unit: U) => {
 	}
 	units.splice(low, 0, unit)
 }
+
+/**
+ * A queued unit's rank among those a worker may take: its chain (chainOf), then its id, the oldest first, so a choice
+ * between equal chains is the queue's own order.
+ */
+type Rank = Readonly<{ chain: number; id: number }>
+
+/** Whether rank `a` goes before rank `b`: the longer chain, then the older unit. */
+const outranks = (a: Rank, b: Rank): boolean =>
+	a.chain > b.chain || (a.chain === b.chain && a.id < b.id)
 
 /** The scheduler of a pool of `workers` workers, holding nothing and having measured nothing. */
 export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> => {
@@ -235,6 +271,8 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	const imports = new Map<string, number>()
 	const openings = new Map<string, number>()
 	let total = 0
+	let measuredCases = 0
+	let measuredMillis = 0
 
 	/**
 	 * The expected work of `count` cases of a property: how long they hold a worker, at the property's measured mean
@@ -262,8 +300,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		const made: ModuleQueue<U> = {
 			byProperty: new Map(),
 			cases: new Map(),
-			units: 0,
-			head: Option.none()
+			units: 0
 		}
 		queue.set(module, made)
 		return made
@@ -277,9 +314,6 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		queued.cases.set(unit.property, (queued.cases.get(unit.property) ?? 0) + unit.cases)
 		queued.units += 1
 		total += 1
-		if (Option.match(queued.head, { onNone: () => true, onSome: (head) => unit.id < head.id })) {
-			queued.head = Option.some(unit)
-		}
 	}
 
 	/** Takes a module's queue out of the scheduling once it holds no unit. */
@@ -289,19 +323,49 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		}
 	}
 
-	/** A module's oldest queued unit, found again after units were taken out of its queue. */
-	const headOf = (queued: ModuleQueue<U>): Option.Option<U> => {
-		let head: Option.Option<U> = Option.none()
-		for (const units of queued.byProperty.values()) {
+	/**
+	 * The work a unit's chain is reckoned in: its cases at its property's measured occupancy a case (workOfCases); for a
+	 * property not yet measured, at the mean occupancy a case of every property measured so far; and before any is, its
+	 * case count alone, every chain then reckoned alike. So every chain compared in one choice is in one unit. A unit
+	 * that runs no case (a count of a space, a series listed) holds its worker about as long as one case and is reckoned
+	 * as one: an exhaustion's count is the first link of its chain, never free.
+	 */
+	const chainWorkOf = (unit: Scheduled): number => {
+		const counted = Math.max(1, unit.cases)
+		const sum = occupancies.get(unit.property)
+		if (sum !== undefined) {
+			return (counted * sum.millis) / sum.count
+		}
+		return measuredCases === 0 ? counted : (counted * measuredMillis) / measuredCases
+	}
+
+	/**
+	 * What is left of a unit's search's critical path once it is taken: the unit's work and as much again for each
+	 * dependent round its search's plan still holds after it (Scheduled.ahead), each round reckoned as long as this one.
+	 */
+	const chainOf = (unit: Scheduled): number => (1 + unit.ahead) * chainWorkOf(unit)
+
+	/**
+	 * A module's most critical queued property (its first unit's rank, Rank, the best of every property's), none when
+	 * nothing of it is queued.
+	 */
+	const criticalIn = (
+		queued: ModuleQueue<U>
+	): Option.Option<readonly [property: string, rank: Rank]> => {
+		let best: Option.Option<readonly [string, Rank]> = Option.none()
+		for (const [property, units] of queued.byProperty) {
 			const first = units[0]
+			if (first === undefined) {
+				continue
+			}
+			const rank = { chain: chainOf(first), id: first.id }
 			if (
-				first !== undefined &&
-				Option.match(head, { onNone: () => true, onSome: (other) => first.id < other.id })
+				Option.match(best, { onNone: () => true, onSome: ([, other]) => outranks(rank, other) })
 			) {
-				head = Option.some(first)
+				best = Option.some([property, rank])
 			}
 		}
-		return head
+		return best
 	}
 
 	/** The expected work queued of a module. */
@@ -524,32 +588,32 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	}
 
 	/**
-	 * The queued module among `candidates` whose oldest queued unit is the oldest of those `admits`, asked only of a
-	 * module older than the best so far.
+	 * The queued module among `candidates` whose most critical queued unit (criticalIn) is the most critical of those
+	 * `admits`, asked only of a module that would beat the best so far.
 	 */
-	const oldestOf = (
+	const mostCriticalOf = (
 		candidates: Iterable<string>,
 		admits: (module: string) => boolean
 	): Option.Option<string> => {
-		let best: Option.Option<readonly [string, number]> = Option.none()
+		let best: Option.Option<readonly [string, Rank]> = Option.none()
 		for (const module of candidates) {
-			const head = Option.flatMap(
-				Option.fromUndefinedOr(queue.get(module)),
-				(queued) => queued.head
-			)
+			const critical = Option.flatMap(Option.fromUndefinedOr(queue.get(module)), criticalIn)
 			if (
-				Option.isSome(head) &&
-				Option.match(best, { onNone: () => true, onSome: ([, id]) => head.value.id < id }) &&
+				Option.isSome(critical) &&
+				Option.match(best, {
+					onNone: () => true,
+					onSome: ([, rank]) => outranks(critical.value[1], rank)
+				}) &&
 				admits(module)
 			) {
-				best = Option.some([module, head.value.id])
+				best = Option.some([module, critical.value[1]])
 			}
 		}
 		return Option.map(best, ([module]) => module)
 	}
 
 	/**
-	 * How many of a property's queued `units`, from the oldest, one message carries: as many as fill the work a message
+	 * How many of a property's queued `units`, from its first (byRound), one message carries: as many as fill the work a message
 	 * aims for, each unit's cases at the property's mean case time (a series' or a batch's every case, not one); one
 	 * while the property has no mean, and never more than its fair share of what is queued.
 	 */
@@ -578,19 +642,18 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		if (queued === undefined) {
 			return Option.none()
 		}
-		return Option.flatMap(queued.head, (head) => {
-			const units = queued.byProperty.get(head.property) ?? []
-			const taken = units.splice(0, perMessage(head.property, units))
+		return Option.flatMap(criticalIn(queued), ([property]) => {
+			const units = queued.byProperty.get(property) ?? []
+			const taken = units.splice(0, perMessage(property, units))
 			for (const unit of taken) {
 				queued.cases.set(unit.property, (queued.cases.get(unit.property) ?? 0) - unit.cases)
 				queued.units -= 1
 				total -= 1
 			}
 			if (units.length === 0) {
-				queued.byProperty.delete(head.property)
-				queued.cases.delete(head.property)
+				queued.byProperty.delete(property)
+				queued.cases.delete(property)
 			}
-			queued.head = headOf(queued)
 			settled(module, queued)
 			hold(worker, module)
 			return Arr.isReadonlyArrayNonEmpty(taken) ? Option.some(taken) : Option.none()
@@ -673,10 +736,10 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	}
 
 	return {
-		enqueue: (unit) => queueIn(unit, (units, queued) => units.push(queued)),
+		enqueue: (unit) => queueIn(unit, insertByRound),
 		requeue: (units) => {
 			for (const unit of units) {
-				queueIn(unit, insertById)
+				queueIn(unit, insertByRound)
 			}
 		},
 		drop: (ids) => {
@@ -698,7 +761,6 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 						queued.byProperty.set(property, kept)
 					}
 				}
-				queued.head = headOf(queued)
 				settled(module, queued)
 			}
 		},
@@ -720,12 +782,13 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			const held = holds[worker]
 			const module = Option.orElse(
 				Option.orElse(
-					oldestOf(held ?? [], () => true),
-					() => oldestOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)
+					mostCriticalOf(held ?? [], () => true),
+					() =>
+						mostCriticalOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)
 				),
 				() => {
 					const spans = spansOf(view)
-					return oldestOf(queue.keys(), (candidate) =>
+					return mostCriticalOf(queue.keys(), (candidate) =>
 						outgrowsAfter(candidate, view, { millis: 0, cpu: 0 }, spans)
 					)
 				}
@@ -798,6 +861,8 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			sum.count += count
 			sum.millis += millis
 			occupancies.set(property, sum)
+			measuredCases += count
+			measuredMillis += millis
 		},
 		readied: (worker, module, property, readying) => {
 			const spent = readyingCpuOn[worker]

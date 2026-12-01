@@ -95,7 +95,8 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 							)
 							const results = yield* evaluator.evaluate(
 								[markedCase(runnerLimits.deadline)],
-								() => true
+								() => true,
+								0
 							)
 							assert.deepEqual(
 								Arr.map(Arr.flatten(results), (result) => result.outcome),

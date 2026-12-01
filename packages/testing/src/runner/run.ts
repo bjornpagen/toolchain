@@ -51,7 +51,14 @@ import { failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import type { Translation } from "#runner/search.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
-import { landedText, type RunUsage } from "#runner/usage.ts"
+import {
+	type RunUsage,
+	summed,
+	type Timeline,
+	timelineOf,
+	timelineText,
+	unused
+} from "#runner/usage.ts"
 import { runWorkers, widthOf } from "#workers.ts"
 
 /**
@@ -62,9 +69,10 @@ import { runWorkers, widthOf } from "#workers.ts"
 
 /**
  * One property's run: its identity, the stack it ran on and the label that names both (`<id>`, or `<id>@small-stack`),
- * its module, its kind, its oracle, its verdict, its wall time, and what it observed past its verdict's key as its
- * pools saw it (runner/pool.ts Observed): whether its verdict depends on something its key does not hold, and what the
- * property itself does.
+ * its module, its kind, its oracle, its verdict, its timeline (runner/usage.ts Timeline: its time queued, on the
+ * workers, its CPU and its chain, its own and never its place in the run), and what it observed past its verdict's key
+ * as its pools saw it (runner/pool.ts Observed): whether its verdict depends on something its key does not hold, and
+ * what the property itself does.
  */
 export type PropertyRun = Readonly<{
 	id: PropertyId
@@ -74,7 +82,7 @@ export type PropertyRun = Readonly<{
 	kind: PropertyKind
 	oracle: Oracle
 	verdict: Verdict
-	millis: number
+	timeline: Timeline
 	observed: Observed
 }>
 
@@ -371,8 +379,8 @@ export const drawnSeed: Effect.Effect<number> = Random.nextIntBetween(0, 0xffff_
 /**
  * Runs a package's properties on the pool, every property's search at once, its cases spread over every worker, and
  * prints each property's verdict line the moment its search ends (a failure's case, failure and replay token under it),
- * with its time to its verdict and its wall time on the workers, so a run's first failure shows when it lands, never
- * only once the run ends:
+ * with its timeline (runner/usage.ts Timeline), so a run's first failure shows when it lands, never only once the run
+ * ends:
  * loads the package's runner config and the test modules the request names, opens once, here, the run needs their
  * needs read (runner/runs.ts), forks the pool (a worker for every two
  * cores, and never more workers than the run has properties, runWorkers, so a run opens no connection it has no work
@@ -447,7 +455,6 @@ export const runPackage = (
 						runs,
 						({ found, stack }) =>
 							Effect.gen(function* () {
-								const propertyTimed = yield* stopwatch
 								const label = labelOf(found.id, stack)
 								const pool = yield* Effect.mapError(
 									Effect.fromOption(
@@ -467,19 +474,20 @@ export const runPackage = (
 									evaluator,
 									reach: request.reach
 								})
-								const landed = yield* propertyTimed.elapsed
 								const reruns = yield* pool.retire(label)
 								const usage = yield* pool.usage
 								const observed = yield* pool.observed(label)
-								const wall = Arr.reduce(
-									Arr.filter(usage.properties, (one) => one.label === label),
-									0,
-									(sum, one) => sum + one.casesWall + one.readyingWall
+								const timeline = timelineOf(
+									Arr.reduce(
+										Arr.filter(usage.properties, (one) => one.label === label),
+										unused(label),
+										summed
+									)
 								)
 								yield* Console.log(
 									Arr.join(
 										[
-											`${lineOf(label, found.property.oracle, verdict)}; ${landedText(landed, wall)}`,
+											`${lineOf(label, found.property.oracle, verdict)}; ${timelineText(timeline)}`,
 											...Option.match(observed.unclean, {
 												onNone: () => {
 													const reads = Arr.reduce(observed.traces, 0, (sum, one) => sum + one.upTo)
@@ -507,7 +515,7 @@ export const runPackage = (
 									kind: found.property.kind,
 									oracle: found.property.oracle,
 									verdict,
-									millis: landed,
+									timeline,
 									observed
 								}
 							}),

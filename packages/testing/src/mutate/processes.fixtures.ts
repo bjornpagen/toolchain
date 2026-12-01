@@ -49,7 +49,7 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 		kills,
 		search: (run) =>
 			Effect.map(
-				run.evaluator.evaluate([oneCase(run.id, run.limits.deadline)], () => true),
+				run.evaluator.evaluate([oneCase(run.id, run.limits.deadline)], () => true, 0),
 				(results) =>
 					Arr.every(Arr.flatten(results), (result) => result.outcome.kind === "passed")
 						? { kind: "exhausted", cases: 1, box: "the check", measures: [] }

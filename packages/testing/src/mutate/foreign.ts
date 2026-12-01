@@ -62,7 +62,7 @@ export const foreignSubject = (module: string): Subject => ({
 		kills: [],
 		search: (run) =>
 			Effect.map(
-				run.evaluator.evaluate([oneRun(run.id)], () => true),
+				run.evaluator.evaluate([oneRun(run.id)], () => true, 0),
 				(results) =>
 					Arr.every(Arr.flatten(results), (result) => result.outcome.kind === "passed")
 						? { kind: "exhausted", cases: 1, box: "the module's run", measures: [] }
