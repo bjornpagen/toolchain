@@ -34,6 +34,7 @@ import {
 	readingOf,
 	standingOf,
 	type Stir,
+	TICK_MILLIS,
 	type TreeWork
 } from "#runner/work.ts"
 
@@ -161,7 +162,7 @@ const literal = (text: string) => `decodeURIComponent("${encodeURIComponent(text
  * CPU since it began passed this process's own (ms) and the child's CPU so far, then ends the child.
  */
 const lateProgram = (work: string): string =>
-	`const { ownCpu, ownWork } = await import(${literal(work)})
+	`const { ownCpu, ownWork, reapedMark } = await import(${literal(work)})
 const { readFileSync } = await import("node:fs")
 const { spawn } = await import("node:child_process")
 const child = spawn("/bin/sh", ["-c", "sleep 0.05; echo slept; i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo worked; while :; do :; done"], { stdio: ["ignore", "pipe", "ignore"] })
@@ -173,7 +174,7 @@ child.stdout.on("data", (chunk) => {
 	if (work === undefined && said.includes("slept\\n")) {
 		ownAtBegin = ownCpu()
 		const at = Date.now()
-		work = ownWork(at, ownAtBegin, at)
+		work = ownWork(at, ownAtBegin, at, reapedMark())
 	}
 	if (work !== undefined && said.includes("worked\\n")) {
 		const reading = work.effort()
@@ -1039,6 +1040,9 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
  */
 export const READING_SHARE = 1 / 20
 
+/** A reading's CPU of the work's judged process less its runtime's, as standingOf reads it (Effort moving, JUDGED). */
+const judgedOwn = (at: Reading): number => (at.moving.get(JUDGED) ?? 0) - at.runtime
+
 /**
  * An idle work's readings against its unread growth: `readings` refreshes and readings of `work` back to back, the CPU
  * they took of this process's main thread, and what the work's own process grew by beyond what it grows by over the
@@ -1048,8 +1052,7 @@ export const READING_SHARE = 1 / 20
  */
 export const readingsBeyondIdle = (work: TreeWork, readings: number) =>
 	Effect.gen(function* () {
-		const own = (at: Reading) => (at.moving.get(JUDGED) ?? 0) - at.runtime
-		const grown = (from: Reading, to: Reading) => own(to) - own(from)
+		const grown = (from: Reading, to: Reading) => judgedOwn(to) - judgedOwn(from)
 		const before = readingOf(work, work.began.wall)
 		const timed = yield* stopwatch
 		const thread = process.threadCpuUsage()
@@ -1071,6 +1074,15 @@ export const readingsBeyondIdle = (work: TreeWork, readings: number) =>
 /** How many idle children an idle case's tree holds while its guard reads it, so each reading walks a tree of them. */
 export const IDLE_CHILDREN = 40
 
+/** Once this process has waited for `child` (its exit), at once for a child it waited for already. */
+const waitedFor = (child: ReturnType<typeof unwatched.spawn>): Effect.Effect<void> =>
+	Effect.callback<void>((resume) => {
+		child.once("exit", () => resume(Effect.void))
+		if (child.exitCode !== null || child.signalCode !== null) {
+			resume(Effect.void)
+		}
+	})
+
 /**
  * `count` children of this process that wait on their input and spend nothing (`cat`, its input a pipe this process
  * holds), started now, so a guard begun before them walks each at every reading; and their end, which kills each and
@@ -1087,13 +1099,10 @@ export const idleTreeOf = (count: number): Effect.Effect<Readonly<{ end: Effect.
 			end: Effect.forEach(
 				children,
 				(child) =>
-					Effect.callback<void>((resume) => {
-						child.once("exit", () => resume(Effect.void))
-						if (child.exitCode !== null || child.signalCode !== null) {
-							resume(Effect.void)
-						}
-						child.kill("SIGKILL")
-					}),
+					Effect.andThen(
+						Effect.sync(() => child.kill("SIGKILL")),
+						waitedFor(child)
+					),
 				{ discard: true }
 			)
 		}
@@ -1254,3 +1263,48 @@ export const manyLoopsJudged = (
 			}
 		})
 	)
+
+/** Where the busy child whose CPU two works read starts: before the later work began, or after (reapedAcross). */
+export type ChildStart = "before the later work began" | "after the later work began"
+
+/** Every ChildStart, one case each. */
+export const childStarts: Gen<ChildStart> = (source) =>
+	source.draw(element(["before the later work began", "after the later work began"] as const))
+
+/** A shell that works a loop of its own CPU, some hundreds of milliseconds, and ends. */
+const BUSY_CHILD = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done"
+
+/** The CPU (ms) this process's stat states its waited-for children spent, in ticks; none without /proc. */
+const reapedStated = (): number => {
+	const stat = unwatched.readFileSync("/proc/self/stat", "utf8")
+	const closing = Option.getOrElse(Str.lastIndexOf(")")(stat), () => 0)
+	const fields = Str.split(" ")(Str.slice(closing + 2)(stat))
+	return (Number(fields[13] ?? 0) + Number(fields[14] ?? 0)) * TICK_MILLIS
+}
+
+/**
+ * Two works of this process, the later begun after the earlier, and a busy child started before the later began or
+ * after it, waited for while both read: by how much the earlier grew beyond the later over the span from the child's
+ * start to its wait (each its judged process's CPU less its runtime's, Effort moving JUDGED), and what this process's
+ * stat states its waited-for children spent over that span. Every CPU the two grow by but the child's is the same
+ * process's, read by both.
+ */
+export const reapedAcross = (start: ChildStart) =>
+	Effect.gen(function* () {
+		const busy = () => unwatched.spawn("sh", ["-c", BUSY_CHILD], { stdio: "ignore" })
+		const earlier = yield* ownWorkNow
+		const first = start === "before the later work began" ? Option.some(busy()) : Option.none()
+		const later = yield* ownWorkNow
+		const child = Option.getOrElse(first, busy)
+		const from = [
+			readingOf(earlier, earlier.began.wall),
+			readingOf(later, later.began.wall)
+		] as const
+		const reapedFrom = reapedStated()
+		yield* waitedFor(child)
+		const to = [readingOf(earlier, earlier.began.wall), readingOf(later, later.began.wall)] as const
+		return {
+			beyond: judgedOwn(to[0]) - judgedOwn(from[0]) - (judgedOwn(to[1]) - judgedOwn(from[1])),
+			reaped: reapedStated() - reapedFrom
+		}
+	})

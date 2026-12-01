@@ -28,6 +28,8 @@ import {
 	processWork,
 	type Reading,
 	readingOf,
+	reapedMark,
+	reapedNow,
 	standingOf,
 	TICK_MILLIS,
 	type TreeWork,
@@ -699,7 +701,8 @@ export const watchedCase = <A, E, R>(
  * and once the start returns the child is reaped, its CPU and its writes in no tree, so a work begun before it could not
  * tell the wait from a stall: blocking.test.ts#watchdog's body that blocks on a storing child for 11 s was judged
  * stalled at "6 ms over 11.1 s" by a watchdog that read the main thread's own CPU (lane TOOLCHAIN2, 2026-11-30). Its
- * wall time no stall leg counts, and the waited leg bounds it, as any declared wait's. Installed as this module loads.
+ * wall time no stall leg counts, and the waited leg bounds it, as any declared wait's; the children it waited for are
+ * charged as it returns, to a start of their own (runner/work.ts reapedNow). Installed as this module loads.
  */
 const synchronousStartsWaited = (): void => {
 	const host: Record<string, unknown> = process.getBuiltinModule("node:child_process")
@@ -713,6 +716,7 @@ const synchronousStartsWaited = (): void => {
 				try {
 					return apply()
 				} finally {
+					reapedNow()
 					leaveWait(liveMillisNow(), id)
 				}
 			}
@@ -727,16 +731,20 @@ synchronousStartsWaited()
  * so a guard begun here counts all of the work's and none of what came before.
  */
 export const ownWorkNow: Effect.Effect<TreeWork> = Effect.map(liveMillis, (wall) =>
-	ownWork(wall, ownCpu(), wall)
+	ownWork(wall, ownCpu(), wall, reapedMark())
 )
 
-/** Where a case's work began: the live clock and this process's CPU (ownCpu) then, two system calls and no file. */
-export type Begun = Readonly<{ wall: number; cpu: number }>
+/**
+ * Where a case's work began: the live clock, this process's CPU (ownCpu) then and the mark its reaped children are read
+ * from (runner/work.ts reapedMark), two system calls and no file.
+ */
+export type Begun = Readonly<{ wall: number; cpu: number; mark: number }>
 
 /** A case's work beginning now (Begun). */
 export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => ({
 	wall,
-	cpu: ownCpu()
+	cpu: ownCpu(),
+	mark: reapedMark()
 }))
 
 /**
@@ -744,7 +752,7 @@ export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => (
  * reads once the case has yielded, so a case that runs to its end synchronously reads no file (runner/case.ts guarded).
  */
 export const workSince = (begun: Begun): Effect.Effect<TreeWork> =>
-	Effect.map(liveMillis, (now) => ownWork(begun.wall, begun.cpu, now))
+	Effect.map(liveMillis, (now) => ownWork(begun.wall, begun.cpu, now, begun.mark))
 
 /**
  * Another process's work (runner/work.ts processWork), begun now: the pool's watch of a worker, `waited` the wall time

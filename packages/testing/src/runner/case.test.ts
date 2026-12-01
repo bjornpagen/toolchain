@@ -741,7 +741,7 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 			original:
 				"\t\t\t\tconst judge = judgeOf(mainThreadWork(now, liveMillisNow), deadlineBound(hangMillis))\n",
 			replacement:
-				"\t\t\t\tconst judge = judgeOf(ownWork(now, ownCpu(), now), deadlineBound(hangMillis))\n",
+				"\t\t\t\tconst judge = judgeOf(ownWork(now, ownCpu(), now, reapedMark()), deadlineBound(hangMillis))\n",
 			why: "The watchdog judges the process's whole work, made as each case begins, as it did: every case reads /proc twice over before it runs; the property fails, the synchronous cases' reads more than none."
 		}
 	]

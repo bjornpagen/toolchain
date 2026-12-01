@@ -8,6 +8,7 @@ import {
 	observerPids,
 	refreshBackends
 } from "#runner/backends.ts"
+import { isCallable } from "#runner/intercept.ts"
 import { stalledShareOfCpu, waitedWindows } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 
@@ -643,6 +644,148 @@ const reapedOf = (field: (field: number) => number): number =>
 	field(PROC.childrenUser) + field(PROC.childrenSystem)
 
 /**
+ * This process's waited-for children's CPU, charged to the start of the child it was each's (reapedSince): the kernel
+ * adds a child's CPU to its parent's stat as the parent waits for it, so a work that read the parent's growth there
+ * counted a child of an earlier case's, reaped while it ran, as its own: forty children an idle case killed and did not
+ * wait for were reaped in the next case's readings, 240 ms of the 302 ms it grew by beyond its unread growth (lane
+ * TEARDOWN, 2026-11-30). Every start of a child (ChildProcess's spawn, which spawn, exec, execFile and fork all reach)
+ * opens a slot in the order of the starts, and as the child is waited for (its exit, told in the turn its waitpid
+ * returns) the stat's growth since the last charge is the slot's; a synchronous start's child, waited for inside its
+ * call, is charged as the call returns (reapedNow) to a slot opened then. A work's reaped CPU is its slots', those
+ * opened from its mark (reapedMark) on, a suffix sum over a Fenwick tree of the slots, so a reading costs a logarithm
+ * of the starts the process made. What a slot is charged is its child's, except when children are waited for in one
+ * turn (the first one's exit is charged all of theirs) or a child no start opened a slot for is waited for (charged to
+ * the next charge's slot): none of the runner's are.
+ */
+type ReapedLedger = {
+	/** The CPU (ms) each slot was charged, by slot. */
+	charged: Array<number>
+	/** The Fenwick tree over `charged`, 1-based, its length a power of two (its slot 0 unused). */
+	tree: Array<number>
+	/** The waited-for children's CPU (ms) the stat stated at the last charge. */
+	read: number
+	/** The slot a charge with no child of its own takes: the last opened, if no start or mark came since. */
+	loose: Option.Option<number>
+}
+
+/** The CPU (ms) this process's stat states its waited-for children spent; none without /proc. */
+const reapedNowRead = (): number =>
+	Option.match(statOf("self"), { onNone: () => 0, onSome: reapedOf })
+
+declare global {
+	var bjornpagenTestingReaped: ReapedLedger | undefined
+}
+
+/**
+ * The process's own ledger (each thread's, as each loads its own child_process), made with its starts' hook
+ * (childrenCharged) the first time it is read, as this module loads.
+ */
+const reapedLedgerOf = (): ReapedLedger => {
+	if (globalThis.bjornpagenTestingReaped === undefined) {
+		const ledger: ReapedLedger = {
+			charged: [],
+			tree: [0, 0],
+			read: reapedNowRead(),
+			loose: Option.none()
+		}
+		globalThis.bjornpagenTestingReaped = ledger
+		childrenCharged(ledger)
+	}
+	return globalThis.bjornpagenTestingReaped
+}
+
+/** Adds `cpu` to slot `slot` of the ledger's tree. */
+const treeAdded = (ledger: ReapedLedger, slot: number, cpu: number): void => {
+	for (let at = slot + 1; at < ledger.tree.length; at += at & -at) {
+		ledger.tree[at] = (ledger.tree[at] ?? 0) + cpu
+	}
+}
+
+/** What the ledger's slots below `slots` were charged. */
+const chargedBelow = (ledger: ReapedLedger, slots: number): number => {
+	let sum = 0
+	for (let at = slots; at > 0; at -= at & -at) {
+		sum += ledger.tree[at] ?? 0
+	}
+	return sum
+}
+
+/** A new slot of the ledger, its tree doubled and rebuilt when it is full. */
+const slotOpened = (ledger: ReapedLedger): number => {
+	const slot = ledger.charged.length
+	ledger.charged.push(0)
+	if (ledger.charged.length >= ledger.tree.length) {
+		ledger.tree = Array.from({ length: ledger.tree.length * 2 }, () => 0)
+		Arr.forEach(ledger.charged, (cpu, at) => treeAdded(ledger, at, cpu))
+	}
+	return slot
+}
+
+/** The stat's growth since the last charge charged to `slot`. */
+const chargedTo = (ledger: ReapedLedger, slot: number): void => {
+	const read = reapedNowRead()
+	const grown = read - ledger.read
+	ledger.read = read
+	ledger.charged[slot] = (ledger.charged[slot] ?? 0) + grown
+	treeAdded(ledger, slot, grown)
+}
+
+/** The stat's growth since the last charge charged to the loose slot (ReapedLedger loose), opened if there is none. */
+const chargedLoose = (ledger: ReapedLedger): void => {
+	const slot = Option.getOrElse(ledger.loose, () => slotOpened(ledger))
+	ledger.loose = Option.some(slot)
+	chargedTo(ledger, slot)
+}
+
+/** A child as this process starts it (ChildProcess). */
+type Started = ReturnType<typeof unwatched.spawn>
+
+/**
+ * Every child this process starts given a slot of the ledger as it starts, and the stat's growth as it is waited for
+ * charged to it (ReapedLedger). Installed as this module loads.
+ */
+const childrenCharged = (ledger: ReapedLedger): void => {
+	const prototype: object = process.getBuiltinModule("node:child_process").ChildProcess.prototype
+	const original: unknown = Reflect.get(prototype, "spawn")
+	if (!isCallable(original)) {
+		return
+	}
+	Reflect.set(prototype, "spawn", function (this: Started, ...args: Array<unknown>): unknown {
+		const slot = slotOpened(ledger)
+		ledger.loose = Option.none()
+		const started = Reflect.apply(original, this, args)
+		this.prependListener("exit", () => chargedTo(ledger, slot))
+		return started
+	})
+}
+
+reapedLedgerOf()
+
+/**
+ * The mark a work's reaped CPU is read from (reapedSince): every child started from now on is its, none before. Reads
+ * no file, so a case that ends synchronously reads none (case.test.ts aCaseReadsNoFileUnlessItYields).
+ */
+export const reapedMark = (): number => {
+	const ledger = reapedLedgerOf()
+	ledger.loose = Option.none()
+	return ledger.charged.length
+}
+
+/** The CPU (ms) of the waited-for children started from `mark` on (reapedMark), read now. */
+const reapedSince = (mark: number): number => {
+	const ledger = reapedLedgerOf()
+	chargedLoose(ledger)
+	return chargedBelow(ledger, ledger.charged.length) - chargedBelow(ledger, mark)
+}
+
+/** The children a synchronous start waited for, charged to a slot of their own as it returns (live.ts). */
+export const reapedNow = (): void => {
+	const ledger = reapedLedgerOf()
+	ledger.loose = Option.none()
+	chargedLoose(ledger)
+}
+
+/**
  * Now, in milliseconds since the machine booted, off /proc/uptime: the boot clock a process's start is stated in
  * (/proc/<pid>/stat's start), to its hundredth of a second; none without /proc. A work reads it as it begins, so a
  * process's start and the work's beginning are compared on one clock. The live clock placed on the boot clock through
@@ -879,15 +1022,15 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
  * no file: its beginning on the boot clock is `now`'s less the live clock's time since `wall`, so a child the work
  * started before it yielded is still its own; its reaped children's CPU, its runtime's threads' CPU and its stir are read
  * at `now`, so a child it reaped before it first yielded counts none of its CPU, and what its runtime's threads spent
- * before then counts as the work's. Without /proc its own CPU counts alone. A watchdog reads no such work: it judges a
+ * before then counts as the work's; its reaped children are those it started from `mark` on (reapedMark, taken as it
+ * began), whenever they are waited for, so a child an earlier work started is none of its CPU (ReapedLedger). Without
+ * /proc its own CPU counts alone. A watchdog reads no such work: it judges a
  * held main thread by that thread's own CPU (mainThreadWork).
  */
-export const ownWork = (wall: number, own: number, now: number): TreeWork => {
+export const ownWork = (wall: number, own: number, now: number, mark: number): TreeWork => {
 	const stirOwn = (): Stir => judgedStir("self")
-	const self = statOf("self")
 	const since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))
-	const reaped = (stat: Option.Option<(field: number) => number>) =>
-		Option.match(stat, { onNone: () => 0, onSome: reapedOf })
+	const reaped = reapedSince(mark)
 	const kept = keptEffort()
 	const backends = keptBackends(since)
 	const helping = keptHelpers()
@@ -899,13 +1042,13 @@ export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 	return {
 		began: {
 			wall,
-			cpu: own + reaped(self),
+			cpu: own + reaped,
 			waited: ownWaited(wall),
 			holding: waitsHolding(),
 			stir: stirOwn(),
 			carried: 0,
 			runtime: ownRuntime(),
-			moving: new Map([[JUDGED, own + reaped(self)]]),
+			moving: new Map([[JUDGED, own + reaped]]),
 			members: new Set([JUDGED]),
 			carriers: new Set()
 		},
@@ -914,7 +1057,7 @@ export const ownWork = (wall: number, own: number, now: number): TreeWork => {
 		runtime: () => observedRead(ownRuntime),
 		effort: () => {
 			const reading = threadCpuNow()
-			const cpu = ownCpu() + reaped(statOf("self"))
+			const cpu = ownCpu() + reapedSince(mark)
 			const members = tree()
 			const descendants = kept(Arr.drop(members, 1))
 			const served = backends(members)

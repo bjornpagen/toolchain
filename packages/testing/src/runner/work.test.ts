@@ -69,9 +69,11 @@ import {
 	slowCase,
 	slowShapes,
 	IDLE_CHILDREN,
+	childStarts,
 	idleTreeOf,
 	READING_SHARE,
 	readingsBeyondIdle,
+	reapedAcross,
 	STATED_CPU_SHORTFALL_MILLIS,
 	storageDirectory,
 	waitingCase,
@@ -169,10 +171,9 @@ export const anEarlierChildIsNoneOfTheWork = property.exhaust(finite(lateStarts)
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				'\tconst self = statOf("self")\n\tconst since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))\n',
+			original: "\tconst since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))\n",
 			replacement:
-				'\tconst self = statOf("self")\n\tconst since = Option.map(self, (field) => field(PROC.started) + (wall - performance.timeOrigin))\n',
+				'\tconst since = Option.map(statOf("self"), (field) => field(PROC.started) + (wall - performance.timeOrigin))\n',
 			why: "The work's beginning placed on the boot clock through the process's time origin lands as early as its Node began late, so a child started before the work counts all of its CPU as the work's; the property fails."
 		}
 	]
@@ -761,3 +762,44 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 		]
 	}
 )
+
+export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(childStarts), {
+	box: "two works of this process, the later begun after the earlier, and a busy child started before the later began or after, waited for while both read",
+	needs: {},
+	situations: [],
+	check: () => (start) =>
+		Effect.gen(function* () {
+			const { beyond, reaped } = yield* reapedAcross(start)
+			assert.deepEqual(
+				{
+					waited: reaped > 0,
+					charged: beyond > reaped / 2 ? "the earlier work's alone" : "both works'"
+				},
+				{
+					waited: true,
+					charged:
+						start === "before the later work began" ? "the earlier work's alone" : "both works'"
+				},
+				`the earlier work grew ${beyond.toFixed(1)} ms beyond the later, its child's ${reaped.toFixed(1)} ms`
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a waited-for child's CPU is every work's begun before it started and none begun after, whenever it is waited for"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\t\tconst cpu = ownCpu() + reapedSince(mark)\n",
+			replacement: "\t\t\tconst cpu = ownCpu() + reapedSince(0)\n",
+			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: '\t\tthis.prependListener("exit", () => chargedTo(ledger, slot))\n',
+			replacement: "",
+			why: "A child's CPU is charged when it is waited for to whatever slot the next charge takes, never to its start: the later work's reading takes it; the property fails."
+		}
+	]
+})
