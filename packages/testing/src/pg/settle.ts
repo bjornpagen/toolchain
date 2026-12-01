@@ -36,6 +36,7 @@ import {
 import { familyHeld, type HeldFamily, leaseRestarted, leaseStarted } from "#pg/hold.ts"
 import {
 	adminSql,
+	bootstrapSuperuser,
 	ClusterFailed,
 	failed,
 	freshPassword,
@@ -61,7 +62,8 @@ import { testWorkers } from "#workers.ts"
 /**
  * A repository's cluster at a checkout (family.ts CheckoutFamily) as units of the workbench's PostgreSQL
  * (~/Documents/beefy-workspace/workbench/parts/postgres): member i of a family is the unit `postgres@<family>-<i>`,
- * which systemd makes on its first start (initdb, trust for the account) and runs, its data and its socket the unit's.
+ * which systemd makes on its first start (initdb, trust for the account) and runs, its data and its socket the unit's,
+ * until its settle points it at its family's hba file and ident map (hbaOf, identOf).
  * Nothing here makes, starts or stops a server by its own programs: a member's settle (memberSettled, its unit's
  * `toolchain-pg settle <index>`) starts the member by its lease (hold.ts leaseStarted) and gives it what the spec
  * states, by ALTER SYSTEM and the bootstrap superuser's statements, restarting the unit only when a setting it changed
@@ -118,11 +120,13 @@ const socketOf = (name: string): Effect.Effect<string, ClusterFailed> =>
 
 /**
  * The files a family's state holds (family.ts stateOf, `<statesHome>/<family>`, beside no server's data): its owner's
- * password, its hba file (each member's hba_file) and its unrelated CA, beside the checkout it records.
+ * password, its hba file (each member's hba_file), its ident map (each member's ident_file) and its unrelated CA,
+ * beside the checkout it records.
  */
 const stateFiles = (state: string) => ({
 	password: `${state}/owner.password`,
 	hba: `${state}/pg_hba.conf`,
+	ident: `${state}/pg_ident.conf`,
 	wrongCa: `${state}/wrong-ca.crt`
 })
 
@@ -164,12 +168,36 @@ const ident = (name: string): string => `"${Str.replaceAll('"', '""')(name)}"`
 /** A text quoted as an SQL literal. */
 const literal = (text: string): string => `'${Str.replaceAll("'", "''")(text)}'`
 
-/** What the hba file every member of `cluster` reads holds: the account over the socket, every role over TLS by SCRAM. */
+/**
+ * The name of the ident map every member's hba file signs in over its socket by (identOf): the account, as every role.
+ */
+export const identMap = "owner"
+
+/**
+ * What the ident map every member reads holds (its ident_file): the account this process runs as (server.ts
+ * bootstrapSuperuser), the unit's and so the server's, mapped to every role (PostgreSQL's `all`), and no other OS user
+ * to any. The kernel names a socket's peer (peer authentication, SO_PEERCRED), so the account signs in over a member's
+ * socket as any role with no secret, and a process of any other account is refused whatever role it asks for.
+ */
+const identOf = (): string =>
+	Arr.join(
+		[
+			"# A local cluster of the toolchain's (@bjornpagen/testing/pg, settle.ts), written by `toolchain-pg settle`.",
+			`${identMap}   ${bootstrapSuperuser()}   all`,
+			""
+		],
+		"\n"
+	)
+
+/**
+ * What the hba file every member of `cluster` reads holds: over the socket, peer authentication through the ident map
+ * (identOf), so the account signs in as any role and no other OS user as any; over TLS, every role by SCRAM.
+ */
 const hbaOf = (cluster: LocalCluster): string =>
 	Arr.join(
 		[
 			"# A local cluster of the toolchain's (@bjornpagen/testing/pg, settle.ts), written by `toolchain-pg settle`.",
-			"local   all   all                    trust",
+			`local   all   all                    peer map=${identMap}`,
 			...(cluster.network.kind === "tls"
 				? [
 						"hostssl all   all        127.0.0.1/32  scram-sha-256",
@@ -208,7 +236,7 @@ const caFileOf = (step: Step): Effect.Effect<string, ClusterFailed> =>
 /**
  * The settings a member of `family` at `port` holds exactly, on a server of `blockSize` bytes a page: every member's
  * (fixedSettings), its sizing's for the family's width over the machine's memory (sizedSettings: its members among
- * that many workers and its share of them), its hba file, and over TLS its port (its family's claim) and localhost's
+ * that many workers and its share of them), its hba file and ident map, and over TLS its port (its family's claim) and localhost's
  * listener, which its unit opts into by them (the workbench's postgres@ part listens on no network until a cluster's own
  * postgresql.auto.conf says so) and TLS on, which the part's included tls.conf gives every member, with the server
  * certificate its CA (caVariable) signed.
@@ -216,7 +244,7 @@ const caFileOf = (step: Step): Effect.Effect<string, ClusterFailed> =>
 const expectedSettings = (
 	family: CheckoutFamily,
 	port: number,
-	hba: string,
+	files: Readonly<{ hba: string; ident: string }>,
 	blockSize: number
 ): ReadonlyArray<Setting> => {
 	const { cluster, width } = family
@@ -224,7 +252,8 @@ const expectedSettings = (
 	return [
 		...fixedSettings(cluster),
 		...sizedSettings(cluster, members, shareOf(width, members), totalmem(), blockSize),
-		["hba_file", hba],
+		["hba_file", files.hba],
+		["ident_file", files.ident],
 		...(cluster.network.kind === "tls"
 			? ([
 					["port", `${port}`],
@@ -689,7 +718,7 @@ const memberReadIn = (
 		const differs = yield* differing(
 			state.bin,
 			socket,
-			expectedSettings(family, port, state.files.hba, blockSize),
+			expectedSettings(family, port, state.files, blockSize),
 			step
 		)
 		if (Arr.isReadonlyArrayNonEmpty(differs)) {
@@ -788,7 +817,7 @@ export const membersRunning = (
 /**
  * `family`'s state settled for its width, its members' own parts aside (memberSettled): first every family of its
  * cluster whose checkout is gone removed (family.ts familiesCollected), then its state (the checkout it records; the
- * owner's password, kept once made; its hba file; its unrelated CA) and the ports of all the members its width gives
+ * owner's password, kept once made; its hba file and ident map; its unrelated CA) and the ports of all the members its width gives
  * (portsOf), claimed at once, so each member's port stays its own however many of them run, and last the width it is
  * settled for (family.ts widthRecorded), which every read then requires of its own family. A state settled for a
  * wider run keeps the ports it claimed past this width's members, which a wider run's members take again.
@@ -813,6 +842,7 @@ export const familySettled = (
 			yield* written(step, files.password, `${fresh}\n`)
 		}
 		yield* written(step, files.hba, hbaOf(cluster))
+		yield* written(step, files.ident, identOf())
 		const unrelated = yield* readIfThere(files.wrongCa)
 		if (cluster.network.kind === "tls" && Option.isNone(unrelated)) {
 			const pem = yield* unrelatedCa(step, "/CN=toolchain unrelated CA")
@@ -858,7 +888,7 @@ export const memberSettled = (
 			yield* markedThrowaway(family, name, at)
 			const socket = yield* socketNow(name, at)
 			const blockSize = yield* blockSizeOf(bin, socket, at)
-			const expected = expectedSettings(family, port, files.hba, blockSize)
+			const expected = expectedSettings(family, port, files, blockSize)
 			const changed = yield* differing(bin, socket, expected, at)
 			yield* Arr.match(changed, {
 				onEmpty: () => Effect.void,

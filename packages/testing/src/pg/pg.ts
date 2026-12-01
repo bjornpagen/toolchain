@@ -8,7 +8,7 @@
  * memberBroughtUp: the member a worker reaches, settled at the run's width by its own unit where it is absent or of
  * another width, unitSettler, its family held by the process that reaches it, familyHeld, every member started by its
  * lease alone, so it runs only while some holder lives) and its reading (memberRead: what a run reads, writing nothing; memberAtPort: the one at a
- * port; membersRunning: every member that runs); and the client check interval every member holds
+ * port; membersRunning: every member that runs); a script run by psql on a member as any role (psqlOn); and the client check interval every member holds
  * (clientCheckInterval), which bounds how long a backend outlives its client.
  */
 export {
@@ -24,6 +24,7 @@ export {
 	unitOf
 } from "#pg/family.ts"
 export { familyHeld, type HeldFamily, leaseOf } from "#pg/hold.ts"
+export { type PsqlRan, psqlOn } from "#pg/psql.ts"
 export { ClusterFailed, bootstrapSuperuser } from "#pg/server.ts"
 export { clientCheckInterval } from "#pg/settings.ts"
 export {

@@ -7,6 +7,7 @@ import {
 	Context,
 	Effect,
 	type FileSystem,
+	Layer,
 	Option,
 	type Path,
 	Random,
@@ -21,6 +22,7 @@ import { stopwatch } from "#live.ts"
 import { type Property, type PropertyId, type PropertyKind, runNeedsOf } from "#property.ts"
 import { PgCluster } from "#resources/cluster.ts"
 import { collect, templatesOf } from "#resources/collect.ts"
+import { Resources } from "#resources/layer.ts"
 import type { DatabaseTemplate } from "#resources/template.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { type RunnerConfig, SMALL_STACK } from "#runner/config.ts"
@@ -35,7 +37,6 @@ import {
 	type Pointed,
 	pointedOf
 } from "#runner/load.ts"
-import { moduleClosureAt } from "#runner/module-closure.ts"
 import { observationText } from "#runner/observe.ts"
 import {
 	type Observed,
@@ -49,7 +50,6 @@ import type { Reach, SearchRun, Verdict } from "#runner/protocol.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import type { Translation } from "#runner/search.ts"
-import { ModuleClosure, WorkerIndex } from "#runner/services.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
 import { landedText, type RunUsage } from "#runner/usage.ts"
 import { runWorkers, widthOf } from "#workers.ts"
@@ -306,8 +306,8 @@ export const loadPackage = (
 
 /**
  * Collects the cluster before a run whose properties declare database templates, and again once it has ended, its
- * pools closed and every worker gone: each time in this process, with the repository's services built here (its
- * PgCluster), every clone of an ended worker and every template none of the run's properties declares is dropped
+ * pools closed and every worker gone: each time in this process, with the repository's services built here as worker 0
+ * of 1 (resources/layer.ts Resources.layer: its PgCluster), every clone of an ended worker and every template none of the run's properties declares is dropped
  * (resources/collect.ts), so what killed runs and stale declarations left on the cluster is gone before the run clones
  * again, and a clone whose drop the server refused when its case ended (a session still in it past the drop's wait, an
  * autovacuum worker's under load) goes with the run that made it, never left to the next. A run that declares no template builds no service and collects nothing;
@@ -322,19 +322,9 @@ const collected = (
 	Arr.isReadonlyArrayNonEmpty(templates)
 		? Effect.scoped(
 				Effect.gen(function* () {
-					const scope = yield* Scope.Scope
-					const closures = yield* moduleClosureAt(root, Option.none())
-					const platform = yield* Effect.context<NodeServices>()
-					const runner = Context.add(
-						Context.add(
-							Context.merge(Context.make(WorkerIndex, { index: 0, workers: 1 }), platform),
-							ModuleClosure,
-							closures
-						),
-						Scope.Scope,
-						scope
+					const built = yield* Layer.build(
+						Resources.layer({ config, root, worker: { index: 0, workers: 1 } })
 					)
-					const built = yield* Effect.provideContext(config.services, runner)
 					yield* Option.match(Context.getOption(built, PgCluster), {
 						onNone: () => Effect.void,
 						onSome: (cluster) =>

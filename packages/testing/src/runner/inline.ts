@@ -29,7 +29,7 @@ import {
 	type Work
 } from "#runner/protocol.ts"
 import { openedRuns, runValuesOf } from "#runner/runs.ts"
-import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
+import { type ModuleClosure, providedOf, RunValues, type WorkerIndex } from "#runner/services.ts"
 
 /**
  * What a search run in this process needs from its caller: every need's context but the worker index, which is 0, the
@@ -60,11 +60,7 @@ export const inlineEvaluator = (
 			Effect.provideContext(openedRuns(runNeedsOf([property.needs]), process.cwd(), stall), caller)
 		)
 		const context = Context.add(
-			Context.add(
-				Context.add(caller, WorkerIndex, { index: 0, workers: 1 }),
-				ModuleClosure,
-				closures
-			),
+			Context.merge(caller, providedOf({ index: 0, workers: 1 }, closures)),
 			RunValues,
 			{ encoded: (key) => Effect.flatMap(runs, (values) => runValuesOf(values).encoded(key)) }
 		)

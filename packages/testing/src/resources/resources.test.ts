@@ -2,8 +2,9 @@
  * The per-case resources (resources/): a fresh clone holds its template's rows and its case's alone; a template is
  * built once however many open it at once; a template whose module's closure changed is a new one and the old is
  * collected, with the clones of a worker that ended; a pool never hands one clone twice, and clones only as its cases
- * ask, one ahead of its first case where every slot it may have made one at its open; a scratch directory is the case's
- * own and gone after it. Run against the PostgreSQL
+ * ask, one ahead of its first case where every slot it may have made one at its open; a program outside any property
+ * opens templates and clones as a case does (Resources.layer), what a worker holds counting exactly what stands, and
+ * what it left is collected once it has ended; a scratch directory is the case's own and gone after it. Run against the PostgreSQL
  * libpq's environment names (resources.fixtures.ts). Oracle: the specification, stated in each check.
  */
 import {
@@ -29,7 +30,7 @@ import { array, boolean, element, finite, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { type Case, property } from "#property.ts"
-import { PgCluster, quoteIdent, run as runIn, single } from "#resources/cluster.ts"
+import { PgCluster, quoteIdent, required, run as runIn, single } from "#resources/cluster.ts"
 import {
 	type CollectionPhase,
 	collect,
@@ -37,6 +38,7 @@ import {
 	collectionPhases
 } from "#resources/collect.ts"
 import { Database } from "#resources/database.ts"
+import { Resources } from "#resources/layer.ts"
 import { templateKeyOf } from "#resources/names.ts"
 import {
 	BUILD_READ_CASES,
@@ -53,6 +55,7 @@ import {
 	localeCases,
 	marksTemplate,
 	ownCluster,
+	ownRunner,
 	runsOf,
 	services,
 	backendCpuOf,
@@ -72,9 +75,7 @@ import {
 	writtenElsewhere
 } from "#resources/resources.fixtures.ts"
 import type { DatabaseTemplate } from "#resources/template.ts"
-import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { collectedOf } from "#runner/collected.ts"
-import { defineRunner, noMutation } from "#runner/config.ts"
 import { collectedAround } from "#runner/run.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
@@ -397,15 +398,7 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 				const prefix = `tcr${token ?? ""}_`
 				const template = tokenTemplate(prefix, () => Effect.void)
 				const runnerClosures = Context.get(ctx, ModuleClosure)
-				const config = defineRunner({
-					budget: { kind: "cpu", run: UNRUN_BUDGET, import: UNRUN_BUDGET },
-					include: [],
-					smallStack: [],
-					conditions: [],
-					environment: [],
-					layer: ownCluster(prefix),
-					mutation: noMutation
-				})
+				const config = ownRunner(prefix)
 				const run = Effect.scoped(
 					Effect.gen(function* () {
 						const cluster = yield* Layer.build(ownCluster(prefix))
@@ -691,6 +684,139 @@ export const staleCollected = property.explore(int(1, 3), {
 			original: `\t\t\t\`WITH superseded AS (DELETE FROM public.\${templateClaimsTable} WHERE checkout = $1 AND runner = $4 AND logical = $2 AND template <> $3) INSERT INTO public.\${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()\`,\n`,
 			replacement: `\t\t\t\`INSERT INTO public.\${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()\`,\n`,
 			why: "A checkout that claims a new closure's template keeps its claim of the old one, so a closure it moved past is never collected while the checkout exists, one more template every closure; the property fails, the stale template kept."
+		}
+	]
+})
+
+export const aProgramsResourcesAreHeldAndCollected = property.exhaust(finite(int(1, 3)), {
+	box: "a program outside any property (Resources.layer) opening a template and making one to three clones, dropping each, then making one it leaves standing as it ends",
+	needs: { services },
+	situations: [],
+	check:
+		({ services: context }) =>
+		(clones) =>
+			Effect.gen(function* () {
+				const ctx = yield* context
+				const cluster = Context.get(ctx, PgCluster)
+				const member = yield* cluster.memberAt(0)
+				const prefixToken = yield* Effect.scoped(
+					Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						Effect.flatMap(single(session, freshHex, []), (drawn) =>
+							Effect.fromOption(Option.fromNullishOr(drawn))
+						)
+					)
+				)
+				const prefix = `tco${prefixToken}_`
+				const template = tokenTemplate(prefix, () => Effect.void)
+				const outcome = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const ended = yield* Scope.make()
+						const program = yield* Scope.provide(
+							Layer.build(
+								Resources.layer({
+									config: ownRunner(prefix),
+									root: Context.get(ctx, ModuleClosure).root,
+									worker: { index: 0, workers: 1 }
+								})
+							),
+							ended
+						)
+						const inProgram = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+							Effect.provideContext(effect, program)
+						const opened = yield* Scope.provide(inProgram(template.open), ended)
+						const programCluster = yield* inProgram(
+							required(PgCluster, "the program's runner config provides its cluster")
+						)
+						const owner = yield* programCluster.owner(member)
+						const standing = Effect.scoped(
+							Effect.flatMap(
+								programCluster.connect(member, programCluster.maintenance),
+								(session) =>
+									Effect.all({
+										clones: Effect.map(
+											single(
+												session,
+												"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
+												[`${prefix}c_${owner.key}_`]
+											),
+											Number
+										),
+										templates: Effect.map(
+											single(
+												session,
+												"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
+												[`${prefix}tpl_`]
+											),
+											Number
+										)
+									})
+							)
+						)
+						const reading = Effect.all({ held: programCluster.held, standing })
+						const made = yield* Effect.forEach(
+							Array.from({ length: clones }, (_, at) => at),
+							() =>
+								Effect.gen(function* () {
+									const holding = yield* Scope.make()
+									const clone = yield* Scope.provide(opened.clone, holding)
+									return { holding, clone, read: yield* reading }
+								})
+						)
+						const dropped = yield* Effect.forEach(made, ({ holding }) =>
+							Effect.andThen(Scope.close(holding, Exit.void), reading)
+						)
+						const abandoned = yield* Scope.make()
+						const left = yield* Scope.provide(opened.clone, abandoned)
+						const before = yield* reading
+						yield* Scope.close(ended, Exit.void)
+						const collecting = yield* Layer.build(ownCluster(prefix))
+						const inCollecting = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+							Effect.provideContext(effect, collecting)
+						yield* inCollecting(collect)
+						const after = {
+							clone: yield* inCollecting(exists(left)),
+							template: yield* inCollecting(exists({ member, name: left.template }))
+						}
+						yield* inCollecting(Effect.andThen(claimsGone(member, prefix), collect))
+						return {
+							reads: [...Arr.map(made, ({ read }) => read), ...dropped, before],
+							after
+						}
+					})
+				)
+				for (const { held, standing } of outcome.reads) {
+					assert.deepEqual(held, standing)
+				}
+				assert.deepEqual(
+					Arr.map(outcome.reads, ({ held }) => held),
+					[
+						...Array.from({ length: clones }, (_, at) => ({ clones: at + 1, templates: 1 })),
+						...Array.from({ length: clones }, (_, at) => ({
+							clones: clones - at - 1,
+							templates: 1
+						})),
+						{ clones: 1, templates: 1 }
+					]
+				)
+				assert.deepEqual(outcome.after, { clone: false, template: true })
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a program outside any property opens a template and its clones through Resources.layer, what it holds counts exactly the clones of its owner and the templates that stand on the member after each make and drop, and once it has ended the next collection drops the clone it left and keeps the template its checkout claims"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "\t\t\t\t\t\tonSuccess: () => owner.counted.clone(-1)\n",
+			replacement: "\t\t\t\t\t\tonSuccess: () => Effect.void\n",
+			why: "A dropped clone stays counted, so what a worker holds grows with every case it served and a campaign that reads its footprint from it sees clones the member no longer has; the property fails, held past the clones that stand."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "\t\tyield* claimed(\n\t\t\towner,\n",
+			replacement: "\t\tvoid claimed(\n\t\t\towner,\n",
+			why: "A template a program opens is never claimed by its checkout, so once the program has ended the next collection drops it and every program or run after it builds it cold again; the property fails, the template collected."
 		}
 	]
 })

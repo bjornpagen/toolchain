@@ -1,7 +1,8 @@
 /**
  * A cluster's family at a checkout as units of the workbench's PostgreSQL (pg/settle.ts): a settle starts a member's
  * unit and gives it what its spec states, and a read, what a run reads, then answers every member, over its socket or
- * over TLS at a port its family claims; a member a setting of which was changed behind the spec's back, or that ALTER
+ * over TLS at a port its family claims, its socket admitting the account as any role by peer authentication through an
+ * ident map that names the account alone, and no rule trusting; a member a setting of which was changed behind the spec's back, or that ALTER
  * SYSTEM gave a setting the spec does not state, is refused, naming `toolchain-pg settle`, and settled again, the
  * unstated setting reset; a settled member promotes a relation's predicate locks where production does, whatever its
  * room, and its predicate lock table stays one a read of pg_locks can copy (settings.ts lockStatusConnections); a read
@@ -35,7 +36,8 @@ import { boolean, finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { familyOf, memberNames, portsHeld, stateWidth } from "#pg/family.ts"
 import { familyHeld } from "#pg/hold.ts"
-import { adminSql, serverBin } from "#pg/server.ts"
+import { psqlOn } from "#pg/psql.ts"
+import { adminSql, bootstrapSuperuser, serverBin } from "#pg/server.ts"
 import {
 	clusterOf,
 	dataOf,
@@ -68,6 +70,7 @@ import {
 } from "#pg/settle.fixtures.ts"
 import {
 	familySettled,
+	identMap,
 	memberAtPort,
 	memberBroughtUp,
 	memberRead,
@@ -145,6 +148,22 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 					],
 					{ cluster: family.name, doing: "reading what ALTER SYSTEM holds" }
 				)
+				const hba = yield* adminSql(
+					bin,
+					{ socket: first.socket, port: first.port },
+					"postgres",
+					[
+						"SELECT type, auth_method, pg_catalog.coalesce(options::text, '') FROM pg_catalog.pg_hba_file_rules WHERE error IS NULL ORDER BY rule_number",
+						"SELECT map_name, sys_name, pg_username FROM pg_catalog.pg_ident_file_mappings WHERE error IS NULL ORDER BY map_number",
+						"SELECT pg_catalog.count(*) FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT NULL"
+					],
+					{ cluster: family.name, doing: "reading its hba rules and ident map" }
+				)
+				const signedIn = yield* psqlOn(first, {
+					database: "postgres",
+					role: cluster.owner,
+					script: "SELECT current_user"
+				})
 				const { network } = cluster
 				const ports = Arr.map(memberNames(family), (_, index) =>
 					network.kind === "tls" ? Arr.get(claims, index) : Option.some(5432)
@@ -173,7 +192,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 						refusedAfterUnstated,
 						unstatedLeft,
 						lockStatusFits: lockStatus,
-						promotion
+						promotion,
+						hba,
+						signedIn
 					},
 					{
 						settled: Arr.map(memberNames(family), (name, index) => [
@@ -197,14 +218,23 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 						refusedAfterUnstated: true,
 						unstatedLeft: [],
 						lockStatusFits: "t",
-						promotion: "1023"
+						promotion: "1023",
+						hba: [
+							`local|peer|{map=${identMap}}`,
+							...(network.kind === "tls"
+								? ["hostssl|scram-sha-256|", "hostssl|scram-sha-256|"]
+								: []),
+							`${identMap}|${bootstrapSuperuser()}|all`,
+							"0"
+						],
+						signedIn: { kind: "ran", output: `${cluster.owner}\n`, report: "" }
 					}
 				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "a settled cluster's members are read as its spec states them, each its unit's, at its port, and each read alone by its port; one changed behind the spec's back, or given a setting its spec does not state, is refused, and settled again, the unstated setting reset; and its predicate lock table, copied whole by a read of pg_locks, a SERIALIZABLEXACT of 168 bytes an entry, stays within PostgreSQL's 1 GB allocation"
+		name: "a settled cluster's members are read as its spec states them, each its unit's, at its port, and each read alone by its port; over its socket the account signs in as any role by peer authentication through an ident map that names it alone, so no other OS user signs in as any role, and no rule trusts; one changed behind the spec's back, or given a setting its spec does not state, is refused, and settled again, the unstated setting reset; and its predicate lock table, copied whole by a read of pg_locks, a SERIALIZABLEXACT of 168 bytes an entry, stays within PostgreSQL's 1 GB allocation"
 	},
 	kept: [],
 	kills: [
@@ -233,6 +263,24 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 			original: `\t\t: \`ALTER SYSTEM RESET \${settingName(drift.name)}\`\n`,
 			replacement: `\t\t: \`SELECT 1 -- \${settingName(drift.name)}\`\n`,
 			why: "Settling leaves a setting ALTER SYSTEM wrote that the spec no longer states, so a reused member keeps what a spec of before or a person gave it (GRIZZLEPG, 2026-11-21: a kill that dropped a setting from the spec survived on a long-lived cluster); the property fails, the settle's own read refused."
+		},
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: `\t\t\t\`local   all   all                    peer map=\${identMap}\`,\n`,
+			replacement: '\t\t\t"local   all   all                    trust",\n',
+			why: "Every member trusts its socket, as it did: any OS user of the machine signs in over it as any role, the cluster's owner and every superuser included, with no secret (R49); the property fails, the trusting rule read."
+		},
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: `\t\t\t\`\${identMap}   \${bootstrapSuperuser()}   all\`,\n`,
+			replacement: `\t\t\t\`\${identMap}   /^(.*)$   all\`,\n`,
+			why: "The ident map maps every OS user to every role, so peer authentication refuses no account of the machine; the property fails, the map naming more than the account."
+		},
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: `\t\t\t\`local   all   all                    peer map=\${identMap}\`,\n`,
+			replacement: '\t\t\t"local   all   all                    peer",\n',
+			why: "Peer authentication without the map admits only the role named as the OS user, so the account no longer signs in over the socket as the cluster's owner or any role its templates make, and a local login needs a secret again; the property fails, the owner's sign-in refused."
 		},
 		{
 			file: "packages/testing/src/pg/settings.ts",

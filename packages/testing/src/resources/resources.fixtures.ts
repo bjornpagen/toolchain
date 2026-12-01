@@ -35,6 +35,8 @@ import {
 } from "#resources/cluster.ts"
 import type { TemplateDatabase } from "#resources/database.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
+import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
+import { defineRunner, noMutation, type RunnerConfig } from "#runner/config.ts"
 import { unwatched } from "#runner/observe.ts"
 import { ModuleClosure, NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
 
@@ -401,6 +403,22 @@ export const ownCluster = (prefix: string): Layer.Layer<PgCluster> =>
 		PgCluster.layer({ ...fixtureCluster, prefix: DatabasePrefix(prefix) }),
 		Layer.mergeAll(NodeServices.layer, Layer.succeed(WorkerIndex, { index: 0, workers: 1 }))
 	)
+
+/**
+ * A runner config whose services are the fixture's cluster under `prefix` (ownCluster), as a package's test.config.ts
+ * states its own: what a run's collection, and a program outside any property (resources/layer.ts Resources.layer),
+ * build their cluster from. No run of it is judged, so its budget is none a run spends.
+ */
+export const ownRunner = (prefix: string): RunnerConfig =>
+	defineRunner({
+		budget: { kind: "cpu", run: UNRUN_BUDGET, import: UNRUN_BUDGET },
+		include: [],
+		smallStack: [],
+		conditions: [],
+		environment: [],
+		layer: ownCluster(prefix),
+		mutation: noMutation
+	})
 
 /** The runs a list of takers forms: each taker alone, but consecutive takers marked together run at once. */
 export const runsOf = (together: ReadonlyArray<boolean>): ReadonlyArray<ReadonlyArray<boolean>> => {

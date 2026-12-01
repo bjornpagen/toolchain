@@ -19,7 +19,7 @@ export class ClusterFailed extends Schema.TaggedError<
 >()("ClusterFailed", { cluster: Schema.String, message: Schema.String }) {}
 
 /** A program's run: its exit code and what it wrote to stdout and stderr. */
-type Ran = Readonly<{ code: number; stdout: string; stderr: string }>
+export type Ran = Readonly<{ code: number; stdout: string; stderr: string }>
 
 /** What a cluster's step needs to name its failure: the cluster's unit name and the step. */
 export type Step = Readonly<{ cluster: string; doing: string }>
@@ -29,7 +29,7 @@ export const failed = (step: Step, detail: string): ClusterFailed =>
 	ClusterFailed.make({ cluster: step.cluster, message: `${step.doing}: ${detail}` })
 
 /** Runs `command` to its end for `step`, its stdout and stderr read whole. */
-const ran = (
+export const ran = (
 	step: Step,
 	command: ChildProcess.Command
 ): Effect.Effect<Ran, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> =>
@@ -111,10 +111,35 @@ export const bootstrapSuperuser = (): string => userInfo().username
 export type SocketAt = Readonly<{ socket: string; port: number }>
 
 /**
- * The rows of `statements`, run one after another as the bootstrap superuser in `database` on the member at `at`, over
- * its socket, where the unit's trust admits the account: each statement its own query (psql's -c), so CREATE DATABASE
- * runs outside a transaction block, the first failing one ending the run; each row one line, its columns separated by
- * `|`. No declared wait: psql is a child of the process, and its backend, the peer of psql's socket, is the process
+ * How psql signs in to the member at `at` as `role` in `database`, and how it reads and answers: over the member's
+ * socket, which its hba admits the account over as any role by peer authentication, the kernel naming the account
+ * (pg/settle.ts hbaOf, identOf), so no secret is handed; no psqlrc, quiet, each row one unaligned line without headers,
+ * and stopping at the first statement the server refuses (ON_ERROR_STOP), its report verbose (the SQLSTATE, the
+ * message, its detail, hint, context and location). The one sign-in of every psql this library runs.
+ */
+export const psqlSignIn = (at: SocketAt, role: string, database: string): ReadonlyArray<string> => [
+	"-X",
+	"-q",
+	"-A",
+	"-t",
+	"-v",
+	"ON_ERROR_STOP=1",
+	"-v",
+	"VERBOSITY=verbose",
+	"-h",
+	at.socket,
+	"-p",
+	`${at.port}`,
+	"-U",
+	role,
+	"-d",
+	database
+]
+
+/**
+ * The rows of `statements`, run one after another as the bootstrap superuser in `database` on the member at `at`
+ * (psqlSignIn): each statement its own query (psql's -c), so CREATE DATABASE runs outside a transaction block, the
+ * first failing one ending the run; each row one line, its columns separated by `|`. No declared wait: psql is a child of the process, and its backend, the peer of psql's socket, is the process
  * tree's work (runner/backends.ts), its CPU counted as the case's; a run reads a member through it (pg/settle.ts
  * memberRead) the first time a need reaches it.
  */
@@ -131,20 +156,7 @@ export const adminSql = (
 			psql(
 				bin,
 				[
-					"-X",
-					"-q",
-					"-A",
-					"-t",
-					"-v",
-					"ON_ERROR_STOP=1",
-					"-h",
-					at.socket,
-					"-p",
-					`${at.port}`,
-					"-U",
-					bootstrapSuperuser(),
-					"-d",
-					database,
+					...psqlSignIn(at, bootstrapSuperuser(), database),
 					...Arr.flatMap(statements, (statement) => ["-c", statement])
 				],
 				{}

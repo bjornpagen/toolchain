@@ -110,6 +110,24 @@ export type Owner = Readonly<{
 	session: PgSession
 	key: OwnerKey
 	serial: Effect.Effect<number>
+	counted: Counted
+}>
+
+/**
+ * What a worker holds on the cluster (PgClusterShape held): its clones that stand, made and not yet dropped (a clone
+ * whose drop the server refused stands, and is counted, until a collection drops it once the worker has ended), and the
+ * templates it holds in use, each by its name on its member, origins included (template.ts holdInUse, held for the
+ * worker's life).
+ */
+export type Held = Readonly<{ clones: number; templates: number }>
+
+/**
+ * How a worker's makes and drops count what it holds (Held): a clone made (`1`) or dropped (`-1`), and a template held
+ * in use on the owner's member by its name there, counted once however many of its needs open it.
+ */
+type Counted = Readonly<{
+	clone: (by: 1 | -1) => Effect.Effect<void>
+	template: (name: DatabaseName) => Effect.Effect<void>
 }>
 
 /** A worker's owner key on a member: 16 lowercase hex digits, 64 random bits, an advisory lock's bigint key. */
@@ -143,6 +161,11 @@ export type PgClusterShape = Readonly<{
 	running: Effect.Effect<ReadonlyArray<PgMember>, NeedFailed>
 	/** The worker's owner on `member`, opened once (Owner). */
 	owner: (member: PgMember) => Effect.Effect<Owner, NeedFailed>
+	/**
+	 * What the worker holds on the cluster now (Held), over every member it reached, counted by its own makes and drops
+	 * (Owner counted), so a consumer reads its footprint without reading the names this library mints.
+	 */
+	held: Effect.Effect<Held>
 	/**
 	 * The run's checkout (pg/family.ts checkoutHere: the workspace root of its package, a lane's workspace or trunk's
 	 * worktree, which a mutant's worker tree is given), read once the first time a need asks: the checkout whose family the run reaches,
@@ -299,14 +322,22 @@ export const useKey = (placeholder: string): string =>
 const ownerLevel = "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED"
 
 /**
+ * The counts behind a worker's Held, one for all its owners: its clones that stand, and the templates it holds in use,
+ * each by its member's name and its own.
+ */
+type Counts = Readonly<{ clones: Ref.Ref<number>; templates: Ref.Ref<ReadonlySet<string>> }>
+
+/**
  * Opens the worker's owner on `member` in `scope`: a session in the owner's database at READ COMMITTED (`ownerLevel`),
  * holding the lock of a fresh owner key, 64 bits the server draws (pg_catalog.random over int8's whole range, as 16 hex
- * digits) and locks in one statement, and the counter of the clones it names.
+ * digits) and locks in one statement, the counter of the clones it names, and how its makes and drops count in the
+ * worker's `counts` (Counted).
  */
 const openOwner = (
 	spec: PgClusterSpec,
 	member: PgMember,
-	scope: Scope.Scope
+	scope: Scope.Scope,
+	counts: Counts
 ): Effect.Effect<Owner, NeedFailed> =>
 	Effect.gen(function* () {
 		const session = yield* Scope.provide(spec.connect(member, spec.cluster.owner), scope)
@@ -321,7 +352,12 @@ const openOwner = (
 		)
 		const key = ownerKey(text)
 		const serial = yield* Ref.make(0)
-		return { member, session, key, serial: Ref.updateAndGet(serial, (n) => n + 1) }
+		const counted: Counted = {
+			clone: (by) => Ref.update(counts.clones, (n) => n + by),
+			template: (name) =>
+				Ref.update(counts.templates, (held) => new Set(held).add(`${member.name} ${name}`))
+		}
+		return { member, session, key, serial: Ref.updateAndGet(serial, (n) => n + 1), counted }
 	})
 
 /**
@@ -436,6 +472,10 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 					)
 				)
 				const owners = new Map<string, Deferred.Deferred<Owner, NeedFailed>>()
+				const counts: Counts = {
+					clones: yield* Ref.make(0),
+					templates: yield* Ref.make<ReadonlySet<string>>(new Set())
+				}
 				return {
 					prefix: spec.prefix,
 					base: spec.cluster.template,
@@ -446,6 +486,10 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 					memberOf: (worker) => memberAt(worker.index),
 					running: asInfrastructure(running),
 					checkout: asInfrastructure(checkout),
+					held: Effect.map(
+						Effect.all([Ref.get(counts.clones), Ref.get(counts.templates)]),
+						([clones, templates]): Held => ({ clones, templates: templates.size })
+					),
 					owner: (member) =>
 						asInfrastructure(
 							Effect.suspend(() =>
@@ -455,7 +499,7 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 										const opened = Deferred.makeUnsafe<Owner, NeedFailed>()
 										owners.set(member.name, opened)
 										return Effect.andThen(
-											Deferred.into(openOwner(spec, member, scope), opened),
+											Deferred.into(openOwner(spec, member, scope, counts), opened),
 											Deferred.await(opened)
 										)
 									}

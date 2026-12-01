@@ -45,3 +45,15 @@ export class RunValues extends Context.Service<
 	RunValues,
 	Readonly<{ encoded: (key: string) => Effect.Effect<Schema.Json, NeedFailed> }>
 >()("@bjornpagen/testing/runner/services/RunValues") {}
+
+/**
+ * What the runner gives every need beside the platform and a repository's services: the worker it opens in and the
+ * closures of the package it runs in. One builder for every place a need's context is made: a pool's worker
+ * (runner/worker.ts), a search in this process (runner/inline.ts), and a program outside any run
+ * (resources/layer.ts Resources.layer), which the runner's own collection opens its cluster through (runner/run.ts).
+ */
+export const providedOf = (
+	worker: Context.Service.Shape<typeof WorkerIndex>,
+	closures: Context.Service.Shape<typeof ModuleClosure>
+): Context.Context<WorkerIndex | ModuleClosure> =>
+	Context.add(Context.make(WorkerIndex, worker), ModuleClosure, closures)

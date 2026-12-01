@@ -279,7 +279,7 @@ their 23 fail with a member a worker.
   process, never to the unit it runs in, since a terminal's scope lives for days and a service may run many runs.
   Before leases, a run that ended, failed or was killed left its members running: on 2026-11-24 379 of grizzle's
   members held 88 GB of /dev/shm's 124.
-- `toolchain-pg settle` settles the working directory's family's state (its password, hba file and CA, the ports of
+- `toolchain-pg settle` settles the working directory's family's state (its password, hba file, ident map and CA, the ports of
   all the members its width gives, and that width, recorded last in `<state>/width`) and its first member, as the unit
   `<family>-settle`, and leaves nothing running. A run's worker brings up the member it reaches on its first need, and
   no other: where the family's state records another width than the run's, or none, it is settled first as the unit

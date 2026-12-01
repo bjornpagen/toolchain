@@ -14,6 +14,29 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: resources outside a property; peer sign-in over a member's socket (2026-12-01)
+
+A campaign or a script opens a toolchain template and its clones as a case does, and a local cluster's socket admits
+only the account, as any role, with no secret:
+
+- **`Resources.layer({ config, root, worker })`** (`@bjornpagen/testing/resources`): every service a need reads,
+  built as a run's worker builds them, from the package's runner config (its `test.config.ts` default export), its
+  directory and the worker it stands as (`{ index: 0, workers: 1 }` for one program). Under it,
+  `Template.database(...).open` and its clones, and `Database.fresh(...)`, run in a plain `Effect.scoped` program,
+  under the same names, claims and collection: what a program left once it has ended is dropped by the next collection.
+  A program's build reads are not watched, so a file its build reads goes in the template's `content`. Delete a
+  repository's own template, clone, run-key and collection machinery for its programs.
+- **`PgCluster`'s `held`**: what the worker holds, `{ clones, templates }`, counted by the library's own makes and
+  drops. A consumer reads its footprint from it, never from the names the library mints or its advisory locks.
+- **`psqlOn(member, { database, role, script })`** (`@bjornpagen/testing/pg`): a script on psql's standard input in a
+  member's database as any role, over its socket, stopping at the first refusal with the server's verbose report:
+  `{ kind: "ran", output, report }` or `{ kind: "refused", report }`. Delete a repository's own psql runner.
+- **Peer sign-in.** `toolchain-pg settle` writes `local all all peer map=owner` and an ident map of the account to
+  every role (`owner <account> all`, each member's `ident_file`), where it wrote `local all all trust`: the account
+  signs in over a member's socket as any role with no password, and any other OS user is refused. A local login that
+  handed a password over the socket hands none; one over TLS keeps SCRAM. The ident file is a setting a running
+  member takes at a restart: settle each family again with its holds stopped (`toolchain-pg settle`).
+
 ## Consumer migration: a rotating stream runs to its bound (2026-12-01)
 
 A property's rotating stream ran the count its budget stated, `budget: { runs, steered }`, or the runner's 150: numbers

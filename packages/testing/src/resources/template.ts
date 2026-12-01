@@ -465,7 +465,9 @@ const resolved = (
 		)
 		const identified: Identified = { template, digest, closure, origin }
 		yield* holdInUse(owner, identified)
-		return { identified, name: yield* ensureBuilt(cluster, owner, identified, member) }
+		const name = yield* ensureBuilt(cluster, owner, identified, member)
+		yield* owner.counted.template(name)
+		return { identified, name }
 	})
 
 /**
@@ -983,6 +985,8 @@ type BuiltTemplate = Readonly<{
  * clone past the drop's wait, an autovacuum worker held up under load) never fails the case, whose verdict its teardown
  * is not: it is logged with the clone's name and the sessions still in it (refusedDropLogged), the clone is its
  * worker's, by its owner key, and the run's collection drops it once the worker has ended (runner/run.ts collected).
+ * Each clone counts in what the worker holds (cluster.ts Held) from its creation to its drop, a refused drop leaving it
+ * counted, as it stands; each template resolved counts from its resolution (resolved).
  */
 const openDatabaseTemplate = (
 	template: DatabaseTemplate
@@ -1017,15 +1021,19 @@ const openDatabaseTemplate = (
 			const serial = yield* owner.serial
 			const made = cloneName(cluster.prefix, owner.key, serial)
 			yield* Effect.acquireRelease(
-				run(
-					owner.session,
-					`CREATE DATABASE ${quoteIdent(made)} TEMPLATE ${quoteIdent(name)} STRATEGY ${strategy}`,
-					[]
+				Effect.andThen(
+					run(
+						owner.session,
+						`CREATE DATABASE ${quoteIdent(made)} TEMPLATE ${quoteIdent(name)} STRATEGY ${strategy}`,
+						[]
+					),
+					owner.counted.clone(1)
 				),
 				() =>
-					Effect.catch(databaseDroppedOn(owner.session, made, "awaited"), (refused) =>
-						refusedDropLogged(owner.session, made, refused)
-					)
+					Effect.matchEffect(databaseDroppedOn(owner.session, made, "awaited"), {
+						onFailure: (refused) => refusedDropLogged(owner.session, made, refused),
+						onSuccess: () => owner.counted.clone(-1)
+					})
 			)
 			yield* replayedOn(cluster, member, owner.session, replay(quoteIdent(made)))
 			if ((yield* single(owner.session, replayedQuery, [made, name])) !== "true") {
