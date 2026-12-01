@@ -383,6 +383,29 @@ export const elementsAre = <E>(ms: ReadonlyArray<Matching<E>>): Matcher<Iterable
 }
 
 /**
+ * A collection each element of which is in `order` with the next (`order(a, b) <= 0`), equal neighbours included: an
+ * order that is the contract, as results leaving a database are ordered by their result key, stated as the order
+ * itself, never as a comparison with a sorted copy of the result, which states it only by recomputing it. A mismatch
+ * names the first pair out of order.
+ */
+export const isSortedBy = <E>(order: Order.Order<E>): Matcher<Iterable<E>> =>
+	new Matcher(
+		"is sorted, each element in order with the next",
+		"is not sorted, some element out of order with the next",
+		(actual) => {
+			const items = listOf(actual)
+			for (const [i, [e, next]] of Arr.zip(items, Arr.drop(items, 1)).entries()) {
+				if (order(e, next) > 0) {
+					return unmatched(
+						`whose element #${i}, ${shown(e)}, comes after element #${i + 1}, ${shown(next)}`
+					)
+				}
+			}
+			return matched
+		}
+	)
+
+/**
  * A maximum matching of a bipartite graph, Hopcroft and Karp's: `edges[i]` lists the right vertices left vertex i may
  * pair with, and the answer gives each left vertex its partner, or -1. It runs in O(E·√V), the bound for maximum
  * bipartite matching; a greedy pairing is no matching at all where matchers overlap (an element taken by the first

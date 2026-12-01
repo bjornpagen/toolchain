@@ -111,6 +111,7 @@ import {
 	writtenOut
 } from "#idioms.fixtures.ts"
 import { corrupted, drawnFeature, passed, WILD_IS_DATA, WildTouched, wildOf } from "#lsw.ts"
+import { allOf, assertThat, isSortedBy, multisetOf } from "#matcher.ts"
 import { agree, exact, set, structuralHash } from "#oracle.ts"
 import { matching, PatternRefused } from "#pattern.ts"
 import { property } from "#property.ts"
@@ -137,9 +138,9 @@ export const intOrder = property.exhaust(finite(smallBounds), {
 		() =>
 		([lo, hi]) =>
 			Effect.sync(() =>
-				assert.deepEqual(
+				assertThat(
 					everyValue(int(lo, hi)),
-					Arr.sort(wholeNumbers(lo, hi), byDistanceFromZero)
+					allOf([isSortedBy(byDistanceFromZero), multisetOf(wholeNumbers(lo, hi))])
 				)
 			),
 	oracle: {

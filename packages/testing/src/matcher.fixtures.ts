@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { Array as Arr, Option, Record as Rec } from "effect"
+import { Array as Arr, Option, Order, Record as Rec } from "effect"
 import { array, element, finite } from "#gen.ts"
 import { atLeast, atMost, eq, type Matcher } from "#matcher.ts"
 
@@ -203,3 +203,21 @@ export const MULTISETS = [
 ] as const
 
 export const REORDERED = ["a reordered object", "a reordered map", "a reordered set"] as const
+
+/** The directions of the sortedness box: the numbers ascending and descending, so a matcher that reads no order fails one. */
+export const directions = element(["ascending", "descending"] as const)
+
+/** The order a direction names. */
+export const orderIn = (direction: "ascending" | "descending"): Order.Order<number> =>
+	direction === "ascending" ? Order.Number : Order.flip(Order.Number)
+
+/** Whether every element of `xs` is in `order` with every later one: sortedness by its definition, every pair. */
+export const inOrder = (xs: ReadonlyArray<number>, order: Order.Order<number>): boolean =>
+	Arr.every(xs, (x, i) => Arr.every(Arr.drop(xs, i + 1), (y) => order(x, y) <= 0))
+
+export const SORTEDNESS = [
+	"a list of at most one element",
+	"a sorted list of distinct elements",
+	"a sorted list that repeats an element",
+	"a list out of order"
+] as const

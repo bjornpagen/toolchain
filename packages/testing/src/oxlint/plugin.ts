@@ -12,6 +12,7 @@ import { noRestatedConcurrency } from "#oxlint/rules/no-restated-concurrency.ts"
 import { noRetryOrConcurrency } from "#oxlint/rules/no-retry-or-concurrency.ts"
 import { noSerializedComparison } from "#oxlint/rules/no-serialized-comparison.ts"
 import { noSleepWait } from "#oxlint/rules/no-sleep-wait.ts"
+import { noSortedComparison } from "#oxlint/rules/no-sorted-comparison.ts"
 import { noStaleKill } from "#oxlint/rules/no-stale-kill.ts"
 import { noTriggerSwitch } from "#oxlint/rules/no-trigger-switch.ts"
 import { noVerdictTable } from "#oxlint/rules/no-verdict-table.ts"
@@ -31,6 +32,7 @@ const RULES = {
 	"no-retry-or-concurrency": noRetryOrConcurrency,
 	"no-serialized-comparison": noSerializedComparison,
 	"no-sleep-wait": noSleepWait,
+	"no-sorted-comparison": noSortedComparison,
 	"no-stale-kill": noStaleKill,
 	"no-trigger-switch": noTriggerSwitch,
 	"no-verdict-table": noVerdictTable,

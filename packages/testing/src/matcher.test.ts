@@ -10,7 +10,7 @@
 import { AssertionError } from "node:assert"
 import { isDeepStrictEqual } from "node:util"
 import { regex } from "arkregex"
-import { Array as Arr, Effect, Order, String as Str } from "effect"
+import { Array as Arr, Effect, Option, Order, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import {
@@ -22,13 +22,17 @@ import {
 	valueOf,
 	COMBINATORS,
 	CONTAINERS,
+	directions,
 	distinct,
 	everyElementHasItsOwnSpec,
 	everySpecHasItsOwnElement,
 	greedyPairsAll,
 	holds,
+	inOrder,
+	orderIn,
 	PAIRINGS,
 	SETS,
+	SORTEDNESS,
 	somePermutationMatches,
 	spec,
 	specMatcher,
@@ -49,6 +53,7 @@ import {
 	fieldsAre,
 	hasSubstr,
 	isEmpty,
+	isSortedBy,
 	isSubsetOf,
 	isSupersetOf,
 	matches,
@@ -562,3 +567,78 @@ export const canonicalKeyIsSharedByDeepEqualValues = property.exhaust(shapes, {
 		}
 	]
 })
+
+export const isSortedByIsSortedness = property.exhaust(
+	finite((source) => ({ xs: source.draw(values), direction: source.draw(directions) })),
+	{
+		box: "every list of up to 3 of the values 0, 1 and 2 against the numbers' order ascending and descending",
+		needs: {},
+		situations: SORTEDNESS,
+		check:
+			(_resources, c) =>
+			({ xs, direction }) =>
+				Effect.sync(() => {
+					const order = orderIn(direction)
+					const sorted = inOrder(xs, order)
+					c.note(
+						xs.length <= 1
+							? "a list of at most one element"
+							: !sorted
+								? "a list out of order"
+								: distinct(xs)
+									? "a sorted list of distinct elements"
+									: "a sorted list that repeats an element"
+					)
+					const verdict = isSortedBy(order).explain(xs)
+					assert.equal(
+						verdict.matched,
+						sorted,
+						"isSortedBy matches exactly where every element is in order with every later one"
+					)
+					const firstDescent = Arr.findFirstIndex(
+						xs,
+						(x, i) => i + 1 < xs.length && order(x, xs[i + 1] ?? x) > 0
+					)
+					if (Option.isSome(firstDescent)) {
+						const i = firstDescent.value
+						assert.ok(
+							Str.includes(`element #${i}, ${xs[i]}, comes after element #${i + 1}, ${xs[i + 1]}`)(
+								verdict.why
+							),
+							`the mismatch names the first pair out of order: ${verdict.why}`
+						)
+					}
+				}),
+		oracle: {
+			kind: "specification",
+			name: "every element against every later one, by the order's definition"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/matcher.ts",
+				original: "if (order(e, next) > 0) {",
+				replacement: "if (order(e, next) >= 0) {",
+				why: "isSortedBy refuses equal neighbours, so a sorted result that repeats a key, as a projection's result may, is taken for one out of order."
+			},
+			{
+				file: "packages/testing/src/matcher.ts",
+				original: "of Arr.zip(items, Arr.drop(items, 1)).entries()) {",
+				replacement: "of Arr.zip(Arr.take(items, 1), Arr.drop(items, 1)).entries()) {",
+				why: "isSortedBy reads only the first pair, so a list out of order past it matches."
+			},
+			{
+				file: "packages/testing/src/matcher.ts",
+				original: "if (order(e, next) > 0) {",
+				replacement: "if (e > next) {",
+				why: "isSortedBy judges by the numbers' ascending order whatever order it is given, so a descending result is refused and an ascending one taken for descending."
+			},
+			{
+				file: "packages/testing/src/matcher.ts",
+				original: `\`whose element #\${i}, \${shown(e)}, comes after element #\${i + 1}, \${shown(next)}\``,
+				replacement: `\`whose element #0, \${shown(e)}, comes after element #1, \${shown(next)}\``,
+				why: "The mismatch names the first two places whichever pair is out of order."
+			}
+		]
+	}
+)

@@ -30,6 +30,7 @@ import {
 	seedSites,
 	serializedSites,
 	sleepSites,
+	sortedSites,
 	triggerSwitchSites,
 	staleKillCases,
 	staleKillJudged,
@@ -288,6 +289,65 @@ export const noOrderedUnordered = ruleProperty(
 			original: "\tconst node = valueOf(context, compared)",
 			replacement: "\tconst node = compared",
 			why: "no-ordered-unordered reads a projection held by a `const` and compared as no projection."
+		}
+	]
+)
+
+/** no-sorted-comparison reports exactly the equalities with a sorted value on a side. */
+export const noSortedComparison = ruleProperty(
+	"no-sorted-comparison",
+	inTests(programOf(sortedSites)),
+	[
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: "\tconst node = valueOf(context, compared)",
+			replacement: "\tconst node = compared",
+			why: "no-sorted-comparison reads a sorted value held by a `const` and compared as no sorted value."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: "\t\treturn isSortCall(context, valueOf(context, body))",
+			replacement: "\t\treturn false",
+			why: "no-sorted-comparison reads a call of a sorting helper whose body is the sort, `const sorted = (names) => Arr.sort(names, Order.String)`, as no sorted value, the spelling of a dozen of grizzle's sorted comparisons (walk.test.ts's sorted(...))."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: '\t\t\tstatement.type === "ReturnStatement" &&',
+			replacement: '\t\t\tstatement.type === "ReturnStatement" && false &&',
+			why: "no-sorted-comparison reads a sorting helper's block as returning no sorted value."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: "\tArr.contains(names, node.callee.property.name)",
+			replacement: "\tnode.callee.property.name === names[0]",
+			why: "no-sorted-comparison reads only the first method its list names, so `toSorted`, the sorted copy, is no sort."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: "\tif (isCallTo(context, node, SORTS) || isMethodCall(node, SORT_METHODS)) {",
+			replacement: "\tif (isMethodCall(node, SORT_METHODS)) {",
+			why: "no-sorted-comparison reads only a sort's method name, so `Arr.sortWith(items, f, order)` and a sort imported by name are no sort."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original: "\tif (isCallTo(context, node.callee, SORTS)) {",
+			replacement: "\tif (false) {",
+			why: "no-sorted-comparison reads a data-last sort applied to what it sorts, `Arr.sortBy(order)(items)` and the only spelling sortBy has, as no sort."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original:
+				"\t\tOption.exists(Arr.last(node.arguments), (last) => isCallTo(context, last, SORTS))",
+			replacement:
+				"\t\tOption.exists(Arr.head(node.arguments), (last) => isCallTo(context, last, SORTS))",
+			why: "no-sorted-comparison reads a pipe's first argument for its sort, so a sort piped into last is no sort and a pipe of a sort's output into another step is one."
+		},
+		{
+			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
+			original:
+				'\tif (isSorted(context, node)) {\n\t\treturn true\n\t}\n\tif (node.type === "ObjectExpression") {\n\t\treturn Arr.some(\n\t\t\tnode.properties,\n\t\t\t(property) => property.type === "Property" && holdsSorted(context, property.value)\n\t\t)\n\t}\n\treturn (\n\t\tnode.type === "ArrayExpression" &&\n\t\tArr.some(\n\t\t\tnode.elements,\n\t\t\t(element) =>\n\t\t\t\telement !== null && element.type !== "SpreadElement" && holdsSorted(context, element)\n\t\t)\n\t)',
+			replacement: "\treturn isSorted(context, node)",
+			why: "no-sorted-comparison reads a sorted value held in an object literal's field or an array literal's item as no sorted value, as a refusal's `{ kind, laws: Arr.sort(broken, Order.String) }` compares one."
 		}
 	]
 )

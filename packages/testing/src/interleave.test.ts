@@ -2,7 +2,7 @@
  * The interleaving engine (interleave.ts) and property.interleave over a lock manager its fixtures plant
  * (interleave.fixtures.ts), against what they promise. Oracles are stated per property.
  */
-import { Array as Arr, Effect, Option, Order, String as Str, Struct } from "effect"
+import { Array as Arr, Effect, Option, String as Str, Struct } from "effect"
 import { assert } from "#assert.ts"
 import { aimed, finite } from "#gen.ts"
 import {
@@ -33,6 +33,7 @@ import {
 	walkScript
 } from "#interleave.fixtures.ts"
 import { interleave, type Strategy } from "#interleave.ts"
+import { assertThat, multisetOf, setOf } from "#matcher.ts"
 import { property } from "#property.ts"
 import { forcedChooser, recording } from "#source.ts"
 
@@ -44,10 +45,7 @@ export const sleepSetsSound = property.explore(sessionSets, {
 		Effect.gen(function* () {
 			const reduced = yield* resultsOf(sessions, "sleep-sets")
 			const full = yield* resultsOf(sessions, "none")
-			assert.deepEqual(
-				Arr.sort(reduced.results, Order.String),
-				Arr.sort(full.results, Order.String)
-			)
+			assertThat(reduced.results, setOf(Arr.fromIterable(full.results)))
 			assert.ok(
 				reduced.report.interleavings <= full.report.interleavings,
 				`sleep sets ran ${reduced.report.interleavings} orders, no more than the ${full.report.interleavings} without them`
@@ -161,7 +159,7 @@ export const deadlocksRecorded = property.interleave(lockingSessions, {
 				end.kind === "ended" && end.key === "deadlock" ? [session] : []
 			)
 			const recorded = Arr.flatMap(run.deadlocks, (deadlock) => Option.toArray(deadlock.victim))
-			assert.deepEqual(Arr.sort(recorded, Order.String), Arr.sort(aborted, Order.String))
+			assertThat(recorded, multisetOf(aborted))
 			if (Arr.isReadonlyArrayNonEmpty(recorded)) {
 				c.note("a victim recorded")
 			}

@@ -18,9 +18,10 @@
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Effect, Order } from "effect"
+import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
 import { element, int } from "#gen.ts"
+import { assertThat, setOf } from "#matcher.ts"
 import { property } from "#property.ts"
 import {
 	cheap,
@@ -65,12 +66,13 @@ export const everyCaseOnce = property.explore(
 					}
 					const ran = simulate(workload, forking)
 					assert.deepEqual(
-						{
-							finished: ran.finished,
-							runs: Arr.sort(Arr.dedupe(Arr.fromIterable(ran.runs.values())), Order.Number),
-							units: ran.runs.size
-						},
-						{ finished: true, runs: ran.units > 0 ? [1] : [], units: ran.units }
+						{ finished: ran.finished, units: ran.runs.size },
+						{ finished: true, units: ran.units }
+					)
+					assertThat(
+						Arr.dedupe(Arr.fromIterable(ran.runs.values())),
+						setOf(ran.units > 0 ? [1] : []),
+						"every case ran exactly once"
 					)
 				}),
 		oracle: {

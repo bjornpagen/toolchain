@@ -9,9 +9,10 @@
  * not mutate is never read. The checks start processes that load the hook (hook.ts), so the property needs
  * Checkout.dir.
  */
-import { Array as Arr, Effect, Order, Schema } from "effect"
+import { Array as Arr, Effect, Schema } from "effect"
 import { assert } from "#assert.ts"
 import { array, element } from "#gen.ts"
+import { assertThat, multisetOf } from "#matcher.ts"
 import { noFamilies, OPERATORS } from "#mutants.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { imagesOf } from "#mutate/image.ts"
@@ -101,20 +102,14 @@ export const operatorMutation = property.explore(
 				if (run.judged.stale === "another file") {
 					c.note("another file's judgment unread")
 				}
+				assertThat(
+					Arr.map(judged, ({ mutant }) => `${mutant.fn} ${mutant.operator}`),
+					multisetOf(POPULATION),
+					"every mutant of the population is judged, each once"
+				)
 				assert.deepEqual(
-					{
-						refused: false,
-						population: Arr.sort(
-							Arr.map(judged, ({ mutant }) => `${mutant.fn} ${mutant.operator}`),
-							Order.String
-						),
-						verdicts: Arr.map(judged, reportOf)
-					},
-					{
-						refused: refuses,
-						population: Arr.copy(POPULATION),
-						verdicts: Arr.map(judged, (one) => expectedOf(run, one))
-					}
+					{ refused: false, verdicts: Arr.map(judged, reportOf) },
+					{ refused: refuses, verdicts: Arr.map(judged, (one) => expectedOf(run, one)) }
 				)
 			}),
 		oracle: {

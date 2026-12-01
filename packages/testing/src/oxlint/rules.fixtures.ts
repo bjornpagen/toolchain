@@ -54,6 +54,7 @@ import { CONCURRENCY, DEFAULT_WIDTH } from "#oxlint/rules/no-restated-concurrenc
 import { CONCURRENT, FLAKY, LAYERS, RETRY } from "#oxlint/rules/no-retry-or-concurrency.ts"
 import { EQUALITY_OPERATORS, SERIALIZATIONS } from "#oxlint/rules/no-serialized-comparison.ts"
 import { SLEEPS } from "#oxlint/rules/no-sleep-wait.ts"
+import { PIPES, SORT_METHODS, SORTS } from "#oxlint/rules/no-sorted-comparison.ts"
 import {
 	DICTIONARY_MINT,
 	DICTIONARY_MODULES,
@@ -1262,6 +1263,120 @@ export const orderedSites: Gen<Site> = weighted([
 			const side = s.draw(sideGen)
 			return site(
 				`${side.declared}${asserted(s.draw(spellings), s.draw(oneOf(unordered)), side.written, ["[1, 2]"])}`,
+				0
+			)
+		}
+	]
+])
+
+/** A sorted value as a test writes one: a sort given what it sorts, a data-last sort applied or piped, a sort method. */
+const sortedGen: Gen<string> = weighted<string>([
+	[3, (s) => `${spelled(s.draw(oneOf(SORTS)))}(items, Order.Number)`],
+	[2, (s) => `${spelled(s.draw(oneOf(SORTS)))}(Order.Number)(items)`],
+	[2, (s) => `${s.draw(oneOf(PIPES))}(items, ${spelled(s.draw(oneOf(SORTS)))}(Order.Number))`],
+	[1, (s) => `items.${s.draw(oneOf(PIPES))}(${spelled(s.draw(oneOf(SORTS)))}(Order.Number))`],
+	[4, (s) => `items.${s.draw(oneOf(SORT_METHODS))}(byKey)`]
+])
+
+/** A compared side, and whether it is a sorted value as the contract reads one. */
+type Sorting = Readonly<{ declared: string; written: string; sorted: boolean }>
+
+const sortingGen: Gen<Sorting> = weighted<Sorting>([
+	[4, (s) => ({ declared: "", written: s.draw(sortedGen), sorted: true })],
+	[
+		2,
+		(s) => ({
+			declared: `const sorted${OWN} = ${s.draw(sortedGen)}\n`,
+			written: `sorted${OWN}`,
+			sorted: true
+		})
+	],
+	[
+		2,
+		(s) => ({
+			declared: `const sortedBy${OWN} = (items) => ${s.draw(sortedGen)}\n`,
+			written: `sortedBy${OWN}(items)`,
+			sorted: true
+		})
+	],
+	[
+		1,
+		(s) => ({
+			declared: `const sortedBy${OWN} = function (items) {\n\tconst unused = 0\n\treturn ${s.draw(sortedGen)}\n}\n`,
+			written: `sortedBy${OWN}(items)`,
+			sorted: true
+		})
+	],
+	[
+		1,
+		constant<Sorting>({
+			declared: `const keyed${OWN} = (items) => Arr.map(items, f)\n`,
+			written: `keyed${OWN}(items)`,
+			sorted: false
+		})
+	],
+	[
+		1,
+		(s) => ({
+			declared: `let later${OWN} = ${s.draw(sortedGen)}\n`,
+			written: `later${OWN}`,
+			sorted: false
+		})
+	],
+	[
+		1,
+		(s) => ({
+			declared: "",
+			written: `Arr.map(groups, (group) => ${spelled(s.draw(oneOf(SORTS)))}(group, Order.Number))`,
+			sorted: false
+		})
+	],
+	[1, constant<Sorting>({ declared: "", written: "pipe(items, Arr.map(f))", sorted: false })],
+	[1, constant<Sorting>({ declared: "", written: "items.pipe(Arr.map(f))", sorted: false })],
+	[1, constant<Sorting>({ declared: "", written: "items.sorted", sorted: false })],
+	[1, constant<Sorting>({ declared: "", written: "sortKey(items)", sorted: false })],
+	[1, constant<Sorting>({ declared: "", written: "items", sorted: false })],
+	[1, constant<Sorting>({ declared: "", written: "[1, 2]", sorted: false })]
+])
+
+/** A side as it is, or held in an object literal's field or an array literal's item: a holder holds what it holds. */
+const sortedSideGen: Gen<Sorting> = (source) => {
+	const inner = source.draw(sortingGen)
+	switch (source.draw(element(["as it is", "in a field", "in an item"] as const))) {
+		case "as it is":
+			return inner
+		case "in a field":
+			return { ...inner, written: `{ names: ${inner.written} }` }
+		case "in an item":
+			return { ...inner, written: `[${inner.written}, 0]` }
+	}
+}
+
+/** Assertions that compare no two values for equality, a matcher's among them. */
+const NON_EQUALITIES = ["assertThat", "ok", "toContain"] as const
+
+/** An equality assertion over drawn sides, and an assertion that compares no two values, which a sort may feed. */
+export const sortedSites: Gen<Site> = weighted([
+	[
+		4,
+		(s) => {
+			const actual = s.draw(sortedSideGen)
+			const expected = second(s.draw(sortedSideGen))
+			const call = asserted(s.draw(spellings), s.draw(oneOf(EQUALITIES)), actual.written, [
+				expected.written
+			])
+			return site(
+				`${actual.declared}${expected.declared}${call}`,
+				actual.sorted || expected.sorted ? 1 : 0
+			)
+		}
+	],
+	[
+		1,
+		(s) => {
+			const side = s.draw(sortedSideGen)
+			return site(
+				`${side.declared}${asserted(s.draw(spellings), s.draw(oneOf(NON_EQUALITIES)), side.written, ["matcher"])}`,
 				0
 			)
 		}
