@@ -363,9 +363,7 @@ const SLOW_STALL_MILLIS = 500
  * The slow planted work as a program's text: SLOW_BURSTS bursts of SLOW_BURST_MILLIS of CPU, one every
  * SLOW_STALL_MILLIS of the live clock, then `then`, a statement.
  */
-const slowSteps = (
-	then: string
-): string => `const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000 }
+const slowSteps = (then: string): string => `const cpu = () => process.cpuUsage().user / 1000
 const burst = () => { const until = cpu() + ${SLOW_BURST_MILLIS}; while (cpu() < until) {} }
 const step = (left) => { if (left === 0) { ${then}; return } burst(); setTimeout(() => step(left - 1), ${SLOW_STALL_MILLIS}) }
 step(${SLOW_BURSTS})`
@@ -784,7 +782,7 @@ export const releasingRoot = (
 					`import { Effect, Layer } from "${import.meta.resolve("effect")}"`,
 					`import { defineRunner, noMutation } from "${import.meta.resolve("#runner/config.ts")}"`,
 					'const { writeFileSync } = process.getBuiltinModule("node:fs")',
-					"const spentMillis = (since) => { const spent = process.cpuUsage(since); return (spent.user + spent.system) / 1000 }",
+					"const spentMillis = (since) => process.cpuUsage(since).user / 1000",
 					`const releaseMillis = ${String(release.millis)}`,
 					`const written = () => writeFileSync(\`\${import.meta.dirname}/${RELEASED}\${process.pid}\`, "")`,
 					release.yielding
@@ -914,7 +912,7 @@ export const helperRuns: Gen<HelperRun> = (source) => ({
  */
 const helperProgram = `const net = await import("node:net")
 const [socket, burn] = process.argv.slice(1)
-const cpu = () => { const used = process.cpuUsage(); return (used.user + used.system) / 1000 }
+const cpu = () => process.cpuUsage().user / 1000
 net.createServer((client) => {
 	client.once("data", () => {
 		const until = cpu() + Number(burn)

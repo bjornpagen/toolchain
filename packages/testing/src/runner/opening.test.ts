@@ -4,7 +4,8 @@
  * opens, however its members share the spending, and one that spends over them fails, unopened, naming the bound: a need
  * that opens alone is judged by its own budget, never the runner's. A need's open that waits past the stall window in a
  * declared wait on another process's work (live.ts waitingOn) opens, and one that waits as long undeclared stalls and
- * fails. Oracles are stated per property.
+ * fails. A readying is judged by its work alone (cpu.ts Cpu), so load, which spends the kernel's CPU on its tree,
+ * never changes its verdict. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
@@ -15,6 +16,8 @@ import {
 	endingOf,
 	groupOf,
 	groups,
+	loadedNeed,
+	loadeds,
 	RUNNER_STALL,
 	WAIT_STALL,
 	waitingNeed
@@ -77,6 +80,53 @@ export const declaredWaitsDoNotStall = property.exhaust(finite(boolean), {
 				"\t\t\tEffect.flatMap(liveMillis, (wall) => Effect.sync(() => enterWait(wall, on))),\n\t\t\t() => effect,\n\t\t\t(id) => Effect.flatMap(liveMillis, (wall) => Effect.sync(() => leaveWait(wall, id)))",
 			replacement: "\t\t\tEffect.succeed(0),\n\t\t\t() => effect,\n\t\t\t() => Effect.void",
 			why: "waitingOn declares nothing, so a need's open that waits on another process's work stalls past the stall window and fails, unopened; the property fails."
+		}
+	]
+})
+
+/**
+ * A readying's verdict is the same at every load: its open is the same work, a fifth of its budget, with the kernel's
+ * work of three budgets beside it or none, at each site load puts it (cpu.ts Cpu: reclaim, swap and faults run on the
+ * tree's CPU as system time), and it opens at each. Its budget counts the tree's work, never the kernel's, so no
+ * contention reaches its verdict: den's slice clone, which readies on 31 s of CPU alone, spent its 220 s budget at load
+ * ~600 and failed its property unopened (grizzle STARCUT's den-net2.log, 2026-11-30). Oracle: the specification.
+ */
+export const aReadyingsVerdictIsTheSameAtEveryLoad = property.exhaust(loadeds, {
+	box: "a need's open of a fifth of its budget's work, with three budgets of the kernel's work beside it or none, in the readying process, in a child it waits on or in a child it starts synchronously",
+	needs: {},
+	situations: [],
+	check: () => (loaded) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const cache = yield* cacheOf(RUNNER_STALL)
+				const opened = yield* Effect.result(cache.opened([loadedNeed(loaded)]))
+				assert.equal(endingOf(opened), "opened")
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a need's open under its budget opens whatever the kernel spends on its tree's CPU beside it, its budget counting the work its tree ran in user mode alone"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/cpu.ts",
+			original: "\twork: usage.user / microsPerMilli,\n",
+			replacement: "\twork: (usage.user + usage.system) / microsPerMilli,\n",
+			why: "A process's budget counts what the kernel ran for it, as it did: the kernel's work in the readying process, the machine's under load, spends its budget, and a readying that opens alone fails at load; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\tcpu: ticks(PROC.user) + ticks(PROC.childrenUser),\n",
+			replacement:
+				"\t\tcpu:\n\t\t\tticks(PROC.user) + ticks(PROC.system) + ticks(PROC.childrenUser) + ticks(PROC.childrenSystem),\n",
+			why: "A live descendant's budget counts what the kernel ran for it, as it did (den's slice clone at load ~600, its 31 s open over its 220 s budget): a child's kernel work under load spends the readying's budget; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\twork: field(PROC.childrenUser),\n",
+			replacement: "\twork: reapedOf(field),\n",
+			why: "A reaped child's work counts what the kernel ran for it, as it did: a child started synchronously whose kernel work is the machine's spends the readying's budget; the property fails."
 		}
 	]
 })

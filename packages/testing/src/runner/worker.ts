@@ -13,6 +13,7 @@ import {
 	Schema,
 	Scope
 } from "effect"
+import { cpuOf } from "#cpu.ts"
 import {
 	holdingsOf,
 	LateUses,
@@ -112,8 +113,8 @@ const send = (message: FromWorker): Effect.Effect<void> => Effect.sync(() => sen
 /** Milliseconds in a second. */
 const millisPerSecond = 1000
 
-/** Milliseconds of a reading of CPU, user and system. */
-const millisOf = (spent: NodeJS.CpuUsage): number => (spent.user + spent.system) / 1000
+/** Milliseconds of a reading of CPU, its work (cpu.ts Cpu `work`, what a budget counts). */
+const millisOf = (spent: NodeJS.CpuUsage): number => cpuOf(spent).work
 
 const main = Effect.gen(function* () {
 	const [root, index, workers, guide] = yield* Schema.decodeUnknownEffect(Arguments)(

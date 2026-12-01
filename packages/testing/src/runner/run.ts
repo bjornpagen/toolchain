@@ -14,6 +14,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
+import { cpuOf } from "#cpu.ts"
 import type { Oracle } from "#explore.ts"
 import { failureText } from "#failure.ts"
 import { stopwatch } from "#live.ts"
@@ -540,9 +541,9 @@ export const runPackage = (
 						workers: Arr.flatten(counted),
 						held: Arr.flatten(held),
 						usage: {
-							parent: (parent.user + parent.system) / 1000,
-							runNeeds: (opened.user + opened.system) / 1000,
-							pooled: (pooled.user + pooled.system) / 1000,
+							parent: cpuOf(parent).work,
+							runNeeds: cpuOf(opened).work,
+							pooled: cpuOf(pooled).work,
 							properties: Arr.flatMap(usages, (usage) => usage.properties),
 							workers: Arr.flatMap(usages, (usage) => usage.workers),
 							children: Arr.every(usages, (usage) => usage.children === "stated")

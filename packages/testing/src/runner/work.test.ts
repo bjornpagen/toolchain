@@ -139,8 +139,8 @@ export const childWorkCounts = property.exhaust(finite(childBurns), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\t\tcpu: cpu + descendants.cpu + served.cpu,\n\t\t\t\tstir,\n",
-			replacement: "\t\t\t\tcpu: cpu + served.cpu,\n\t\t\t\tstir,\n",
+			original: "\t\t\t\tcpu: own.work + descendants.cpu + served.cpu,\n\t\t\t\tstir,\n",
+			replacement: "\t\t\t\tcpu: own.work + served.cpu,\n\t\t\t\tstir,\n",
 			why: "A live child's CPU is left out until the child is reaped, so a case that waits on a working child spends nothing of its own and is stalled after a window; the child-work property fails."
 		}
 	]
@@ -791,8 +791,8 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\tconst cpu = ownCpu() + reapedSince(mark)\n",
-			replacement: "\t\t\tconst cpu = ownCpu() + reapedSince(0)\n",
+			original: "\t\t\tconst own = cpuPlus(ownUsage(), reapedSince(mark))\n",
+			replacement: "\t\t\tconst own = cpuPlus(ownUsage(), reapedSince(0))\n",
 			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
 		},
 		{

@@ -16,7 +16,7 @@ import {
 	Scope,
 	Struct
 } from "effect"
-import { threadCpuNow } from "#cpu.ts"
+import { cpuOf, threadCpuNow } from "#cpu.ts"
 import { countWithin } from "#enumerate.ts"
 import { failureText } from "#failure.ts"
 import { keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
@@ -668,15 +668,11 @@ const guarded = <E, R>(
 		})
 	)
 
-/** This process's CPU so far, user and system: what a case's CPU is measured from. */
+/** This process's CPU so far: what a case's CPU is measured from. */
 const cpuNow = Effect.sync(() => process.cpuUsage())
 
-/** Milliseconds of this process's CPU, user and system, since a reading of cpuNow. */
-const cpuSince = (began: NodeJS.CpuUsage) =>
-	Effect.sync(() => {
-		const spent = process.cpuUsage(began)
-		return (spent.user + spent.system) / 1000
-	})
+/** Milliseconds of this process's work since a reading of cpuNow (cpu.ts Cpu `work`, what a budget counts). */
+const cpuSince = (began: NodeJS.CpuUsage) => Effect.sync(() => cpuOf(process.cpuUsage(began)).work)
 
 /**
  * The outcome of a case that drew its value and settled, printed (`printed`, which formats its value) only when the

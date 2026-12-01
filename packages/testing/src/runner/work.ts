@@ -1,10 +1,10 @@
 import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "effect"
-import { threadCpuNow } from "#cpu.ts"
+import { type Cpu, cpuMinus, cpuOf, cpuPlus, noCpu, threadUsageNow } from "#cpu.ts"
 import {
 	backendsOf,
 	carriersOf,
 	guardReadCounted,
-	observedMicros,
+	observedCpu,
 	observerPids,
 	refreshBackends
 } from "#runner/backends.ts"
@@ -15,7 +15,8 @@ import { unwatched } from "#runner/observe.ts"
 /**
  * What a case's deadline measures: the work the case does, not the time the machine takes to let it. A case is hung when
  * its process tree (the process that runs it, the children it waits for, and every live descendant) has spent its
- * deadline in CPU, a runaway; or when, over a whole deadline of wall time, that CPU has not moved, a case blocked on
+ * deadline in work (cpu.ts Cpu: what it ran in user mode, which the kernel's work for the machine never moves), a
+ * runaway; or when, over a whole deadline of wall time, that CPU has not moved, a case blocked on
  * something that will not come. A case the machine merely slows (CPU it waits for, pages it waits on, IO behind other
  * work) keeps moving and is never hung for it: on cassowary at load 260 to 880, one of the toolchain's gate cases took
  * 1.0 to 92.1 s of wall time for the same 0.8 to 4.3 s of its own CPU (CHECK-ROOT, 2026-11-17), so a deadline on the live
@@ -53,9 +54,6 @@ const PROC = {
 /** Milliseconds in a second. */
 const millisPerSecond = 1000
 
-/** Microseconds in a millisecond, process.cpuUsage's unit. */
-const microsPerMilli = 1000
-
 /** The smallest change in a child's CPU Linux states, and the grain of a process's start: one clock tick, in ms. */
 export const TICK_MILLIS = millisPerSecond / PROC.ticksPerSecond
 
@@ -90,9 +88,9 @@ const statOf = (pid: string): Option.Option<(field: number) => number> =>
 		(field) => (at: number) => (field(at) * millisPerSecond) / PROC.ticksPerSecond
 	)
 
-/** A process's CPU and its waited-for children's, in milliseconds. */
-const allOf = (field: (field: number) => number): number =>
-	field(PROC.user) + field(PROC.system) + field(PROC.childrenUser) + field(PROC.childrenSystem)
+/** A process's work and its waited-for children's (their user time, cpu.ts Cpu), in milliseconds. */
+const workOf = (field: (field: number) => number): number =>
+	field(PROC.user) + field(PROC.childrenUser)
 
 /** The children of a process, every thread's. */
 const childrenOf = (pid: string): ReadonlyArray<string> =>
@@ -199,11 +197,11 @@ const queuedOf = (pid: string): number =>
  * Watchdog observing), so no guard counts its own reading of /proc as the work it reads.
  */
 const observedRead = <A>(read: () => A): A => {
-	const before = threadCpuNow()
+	const before = threadUsageNow()
 	const answer = read()
-	const spent = threadCpuNow() - before
+	const spent = cpuMinus(threadUsageNow(), before)
 	Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
-		watchdog.observing(spent * 1000)
+		watchdog.observing(spent)
 	)
 	return answer
 }
@@ -312,8 +310,8 @@ export type Stir = Readonly<{ queued: number; written: number }>
 const noStir: Stir = { queued: 0, written: 0 }
 
 /**
- * A process tree's work as a guard reads it at once: the CPU (ms) its processes spent, each one's own and its
- * waited-for children's, and what they did beside (Stir), read in one walk of the tree, so a reading costs its process
+ * A process tree's work as a guard reads it at once: the work (ms, cpu.ts Cpu: their user time) its processes spent,
+ * each one's own and its waited-for children's, what its budget counts, and what they did beside (Stir), read in one walk of the tree, so a reading costs its process
  * no more than its CPU's reading did; `carried`, the CPU of the processes carrying its backends' waits and of its
  * needs' helpers, which spends none of its budget; `moving`, the CPU (ms) each process it counts has spent as counted
  * (its judged process under JUDGED, every other by its pid and its start), so a guard reads which one moved, never only
@@ -359,7 +357,7 @@ const movingPlus = (
 }
 
 /**
- * What a process has done, its CPU and its stir: the time it waited to run while runnable, in milliseconds
+ * What a process has done, its work (its user time and its waited-for children's, cpu.ts Cpu) and its stir: the time it waited to run while runnable, in milliseconds
  * (/proc/<pid>/schedstat, its first thread's), and the bytes it caused to be written to storage (/proc/<pid>/io); none
  * for a process gone or a system without /proc.
  */
@@ -375,8 +373,7 @@ const effortOfFields = (pid: string, field: (field: number) => number): Effort =
 	})
 	const ticks = (at: number) => (field(at) * millisPerSecond) / PROC.ticksPerSecond
 	return {
-		cpu:
-			ticks(PROC.user) + ticks(PROC.system) + ticks(PROC.childrenUser) + ticks(PROC.childrenSystem),
+		cpu: ticks(PROC.user) + ticks(PROC.childrenUser),
 		stir: { queued, written },
 		carried: 0,
 		moving: new Map(),
@@ -619,8 +616,8 @@ const startedMillis = (pid: string): number =>
 	Option.match(statOf(pid), { onNone: () => 0, onSome: (field) => field(PROC.started) })
 
 /**
- * This process's own CPU so far, every thread's but what it spent observing its cases, in milliseconds:
- * process.cpuUsage, a system call and no file, less the observer's (live.ts Watchdog's observed: the watchdog thread's
+ * This process's own CPU so far, every thread's but what it spent observing its cases, in milliseconds, both ways
+ * (cpu.ts Cpu): process.cpuUsage, a system call and no file, less the observer's (live.ts Watchdog's observed: the watchdog thread's
  * CPU, and the main thread's in each reading of a case's work, its walk of /proc for descendants among it), which no
  * case spends. A worker runs its units one at a time and a search its cases one at a time (runner/worker.ts
  * evaluating, explore.ts windowOf), so with the observer left out a case's window holds only its own work.
@@ -630,27 +627,35 @@ const startedMillis = (pid: string): number =>
  * case's own worker threads count, a held case's near none, a running one's real work; V8's helpers are here too, and
  * a guard leaves them out of both its legs (standingOf, runtimeOf).
  */
-export const ownCpu = (): number => {
-	const own = process.cpuUsage()
-	return (own.user + own.system) / microsPerMilli - observersCpu()
-}
+export const ownUsage = (): Cpu => cpuMinus(cpuOf(process.cpuUsage()), observersCpu())
+
+/** This process's own work so far (ownUsage's `work`, cpu.ts Cpu), in milliseconds: what a budget of it counts. */
+export const ownCpu = (): number => ownUsage().work
 
 /**
- * The CPU (ms) this process has spent observing its work, which its own guards leave out of it (ownCpu): its watchdog
+ * The CPU (ms, both ways: cpu.ts Cpu) this process has spent observing its work, which its own guards leave out of it
+ * (ownUsage): its watchdog
  * thread's and every reading its guards made (the watchdog's observing, the backends ledger's observed), all of it the
  * runner's, none a case's.
  */
-const observersCpu = (): number => {
-	const observed = Option.match(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), {
-		onNone: () => 0,
-		onSome: (watchdog) => watchdog.observed()
-	})
-	return (observed + observedMicros()) / microsPerMilli
-}
+const observersCpu = (): Cpu =>
+	cpuPlus(
+		Option.match(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), {
+			onNone: () => noCpu,
+			onSome: (watchdog) => watchdog.observed()
+		}),
+		observedCpu()
+	)
 
-/** The CPU (ms) of the children a process has waited for. */
+/** The CPU (ms) of the children a process has waited for, all they ran (cpu.ts Cpu `ran`). */
 const reapedOf = (field: (field: number) => number): number =>
 	field(PROC.childrenUser) + field(PROC.childrenSystem)
+
+/** The CPU (ms) of the children a process has waited for, both ways (cpu.ts Cpu). */
+const reapedUsageOf = (field: (field: number) => number): Cpu => ({
+	work: field(PROC.childrenUser),
+	ran: reapedOf(field)
+})
 
 /**
  * This process's waited-for children's CPU, charged to the start of the child it was each's (reapedSince): the kernel
@@ -667,19 +672,19 @@ const reapedOf = (field: (field: number) => number): number =>
  * the next charge's slot): none of the runner's are.
  */
 type ReapedLedger = {
-	/** The CPU (ms) each slot was charged, by slot. */
-	charged: Array<number>
+	/** The CPU (ms, both ways: cpu.ts Cpu) each slot was charged, by slot. */
+	charged: Array<Cpu>
 	/** The Fenwick tree over `charged`, 1-based, its length a power of two (its slot 0 unused). */
-	tree: Array<number>
-	/** The waited-for children's CPU (ms) the stat stated at the last charge. */
-	read: number
+	tree: Array<Cpu>
+	/** The waited-for children's CPU (ms, both ways) the stat stated at the last charge. */
+	read: Cpu
 	/** The slot a charge with no child of its own takes: the last opened, if no start or mark came since. */
 	loose: Option.Option<number>
 }
 
-/** The CPU (ms) this process's stat states its waited-for children spent; none without /proc. */
-const reapedNowRead = (): number =>
-	Option.match(statOf("self"), { onNone: () => 0, onSome: reapedOf })
+/** The CPU (ms, both ways) this process's stat states its waited-for children spent; none without /proc. */
+const reapedNowRead = (): Cpu =>
+	Option.match(statOf("self"), { onNone: () => noCpu, onSome: reapedUsageOf })
 
 declare global {
 	var bjornpagenTestingReaped: ReapedLedger | undefined
@@ -693,7 +698,7 @@ const reapedLedgerOf = (): ReapedLedger => {
 	if (globalThis.bjornpagenTestingReaped === undefined) {
 		const ledger: ReapedLedger = {
 			charged: [],
-			tree: [0, 0],
+			tree: [noCpu, noCpu],
 			read: reapedNowRead(),
 			loose: Option.none()
 		}
@@ -704,17 +709,17 @@ const reapedLedgerOf = (): ReapedLedger => {
 }
 
 /** Adds `cpu` to slot `slot` of the ledger's tree. */
-const treeAdded = (ledger: ReapedLedger, slot: number, cpu: number): void => {
+const treeAdded = (ledger: ReapedLedger, slot: number, cpu: Cpu): void => {
 	for (let at = slot + 1; at < ledger.tree.length; at += at & -at) {
-		ledger.tree[at] = (ledger.tree[at] ?? 0) + cpu
+		ledger.tree[at] = cpuPlus(ledger.tree[at] ?? noCpu, cpu)
 	}
 }
 
 /** What the ledger's slots below `slots` were charged. */
-const chargedBelow = (ledger: ReapedLedger, slots: number): number => {
-	let sum = 0
+const chargedBelow = (ledger: ReapedLedger, slots: number): Cpu => {
+	let sum = noCpu
 	for (let at = slots; at > 0; at -= at & -at) {
-		sum += ledger.tree[at] ?? 0
+		sum = cpuPlus(sum, ledger.tree[at] ?? noCpu)
 	}
 	return sum
 }
@@ -722,9 +727,9 @@ const chargedBelow = (ledger: ReapedLedger, slots: number): number => {
 /** A new slot of the ledger, its tree doubled and rebuilt when it is full. */
 const slotOpened = (ledger: ReapedLedger): number => {
 	const slot = ledger.charged.length
-	ledger.charged.push(0)
+	ledger.charged.push(noCpu)
 	if (ledger.charged.length >= ledger.tree.length) {
-		ledger.tree = Array.from({ length: ledger.tree.length * 2 }, () => 0)
+		ledger.tree = Array.from({ length: ledger.tree.length * 2 }, () => noCpu)
 		Arr.forEach(ledger.charged, (cpu, at) => treeAdded(ledger, at, cpu))
 	}
 	return slot
@@ -733,9 +738,9 @@ const slotOpened = (ledger: ReapedLedger): number => {
 /** The stat's growth since the last charge charged to `slot`. */
 const chargedTo = (ledger: ReapedLedger, slot: number): void => {
 	const read = reapedNowRead()
-	const grown = read - ledger.read
+	const grown = cpuMinus(read, ledger.read)
 	ledger.read = read
-	ledger.charged[slot] = (ledger.charged[slot] ?? 0) + grown
+	ledger.charged[slot] = cpuPlus(ledger.charged[slot] ?? noCpu, grown)
 	treeAdded(ledger, slot, grown)
 }
 
@@ -780,11 +785,11 @@ export const reapedMark = (): number => {
 	return ledger.charged.length
 }
 
-/** The CPU (ms) of the waited-for children started from `mark` on (reapedMark), read now. */
-const reapedSince = (mark: number): number => {
+/** The CPU (ms, both ways) of the waited-for children started from `mark` on (reapedMark), read now. */
+const reapedSince = (mark: number): Cpu => {
 	const ledger = reapedLedgerOf()
 	chargedLoose(ledger)
-	return chargedBelow(ledger, ledger.charged.length) - chargedBelow(ledger, mark)
+	return cpuMinus(chargedBelow(ledger, ledger.charged.length), chargedBelow(ledger, mark))
 }
 
 /** The children a synchronous start waited for, charged to a slot of their own as it returns (live.ts). */
@@ -839,13 +844,13 @@ export const waitedBy = (waits: Waits, wall: number): number =>
 
 /**
  * What a process tells its pool of its work, which the pool watches from outside it (runner/protocol.ts FromWorker): its
- * first declared wait on work opened (`waiting`), its last one closed (`waited`), and the CPU (ms) its observers have
- * spent so far (`observing`, observersCpu), which the pool leaves out of the process's work as its own guards do.
+ * first declared wait on work opened (`waiting`), its last one closed (`waited`), and the CPU (ms, both ways: cpu.ts Cpu)
+ * its observers have spent so far (`observing`, observersCpu), which the pool leaves out of the process's work as its own guards do.
  */
 export type Told =
 	| Readonly<{ kind: "waiting" }>
 	| Readonly<{ kind: "waited" }>
-	| Readonly<{ kind: "observing"; cpu: number }>
+	| Readonly<{ kind: "observing"; cpu: Cpu }>
 
 /** An open declared wait: its own id, and what it waits on (`on`, its name). */
 type OpenWait = Readonly<{ id: number; on: string }>
@@ -860,7 +865,7 @@ type ProcessWaits = {
 	open: ReadonlyArray<OpenWait>
 	last: Option.Option<string>
 	next: number
-	observing: number
+	observing: Cpu
 	report: Option.Option<(told: Told) => void>
 }
 
@@ -875,7 +880,7 @@ const processWaits = (): ProcessWaits => {
 		open: [],
 		last: Option.none(),
 		next: 0,
-		observing: 0,
+		observing: noCpu,
 		report: Option.none()
 	}
 	return globalThis.bjornpagenTestingWaits
@@ -899,9 +904,9 @@ const sessionBackends = (): SessionBackends => {
 	return globalThis.bjornpagenTestingSessionBackends
 }
 
-/** A backend's CPU so far (ms), none past `counted` for a backend gone. */
+/** A backend's work so far (ms, cpu.ts Cpu), none past `counted` for a backend gone. */
 const backendCpu = (pid: string, counted: number): number =>
-	Option.match(statOf(pid), { onNone: () => counted, onSome: allOf })
+	Option.match(statOf(pid), { onNone: () => counted, onSome: workOf })
 
 /** A session of this process opened the backend `pid`, all of whose CPU is its own from its start. */
 export const sessionOpened = (pid: string): void => {
@@ -947,7 +952,7 @@ const observersTold = (): void => {
 	const ledger = processWaits()
 	Option.map(ledger.report, (report) => {
 		const cpu = observersCpu()
-		if (cpu - ledger.observing >= TICK_MILLIS) {
+		if (cpu.ran - ledger.observing.ran >= TICK_MILLIS) {
 			ledger.observing = cpu
 			observedRead(() => report({ kind: "observing", cpu }))
 		}
@@ -1045,9 +1050,10 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
 }
 
 /**
- * This process's work, begun at `wall` on the live clock with `own` CPU (ownCpu, read as the work began), read at `now`
- * on the live clock, its guard's (runner/case.ts guarded): its own CPU, every thread's, its waited-for children's, and
- * its live descendants' started since it began; the work of the helpers its needs and the run's left running, carried
+ * This process's work, begun at `wall` on the live clock with `ownThen` CPU (ownUsage, read as the work began), read at
+ * `now` on the live clock, its guard's (runner/case.ts guarded): its own CPU, every thread's, its waited-for children's,
+ * and its live descendants' started since it began, its budget counting their work and its stall leg all they ran
+ * (cpu.ts Cpu); the work of the helpers its needs and the run's left running, carried
  * (keptHelpers); and the stir of the process itself beside its descendants', so a main thread the machine keeps from
  * running takes that time out of its windows (standingOf) and is never stalled for it, while one that waits by its own
  * choice is. Its guard makes it once the work has yielded, `now` then, so work that runs to its end synchronously reads
@@ -1059,7 +1065,7 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
  * /proc its own CPU counts alone. A watchdog reads no such work: it judges a
  * held main thread by that thread's own CPU (mainThreadWork).
  */
-export const ownWork = (wall: number, own: number, now: number, mark: number): TreeWork => {
+export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork => {
 	const stirOwn = (): Stir => judgedStir("self")
 	const since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))
 	const reaped = reapedSince(mark)
@@ -1074,13 +1080,13 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 	return {
 		began: {
 			wall,
-			cpu: own + reaped,
+			cpu: ownThen.work + reaped.work,
 			waited: ownWaited(wall),
 			holding: waitsHolding(),
 			stir: stirOwn(),
 			carried: 0,
 			runtime: ownRuntime(),
-			moving: new Map([[JUDGED, own + reaped]]),
+			moving: new Map([[JUDGED, ownThen.ran + reaped.ran]]),
 			members: new Set([JUDGED]),
 			carriers: new Set()
 		},
@@ -1088,8 +1094,8 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 		holding: waitsHolding,
 		runtime: () => observedRead(ownRuntime),
 		effort: () => {
-			const reading = threadCpuNow()
-			const cpu = ownCpu() + reapedSince(mark)
+			const reading = threadUsageNow()
+			const own = cpuPlus(ownUsage(), reapedSince(mark))
 			const members = tree()
 			const descendants = kept(Arr.drop(members, 1))
 			const served = backends(members)
@@ -1098,17 +1104,17 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 				stirPlus(stirPlus(stirOwn(), descendants.stir), served.stir),
 				helped.stir
 			)
-			const spent = (threadCpuNow() - reading) * 1000
+			const spent = cpuMinus(threadUsageNow(), reading)
 			Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
 				watchdog.observing(spent)
 			)
 			observersTold()
 			return {
-				cpu: cpu + descendants.cpu + served.cpu,
+				cpu: own.work + descendants.cpu + served.cpu,
 				stir,
 				carried: served.carried + helped.carried,
 				moving: movingPlus(
-					movingPlus(movingPlus(new Map([[JUDGED, cpu]]), descendants.moving), served.moving),
+					movingPlus(movingPlus(new Map([[JUDGED, own.ran]]), descendants.moving), served.moving),
 					helped.moving
 				),
 				members: new Set([JUDGED, ...descendants.members]),
@@ -1130,7 +1136,7 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
 
 /**
  * The held main thread's work, begun at `wall` on the live clock (`liveNow` its reading), as a case's watchdog judges it
- * (live.ts watchedCase): the thread's own CPU (threadCpuNow), which its runtime's threads do not move, and the work of the
+ * (live.ts watchedCase): the thread's own CPU (cpu.ts threadUsageNow), which its runtime's threads do not move, and the work of the
  * descendants it started since, all of each one's, so it reads no file to begin; a synchronous start is a declared wait
  * of the thread on its child (live.ts synchronousStartsWaited), so a window that held one is never whole: its beginning on the boot clock is placed at its first reading, the
  * boot clock's now less the live clock's time since `wall`. The watchdog acts only on a case that holds the main thread
@@ -1141,7 +1147,7 @@ export const ownWork = (wall: number, own: number, now: number, mark: number): T
  * past its deadline and the watchdog's grace is hung either way.
  */
 export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork => {
-	const began = threadCpuNow()
+	const began = threadUsageNow()
 	const kept = keptEffort()
 	const since = (() => {
 		let placed: Option.Option<Option.Option<number>> = Option.none()
@@ -1155,13 +1161,13 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 	return {
 		began: {
 			wall,
-			cpu: began,
+			cpu: began.work,
 			waited: ownWaited(wall),
 			holding: waitsHolding(),
 			stir: noStir,
 			carried: 0,
 			runtime: 0,
-			moving: new Map([[JUDGED, began]]),
+			moving: new Map([[JUDGED, began.ran]]),
 			members: new Set([JUDGED]),
 			carriers: new Set()
 		},
@@ -1169,15 +1175,15 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 		holding: waitsHolding,
 		runtime: () => 0,
 		effort: () => {
-			const cpu = threadCpuNow()
+			const cpu = threadUsageNow()
 			const descendants = kept(
 				Option.match(since(), { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
 			)
 			return {
-				cpu: cpu + descendants.cpu,
+				cpu: cpu.work + descendants.cpu,
 				stir: descendants.stir,
 				carried: 0,
-				moving: movingPlus(new Map([[JUDGED, cpu]]), descendants.moving),
+				moving: movingPlus(new Map([[JUDGED, cpu.ran]]), descendants.moving),
 				members: new Set([JUDGED, ...descendants.members]),
 				carriers: new Set()
 			}
@@ -1202,7 +1208,7 @@ export const processWork = (
 	pid: Option.Option<number>,
 	wall: number,
 	waited: (wall: number) => number,
-	observers: () => number
+	observers: () => Cpu
 ): TreeWork => {
 	const since = bootMillisNow()
 	const own = () =>
@@ -1210,7 +1216,7 @@ export const processWork = (
 			Option.flatMap(pid, (id) => statOf(String(id))),
 			{
 				onNone: () => 0,
-				onSome: allOf
+				onSome: workOf
 			}
 		)
 	const kept = keptEffort()
@@ -1248,9 +1254,9 @@ export const processWork = (
 			})
 			const observed = observers()
 			const judged =
-				Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) }) - observed
+				Option.match(pid, { onNone: () => 0, onSome: (id) => ranMillis(String(id)) }) - observed.ran
 			return {
-				cpu: own() - observed + theirs.cpu + served.cpu,
+				cpu: own() - observed.work + theirs.cpu + served.cpu,
 				stir: stirPlus(stirPlus(stirPlus(its, theirs.stir), served.stir), helped.stir),
 				carried: served.carried + helped.carried,
 				moving: movingPlus(
@@ -1339,8 +1345,8 @@ export const judgeOf = (
 }
 
 /**
- * A reading of a case's work: the live clock, the CPU its process tree has spent, and the wall time it has spent in
- * declared waits on work (Waits), all in milliseconds; the stir of the processes of its tree but the guard's own (Stir);
+ * A reading of a case's work: the live clock, the work its process tree has spent (cpu.ts Cpu), and the wall time it
+ * has spent in declared waits on work (Waits), all in milliseconds; the stir of the processes of its tree but the guard's own (Stir);
  * the CPU carrying its waits; its runtime's own threads' CPU (runtimeOf); each counted process's CPU apart (Effort
  * moving), its tree's processes (Effort members) and the processes carrying its backends' waits (Effort carriers).
  */
@@ -1488,8 +1494,11 @@ const carrierNamed = (before: Reading, after: Reading): boolean =>
 
 /**
  * A piece of work's standing at `now`, having begun at `began`, its current window begun at `window`, under `bound`: its
- * CPU budget and its stall window. Both legs read its tree's CPU less its judged process's runtime's own threads
- * (runtimeOf), one reading of its work for both: a runaway spends its budget on its own threads (an allocator's
+ * CPU budget and its stall window. Its budget counts its tree's work (cpu.ts Cpu: what it ran in user mode, never
+ * what the kernel ran for it, which load moves: a need's open of 31 s spent its 220 s of CPU at load ~600), its stall
+ * leg all each process ran (Effort moving); both read it less its judged process's runtime's own threads (runtimeOf: all
+ * they ran, whose kernel share the budget never counted, so it only loosens the budget by that), one reading of its work
+ * for both: a runaway spends its budget on its own threads (an allocator's
  * allocations among them, the main thread's), and the runtime's compiles of the runner's own cold code, which spent half
  * of a cold worker's 150 ms budget for a case that only waits (explore.test.ts searchDeadlockIsHung, 65 to 83 ms of
  * it, lane TEARDOWN, 2026-11-30), are no case's. A window is whole once a stall window of time the work could have run lies in it:

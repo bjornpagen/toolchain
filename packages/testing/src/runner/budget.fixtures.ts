@@ -160,9 +160,9 @@ export const budgetedRun = (directory: string, library: string, budgeted: Budget
 		return { ended, spent: (yield* recordIn(directory)).report }
 	})
 
-/** A program's text that spends `millis` of this process's CPU, then goes on. */
+/** A program's text that spends `millis` of this process's work (cpu.ts Cpu), then goes on. */
 const burnText = (millis: number): string =>
-	`{ const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000 }; const until = cpu() + ${String(millis)}; while (cpu() < until) {} }`
+	`{ const cpu = () => process.cpuUsage().user / 1000; const until = cpu() + ${String(millis)}; while (cpu() < until) {} }`
 
 /** A consumer's runner config under budget parts of none: a property that reads what its record says, not how it ends. */
 const unjudgedConfig = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { kind: "cpu", run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`

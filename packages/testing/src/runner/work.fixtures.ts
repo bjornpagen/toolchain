@@ -107,11 +107,11 @@ export const slowCase = (shape: Slow): Property =>
 export const childBurns: Gen<number> = map(int(0, 2), (step) => 40 + 40 * step)
 
 /**
- * The program a working child runs: it spends `burnMillis` of its own CPU, writes its CPU so far (ms) on a line, and
- * waits, alive, until its stdin closes.
+ * The program a working child runs: it spends `burnMillis` of its own work (cpu.ts Cpu: its user time), writes its work
+ * so far (ms) on a line, and waits, alive, until its stdin closes.
  */
 const childProgram = (burnMillis: number): string =>
-	`const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000 }
+	`const cpu = () => process.cpuUsage().user / 1000
 const until = cpu() + ${burnMillis}
 while (cpu() < until) {}
 process.stdout.write(String(cpu()) + "\\n")
@@ -163,7 +163,7 @@ const literal = (text: string) => `decodeURIComponent("${encodeURIComponent(text
  * CPU since it began passed this process's own (ms) and the child's CPU so far, then ends the child.
  */
 const lateProgram = (work: string): string =>
-	`const { ownCpu, ownWork, reapedMark } = await import(${literal(work)})
+	`const { ownCpu, ownUsage, ownWork, reapedMark } = await import(${literal(work)})
 const { readFileSync } = await import("node:fs")
 const { spawn } = await import("node:child_process")
 const child = spawn("/bin/sh", ["-c", "sleep 0.05; echo slept; i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo worked; while :; do :; done"], { stdio: ["ignore", "pipe", "ignore"] })
@@ -173,16 +173,17 @@ let ownAtBegin = 0
 child.stdout.on("data", (chunk) => {
 	said += chunk.toString("utf8")
 	if (work === undefined && said.includes("slept\\n")) {
-		ownAtBegin = ownCpu()
+		const began = ownUsage()
+		ownAtBegin = began.work
 		const at = Date.now()
-		work = ownWork(at, ownAtBegin, at, reapedMark())
+		work = ownWork(at, began, at, reapedMark())
 	}
 	if (work !== undefined && said.includes("worked\\n")) {
 		const reading = work.effort()
 		const own = ownCpu()
 		const stat = readFileSync("/proc/" + String(child.pid) + "/stat", "utf8")
 		const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-		const childCpu = (Number(fields[11]) + Number(fields[12])) * 10
+		const childCpu = Number(fields[11]) * 10
 		process.stdout.write(String(reading.cpu - work.began.cpu - (own - ownAtBegin)) + " " + String(childCpu) + "\\n")
 		child.kill("SIGKILL")
 	}
@@ -944,7 +945,7 @@ export type HelperSeen = Readonly<{ verdict: "answered" | "hung"; spent: number 
  * says it is done: a stage's server, working for a case that blocks on it.
  */
 const helperProgram = (burnMillis: number): string =>
-	`const cpu = () => { const used = process.cpuUsage(); return (used.user + used.system) / 1000 }
+	`const cpu = () => process.cpuUsage().user / 1000
 process.stdin.once("data", () => {
 	const until = cpu() + ${String(burnMillis)}
 	while (cpu() < until) {}

@@ -10,6 +10,7 @@ import {
 	Result,
 	Tracer
 } from "effect"
+import { type Cpu, cpuPlus, microsPerMilli, noCpu } from "#cpu.ts"
 import { wrapped } from "#runner/intercept.ts"
 import { stalledShareOfCpu } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -22,7 +23,7 @@ import {
 	noWaits,
 	type Overrun,
 	overrunText,
-	ownCpu,
+	ownUsage,
 	mainThreadWork,
 	ownWork,
 	processWork,
@@ -170,9 +171,9 @@ export const stopHung = <A, E>(running: Fiber.Fiber<A, E>): Effect.Effect<void> 
  * end or an answer to a ping; one nothing writes, for the watchdog's thread to time a wait on), then, at the first
  * 8-byte boundary past them, two BigInt64 moments, whole milliseconds since the epoch, each read and written atomically
  * (the earliest moment a case in flight passes the moment its guard would stop it, and the moment the watchdog's thread
- * will next wake of itself; `never`, Number.MAX_SAFE_INTEGER, for none), and a BigInt64 count (the watchdog thread's own
- * CPU so far, in microseconds, as it states it after each turn: work.ts observer), then one Float64 (how long the
- * earliest case's thread then has to answer, in milliseconds).
+ * will next wake of itself; `never`, Number.MAX_SAFE_INTEGER, for none), and two BigInt64 counts (the watchdog thread's
+ * own CPU so far, in microseconds, its work and all it ran, cpu.ts Cpu, as it states them after each turn: work.ts
+ * observer), then one Float64 (how long the earliest case's thread then has to answer, in milliseconds).
  */
 const LAYOUT = {
 	generation: 0,
@@ -181,13 +182,14 @@ const LAYOUT = {
 	counters: 3,
 	earliest: 0,
 	wakes: 1,
-	observed: 2,
-	stamps: 3,
+	observedWork: 2,
+	observedRan: 3,
+	stamps: 4,
 	stampsOffset: 16,
 	grace: 0,
 	moments: 1,
-	momentsOffset: 40,
-	bytes: 48,
+	momentsOffset: 48,
+	bytes: 56,
 	never: Number.MAX_SAFE_INTEGER,
 	stalledShare: stalledShareOfCpu,
 	tickMillis: TICK_MILLIS
@@ -278,7 +280,8 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 	const stateOwnCpu = (): void => {
 		process.cpuUsage()
 		const spent = process.threadCpuUsage()
-		Atomics.store(stamps, layout.observed, BigInt(spent.user + spent.system))
+		Atomics.store(stamps, layout.observedWork, BigInt(spent.user))
+		Atomics.store(stamps, layout.observedRan, BigInt(spent.user + spent.system))
 	}
 	const after = (waited: ReturnType<typeof Atomics.waitAsync>, then: () => void): void => {
 		stateOwnCpu()
@@ -544,17 +547,17 @@ export const answerOf = (inFlight: ReadonlyArray<Watched>, now: number): Answer 
  * release; `answer` is what the main thread tells the watchdog's thread that asks it, interrupted, whether it is
  * blocked; `wakes` is when the watchdog's thread will next wake of itself, as it last said, none until it first says and
  * while it waits for a case to wake it; `observed` is the CPU this process has spent observing its cases, in
- * microseconds, the watchdog thread's as it states it before each sleep and the main thread's in every reading of a
+ * milliseconds both ways (cpu.ts Cpu), the watchdog thread's as it states it before each sleep and the main thread's in every reading of a
  * case's work (work.ts ownWork, whether a guard's timer or the watchdog's answer reads it), which `observing` adds and
- * work.ts ownCpu leaves out of every case's. A process whose tests run off its main thread, in a worker, has none: its watch does nothing, and only
+ * work.ts ownUsage leaves out of every case's. A process whose tests run off its main thread, in a worker, has none: its watch does nothing, and only
  * the guard's timer stops a case.
  */
 type Watchdog = Readonly<{
 	watch: (watched: Watched) => () => void
 	answer: () => Answer
 	wakes: () => Option.Option<number>
-	observed: () => number
-	observing: (micros: number) => void
+	observed: () => Cpu
+	observing: (spent: Cpu) => void
 }>
 
 declare global {
@@ -566,7 +569,7 @@ const offMainThread: Watchdog = {
 	watch: () => () => undefined,
 	answer: () => ({ kind: "running" }),
 	wakes: () => Option.none(),
-	observed: () => 0,
+	observed: () => noCpu,
 	observing: () => undefined
 }
 
@@ -598,7 +601,7 @@ const startedWatchdog = (): Watchdog => {
 	}
 	worker.on("message", progressed)
 	worker.unref()
-	let reading = 0
+	let reading = noCpu
 	const inFlight = new Map<number, Watched>()
 	let watched = 0
 	const publish = () => {
@@ -629,9 +632,16 @@ const startedWatchdog = (): Watchdog => {
 		},
 		answer: () =>
 			answerOf(Arr.fromIterable(inFlight.values()), performance.timeOrigin + performance.now()),
-		observed: () => Number(Atomics.load(stamps, LAYOUT.observed)) + reading,
-		observing: (micros) => {
-			reading += micros
+		observed: () =>
+			cpuPlus(
+				{
+					work: Number(Atomics.load(stamps, LAYOUT.observedWork)) / microsPerMilli,
+					ran: Number(Atomics.load(stamps, LAYOUT.observedRan)) / microsPerMilli
+				},
+				reading
+			),
+		observing: (spent) => {
+			reading = cpuPlus(reading, spent)
 		},
 		wakes: () =>
 			Option.filter(
@@ -731,19 +741,19 @@ synchronousStartsWaited()
  * so a guard begun here counts all of the work's and none of what came before.
  */
 export const ownWorkNow: Effect.Effect<TreeWork> = Effect.map(liveMillis, (wall) =>
-	ownWork(wall, ownCpu(), wall, reapedMark())
+	ownWork(wall, ownUsage(), wall, reapedMark())
 )
 
 /**
- * Where a case's work began: the live clock, this process's CPU (ownCpu) then and the mark its reaped children are read
- * from (runner/work.ts reapedMark), two system calls and no file.
+ * Where a case's work began: the live clock, this process's CPU (ownUsage, both ways) then and the mark its reaped
+ * children are read from (runner/work.ts reapedMark), two system calls and no file.
  */
-export type Begun = Readonly<{ wall: number; cpu: number; mark: number }>
+export type Begun = Readonly<{ wall: number; cpu: Cpu; mark: number }>
 
 /** A case's work beginning now (Begun). */
 export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => ({
 	wall,
-	cpu: ownCpu(),
+	cpu: ownUsage(),
 	mark: reapedMark()
 }))
 
@@ -777,21 +787,21 @@ export const cpuMeter: Effect.Effect<Effect.Effect<number>> = Effect.map(ownWork
  * What another process tells its parent of its work (runner/protocol.ts FromWorker waiting, waited and observing, as
  * runner/work.ts Told states them): `entered` when its first declared wait opens, `left` when its last closes, each at
  * the live clock's reading then, and `waited` the wall milliseconds they held it by a reading (runner/work.ts
- * waitedBy), what a watch of the process (processWorkNow) counts none of in its stall leg; `observing` the CPU (ms) its
- * observers had spent when it told, and `observers` the last told, what the watch counts none of in its work.
+ * waitedBy), what a watch of the process (processWorkNow) counts none of in its stall leg; `observing` the CPU (ms, both
+ * ways: cpu.ts Cpu) its observers had spent when it told, and `observers` the last told, what the watch counts none of in its work.
  */
 export type ToldLedger = Readonly<{
 	entered: Effect.Effect<void>
 	left: Effect.Effect<void>
 	waited: (wall: number) => number
-	observing: (cpu: number) => void
-	observers: () => number
+	observing: (cpu: Cpu) => void
+	observers: () => Cpu
 }>
 
 /** A ToldLedger of no wait and no observing yet. */
 export const toldLedger = (): ToldLedger => {
 	let waits: Waits = noWaits
-	let observers = 0
+	let observers = noCpu
 	return {
 		entered: Effect.map(liveMillis, (wall) => {
 			waits = waitEntered(waits, wall)

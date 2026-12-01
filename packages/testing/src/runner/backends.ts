@@ -1,6 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Record as Rec, Result, String as Str } from "effect"
-import { threadCpuNow } from "#cpu.ts"
+import { type Cpu, cpuMinus, cpuPlus, noCpu, threadUsageNow } from "#cpu.ts"
 import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
 
 /**
@@ -418,20 +418,20 @@ const serversOf = (ledger: BackendLedger, tables: SocketTables): Servers => {
 }
 
 /**
- * `read`'s value, the CPU the main thread spent on it counted as the process's observing (observedMicros), which no
+ * `read`'s value, the CPU the main thread spent on it counted as the process's observing (observedCpu), which no
  * case spends: the socket tables' parse and a walk of the servers' children read no case's work, and counted as a
  * case's they read as its progress (a stall never whole) and spent its budget. Kept by the process itself, whether or
  * not a watchdog runs in it, so a guard outside a watched case subtracts it too.
  */
 const observed = <A>(ledger: BackendLedger, read: () => A): A => {
-	const before = threadCpuNow()
+	const before = threadUsageNow()
 	const value = read()
-	ledger.observed += (threadCpuNow() - before) * 1000
+	ledger.observed = cpuPlus(ledger.observed, cpuMinus(threadUsageNow(), before))
 	return value
 }
 
-/** The CPU, in microseconds, this process has spent reading the backends around it (observed): no case's. */
-export const observedMicros = (): number => ledgerOf().observed
+/** The CPU (ms, both ways: cpu.ts Cpu) this process has spent reading the backends around it (observed): no case's. */
+export const observedCpu = (): Cpu => ledgerOf().observed
 
 /** A backend: its pid, its start (so a pid used again is another), and its postmaster. */
 export type Backend = Readonly<{ pid: string; started: string; postmaster: string }>
@@ -459,7 +459,7 @@ export type BackendLedger = {
 	servers: Map<string, ReadonlyArray<Carriers>>
 	carried: ReadonlyMap<string, ReadonlyArray<string>>
 	observers: Set<string>
-	observed: number
+	observed: Cpu
 	scans: number
 }
 
@@ -476,7 +476,7 @@ export const ledgerAt = (root: string): BackendLedger => ({
 	servers: new Map(),
 	carried: new Map(),
 	observers: new Set(),
-	observed: 0,
+	observed: noCpu,
 	scans: 0
 })
 

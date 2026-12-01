@@ -911,7 +911,10 @@ export const FromWorker = Schema.Union([
 	}),
 	Schema.Struct({ kind: Schema.Literal("waiting") }),
 	Schema.Struct({ kind: Schema.Literal("waited") }),
-	Schema.Struct({ kind: Schema.Literal("observing"), cpu: Schema.Finite }),
+	Schema.Struct({
+		kind: Schema.Literal("observing"),
+		cpu: Schema.Struct({ work: Schema.Finite, ran: Schema.Finite })
+	}),
 	Schema.Struct({ kind: Schema.Literal("retired"), property: Schema.String, rerun: Rerun })
 ])
 

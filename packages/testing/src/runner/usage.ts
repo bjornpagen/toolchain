@@ -6,7 +6,8 @@ import type { ChildrenCpu } from "#runner/protocol.ts"
 /**
  * What a run cost, as `toolchain-test run` reports it after its verdicts: in CPU and in wall time.
  *
- * CPU: every process's (user and system) as each measured its own (process.cpuUsage), attributed where it was spent. A
+ * CPU: every process's work (cpu.ts Cpu: what it ran in user mode, which no load moves by the kernel's work for the
+ * machine) as each measured its own (process.cpuUsage), attributed where it was spent. A
  * worker measures each case it runs (the CPU its process took while the case ran), each readying (its property's module
  * imported and needs opened, the module's first property on a worker paying the import), what it took to start, and
  * its CPU so far with each unit it finishes; beside each readying and each unit, the CPU of the children the worker
@@ -28,14 +29,13 @@ import type { ChildrenCpu } from "#runner/protocol.ts"
 
 /**
  * @formatConstant Linux's /proc/<pid>/stat: its fields after the command's closing parenthesis, from the third (the
- * state), the children's user time the 16th and their system time the 17th; and USER_HZ, the clock ticks a second
- * every time there is counted in, which Linux fixes at 100 for every program whatever the kernel's own tick.
+ * state), the children's user time the 16th; and USER_HZ, the clock ticks a second every time there is counted in,
+ * which Linux fixes at 100 for every program whatever the kernel's own tick.
  */
 const PROC_STAT = {
 	path: "/proc/self/stat",
 	firstField: 3,
 	user: 16,
-	system: 17,
 	ticksPerSecond: 100
 } as const
 
@@ -46,8 +46,8 @@ const millisPerSecond = 1000
 const { readFileSync } = unwatched
 
 /**
- * The CPU (ms) the children of this process took that it has waited for, user and system, as Linux states it in
- * /proc/self/stat; none on a system that has no such file.
+ * The work (ms, cpu.ts Cpu: their user time) of the children of this process that it has waited for, as Linux states it
+ * in /proc/self/stat; none on a system that has no such file.
  */
 export const childrenCpuNow = (): Option.Option<number> =>
 	Option.flatMap(
@@ -56,7 +56,7 @@ export const childrenCpuNow = (): Option.Option<number> =>
 			Option.flatMap(Str.lastIndexOf(")")(stat), (closing) => {
 				const fields = Str.split(" ")(Str.trim(Str.slice(closing + 1)(stat)))
 				const ticks = (field: number) => Number(fields[field - PROC_STAT.firstField])
-				const total = ticks(PROC_STAT.user) + ticks(PROC_STAT.system)
+				const total = ticks(PROC_STAT.user)
 				return Number.isFinite(total)
 					? Option.some((total * millisPerSecond) / PROC_STAT.ticksPerSecond)
 					: Option.none()

@@ -1346,9 +1346,9 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				"\t\t\t\t\tmovingPlus(movingPlus(new Map([[JUDGED, cpu]]), descendants.moving), served.moving),\n\t\t\t\t\thelped.moving\n",
+				"\t\t\t\t\tmovingPlus(movingPlus(new Map([[JUDGED, own.ran]]), descendants.moving), served.moving),\n\t\t\t\t\thelped.moving\n",
 			replacement:
-				"\t\t\t\t\tmovingPlus(new Map([[JUDGED, cpu]]), descendants.moving),\n\t\t\t\t\tserved.moving\n",
+				"\t\t\t\t\tmovingPlus(new Map([[JUDGED, own.ran]]), descendants.moving),\n\t\t\t\t\tserved.moving\n",
 			why: "A case's guard reads none of its needs' helpers' work, so a case blocked on a stage's server working for it is judged stalled; the property fails."
 		}
 	]

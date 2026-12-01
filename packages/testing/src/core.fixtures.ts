@@ -335,12 +335,12 @@ export const busyCounts: Gen<BusyCount> = (source) => ({
 	busyMillis: source.draw(int(COUNT_BUDGET_MILLIS + 1, 2 * COUNT_BUDGET_MILLIS))
 })
 
-/** Spends `millis` of this process's CPU at once, holding its thread: a fiber busy with other work. */
+/** Spends `millis` of this process's work (cpu.ts Cpu) at once, holding its thread: a fiber busy with other work. */
 export const busyFor = (millis: number) =>
 	Effect.sync(() => {
 		const began = process.cpuUsage()
 		let spins = 0
-		for (let spent = process.cpuUsage(began); (spent.user + spent.system) / 1000 < millis;) {
+		for (let spent = process.cpuUsage(began); spent.user / 1000 < millis;) {
 			spins += 1
 			spent = process.cpuUsage(began)
 		}

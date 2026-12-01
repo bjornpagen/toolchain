@@ -9,7 +9,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
-import { element, finite, int } from "#gen.ts"
+import { boolean, element, finite, int } from "#gen.ts"
 import { liveSleep, waitingOn } from "#live.ts"
 import type { Need } from "#property.ts"
 import { needCacheOf } from "#runner/case.ts"
@@ -117,6 +117,120 @@ export const waitingNeed = (declared: boolean): Need<void> => ({
 	budget: MEMBER_BUDGET,
 	runNeeds: [],
 	open: Effect.as(declared ? declaredWait : Effect.never, Effect.void)
+})
+
+/**
+ * Which process of a readying's tree spends its kernel work, the work the kernel does on the tree's CPU for the machine
+ * under load (cpu.ts Cpu: reclaim, swap, faults): the readying process itself; a child it waits on, alive as the judge
+ * reads it; or a child it starts synchronously, reaped as the start returns.
+ */
+const SPENDERS = [
+	"the readying process",
+	"a child it waits on",
+	"a child it starts synchronously"
+] as const
+
+type Spender = (typeof SPENDERS)[number]
+
+/** A readying under load or not: whether the kernel works beside its open, and in which process of its tree. */
+export type Loaded = Readonly<{ kernel: boolean; spender: Spender }>
+
+/** Every loaded readying: with the kernel's work or without it, in each process of the tree. */
+export const loadeds = finite((source): Loaded => ({
+	kernel: source.draw(boolean),
+	spender: source.draw(element(SPENDERS))
+}))
+
+/** The budget (ms of CPU) a loaded readying's need states: its work, a child's start among it, a fraction of it. */
+const LOADED_BUDGET = 1000
+
+/** The work (ms, cpu.ts Cpu) a loaded readying's open spends of its own after its kernel work, in bursts. */
+const LOADED_WORK = LOADED_BUDGET / 5
+
+/** The kernel's work (ms of system time) beside a loaded readying: three budgets, past any bound that counted it. */
+const KERNEL_MILLIS = 3 * LOADED_BUDGET
+
+/**
+ * One round of kernel work: 64 MiB of memory no process touched yet, each 4 KiB page faulted in by a write of one byte
+ * and zeroed by the kernel, then freed, so the next round faults its pages again. Of 1,809.7 ms of system time a loop of
+ * it spent 79.5 ms in user mode, its process's start among it (lane TESTRES-READY, cassowary, 2026-11-30). Written
+ * without types, since a child runs its text (childProgram).
+ */
+const faultedRound = () => {
+	const page = 4096
+	const bytes = 64 * 1024 * 1024
+	const buffer = new ArrayBuffer(bytes)
+	const view = new Uint8Array(buffer)
+	for (let at = 0; at < bytes; at += page) {
+		view[at] = 1
+	}
+	buffer.transfer(0)
+}
+
+/** The system time (ms) the kernel spends beside a readying: KERNEL_MILLIS under load, none without. */
+const kernelOf = (loaded: Loaded): number => (loaded.kernel ? KERNEL_MILLIS : 0)
+
+/** The program a loaded readying's child runs: rounds of faultedRound until its system time is `kernel` ms. */
+const childProgram = (kernel: number): string => `const round = ${faultedRound.toString()}
+const since = process.cpuUsage()
+while (process.cpuUsage(since).system < ${String(kernel * 1000)}) {
+	round()
+}`
+
+/** `kernel` ms of system time in this process, a round of faultedRound at a time, yielding after each. */
+const kernelHere = (kernel: number): Effect.Effect<void> =>
+	Effect.suspend(() => {
+		const since = process.cpuUsage()
+		const rounds: Effect.Effect<void> = Effect.suspend(() =>
+			process.cpuUsage(since).system >= kernel * 1000
+				? Effect.void
+				: Effect.andThen(Effect.andThen(Effect.sync(faultedRound), Effect.yieldNow), rounds)
+		)
+		return rounds
+	})
+
+/** childProgram in a child this process waits on, alive, until it exits. */
+const kernelInChild = (kernel: number): Effect.Effect<void> =>
+	Effect.callback<void>((resume) => {
+		const child = process
+			.getBuiltinModule("node:child_process")
+			.spawn(process.execPath, ["-e", childProgram(kernel)], { stdio: "ignore" })
+		child.once("exit", () => resume(Effect.void))
+		return Effect.sync(() => {
+			child.kill("SIGKILL")
+		})
+	})
+
+/** childProgram in a child this process starts synchronously, its main thread held until the child is reaped. */
+const kernelInSynchronousChild = (kernel: number): Effect.Effect<void> =>
+	Effect.sync(() => {
+		process
+			.getBuiltinModule("node:child_process")
+			.spawnSync(process.execPath, ["-e", childProgram(kernel)], { stdio: "ignore" })
+	})
+
+/** The kernel's work beside a loaded readying, in its spender. */
+const kernelIn = (loaded: Loaded): Effect.Effect<void> => {
+	switch (loaded.spender) {
+		case "the readying process":
+			return kernelHere(kernelOf(loaded))
+		case "a child it waits on":
+			return kernelInChild(kernelOf(loaded))
+		case "a child it starts synchronously":
+			return kernelInSynchronousChild(kernelOf(loaded))
+	}
+}
+
+/**
+ * A need whose open is the same work under load or not: its spender's kernel work (KERNEL_MILLIS of system time under
+ * load, none without), then LOADED_WORK of its own work in bursts, so its judge reads it after the kernel's work, under
+ * LOADED_BUDGET.
+ */
+export const loadedNeed = (loaded: Loaded): Need<void> => ({
+	key: `opening.fixtures.ts ${loaded.kernel ? "loaded" : "unloaded"}, ${loaded.spender}`,
+	budget: LOADED_BUDGET,
+	runNeeds: [],
+	open: Effect.as(Effect.andThen(kernelIn(loaded), spending(LOADED_WORK)), Effect.void)
 })
 
 /**
