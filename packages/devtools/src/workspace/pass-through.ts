@@ -35,7 +35,7 @@ export const PNPM_VERIFIED = "pnpm_config_verify_deps_before_run"
 type Passed = Readonly<{ variable: string; rule: string; message: string }>
 
 /** Every variable turbo.json must pass through, in the order the gate reports them. */
-export const PASSED: ReadonlyArray<Passed> = [
+const PASSED: ReadonlyArray<Passed> = [
 	{
 		variable: COMPILE_CACHE,
 		rule: "turbo-compile-cache",
