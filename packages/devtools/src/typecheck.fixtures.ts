@@ -292,3 +292,73 @@ export const sharedChecked = (packageRoot: string, directory: string, read: Shar
 		)
 		return { alone, first, second, counted }
 	})
+
+/**
+ * What the several-projects property (typecheck.test.ts severalProjectsAreEachChecked) draws and runs: a package of two
+ * programs, one that checks clean and one that refuses its file (TS2322), each named by its own `-p` in one run, in
+ * either order, as qti-pie's packages name a browser program and their tests.
+ */
+type ProjectOrder = "the failing project first" | "the failing project last"
+
+/** Both orders, one case each. */
+export const projectOrders = finite((source): ProjectOrder =>
+	source.draw(element(["the failing project first", "the failing project last"] as const))
+)
+
+/** The project that checks clean: its tsconfig, and the one file it includes. */
+const PASSING = {
+	tsconfig: "passing.json",
+	file: "passing.ts",
+	text: "export const one: number = 1\n"
+} as const
+
+/** The project that refuses its file: its tsconfig, and the one file it includes, which assigns a string to a number. */
+const FAILING = {
+	tsconfig: "failing.json",
+	file: "failing.ts",
+	text: 'export const one: number = "one"\n'
+} as const
+
+/**
+ * The two projects written into `directory`, each a tsconfig over the dev tools' shared base that includes its one
+ * file, checked by one run of toolchain-typecheck from the checkout `packageRoot` that names both, in `order`: what it
+ * answered.
+ */
+export const projectsChecked = (packageRoot: string, directory: string, order: ProjectOrder) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const tsconfigs = yield* Effect.forEach([PASSING, FAILING], (project) =>
+			Effect.map(
+				tsconfigText({
+					extends: `${packageRoot}/tsconfig.base.json`,
+					compilerOptions: { types: [], plugins: [] },
+					include: [project.file]
+				}),
+				(text) => [project.tsconfig, `${text}\n`] as const
+			)
+		)
+		yield* Effect.forEach(
+			[
+				["pnpm-workspace.yaml", "packages: []\n"],
+				...tsconfigs,
+				[PASSING.file, PASSING.text],
+				[FAILING.file, FAILING.text]
+			] as const,
+			([name, text]) => fs.writeFileString(`${directory}/${name}`, text),
+			{ discard: true }
+		)
+		const named = order === "the failing project first" ? [FAILING, PASSING] : [PASSING, FAILING]
+		return yield* typechecked(
+			packageRoot,
+			directory,
+			Arr.flatMap(named, (project) => ["-p", project.tsconfig]),
+			{}
+		)
+	})
+
+/** The verdicts a run of both projects must print: the passing one's and the failing one's, after its refusal. */
+export const PROJECT_VERDICTS = {
+	passing: `toolchain-typecheck: ${PASSING.tsconfig} passed`,
+	failing: `toolchain-typecheck: ${FAILING.tsconfig} failed`,
+	refusal: "TS2322"
+} as const

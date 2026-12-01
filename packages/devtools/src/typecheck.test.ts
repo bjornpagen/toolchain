@@ -18,15 +18,24 @@
  * instantiations, each checker deriving pantry's and the ledger's levels again, where one checker makes 45.6 million
  * in 1.3 GB). A caller's own count of checkers, which tsrs would take over the wrapper's, is refused. Oracle: a universal
  * law, the program's counts at three sizes compared.
+ *
+ * And a run checks every project it names (tool-typecheck.ts): a package of two programs, one refusing its file, named
+ * by two `-p` in one run in either order, fails, and prints each project's verdict, the refusal before the failing
+ * one's, where tsrs alone takes the last `-p` and checks that project only (qti-pie's processing, plate and specimen
+ * started one check in the background and joined the exit statuses by hand). Oracle: the specification, the tool's
+ * stated contract: every project checked, the run answering the first status that is no pass.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"
 import { property } from "@bjornpagen/testing/property"
 import { Scratch } from "@bjornpagen/testing/resources"
-import { Effect } from "effect"
+import { Effect, String as Str } from "effect"
 import {
 	checkedTwice,
+	PROJECT_VERDICTS,
+	projectOrders,
 	projects,
+	projectsChecked,
 	refusedWith,
 	sharedChecked,
 	sharedReads
@@ -60,8 +69,8 @@ export const typecheckStateless = property.exhaust(projects, {
 	kills: [
 		{
 			file: "packages/devtools/src/tool-typecheck.ts",
-			original: `\t\t\t[...args, "--tsBuildInfoFile", \`\${directory}/typecheck.tsbuildinfo\`],\n`,
-			replacement: "\t\t\targs,\n",
+			original: `\t\t\t\t\t\t\t"--tsBuildInfoFile",\n\t\t\t\t\t\t\t\`\${directory}/\${index}.tsbuildinfo\`\n`,
+			replacement: "",
 			why: "A run reads the build info the project's tsconfig names, as every typecheck did: a composite project's second check reads the first's and passes the unused import (METIS-BOOT's hole); the property fails for the composite project."
 		},
 		{
@@ -116,6 +125,49 @@ export const aSharedTypeIsBuiltOnce = property.exhaust(sharedReads, {
 			original: '\t[\n\t\t"--checkers",\n',
 			replacement: '\t[\n\t\t"--no-such-argument",\n',
 			why: "A caller's --checkers passes through after the wrapper's one checker, and tsrs takes the last, so a script could hand a program four checkers again; the property fails both ways of reading."
+		}
+	]
+})
+
+export const severalProjectsAreEachChecked = property.exhaust(projectOrders, {
+	box: "a package of a passing and a failing program, both named by -p in one run, the failing one first and last",
+	needs: { dir: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ dir, checkout }) =>
+		(order) =>
+			Effect.gen(function* () {
+				const directory = yield* dir
+				const root = yield* checkout
+				const checked = yield* projectsChecked(root, directory, order)
+				assert.deepEqual(
+					{
+						failed: checked.status !== 0,
+						refused: Str.includes(PROJECT_VERDICTS.refusal)(checked.printed),
+						passing: Str.includes(PROJECT_VERDICTS.passing)(checked.printed),
+						failing: Str.includes(PROJECT_VERDICTS.failing)(checked.printed)
+					},
+					{ failed: true, refused: true, passing: true, failing: true },
+					checked.printed
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the tool's stated contract: every project named is checked, each verdict printed, the run answering the first status that is no pass"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/tool-typecheck.ts",
+			original: "\t\t\tArr.findFirst(runs, (run) => run.output.status !== 0),\n",
+			replacement: "\t\t\tArr.last(runs),\n",
+			why: "The run answers the last project's status alone, as a backgrounded check joined by hand did: with the failing project first and the passing one last, the run passes; the property fails that case."
+		},
+		{
+			file: "packages/devtools/src/tool-typecheck.ts",
+			original: "\t\t\tinvocation.projects,\n\t\t\t(project, index) =>\n",
+			replacement: "\t\t\tArr.take(invocation.projects, 1),\n\t\t\t(project, index) =>\n",
+			why: "Only the first project named is checked: the other's verdict is never printed, and with the passing project first the run passes; the property fails both cases."
 		}
 	]
 })

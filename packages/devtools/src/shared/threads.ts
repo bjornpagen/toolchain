@@ -2,9 +2,10 @@ import {
 	configuredConcurrency,
 	processors,
 	tasksAtOnceOf,
+	type Width,
 	widthOf
 } from "@bjornpagen/testing/workers"
-import { Array as Arr, Config, Effect, Option, Schema } from "effect"
+import { Array as Arr, Config, Effect, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 
@@ -134,6 +135,32 @@ export const TOOLS = {
 	}
 } as const satisfies Readonly<Record<string, Tool>>
 
+/** How a tool's output goes: to this process's own, or kept for its caller to print. */
+type Output = "inherit" | "pipe"
+
+/**
+ * The command that runs `tool` with `args` in `cwd` (this process's own working directory when none), handed
+ * `threads`, by its flag and as RAYON_NUM_THREADS, its output `output`.
+ */
+const toolCommand = (
+	tool: Tool,
+	args: ReadonlyArray<string>,
+	cwd: Option.Option<string>,
+	threads: Width,
+	output: Output
+) =>
+	ChildProcess.make(tool.program, [...tool.leading, ...tool.threadArguments(threads), ...args], {
+		...Option.match(cwd, {
+			onNone: () => ({}),
+			onSome: (directory) => ({ cwd: directory })
+		}),
+		env: { RAYON_NUM_THREADS: `${threads}` },
+		extendEnv: true,
+		stdin: output === "inherit" ? "inherit" : "ignore",
+		stdout: output,
+		stderr: output
+	})
+
 /**
  * `tool` run with `args` in `cwd` (this process's own working directory when none) and handed the threads of this task,
  * its share of its run's CPU allowance (testing's processors: the allowance over the tasks its turbo run executes at
@@ -141,25 +168,33 @@ export const TOOLS = {
  */
 export const toolRun = (tool: Tool, args: ReadonlyArray<string>, cwd: Option.Option<string>) =>
 	Effect.gen(function* () {
-		const threads = processors
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 		return yield* spawner
-			.exitCode(
-				ChildProcess.make(
-					tool.program,
-					[...tool.leading, ...tool.threadArguments(threads), ...args],
-					{
-						...Option.match(cwd, {
-							onNone: () => ({}),
-							onSome: (directory) => ({ cwd: directory })
-						}),
-						env: { RAYON_NUM_THREADS: `${threads}` },
-						extendEnv: true,
-						stdin: "inherit",
-						stdout: "inherit",
-						stderr: "inherit"
-					}
-				)
-			)
+			.exitCode(toolCommand(tool, args, cwd, processors, "inherit"))
 			.pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
 	})
+
+/** What a tool run apart answered: its exit status and what it wrote to its standard output and error. */
+type ToolOutput = Readonly<{ status: number; stdout: string; stderr: string }>
+
+/**
+ * `tool` run with `args` in this process's working directory beside others of one task, handed `threads`, its part of
+ * the task's share, its output kept for its caller to print whole, so the outputs of runs side by side never
+ * interleave.
+ */
+export const toolOutput = (tool: Tool, args: ReadonlyArray<string>, threads: Width) =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+			const handle = yield* spawner.spawn(toolCommand(tool, args, Option.none(), threads, "pipe"))
+			const [stdout, stderr, status] = yield* Effect.all(
+				[
+					Stream.mkString(Stream.decodeText(handle.stdout)),
+					Stream.mkString(Stream.decodeText(handle.stderr)),
+					handle.exitCode
+				],
+				{ concurrency: "unbounded" }
+			)
+			return { status: Number(status), stdout, stderr } satisfies ToolOutput
+		})
+	).pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
