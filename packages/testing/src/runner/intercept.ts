@@ -305,12 +305,18 @@ export const partsOf = (text: string, separator: string): ReadonlyArray<string> 
 
 /**
  * strace's arguments before a child's trace file: every process it starts, its file and listing calls, each fd's path,
- * and its tracees killed with it.
+ * and its tracees killed with it; and a signal that would end the child ends strace (`--interruptible=waiting`: fatal
+ * signals held only while it writes a call's line), which hands it to the child it started and lets go of the rest, so a
+ * traced child ends as its caller ends it. strace's default with `-o` and a command is `never`, every fatal signal
+ * ignored: a caller's kill() of a traced child that outlived its unit reached only strace, which ignored it, and the
+ * caller waited for its exit for ever (toolchain census 8, observe.test.ts#theGuardSortsEachAct hung on "a traced child
+ * that reads a file and outlives its unit", 13 ms of CPU over 60 s).
  */
 export const STRACE_PREFIX: ReadonlyArray<string> = [
 	"-f",
 	"--seccomp-bpf",
 	"--kill-on-exit",
+	"--interruptible=waiting",
 	"-qq",
 	"-y",
 	"-e",

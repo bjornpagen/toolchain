@@ -142,11 +142,20 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 }
 
 /**
+ * The program's unit `unit` stopped, should it still run (`systemctl --user stop`, its exit not judged: a unit that
+ * ended is collected already): a case ended before its program, judged hung or interrupted, ends its client alone,
+ * and the unit, no process of the case's, ran on, its program and its children with it (a leaked program of the traced
+ * child's case, found running after its case's verdict, 2026-11-30).
+ */
+const unitStopped = (directory: string, unit: string) =>
+	Effect.ignore(ran(directory, "systemctl", ["--user", "stop", unit], {}))
+
+/**
  * What the guard of a fresh process made of `act`, made in a unit's window (programOf), a child's reads as the bytes it
  * read (its probes are its program's own way to read them), in a directory of the case's own
  * (`directory`, its data file written there first), the checkout's guard at `checkout` (Checkout.dir, so a kill's
  * mutant is what it loads). The process runs as a transient unit of systemd's, no descendant of the worker that runs the
- * case, whose own guard would trace it, and a process has one tracer.
+ * case, whose own guard would trace it, and a process has one tracer; the unit is stopped as the case ends (unitStopped).
  */
 export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 	Effect.gen(function* () {
@@ -155,6 +164,7 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 		fs.rmSync(`${directory}/pointer`, { force: true })
 		fs.symlinkSync("data.txt", `${directory}/pointer`)
 		fs.writeFileSync(`${directory}/program.mjs`, programOf(checkout, act))
+		const unit = `observe-fixtures-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}.service`
 		const [, stdout, stderr] = yield* ran(
 			directory,
 			"systemd-run",
@@ -164,6 +174,7 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 				"--wait",
 				"--pipe",
 				"--collect",
+				`--unit=${unit}`,
 				`--working-directory=${directory}`,
 				"--",
 				process.execPath,
@@ -172,7 +183,7 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 				directory
 			],
 			{}
-		)
+		).pipe(Effect.ensuring(unitStopped(directory, unit)))
 		const printed = yield* Effect.mapError(
 			Schema.decodeEffect(Printed)(Str.trim(stdout)),
 			() => `the program printed no report: ${stdout} ${stderr}`

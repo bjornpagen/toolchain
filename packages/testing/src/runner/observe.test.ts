@@ -37,6 +37,12 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 	kept: [],
 	kills: [
 		{
+			file: "packages/testing/src/runner/intercept.ts",
+			original: '\t"--interruptible=waiting",\n',
+			replacement: "",
+			why: "strace ignores every fatal signal, as its default with a command and -o is, so a caller's kill of a traced child reaches only strace and the child runs on: the traced child that outlives its unit is never ended and its program waits for its exit for ever (toolchain census 8); the property fails."
+		},
+		{
 			file: "packages/testing/src/runner/observe.ts",
 			original: "\t\tguard.servers.add(address)\n",
 			replacement: "\t\tguard.servers.delete(address)\n",
