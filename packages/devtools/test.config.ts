@@ -63,7 +63,6 @@ export default defineRunner({
 		"src/oxlint/rules/grizzle-star-imports.test.ts",
 		"src/oxlint/rules/no-plant.test.ts",
 		"src/oxlint/rules/single-permit-owners.test.ts",
-		"src/oxlint/rules/test-no-sql-text-selection.test.ts",
 		"src/shared/git.test.ts",
 		"src/workspace/banned-packages.test.ts",
 		"src/workspace/catalog-agreement.test.ts",

@@ -586,8 +586,7 @@ const PLACES = {
 	"sql-raw-execution": { part: "drizzle", scope: "every file" },
 	"sql-raw-statement": { part: "drizzle", scope: "every file" },
 	"test-no-prose-search": { part: "grizzle", scope: "test files" },
-	"test-no-spelled-names": { part: "grizzle", scope: "test files" },
-	"test-no-sql-text-selection": { part: "grizzle", scope: "test scope" }
+	"test-no-spelled-names": { part: "grizzle", scope: "test files" }
 } as const satisfies { readonly [R in PluginRule]: Readonly<{ part: Part; scope: Scope }> }
 
 /** The dev tools' oxlint plugin module, as every configuration the standard builds loads it. */

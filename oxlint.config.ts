@@ -59,8 +59,7 @@ export default defineConfig(
 				textHelpers: ["containsText", "lacksText", "contains", "lacks"],
 				searchHelpers: ["contains", "containsText"]
 			},
-			"test-no-spelled-names": { markers: [] },
-			"test-no-sql-text-selection": { accessors: [], fields: [] }
+			"test-no-spelled-names": { markers: [] }
 		},
 		ownPlugins: [],
 		/** Every package of the toolchain is clock-free, its tools' code as its testing library's: no verdict of a gate it

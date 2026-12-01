@@ -3,7 +3,6 @@ import type { DummyRuleMap } from "oxlint"
 import type { Rule } from "#oxlint/rule.ts"
 import { noBooleanAssert } from "#oxlint/rules/no-boolean-assert.ts"
 import { noClampedCount } from "#oxlint/rules/no-clamped-count.ts"
-import { noDroppedCause } from "#oxlint/rules/no-dropped-cause.ts"
 import { noErrorProse } from "#oxlint/rules/no-error-prose.ts"
 import { noExampleTable } from "#oxlint/rules/no-example-table.ts"
 import { noFixedSeed } from "#oxlint/rules/no-fixed-seed.ts"
@@ -24,7 +23,6 @@ import { testModuleShape } from "#oxlint/rules/test-module-shape.ts"
 const RULES = {
 	"no-boolean-assert": noBooleanAssert,
 	"no-clamped-count": noClampedCount,
-	"no-dropped-cause": noDroppedCause,
 	"no-error-prose": noErrorProse,
 	"no-example-table": noExampleTable,
 	"no-fixed-seed": noFixedSeed,

@@ -19,7 +19,6 @@ import {
 	clampedSites,
 	clockCases,
 	concurrencySites,
-	droppedSites,
 	inModule,
 	inTests,
 	modulePrograms,
@@ -352,81 +351,6 @@ export const noSortedComparison = ruleProperty(
 		}
 	]
 )
-
-/**
- * no-dropped-cause reports exactly the new values an Effect error handler fails with, or a mapping returns, that read
- * nothing it caught.
- */
-export const noDroppedCause = ruleProperty("no-dropped-cause", inTests(programOf(droppedSites)), [
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\tif (isNamed(context, call.callee, ["Effect.catchTags", "Effect.catchReasons"])) {',
-		replacement: "\tif (false) {",
-		why: "no-dropped-cause reads no handler in catchTags' or catchReasons' cases, so `Effect.catchTags({ Absent: () => Effect.fail(new Verdict(...)) })` passes."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\t\tparent.parent.kind === "const"\n\t) {',
-		replacement: "\t\tfalse\n\t) {",
-		why: "no-dropped-cause reads a handler held by a `const` and handed by its name, `Effect.catchCause(effect, toVerdict)`, as no handler."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: "\t\t\tif (!caught.has(variable) && Option.exists(initialized, readIn)) {",
-		replacement: "\t\t\tif (false) {",
-		why: "no-dropped-cause reads no local that holds what the handler caught, so `const text = String(cause); return Effect.fail(new Verdict({ text }))`, which carries the cause, is reported."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\t\t\t\tif (node.delegate && node.argument?.type === "NewExpression") {',
-		replacement: "\t\t\t\tif (false) {",
-		why: "no-dropped-cause reads an error yielded in a handler's generator, `return yield* new Verdict(...)`, as no failure."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\t\t\tif (valueOf(context, node).type === "NewExpression") {',
-		replacement: "\t\t\tif (false) {",
-		why: "no-dropped-cause reads an error a catch returns, `Effect.catchCause(() => new Verdict(...))`, which fails with it, as no failure."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\t\t\tjudge(from, "map", node)\n',
-		replacement: "",
-		why: "no-dropped-cause reads no error a mapping returns, so `Effect.mapError(() => new Verdict(...))` passes."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original:
-			"isNamed(context, call.callee, BOTH_MAPPERS) && Option.contains(keyOf(parent), ON_FAILURE)",
-		replacement: "isNamed(context, call.callee, BOTH_MAPPERS)",
-		why: "no-dropped-cause reads a mapping of both's success field as a failure's, so `onSuccess: (value) => new Row(...)` is reported."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: "\t\t\t\t(reference) => reference.isRead() && within(reference.identifier, node)",
-		replacement: "\t\t\t\t(reference) => reference.isRead() && reference.identifier === node",
-		why: "no-dropped-cause reads the caught failure only as the whole value, so `new Verdict({ text: Cause.pretty(cause) })` and `new Verdict({ cause })`, which carry it, are reported."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: "\t\tArr.filter(scope.variables, (variable) =>",
-		replacement: "\t\tArr.filter(variablesUnder(scope), (variable) =>",
-		why: "no-dropped-cause takes a parameter of a function inside the handler for what it caught, so a value that reads only an inner function's parameter, not the failure, passes."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: "\t\t\tonNone: () => handlerAround(context, fn),",
-		replacement: '\t\t\tonNone: () => Option.some([fn, "catch"] as const),',
-		why: "no-dropped-cause reads any function around a failure as a handler, so a map's function that fails with prose, `Effect.flatMap(effect, () => Effect.fail(new Verdict(...)))`, which catches nothing, is reported."
-	},
-	{
-		file: "packages/testing/src/oxlint/rules/no-dropped-cause.ts",
-		original: '\tif (parent.type === "CallExpression" && Arr.contains(parent.arguments, node)) {',
-		replacement:
-			'\tif (parent.type === "CallExpression" && Option.contains(Arr.last(parent.arguments), node)) {',
-		why: 'no-dropped-cause reads only a call\'s last argument as its handler, so a catch handed an `orElse` after it, `Effect.catchTag("Missing", () => Effect.fail(new Verdict(...)), passOn)`, passes.'
-	}
-])
 
 /** no-example-table reports exactly the tables of rows written in source, in whatever function a test runs as its body. */
 export const noExampleTable = ruleProperty("no-example-table", inTests(programOf(tableSites)), [
