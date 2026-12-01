@@ -17,7 +17,7 @@ export const runsOfIt = finite((source) => source.draw(int(2, 3)))
  * disk, `tcd-`), its databases under `d_`, and budget parts of none, since the property reads what its runs did and
  * not how they ended.
  */
-const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { pgOwnerSession, pgSuperuserSession } from "@bjornpagen/testing/pg-session"\nimport { DatabasePrefix, PgCluster } from "@bjornpagen/testing/resources"\nimport cluster from "./pg.config.ts"\n\nexport default defineRunner({ budget: { kind: "cpu", run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: PgCluster.layer({ prefix: DatabasePrefix("d_"), cluster, connect: pgOwnerSession("kept"), superuser: pgSuperuserSession("kept superuser") }), mutation: noMutation })\n`
+const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { pgOwnerSession, pgSuperuserSession } from "@bjornpagen/testing/pg-session"\nimport { DatabasePrefix, PgCluster } from "@bjornpagen/testing/resources"\nimport cluster from "./pg.config.ts"\n\nexport default defineRunner({ budget: { run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: PgCluster.layer({ prefix: DatabasePrefix("d_"), cluster, connect: pgOwnerSession("kept"), superuser: pgSuperuserSession("kept superuser") }), mutation: noMutation })\n`
 
 /**
  * The consumer's property, one case: it clones a template whose build appends a line to built.txt, so how many times

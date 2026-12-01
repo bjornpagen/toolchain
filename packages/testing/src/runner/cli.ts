@@ -19,7 +19,7 @@ import { replayOf, replayTokenOf } from "#replay.ts"
 import type { RunKeying, Seeding } from "#runner/affected.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
 import { fuzz } from "#runner/fuzz.ts"
-import { keptValuesAt, requiredFlagsAt } from "#runner/load.ts"
+import { keptValuesAt, requiredFlagsAt, routedTo, runnersAt } from "#runner/load.ts"
 import { type LoadKeying, loadCommand } from "#runner/loads.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
 import {
@@ -37,9 +37,10 @@ import { reportOf, spentOf, type UsageReport, usageJson, usageLines } from "#run
 /**
  * `toolchain-test`, the runner's command, run from a package's root (its test.config.ts):
  *
- *   toolchain-test run [paths | property ids]   every property (or those named): a pass its verdict key holds is
- *                                               its answer, every other's search runs at full width and its verdict
- *                                               is kept under its key; exit 1 on any failure. A run judges no kill
+ *   toolchain-test run [paths | property ids]   every property (or those named) of the package's runner and of
+ *                                               every runner nested in it: a pass its verdict key holds is its
+ *                                               answer, every other's search runs at full width and its verdict is
+ *                                               kept under its key; exit 1 on any failure. A run judges no kill
  *   toolchain-test replay <token>               the one case a failure printed, as it ran
  *   toolchain-test census [paths | property ids] whether each property caught a bug: a kill or an operator mutant of
  *                                               product source turns it red (mutate/census.ts); exit 1 on any that
@@ -91,27 +92,28 @@ const usageWritten = (packageRoot: string, seed: number, millis: number, usage: 
  * from the cache, the seed of every other and how it keeps their verdicts; unkeyed, saying why, every property run on
  * the run's one seed and nothing kept.
  */
-const keyingOf = (selected: ReadonlyArray<string>, seeding: Seeding) =>
+const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding) =>
 	Effect.flatMap(
 		Effect.result(affectedModule),
 		Result.match({
-			onSuccess: (module) => module.runKeyingAt(root, selected, seeding),
+			onSuccess: (module) => module.runKeyingAt(at, selected, seeding),
 			onFailure: (unloaded): Effect.Effect<RunKeying> =>
 				Effect.succeed({ kind: "unkeyed", why: unloaded.message })
 		})
 	)
 
 /**
- * `run [paths | ids]`: every property named, each answered from the verdict cache where its key holds a pass (affected.ts
- * runKeyingAt: its joint closure, the toolchain, its workers' environment, its PostgreSQL where it declares a database
- * template, and its seeds, each its key's unless TEST_SEED names one for all), every other's search run (runPackage) and
- * its verdict kept under its key, a pass only where no worker that ran it had observed past its key
- * (runner/observe.ts); then the run's JSON record, every failure and the run's usage, and each property said cached or
- * run; 1 when any search failed, or when the run went past either part of its test.config.ts's budget (RunBudget),
- * a line for each part it went past saying by how much. A package with no verdict key runs every property, saying why. It judges no kill: that is the kill
+ * One runner's run, the runner at `at` (the package's own, or a nested one, runnersAt): every property `selected`
+ * names, each answered from the verdict cache where its key holds a pass (affected.ts runKeyingAt: its joint closure,
+ * the toolchain, its workers' environment, its PostgreSQL where it declares a database template, and its seeds, each
+ * its key's unless TEST_SEED names one for all), every other's search run (runPackage) and its verdict kept under its
+ * key, a pass only where no worker that ran it had observed past its key (runner/observe.ts); then the run's JSON
+ * record, every failure and the run's usage, and each property said cached or run; 1 when any search failed, or when
+ * the run went past either part of its test.config.ts's budget (RunBudget), a line for each part it went past saying
+ * by how much. A package with no verdict key runs every property, saying why. It judges no kill: that is the kill
  * census (`kills`).
  */
-const run = (selected: ReadonlyArray<string>) =>
+const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const given = yield* givenSeed
@@ -119,7 +121,7 @@ const run = (selected: ReadonlyArray<string>) =>
 				onNone: () => ({ kind: "derived" }),
 				onSome: (seed) => ({ kind: "given", seed })
 			})
-			const keying = yield* keyingOf(selected, seeding)
+			const keying = yield* keyingOf(at, selected, seeding)
 			const drawn = yield* drawnSeed
 			const seedOf =
 				keying.kind === "keyed" ? keying.seedOf : () => Option.getOrElse(given, () => drawn)
@@ -145,11 +147,11 @@ const run = (selected: ReadonlyArray<string>) =>
 				)
 			}
 			const answered = new Set(Arr.map(cached, (one) => one.id))
-			const { config, discovered } = yield* loadPackage(root, selected)
+			const { config, discovered } = yield* loadPackage(at, selected)
 			const due = Arr.filter(discovered, (found) => !answered.has(found.id))
 			const outcome = Arr.isReadonlyArrayNonEmpty(due)
 				? yield* runPackage({
-						root,
+						root: at,
 						seedOf,
 						conductOf: keying.kind === "keyed" ? keying.conductOf : () => "clean",
 						reach: "full",
@@ -162,7 +164,7 @@ const run = (selected: ReadonlyArray<string>) =>
 			const usage = reportOf(outcome.usage, outcome.properties)
 			const spent = spentOf(usage, config.budget)
 			const written = yield* usageWritten(
-				root,
+				at,
 				Option.getOrElse(given, () => drawn),
 				outcome.millis,
 				usage
@@ -193,6 +195,31 @@ const run = (selected: ReadonlyArray<string>) =>
 			return failing > 0 || spent.kind === "over" ? 1 : 0
 		})
 	)
+
+/**
+ * `run [paths | ids]`: the package's runner and every nested one (load.ts runnersAt), each run by runnerRun in turn
+ * at its own directory, under a line naming it where the package has nested runners; every property each is given of
+ * `selected` (load.ts routedTo: a path or identity under a nested runner's directory is that runner's, from it), every
+ * runner when nothing is selected, so every gate that runs the package runs every runner it holds. 1 when any runner's
+ * run did.
+ */
+const run = (selected: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const nested = yield* runnersAt(root)
+		const statuses = yield* Effect.forEach(routedTo(nested, selected), (routed) =>
+			Effect.andThen(
+				Arr.isReadonlyArrayNonEmpty(nested)
+					? Console.log(
+							routed.runner === ""
+								? "the package's own runner:"
+								: `the nested runner in ${routed.runner}/ (replay its failures there):`
+						)
+					: Effect.void,
+				runnerRun(routed.runner === "" ? root : `${root}/${routed.runner}`, routed.selected)
+			)
+		)
+		return Arr.reduce(statuses, 0, (most, status) => Math.max(most, status))
+	})
 
 /** `replay <token>`: the one case the token names, printed as it ran; 1 unless it passed as its token says. */
 const replay = (args: ReadonlyArray<string>) =>

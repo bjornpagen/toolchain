@@ -18,7 +18,7 @@ import { Digest } from "effect/crypto"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { killApplied } from "#mutants.ts"
 import type { Judged } from "#mutate/kills.ts"
-import { type Kill, Property, type PropertyId } from "#property.ts"
+import { type Kill, Property, PropertyId } from "#property.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
 import {
 	type Edit,
@@ -45,7 +45,7 @@ import {
 } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { type KeyGrounds, keyGroundsOf } from "#runner/grounds.ts"
-import type { Discovered } from "#runner/load.ts"
+import { type Discovered, runnersAt } from "#runner/load.ts"
 import type { LoadKeying } from "#runner/loads.ts"
 import { observationText, type ReadBy, widerOf } from "#runner/observe.ts"
 import type { Observed } from "#runner/pool.ts"
@@ -1102,7 +1102,8 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 
 /**
  * `verified <ref>` in the package at `root`, the push gate of a repository whose gate runs no property itself (grizzle's,
- * whose database properties run only in the machine's one database job): every property the landing touched since
+ * whose database properties run only in the machine's one database job): every property of the package's runner and of
+ * every runner nested in it (load.ts runnersAt, a nested one's named from the package's root) the landing touched since
  * `<ref>` (touchedBy: a file of its closure, or the lockfile its closure reads) must carry a
  * green verdict at the closure it lands, a pass its verdict key holds, which `toolchain-test run` records
  * wherever the repository's clones run it (the cache is the repository's, cache.ts). It runs nothing: 1, naming each, when
@@ -1123,24 +1124,36 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 			const repository = yield* Effect.mapError(Effect.fromOption(grounds.repository), () =>
 				AffectedRefused.make({ message: `${root} lies in no git repository` })
 			)
-			const { config, discovered } = yield* loadPackage(grounds.packageRoot, [])
-			const weighing = yield* weighingOf(grounds.packageRoot, repository, config, discovered, [], {
-				kind: "derived"
-			})
 			const base = yield* required(
-				weighing.repository,
+				repository,
 				["rev-parse", "--verify", "--quiet", `${ref}^{tree}`],
 				`${ref} names no commit or tree`
 			)
-			const changed = yield* changedSince(weighing.repository, base)
-			const properties = yield* Effect.forEach(weighing.weighed, (one) =>
-				Effect.map(
-					weighing.cache
-						.passed(one.key)
-						.pipe(Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false))),
-					(passed) => touchedOf(one, passed)
-				)
-			)
+			const changed = yield* changedSince(repository, base)
+			const nested = yield* runnersAt(grounds.packageRoot)
+			const properties = yield* Effect.forEach(["", ...nested], (runner) =>
+				Effect.gen(function* () {
+					const runnerRoot =
+						runner === "" ? grounds.packageRoot : `${grounds.packageRoot}/${runner}`
+					const { config, discovered } = yield* loadPackage(runnerRoot, [])
+					const weighing = yield* weighingOf(runnerRoot, repository, config, discovered, [], {
+						kind: "derived"
+					})
+					return yield* Effect.forEach(weighing.weighed, (one) =>
+						Effect.map(
+							weighing.cache
+								.passed(one.key)
+								.pipe(Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false))),
+							(passed) => {
+								const touched = touchedOf(one, passed)
+								return runner === ""
+									? touched
+									: { ...touched, id: PropertyId(`${runner}/${touched.id}`) }
+							}
+						)
+					)
+				})
+			).pipe(Effect.map(Arr.flatten))
 			const touched = Arr.filter(properties, (one) => touchedBy(changed, one))
 			const unverified = unverifiedOf(changed, properties)
 			yield* Console.log(

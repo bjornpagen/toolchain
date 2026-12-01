@@ -50,7 +50,7 @@ const testingImportBudget = 440
  * for mutation.
  */
 export default defineRunner({
-	budget: { kind: "cpu", run: testingRunBudget, import: testingImportBudget },
+	budget: { run: testingRunBudget, import: testingImportBudget },
 	include: [
 		"src/fact.test.ts",
 		"src/traces.test.ts",
@@ -103,6 +103,7 @@ export default defineRunner({
 		"src/explore.test.ts",
 		"src/runner/pool.test.ts",
 		"src/runner/budget.test.ts",
+		"src/runner/nested.test.ts",
 		"src/runner/session-backends.test.ts",
 		"src/runner/migrate.test.ts",
 		"src/runner/launcher.test.ts",

@@ -45,7 +45,7 @@ const devtoolsImportBudget = 838
  * conditions; no services beyond the runner's own; and the library's operators alone for mutation.
  */
 export default defineRunner({
-	budget: { kind: "cpu", run: devtoolsRunBudget, import: devtoolsImportBudget },
+	budget: { run: devtoolsRunBudget, import: devtoolsImportBudget },
 	include: [
 		"src/land.test.ts",
 		"src/threads.test.ts",

@@ -12,7 +12,7 @@ const layout: Layout = { library: "link", git: true, lockfile: true, typescript:
  * The consumer's runner config: a cluster of its own (pg.config.ts), its databases under `s_`, and a budget of none,
  * 0 ms, so its run ends past it, naming what it spent with its backends'.
  */
-const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { pgOwnerSession, pgSuperuserSession } from "@bjornpagen/testing/pg-session"\nimport { DatabasePrefix, PgCluster } from "@bjornpagen/testing/resources"\nimport cluster from "./pg.config.ts"\n\nexport default defineRunner({ budget: { kind: "cpu", run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: PgCluster.layer({ prefix: DatabasePrefix("s_"), cluster, connect: pgOwnerSession("short"), superuser: pgSuperuserSession("short superuser") }), mutation: noMutation })\n`
+const CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { pgOwnerSession, pgSuperuserSession } from "@bjornpagen/testing/pg-session"\nimport { DatabasePrefix, PgCluster } from "@bjornpagen/testing/resources"\nimport cluster from "./pg.config.ts"\n\nexport default defineRunner({ budget: { run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: PgCluster.layer({ prefix: DatabasePrefix("s_"), cluster, connect: pgOwnerSession("short"), superuser: pgSuperuserSession("short superuser") }), mutation: noMutation })\n`
 
 /**
  * The consumer's property, `cases` cases: each opens a session of its own on a clone of an empty template (a backend

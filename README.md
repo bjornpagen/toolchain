@@ -14,6 +14,27 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: every runner a package holds runs wherever the package does (2026-12-01)
+
+A runner nested in a package (a directory with its own `test.config.ts` and no `package.json`, such as metis's
+differential suites) stated its budget `by hand` and ran only when someone ran it there, so the strongest oracles
+gated no landing. Now there is no `by hand` and no runner outside a gate:
+
+- **A budget has one shape**: `budget: { run, import }`, both measured CPU limits. The `kind` field is gone.
+- **`toolchain-test run` runs every runner the package holds**: its own, then each directory below it that holds a
+  `test.config.ts` (none under node_modules, a dot directory or another package's `package.json`), each at its own
+  directory under its own config, keyed by the verdict cache, so a run pays only for the properties whose closures
+  changed. `verified <ref>` weighs them all. A path or identity named from the package's root goes to the runner whose
+  directory holds it. A failure's replay token is replayed from its runner's directory, which the run names.
+- **Each test module is one runner's**: a package's include never matches a module in a nested runner's directory.
+
+To migrate:
+
+1. **Write `budget: { run, import }`** in every `test.config.ts`, dropping `kind: "cpu"`.
+2. **Give each nested runner a measured budget** in place of `by hand`: twice what one full run of it reports.
+3. **Delete every switch that left a suite out of the gate** (metis's `GATE_SUITES_EXCLUDED`) and every script that ran
+   a nested runner by itself: the package's `pnpm test` runs it now.
+
 ## Consumer migration: resources outside a property; peer sign-in over a member's socket (2026-12-01)
 
 A campaign or a script opens a toolchain template and its clones as a case does, and a local cluster's socket admits

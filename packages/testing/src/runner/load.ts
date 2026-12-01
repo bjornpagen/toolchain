@@ -7,6 +7,7 @@ import {
 	Order,
 	Path,
 	Record as Rec,
+	Result,
 	Schema,
 	String as Str
 } from "effect"
@@ -56,18 +57,12 @@ const exportsOf = (namespace: object): ReadonlyArray<readonly [string, unknown]>
 		return [[key, value] as const]
 	})
 
-/**
- * The runner config of the package at `root`: its test.config.ts's default export. A config beside a package.json is
- * the package's own runner, which every gate runs, so its budget is measured: one stating `by hand` there fails
- * (config.ts RunBudget).
- */
-export const configOf = (
-	root: string
-): Effect.Effect<RunnerConfig, LoadFailed, FileSystem.FileSystem | Path.Path> =>
+/** The runner config of the package at `root`: its test.config.ts's default export. */
+export const configOf = (root: string): Effect.Effect<RunnerConfig, LoadFailed, Path.Path> =>
 	Effect.flatMap(imported(root, CONFIG_FILE), (namespace) => {
 		const config: unknown = Reflect.get(namespace, "default")
 		return config instanceof RunnerConfig
-			? Effect.as(gatedByHandRefused(root, config), config)
+			? Effect.succeed(config)
 			: Effect.fail(
 					LoadFailed.make({
 						path: CONFIG_FILE,
@@ -75,25 +70,6 @@ export const configOf = (
 					})
 				)
 	})
-
-/** Fails where `config`, at `root`, states its budget `by hand` beside a package.json: a runner every gate runs. */
-const gatedByHandRefused = (root: string, config: RunnerConfig) =>
-	config.budget.kind === "cpu"
-		? Effect.void
-		: Effect.flatMap(Effect.all([FileSystem.FileSystem, Path.Path]), ([fs, paths]) =>
-				Effect.flatMap(
-					Effect.orElseSucceed(fs.exists(paths.join(root, "package.json")), () => false),
-					(gated) =>
-						gated
-							? Effect.fail(
-									LoadFailed.make({
-										path: CONFIG_FILE,
-										message: `${CONFIG_FILE} states its budget by hand beside package.json, the package's own runner, which every gate runs (pnpm test, toolchain-test affected): it states a measured CPU budget, and by hand is for a nested runner no gate reaches`
-									})
-								)
-							: Effect.void
-				)
-			)
 
 /**
  * The runner config of the package at `root` where it states one (a test.config.ts), or none: a package whose tests
@@ -113,6 +89,68 @@ export const statedConfigOf = (
 			})
 		)
 		return stated ? yield* Effect.asSome(configOf(root)) : Option.none()
+	})
+
+/** The file that makes a directory a package's root, whose own gate runs its runners. */
+const PACKAGE_FILE = "package.json"
+
+/**
+ * The nested runners of the package at `root`, each its directory's path from `root`, in path order: every directory
+ * below `root` that holds a test.config.ts of its own (a suite whose services, include or budget are its own, as a
+ * differential suite whose services open sandboxes over a foreign checkout), found by a walk of the package that
+ * enters no node_modules, no directory whose name starts with a dot, and no directory holding a package.json, another
+ * package, whose own run runs its runners. `toolchain-test run` runs the package's runner and every nested one, each
+ * keyed by its verdict cache (affected.ts runKeyingAt), so whatever gate runs the package runs each nested runner's
+ * properties exactly where their closures changed, and no runner stands outside every gate. A nested runner's test
+ * modules are its own alone (globbed).
+ */
+export const runnersAt = (
+	root: string
+): Effect.Effect<ReadonlyArray<string>, LoadFailed, FileSystem.FileSystem> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const below = (
+			relative: string
+		): Effect.Effect<ReadonlyArray<string>, LoadFailed, FileSystem.FileSystem> =>
+			Effect.gen(function* () {
+				const directory = relative === "" ? root : `${root}/${relative}`
+				const entries = yield* Effect.mapError(fs.readDirectoryEntries(directory), (failed) =>
+					LoadFailed.make({
+						path: directory,
+						message: `${directory} could not be read: ${failed.message}`
+					})
+				)
+				const names = new Set(Arr.map(entries, (entry) => entry.name))
+				if (relative !== "" && names.has(PACKAGE_FILE)) {
+					return []
+				}
+				const inner = yield* Effect.forEach(
+					Arr.filter(
+						entries,
+						(entry) => entry.name !== "node_modules" && !Str.startsWith(".")(entry.name)
+					),
+					(entry) =>
+						Effect.gen(function* () {
+							const path = relative === "" ? entry.name : `${relative}/${entry.name}`
+							const type =
+								entry.type === "Unknown"
+									? (yield* Effect.mapError(fs.stat(`${root}/${path}`), (failed) =>
+											LoadFailed.make({
+												path,
+												message: `${path} could not be read: ${failed.message}`
+											})
+										)).type
+									: entry.type
+							return type === "Directory" ? yield* below(path) : []
+						})
+				)
+				return [
+					...(relative !== "" && names.has(CONFIG_FILE) ? [relative] : []),
+					...Arr.flatten(inner)
+				]
+			})
+		const found = yield* below("")
+		return Arr.sort(found, Order.String)
 	})
 
 /**
@@ -204,10 +242,23 @@ const globMatches = (pattern: ReadonlyArray<string>, path: ReadonlyArray<string>
 /** The glob syntax a config's include may use: literal segments, `*` within one, and `**` across them. */
 const UNSUPPORTED = ["?", "[", "]", "{", "}", "!"] as const
 
+/** Every leading run of `segments`, joined by `/`, the shortest first: none of the empty run, the whole run last. */
+const leadingOf = (segments: ReadonlyArray<string>): ReadonlyArray<string> =>
+	Arr.drop(
+		Arr.scan(segments, "", (above, segment) => (above === "" ? segment : `${above}/${segment}`)),
+		1
+	)
+
+/** The directories above a file of these path segments, each its path joined by `/`, the shortest first. */
+const directoriesAbove = (segments: ReadonlyArray<string>): ReadonlyArray<string> =>
+	Arr.dropRight(leadingOf(segments), 1)
+
 /**
  * The files one glob matches under `root`: the directory its literal leading segments name, walked, every file there
- * matched against the rest; nothing under a node_modules directory. A glob with syntax beyond `*` and `**` fails the
- * load, naming it, rather than match something else.
+ * matched against the rest; nothing under a node_modules directory, and nothing of another runner: a directory below
+ * `root` that holds a test.config.ts of its own is a nested runner's (runnersAt), so no file in it, nor in any
+ * directory under it, is this runner's, and each test module is the one runner's whose directory is nearest above it.
+ * A glob with syntax beyond `*` and `**` fails the load, naming it, rather than match something else.
  */
 const globbed = (
 	root: string,
@@ -225,13 +276,16 @@ const globbed = (
 		const rest = Arr.drop(segments, base.length)
 		const directory = Arr.join([root, ...base], "/")
 		const fs = yield* FileSystem.FileSystem
-		const exists = yield* Effect.mapError(fs.exists(directory), (failed) =>
-			LoadFailed.make({
-				path: directory,
-				message: `${directory} could not be read: ${failed.message}`
-			})
+		const existing = (path: string) =>
+			Effect.mapError(fs.exists(path), (failed) =>
+				LoadFailed.make({ path, message: `${path} could not be read: ${failed.message}` })
+			)
+		const exists = yield* existing(directory)
+		const heldAbove = yield* Effect.forEach(leadingOf(base), (above) =>
+			existing(`${root}/${above}/${CONFIG_FILE}`)
 		)
-		if (!exists) {
+		const nestedAbove = Arr.some(heldAbove, (held) => held)
+		if (!exists || nestedAbove) {
 			return []
 		}
 		const entries = yield* Effect.mapError(
@@ -242,12 +296,23 @@ const globbed = (
 					message: `${directory} could not be read: ${failed.message}`
 				})
 		)
-		return Arr.flatMap(entries, (entry) => {
-			const relative = Str.split(Str.replaceAll("\\", "/")(entry), "/")
-			return !Arr.contains(relative, "node_modules") && globMatches(rest, relative)
+		const walked = Arr.filter(
+			Arr.map(entries, (entry) => Str.split(Str.replaceAll("\\", "/")(entry), "/")),
+			(relative) => !Arr.contains(relative, "node_modules")
+		)
+		const nested = new Set(
+			Arr.flatMap(walked, (relative) =>
+				relative.length > 1 && Arr.lastNonEmpty(relative) === CONFIG_FILE
+					? [Arr.join(Arr.initNonEmpty(relative), "/")]
+					: []
+			)
+		)
+		return Arr.flatMap(walked, (relative) =>
+			!Arr.some(directoriesAbove(relative), (above) => nested.has(above)) &&
+			globMatches(rest, relative)
 				? [Arr.join([...base, ...relative], "/")]
 				: []
-		})
+		)
 	})
 
 /** The files these globs (a config's include or smallStack) match under `root`, in path order. */
@@ -352,3 +417,43 @@ export const keptValuesAt = (
 				})
 		)
 	)
+
+/** A runner a run runs (runnersAt: "" the package's own, else a nested one's directory) and what it is given to select. */
+export type Routed = Readonly<{ runner: string; selected: ReadonlyArray<string> }>
+
+/**
+ * What each runner of a package whose nested runners are `nested` (runnersAt) is given of `selected`, the paths and
+ * property identities a run names from the package's root: each the deepest nested runner's whose directory holds the
+ * path or the identity's module, from that directory, else the package's own; each runner given one, the package's
+ * own first and the nested in path order. Every runner, given nothing, when nothing is selected.
+ */
+export const routedTo = (
+	nested: ReadonlyArray<string>,
+	selected: ReadonlyArray<string>
+): ReadonlyArray<Routed> => {
+	const runners = ["", ...nested]
+	if (!Arr.isReadonlyArrayNonEmpty(selected)) {
+		return Arr.map(runners, (runner) => ({ runner, selected: [] }))
+	}
+	const placed = Arr.map(selected, (text) => {
+		const module = Option.match(pointedOf(text), {
+			onNone: () => text,
+			onSome: (pointed) => pointed.module
+		})
+		const holder = Arr.reduce(nested, "", (deepest, runner) =>
+			(module === runner || Str.startsWith(`${runner}/`)(module)) && runner.length > deepest.length
+				? runner
+				: deepest
+		)
+		return {
+			runner: holder,
+			text: holder === "" ? text : Str.slice(Math.min(holder.length + 1, text.length))(text)
+		}
+	})
+	return Arr.flatMap(runners, (runner) => {
+		const given = Arr.filterMap(placed, (one) =>
+			one.runner === runner ? Result.succeed(one.text) : Result.failVoid
+		)
+		return Arr.isReadonlyArrayNonEmpty(given) ? [{ runner, selected: given }] : []
+	})
+}

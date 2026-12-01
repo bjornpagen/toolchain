@@ -7,8 +7,6 @@ import {
 	budgetedRun,
 	budgetEndOf,
 	budgets,
-	handPlaces,
-	handRun,
 	readyingBurns,
 	readyingRun,
 	RUN_NEED_STEP,
@@ -337,53 +335,6 @@ export const aRunsPartHoldsNoWarmUp = property.exhaust(warmUpBurns, {
 			original: "\t\t\t\t\t\t\t\t\tcasesCpu: -rerun.warmUp,\n",
 			replacement: "",
 			why: "Each worker's first case of each property counts as the run's at what it spent cold, so a run on more workers runs more cases cold in its run part (metis's mastery-narration, 13.6 s on one worker, 57.4 s on fourteen); the property fails on a first case of 2 or 4 s."
-		}
-	]
-})
-
-/**
- * A runner states its budget by hand only where no gate runs it: a consumer whose runner states `by hand` beside its
- * package.json, the package's own runner, which `pnpm test` and `toolchain-test affected` run, fails to load, naming why
- * (load.ts configOf); one whose runner states it in a nested directory, which only a person's `toolchain-test run`
- * there reaches, runs, its CPU reported and judged by no number. Each case writes the consumer from the checkout's own
- * library (Checkout.dir) and runs it in a child process. Oracle: the specification, over the run's exit and output.
- */
-export const aGatedRunnerStatesNoBudgetByHand = property.exhaust(handPlaces, {
-	box: "a consumer whose runner states its budget by hand beside its package.json, and one whose runner does so in a nested directory",
-	needs: { directory: Scratch.dir, checkout: Checkout.dir },
-	situations: [],
-	check:
-		({ directory, checkout }) =>
-		(place) =>
-			Effect.gen(function* () {
-				const scratch = yield* directory
-				const library = yield* checkout
-				const ended = yield* handRun(scratch, library, place)
-				assert.deepEqual(
-					ended,
-					place === "beside its package.json"
-						? { exitCode: 2, refused: true }
-						: { exitCode: 0, refused: false }
-				)
-			}),
-	oracle: {
-		kind: "specification",
-		name: "a runner a gate runs states a measured budget; by hand stands only where no gate reaches, and judges no number there"
-	},
-	kept: [
-		{
-			token: ReplayToken("src/runner/budget.test.ts#aGatedRunnerStatesNoBudgetByHand:-:1"),
-			reason:
-				"the nested directory's run, whose worker thread a recorded pool worker started under its process's per-process arguments (--disable-proto=delete, --v8-pool-size), died with ERR_WORKER_INVALID_EXEC_ARGV, so the run exited 1 (toolchain census 8 at 6e79703f, 2026-11-30)",
-			since: "2026-11-30"
-		}
-	],
-	kills: [
-		{
-			file: "packages/testing/src/runner/load.ts",
-			original: "\t\t\t? Effect.as(gatedByHandRefused(root, config), config)\n",
-			replacement: "\t\t\t? Effect.succeed(config)\n",
-			why: "A runner every gate runs states its budget by hand, so a gated suite's CPU is judged by no number; the property fails on the runner beside its package.json."
 		}
 	]
 })

@@ -10,7 +10,7 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { boolean, element, type FiniteSpace, finite } from "#gen.ts"
-import type { CpuBudget } from "#runner/config.ts"
+import type { RunBudget } from "#runner/config.ts"
 
 /**
  * Consumer packages for consumer.test.ts: a tiny package with two passing properties, one of them with a kill that
@@ -203,7 +203,7 @@ export const manifestOf = (layout: Layout): string =>
 const CONSUMER_RUN_BUDGET = 5_228
 
 /**
- * The CPU one worker of a run of the consumer may spend importing one property's module (runner/config.ts CpuBudget
+ * The CPU one worker of a run of the consumer may spend importing one property's module (runner/config.ts RunBudget
  * import).
  * @limitKind measured
  * @owner the testing library's fixtures
@@ -226,15 +226,14 @@ const CONSUMER_RUN_BUDGET = 5_228
 const CONSUMER_IMPORT_BUDGET = 104
 
 /** The consumer's budget: both parts, measured. */
-export const CONSUMER_BUDGET: CpuBudget = {
-	kind: "cpu",
+export const CONSUMER_BUDGET: RunBudget = {
 	run: CONSUMER_RUN_BUDGET,
 	import: CONSUMER_IMPORT_BUDGET
 }
 
 /** The consumer's runner config: its test modules, nothing beyond the runner's own, and `budget`. */
-export const runnerConfigOf = (budget: CpuBudget): string =>
-	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { kind: "cpu", run: ${String(budget.run)}, import: ${String(budget.import)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
+export const runnerConfigOf = (budget: RunBudget): string =>
+	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(budget.run)}, import: ${String(budget.import)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
 
 /**
  * The consumer's files: its manifest, runner config, a passing property, a passing property whose kill survives (its

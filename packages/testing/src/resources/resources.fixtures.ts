@@ -411,7 +411,7 @@ export const ownCluster = (prefix: string): Layer.Layer<PgCluster> =>
  */
 export const ownRunner = (prefix: string): RunnerConfig =>
 	defineRunner({
-		budget: { kind: "cpu", run: UNRUN_BUDGET, import: UNRUN_BUDGET },
+		budget: { run: UNRUN_BUDGET, import: UNRUN_BUDGET },
 		include: [],
 		smallStack: [],
 		conditions: [],

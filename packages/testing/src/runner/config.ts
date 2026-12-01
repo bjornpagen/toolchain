@@ -132,16 +132,10 @@ export const noMutation: MutationLoad = () => Promise.resolve({ families: [], eq
  * 5 ms each, a run part of 5.1 s on one worker, 4% more on two and 24% more on four (load 400, 2026-11-29); four modules
  * of three cases of about 200 ms each, 3.66 s on one worker, 2% and 1% less (load 150, 2026-11-30); a module's
  * properties kept on one worker however wide the run, so a one-module suite's run part moved by none of it. Each is
- * well inside the twice. A runner no gate runs states `by hand` and why instead: a package's nested runner (a directory
- * of its own with no package.json, which only `cd <dir> && toolchain-test run` reaches, as a differential suite that
- * opens sandboxes or stages no gate stands up), whose run reports its CPU and judges none of it. A package's own runner,
- * beside its package.json, which every gate runs (`pnpm test`, `toolchain-test affected`), may not state it
- * (load.ts configOf), so `by hand` never stands where a gated runner's measured budget belongs.
+ * well inside the twice. Every runner states one, a nested runner's (load.ts runnersAt) as its package's own: every
+ * gate that runs the package runs it.
  */
-export type RunBudget = CpuBudget | Readonly<{ kind: "by hand"; why: string }>
-
-/** A measured RunBudget: its run part and its import part, in ms of CPU. */
-export type CpuBudget = Readonly<{ kind: "cpu"; run: number; import: number }>
+export type RunBudget = Readonly<{ run: number; import: number }>
 
 /**
  * What a package states in its test.config.ts: its run's CPU budget, its test modules, those that run on a small stack instead, its export
@@ -163,7 +157,7 @@ const servicesFailed = <E>(cause: Cause.Cause<E>) =>
 	RunnerServicesFailed.make({ message: failureText(cause) })
 
 /**
- * A package's runner config: `export default defineRunner({ budget: { kind: "cpu", run, import }, include:
+ * A package's runner config: `export default defineRunner({ budget: { run, import }, include:
  * ["src/**\/*.test.ts"], smallStack: [], conditions: [], environment: [], layer, mutation: noMutation })`, where `layer` provides the RunnerServices the repository declares
  * (Layer.empty when it declares none). There is no worker, width or timeout option: a run is testWorkers wide, a worker for every two CPUs of its allowance, a
  * case's budgets are the runner's Limits, and the run's is its CPU budget.
