@@ -11,10 +11,13 @@
  * 549.7 ms and 41,186.2 ms in a unit whose MemoryHigh held it to 1 GiB, zram behind it (lane TESTRES-READY, cassowary,
  * 2026-11-30, ~/.cache/grizzle/TESTRES-READY-tmp/probe/touch.mjs): nineteen times the system time for the same work.
  * So a budget of all CPU was a budget load spent: den's slice clone, whose open spends 31 s alone, spent its 220 s of
- * CPU at load ~600 and failed its property unopened (grizzle STARCUT's den-net2.log, 2026-11-30). User-mode CPU still
- * grows with what contends for the caches (the touch above, nothing but cache misses on pages just faulted in, 3.6
- * times), never with work the kernel does for the machine; a count of the work's own instructions would hold under that
- * too, and the kernel gives none to an unprivileged process here (perf_event_paranoid 4).
+ * CPU at load ~600 and failed its property unopened (grizzle STARCUT's den-net2.log, 2026-11-30).
+ *
+ * The stated limit of `work`: user-mode CPU still grows with what contends for the caches, never with work the kernel
+ * does for the machine. The touch above, nothing but cache misses on pages just faulted in, ran 3.6 times its user-mode
+ * CPU under that contention, so a budget of `work` holds a run to its own work within the machine's cache contention,
+ * and a budget's headroom answers for that factor. No hardware counter is read: perf_event_paranoid stays at 4, which
+ * gives an unprivileged process none (Bjorn, 2026-12-01).
  */
 export type Cpu = Readonly<{ work: number; ran: number }>
 
