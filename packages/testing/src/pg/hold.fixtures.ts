@@ -23,6 +23,7 @@ import {
 	homesHere,
 	memberNames,
 	sliceOf,
+	stateOf,
 	unitOf
 } from "#pg/family.ts"
 import { familyHeld, leaseOf } from "#pg/hold.ts"
@@ -320,6 +321,10 @@ export const leftOnceUnheld = (family: CheckoutFamily, scratch: string) =>
 		return { members, leasesActive: Arr.some(leases, (now) => now.state === "active") }
 	})
 
+/** Whether member `name`'s unit has a job of systemd's now: its start, stop or restart still running. */
+export const memberInAJob = (name: string) =>
+	Effect.map(unitNow(unitOf(name)), (now) => Str.isNonEmpty(now.job) && now.job !== "0")
+
 /** The process member `name`'s unit runs now, 0 where it runs none. */
 export const memberPid = (name: string) => Effect.map(unitNow(unitOf(name)), (now) => now.pid)
 
@@ -359,4 +364,32 @@ if (import.meta.main) {
 			heldAsProgram(checkout, states, Number(width)).pipe(Effect.provide(NodeServices.layer))
 		)
 	}
+}
+
+/**
+ * `family`'s hba file (every member's `hba_file`, in its state) made a FIFO for the enclosing scope, held open by this
+ * process for reading and writing, so a member that starts meanwhile blocks on its own as its postmaster reads it at its
+ * start, before its server is ready, and no member's start can end until the scope closes: then the file's text is
+ * written into the FIFO, the text put back in its place as a file (a sibling's rename), and the FIFO's last writer closed,
+ * so a postmaster that opened it reads the text to its end and one that opens it after reads the file. No clock decides
+ * how long a start is held, and nothing but the starting server blocks.
+ */
+export const hbaHeld = (family: CheckoutFamily) => {
+	const fs = process.getBuiltinModule("node:fs")
+	const path = `${stateOf(family)}/pg_hba.conf`
+	return Effect.acquireRelease(
+		Effect.sync(() => {
+			const text = fs.readFileSync(path, "utf8")
+			fs.rmSync(path)
+			process.getBuiltinModule("node:child_process").execFileSync("mkfifo", ["-m", "0600", path])
+			return { text, fd: fs.openSync(path, fs.constants.O_RDWR) }
+		}),
+		({ text, fd }) =>
+			Effect.sync(() => {
+				fs.writeSync(fd, text)
+				fs.writeFileSync(`${path}.held`, text, { mode: 0o600 })
+				fs.renameSync(`${path}.held`, path)
+				fs.closeSync(fd)
+			})
+	)
 }

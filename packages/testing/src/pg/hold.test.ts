@@ -18,10 +18,12 @@ import {
 	endings,
 	type Afterwards,
 	leftOnceUnheld,
+	memberInAJob,
 	memberMade,
 	memberPid,
 	membersHeld,
 	runEnded,
+	hbaHeld,
 	runningStartsOf,
 	runStarted,
 	spreadShape,
@@ -242,7 +244,7 @@ export const aRestartUnderItsRunsEndEndsCleanly = property.exhaust(finite(ending
 })
 
 export const aLeasedRestartWaitsInNoStartJob = property.exhaust(finite(whichMember), {
-	box: "a running member of a held family, its first or its last, restarted by its lease, its start job's state read once its old server has exited",
+	box: "a running member of a held family, its first or its last, restarted by its lease while its new server's start is held on its family's hba file (hbaHeld), its start job's state read once its old server has exited",
 	needs: { directory: Scratch.dir },
 	situations: [],
 	check:
@@ -260,16 +262,23 @@ export const aLeasedRestartWaitsInNoStartJob = property.exhaust(finite(whichMemb
 					const name = which === "first" ? Arr.headNonEmpty(names) : Arr.lastNonEmpty(names)
 					yield* leaseStarted(family, name, { cluster: family.name, doing: "starting it" })
 					const old = yield* memberPid(name)
-					const restarting = yield* Effect.forkChild(
-						leaseRestarted(family, name, { cluster: family.name, doing: "restarting it" })
+					const { restarting, waiting } = yield* Effect.scoped(
+						Effect.gen(function* () {
+							yield* hbaHeld(family)
+							const forked = yield* Effect.forkChild(
+								leaseRestarted(family, name, { cluster: family.name, doing: "restarting it" })
+							)
+							yield* exitOf(old, scratch)
+							const running = yield* runningStartsOf(`${name}-try-restart-`)
+							const inAJob = yield* memberInAJob(name)
+							return { restarting: forked, waiting: { running, inAJob } }
+						})
 					)
-					yield* exitOf(old, scratch)
-					const waiting = yield* runningStartsOf(`${name}-try-restart-`)
 					yield* Fiber.join(restarting)
 					assert.deepEqual(
 						waiting,
-						[],
-						"no start job of the restart's unit runs while the member restarts"
+						{ running: [], inAJob: true },
+						"no start job of the restart's unit runs while the member restarts, its restart still running"
 					)
 				})
 			),
