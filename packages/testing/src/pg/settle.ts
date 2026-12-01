@@ -43,6 +43,7 @@ import {
 	type SocketAt,
 	type Step,
 	succeeded,
+	unitAwaited,
 	unrelatedCa
 } from "#pg/server.ts"
 import {
@@ -1093,9 +1094,13 @@ export const settleUnit = (
 const unitSettled = (family: CheckoutFamily, target: SettleTarget) => {
 	const { unit, command } = settleUnit(family, target, "pipe")
 	const step: Step = { cluster: family.name, doing: `settling it as ${unit}` }
-	return Effect.tapError(succeeded(step, command), () =>
+	return Effect.tapError(unitAwaited(step, unit, command), () =>
 		Effect.ignore(
-			succeeded(step, ChildProcess.make("systemctl", ["--user", "start", `${unit}.service`]))
+			unitAwaited(
+				step,
+				unit,
+				ChildProcess.make("systemctl", ["--user", "start", `${unit}.service`])
+			)
 		)
 	)
 }

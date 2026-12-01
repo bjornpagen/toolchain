@@ -1,6 +1,7 @@
 import { userInfo } from "node:os"
 import { Array as Arr, Effect, Schema, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { waitingOn } from "#live.ts"
 
 /**
  * What every step of a local cluster's settling and reading shares: its failure, a program run to its end, the
@@ -62,6 +63,21 @@ export const succeeded = (
 					failed(step, `exited ${done.code}: ${Str.trim(`${done.stderr}\n${done.stdout}`)}`)
 				)
 	)
+
+/**
+ * `command`, a client of the account's manager that waits on the work of the unit `unit` (a lease's start, a member's
+ * start or restart, a settle's), run to its end for `step` as `succeeded` runs it, as a declared wait on that work
+ * (live.ts waitingOn): the unit's processes are the manager's, outside the waiting case's tree and its backends, and
+ * the client spends nothing while it waits, so a worker's first need that brings its member up behind a busy manager or
+ * a settle that outlasts a stall window (resources/cluster.ts memberAt) is never read as a case standing still. Its
+ * wall time counts in no stall leg, and the waited leg bounds it.
+ */
+export const unitAwaited = (
+	step: Step,
+	unit: string,
+	command: ChildProcess.Command
+): Effect.Effect<string, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> =>
+	waitingOn(`the unit ${unit}, ${step.doing}`)(succeeded(step, command))
 
 /**
  * The directory of the server's programs, as the `pg_config` on PATH names it (`pg_config --bindir`): the release the

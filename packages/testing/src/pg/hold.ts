@@ -1,7 +1,7 @@
 import { Array as Arr, Brand, Effect, type Scope, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { type CheckoutFamily, memberNames, sliceOf, unitOf } from "#pg/family.ts"
-import { type ClusterFailed, failed, type Step, succeeded } from "#pg/server.ts"
+import { type ClusterFailed, failed, type Step, unitAwaited } from "#pg/server.ts"
 
 /**
  * A family's members run exactly as long as some process that needs them does: a run's worker that reaches the family,
@@ -171,10 +171,10 @@ const leaseArgv = (family: CheckoutFamily, name: string): ReadonlyArray<string> 
 const leaseMade = (family: CheckoutFamily, name: string, step: Step) => {
 	const lease = leaseOf(name)
 	return Effect.catch(
-		succeeded(step, ChildProcess.make("systemd-run", leaseArgv(family, name))),
+		unitAwaited(step, lease, ChildProcess.make("systemd-run", leaseArgv(family, name))),
 		(unmade) =>
 			Effect.mapError(
-				succeeded(step, ChildProcess.make("systemctl", ["--user", "start", lease])),
+				unitAwaited(step, lease, ChildProcess.make("systemctl", ["--user", "start", lease])),
 				(unstarted) => failed(step, `${unmade.message}; started as loaded: ${unstarted.message}`)
 			)
 	)
@@ -206,8 +206,9 @@ const whileLeased = (
 	const member = unitOf(name)
 	const unit = `${name}-${verb}-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}.service`
 	return Effect.asVoid(
-		succeeded(
+		unitAwaited(
 			{ ...step, doing: `${step.doing}: ${unit}` },
+			unit,
 			ChildProcess.make("systemd-run", [
 				"--user",
 				"--quiet",
