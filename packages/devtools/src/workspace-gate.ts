@@ -17,11 +17,11 @@ import { relativeTo, Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
 import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
-import { compileCacheFindings } from "#workspace/compile-cache.ts"
 import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
 import { deadPathFindings } from "#workspace/dead-paths.ts"
 import { tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { parentSnapshot } from "#workspace/parent.ts"
+import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeOf } from "#workspace/root-files.ts"
 import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-tasks.ts"
 import type { Exceptions } from "#workspace/rules.ts"
@@ -37,7 +37,9 @@ import { tsconfigFindings, workspaceFixtureMismatches } from "#workspace/tsconfi
  * carrying no Effect (effect-free-packages), every file git shows to a TypeScript extension (ts-only-extensions), every
  * oxlint override glob and exception path to naming a file (dead-paths), every root script named as a generic turbo
  * task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks), turbo.json
- * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs (turbo-compile-cache), every
+ * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs (turbo-compile-cache), and
+ * pnpm's verified install, so no task's pnpm run verifies a vendored package's own workspace (turbo-pnpm-verified,
+ * workspace/pass-through.ts), every
  * TypeScript file under no workspace package to a path the root tsconfig's include names, which the root's typecheck
  * and its lint (`toolchain-oxlint-root`) both read, and the root's oxlint script to that lint (root-files), and the
  * test system's gates (workspace/test-system.ts): no worker flag in a script, and, in a repository that runs the
@@ -166,7 +168,7 @@ const checkRepository = Effect.gen(function* () {
 		.pipe(Effect.mapError(failureFrom(`${TURBO_CONFIG} could not be read`)))
 	const turbo = turboPresent ? yield* Effect.asSome(read(TURBO_CONFIG)) : Option.none<string>()
 	const rootTasks = yield* rootTaskFindings({ root, manifest, turbo })
-	const compileCache = yield* compileCacheFindings({ root, turbo })
+	const passThrough = yield* passThroughFindings({ root, turbo })
 	const rootTsconfig = yield* rootIncludeOf(root)
 	const rootFiles = yield* rootFileFindings({
 		root,
@@ -214,7 +216,7 @@ const checkRepository = Effect.gen(function* () {
 				...testSystem,
 				...deadPaths,
 				...rootTasks,
-				...compileCache,
+				...passThrough,
 				...rootFiles
 			],
 			(finding) => !isExcepted(config.exceptions, root, finding)

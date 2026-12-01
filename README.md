@@ -772,6 +772,16 @@ wider than one member's share was. Before you move `vendor/toolchain` past this 
    run's `Placement`, the member index of each worker's slot, where they answered nothing. `PgCluster.memberOf(worker)`
    answers the member of that worker's slot.
 
+## Consumer migration: turbo's tasks inherit pnpm's verified install (2026-11-30)
+
+The pnpm run that starts turbo verifies its own workspace's install and hands its scripts
+`pnpm_config_verify_deps_before_run=false`, so a pnpm run inside it verifies nothing again; turbo's strict environment
+drops it, so each task's `pnpm run` verified the workspace of the pnpm-workspace.yaml nearest its package, and a vendored
+toolchain package's is the toolchain's own (`verifyDepsBeforeRun: error`), which a consumer never installs: every task of
+`vendor/toolchain/packages/*` failed with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN on a fresh tree. Before you move
+`vendor/toolchain` past this section, add `"pnpm_config_verify_deps_before_run"` to turbo.json's
+`globalPassThroughEnv`; the workspace gate's turbo-pnpm-verified refuses a turbo.json without it.
+
 ## Consumer migration: turbo's tasks keep Node's compile cache on disk (2026-11-21)
 
 `toolchain-turbo` hands every task NODE_COMPILE_CACHE, the toolchain's compile cache under toolchain-test's cache on

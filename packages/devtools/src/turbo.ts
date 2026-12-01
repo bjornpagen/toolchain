@@ -18,7 +18,7 @@ import { runWidth } from "#shared/threads.ts"
  * concurrency alone would have handed it one thread, and a run of more tasks than processors hands each one. It sets
  * NODE_COMPILE_CACHE to the repository root's compile cache (testing's runner/compile-cache.ts: its own directory in
  * toolchain-test's store, which no other checkout writes), which turbo passes to every task (turbo.json's
- * globalPassThroughEnv, which the workspace gate holds a repository to: workspace/compile-cache.ts): a tool a task runs
+ * globalPassThroughEnv, which the workspace gate holds a repository to: workspace/pass-through.ts): a tool a task runs
  * that enables Node's compile cache naming no directory (vite's, rolldown's, jiti's and alchemy's commands) keeps it
  * there, where Node would keep it under os.tmpdir(), a tmpfs of bounded inodes on a machine like cassowary (main,
  * 2026-11-20: /tmp at 1,048,460 of its 1,048,576 inodes, 435,000 of them node-compile-cache entries, every lane's shell
