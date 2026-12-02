@@ -1,6 +1,6 @@
 import { Array as Arr, Option } from "effect"
 import { type Fraction, fraction, times } from "#chance.fixtures.ts"
-import { RISK_TARGET, riskBoundOf } from "#features.ts"
+import { casesToTarget, RISK_TARGET, riskBoundOf } from "#features.ts"
 import { array, element, type Gen, int, option } from "#gen.ts"
 
 /**
@@ -31,6 +31,15 @@ export const BOUND_RUNS = 10
 /** Every distribution of one situation a case over 1 to 4 situations, each weighted 1 to 4. */
 export const weightings: Gen<ReadonlyArray<number>> = (source) =>
 	Array.from({ length: source.draw(int(1, 4)) }, () => source.draw(int(1, 4)))
+
+/** How many discoveries a run of one situation a case made: one per situation it reached, the bits of its mask. */
+const discoveriesOf = (seen: number): number => {
+	let discoveries = 0
+	for (let rest = seen; rest !== 0; rest &= rest - 1) {
+		discoveries += 1
+	}
+	return discoveries
+}
 
 /**
  * For each run of 1 to `most` cases, each noting one situation drawn with the chance its weight gives, the chance that
@@ -66,7 +75,9 @@ export const missesOf = (weights: ReadonlyArray<number>, most: number): Readonly
 		runs = next
 		misses.push(
 			Arr.reduce(Arr.fromIterable(runs.values()), 0, (missed, run) =>
-				missingOf(run.seen) > riskBoundOf(cases, cases - run.lastNew) ? missed + run.chance : missed
+				missingOf(run.seen) > riskBoundOf(discoveriesOf(run.seen), cases - run.lastNew)
+					? missed + run.chance
+					: missed
 			)
 		)
 	}
@@ -144,8 +155,9 @@ export const summaryOf = (
 export const rotatingLengthOf = (notesOf: (index: number) => ReadonlySet<string>): number => {
 	const seen = new Set<string>()
 	let lastNew = 0
+	let discoveries = 0
 	for (let cases = 0; ; cases += 1) {
-		if (riskBoundOf(cases, cases - lastNew) <= RISK_TARGET) {
+		if (riskBoundOf(discoveries, cases - lastNew) <= RISK_TARGET) {
 			return cases
 		}
 		for (const key of notesOf(cases)) {
@@ -154,5 +166,109 @@ export const rotatingLengthOf = (notesOf: (index: number) => ReadonlySet<string>
 				lastNew = cases + 1
 			}
 		}
+		if (lastNew === cases + 1) {
+			discoveries += 1
+		}
 	}
+}
+
+/**
+ * A generator of a stopping-bound box: groups of situations, each of `count` situations that a case notes each
+ * independently with chance `chance`, so a case can reach several at once, and a discovery can leave the chance of
+ * reaching something new barely lower than it was, the case the bound's union over discoveries pays for.
+ */
+export type Group = Readonly<{ count: number; chance: number }>
+
+/** The counts of situations a stopping-bound group holds. */
+export const GROUP_COUNTS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48] as const
+
+/** The chances with which a case notes each situation of a stopping-bound group. */
+export const GROUP_CHANCES = [1 / 2, 1 / 8, 1 / 32, 1 / 128, 1 / 512, 1 / 2048] as const
+
+/** What a stopping-bound box holds beside its first group: nothing, or a few situations of their own chances. */
+const SECOND_GROUPS = [
+	[],
+	[{ count: 1, chance: 1 / 2 }],
+	[{ count: 1, chance: 1 / 64 }],
+	[{ count: 1, chance: 1 / 1024 }],
+	[{ count: 2, chance: 1 / 64 }]
+] as const satisfies ReadonlyArray<ReadonlyArray<Group>>
+
+/** Every box of one group of GROUP_COUNTS situations at a chance of GROUP_CHANCES, beside each of SECOND_GROUPS. */
+export const groupings: Gen<ReadonlyArray<Group>> = (source) => [
+	{ count: source.draw(element(GROUP_COUNTS)), chance: source.draw(element(GROUP_CHANCES)) },
+	...source.draw(element(SECOND_GROUPS))
+]
+
+/** The chance that each of `unseen` situations noted with chance `chance` is reached by `reached` of them, for each. */
+const binomialOf = (unseen: number, chance: number): ReadonlyArray<number> => {
+	const chances = [(1 - chance) ** unseen]
+	for (let reached = 0; reached < unseen; reached += 1) {
+		chances.push(
+			(Arr.getUnsafe(chances, reached) * (unseen - reached) * chance) /
+				((reached + 1) * (1 - chance))
+		)
+	}
+	return chances
+}
+
+/**
+ * The chance that a rotating stream over `groups` stops with its residual's bound exceeded: that at its stop the next
+ * case reaches a situation none reached with a chance above the bound its line prints. Computed exactly over the
+ * stream's discoveries, which are all its stop and its bound depend on: after the d-th discovery, with `unseen`
+ * situations of each group still unreached, the stream stops if the stretch casesToTarget(d, 0) reaches nothing new,
+ * chance (1 − p)^stretch where p is the chance a case reaches something new, exceeding the bound there exactly when
+ * p > riskBoundOf(d, stretch); otherwise its next discovery's first case reaches each group's new situations as a case
+ * that reaches some new one does, whenever it comes, its cases being independent.
+ */
+export const stopMissOf = (groups: ReadonlyArray<Group>): number => {
+	const reach = (unseen: ReadonlyArray<number>, discoveries: number): number => {
+		const missesNothing = Arr.reduce(
+			unseen,
+			1,
+			(chance, count, group) => chance * (1 - Arr.getUnsafe(groups, group).chance) ** count
+		)
+		const p = 1 - missesNothing
+		if (p === 0) {
+			return 0
+		}
+		const stretch = casesToTarget(discoveries, 0)
+		const stops = missesNothing ** stretch
+		const exceeded = p > riskBoundOf(discoveries, stretch) ? stops : 0
+		const outcomes = Arr.reduce(
+			unseen,
+			[{ left: [] as ReadonlyArray<number>, chance: 1 }],
+			(partial, count, group) =>
+				Arr.flatMap(partial, ({ left, chance }) =>
+					Arr.map(binomialOf(count, Arr.getUnsafe(groups, group).chance), (reached, k) => ({
+						left: [...left, count - k],
+						chance: chance * reached
+					}))
+				)
+		)
+		const onward = Arr.reduce(outcomes, 0, (sum, { left, chance }) =>
+			Arr.every(left, (count, group) => count === Arr.getUnsafe(unseen, group))
+				? sum
+				: sum + (chance / p) * reachOf(left, discoveries + 1)
+		)
+		return exceeded + (1 - stops) * onward
+	}
+	const memo = new Map<string, number>()
+	const reachOf = (unseen: ReadonlyArray<number>, discoveries: number): number => {
+		const key = `${Arr.join(
+			Arr.map(unseen, (count) => `${count}`),
+			","
+		)}:${discoveries}`
+		const known = memo.get(key)
+		if (known !== undefined) {
+			return known
+		}
+		const missed = reach(unseen, discoveries)
+		memo.set(key, missed)
+		return missed
+	}
+	return reachOf(
+		Arr.map(groups, (group) => group.count),
+		0
+	)
 }

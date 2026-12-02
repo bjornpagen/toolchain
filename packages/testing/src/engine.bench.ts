@@ -40,8 +40,8 @@ const run = Run.of({
 })
 
 /**
- * An exploration of 476 cases of `composite` whose property costs what `property` costs: 25 floor cases and its
- * rotating stream's 451, the length a stream that notes nothing runs to its bound (features.ts RISK_TARGET). Its cases
+ * An exploration of 208 cases of `composite` whose property costs what `property` costs: 25 floor cases and its
+ * rotating stream's 183, the length a stream that notes nothing runs to its bound (features.ts RISK_TARGET). Its cases
  * have no hang limit: a property that does nothing or waits a microtask cannot hang, so a limit would guard nothing.
  */
 const explored = (concurrency: number, property: () => Effect.Effect<void>) =>
@@ -103,10 +103,10 @@ describe("the engine", () => {
 
 	it("costs a fraction of the code it runs", ({ bench }) =>
 		bench.compare(
-			bench("explore 476 cases, the property does nothing", () => explored(1, () => Effect.void)),
-			bench("explore 476 cases, 16 at once, the property does nothing", () =>
+			bench("explore 208 cases, the property does nothing", () => explored(1, () => Effect.void)),
+			bench("explore 208 cases, 16 at once, the property does nothing", () =>
 				explored(16, () => Effect.void)),
-			bench("explore 476 cases, the property waits a microtask", () =>
+			bench("explore 208 cases, the property waits a microtask", () =>
 				explored(1, () => Effect.promise(() => Promise.resolve())))
 		))
 })

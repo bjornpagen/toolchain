@@ -3,9 +3,13 @@
  *
  * - It counts each situation once per case that noted it, those seen once and twice, and the cases since the last new
  *   one, and knows no risk when no case ran or nothing was noted. Oracle: an independent recount, in order.
- * - Its 95% bound holds: after every run of 1 to 10 cases, over every distribution in the box, the next case's chance
- *   of a situation none reached exceeds the bound with chance at most 5%. Oracle: the specification, by the exact
- *   distribution of each run's seen situations and its last new case.
+ * - Its 95% bound holds at a stop the labels fix: after every run of 1 to 10 cases, over every distribution in the box,
+ *   the next case's chance of a situation none reached exceeds the bound with chance at most 5%. Oracle: the
+ *   specification, by the exact distribution of each run's seen situations and its last new case.
+ * - Its 95% bound holds at a rotating stream's stop, its first case whose bound meets RISK_TARGET: over every box of
+ *   situations noted independently, a group of 1 to 48 at a chance of 1/2 to 1/2048 beside up to two of their own, the
+ *   stream stops with the next case's chance of a situation none reached above its bound with chance at most 5%.
+ *   Oracle: the specification, by the exact chain of the stream's discoveries (features.fixtures.ts stopMissOf).
  * - Its estimate is Good–Turing's: the expectation of the singletons over the cases equals the missing mass one case
  *   earlier, over every sequence of up to 5 cases. Oracle: the identity, by exact enumeration.
  * - A rotating stream (rotatingRounds) runs exactly to the first case after which its bound meets RISK_TARGET, never
@@ -18,6 +22,7 @@ import { assert } from "#assert.ts"
 import { fraction, plus, times } from "#chance.fixtures.ts"
 import {
 	BOUND_RUNS,
+	groupings,
 	labelStreams,
 	missesOf,
 	NOTED,
@@ -27,6 +32,7 @@ import {
 	type RiskShape,
 	rotatingLengthOf,
 	sequencesOf,
+	stopMissOf,
 	summaryOf,
 	weightings
 } from "#features.fixtures.ts"
@@ -57,13 +63,14 @@ export const residualCounts = property.explore(notedCases, {
 				(situation) => Arr.filter(cases, (notes) => Arr.contains(notes, situation)).length
 			)
 			const singletons = Arr.filter(counts, (count) => count === 1).length
-			const lastNew = Arr.reduce(cases, 0, (last, notes, at) =>
+			const discovering = Arr.flatMap(cases, (notes, at) =>
 				Arr.some(notes, (situation) =>
 					Arr.every(Arr.take(cases, at), (earlier) => !Arr.contains(earlier, situation))
 				)
-					? at + 1
-					: last
+					? [at + 1]
+					: []
 			)
+			const lastNew = Option.getOrElse(Arr.last(discovering), () => 0)
 			const risk: Risk =
 				cases.length === 0
 					? { kind: "unknown", why: "no-cases" }
@@ -72,7 +79,7 @@ export const residualCounts = property.explore(notedCases, {
 						: {
 								kind: "estimated",
 								estimate: singletons / cases.length,
-								bound: riskBoundOf(cases.length, cases.length - lastNew)
+								bound: riskBoundOf(discovering.length, cases.length - lastNew)
 							}
 			c.note(
 				risk.kind === "unknown"
@@ -141,9 +148,39 @@ export const residualBound = property.exhaust(finite(weightings), {
 	kills: [
 		{
 			file: "packages/testing/src/features.ts",
-			original: "\tsinceNew === 0 ? 1 : 1 - (RISK_BOUND_MISS / cases) ** (1 / sinceNew)",
-			replacement: "\tsinceNew === 0 ? 1 : (1 - (RISK_BOUND_MISS / cases) ** (1 / sinceNew)) / 2",
+			original: "\tsinceNew === 0 ? 1 : 1 - riskShareOf(discoveries) ** (1 / sinceNew)",
+			replacement: "\tsinceNew === 0 ? 1 : (1 - riskShareOf(discoveries) ** (1 / sinceNew)) / 2",
 			why: "The risk's 95% bound is half what it is, so it is exceeded more often than one run in twenty; the bound property fails."
+		}
+	]
+})
+
+export const residualBoundAtTheStop = property.exhaust(finite(groupings), {
+	box: "every rotating stream over a group of 1 to 48 situations, each noted independently at a chance of 1/2 to 1/2048, alone or beside 1 or 2 situations at 1/2, 1/64 or 1/1024, stopped at its first case whose bound meets RISK_TARGET",
+	needs: {},
+	situations: [],
+	check: () => (groups) =>
+		Effect.sync(() => {
+			const missed = stopMissOf(groups)
+			assert.ok(missed <= RISK_BOUND_MISS, `the stream stops past its bound with chance ${missed}`)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "the chance the bound is exceeded at the stream's stop, by the exact chain of its discoveries"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\tRISK_BOUND_MISS / ((discoveries + 1) * (discoveries + 2))",
+			replacement: "\tRISK_BOUND_MISS",
+			why: "Every stretch spends the whole miss, as a stream of one length fixed in advance could: a stream whose discoveries each leave the chance of something new just above the target misses at each, so it stops past its bound more often than one run in twenty; the stopping-bound property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\tRISK_BOUND_MISS / ((discoveries + 1) * (discoveries + 2))",
+			replacement: "\tRISK_BOUND_MISS / (discoveries + 1)",
+			why: "The shares are harmonic, whose sum over the discoveries grows past the miss: a stream of many discoveries stops past its bound more often than one run in twenty; the stopping-bound property fails."
 		}
 	]
 })
@@ -309,15 +346,27 @@ export const rotatingStreamRunsToItsBound = property.explore(labelStreams, {
 		},
 		{
 			file: "packages/testing/src/features.ts",
-			original: "\twhile (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {",
-			replacement: "\twhile (riskBoundOf(cases + more, cases + more) > RISK_TARGET) {",
-			why: "A round's count reads every case as reaching nothing new, so a stream that reached something new stops at once, short of its bound; the rotating-stream property fails."
+			original: "\tMath.max(0, stretchOf(discoveries) - sinceNew)",
+			replacement: "\tMath.max(0, stretchOf(0) - sinceNew)",
+			why: "A round's count reads the stretch of a stream that discovered nothing, so a stream that reached something new stops short of its bound; the rotating-stream property fails."
 		},
 		{
 			file: "packages/testing/src/features.ts",
-			original: "\twhile (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {",
-			replacement: "\twhile (riskBoundOf(cases + more - 1, sinceNew + more - 1) > RISK_TARGET) {",
+			original: "\tMath.max(0, stretchOf(discoveries) - sinceNew)",
+			replacement: "\tMath.max(0, stretchOf(discoveries) - sinceNew + 1)",
 			why: "Each round runs one case past the first whose bound meets the target, so a stream runs past its bound; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\t\t\tif (lastNew === cases) {",
+			replacement: "\t\t\tif (lastNew > 0) {",
+			why: "Every case after the first discovery counts as one, so a stream tallied case by case runs past its bound; the rotating-stream property fails."
+		},
+		{
+			file: "packages/testing/src/features.ts",
+			original: "\t\t\tdiscoveries += places.size",
+			replacement: "\t\t\tdiscoveries += Math.min(places.size, 1)",
+			why: "A series' summary counts at most one discovery however many of its cases made one, so a stream summed up a series at a time stops before one tallied case by case; the rotating-stream property fails."
 		},
 		{
 			file: "packages/testing/src/features.ts",

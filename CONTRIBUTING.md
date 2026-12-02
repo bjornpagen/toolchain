@@ -364,7 +364,7 @@ To measure `n`:
 A search's rotating stream states no count. It runs in rounds until the bound its residual line prints ("at most p at
 95%", features.ts riskBoundOf, over its independent cases and those since the last that reached a situation none before
 it had) is at most RISK_TARGET (0.02, held to the rotating finds of grizzle's census), stopping at the first case where
-it is: 451 cases for a property whose cases note nothing, more after each case that reaches something new. Its length is a function of
+it is: 183 cases for a property whose cases note nothing, more after each case that reaches something new (237 after the first, 297 after the third). Its length is a function of
 its cases' labels alone, at any width. It always ends: a sampled property's features are a closed vocabulary
 (features.ts FiniteVocabulary), so a feature typed `string` or as a pattern (`size ${number}`) is a type error and at
 most as many cases as the vocabulary has keys reach something new. A property's budget states its witnesses alone,

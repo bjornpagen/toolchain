@@ -149,7 +149,7 @@ only the account, as any role, with no secret:
 A property's rotating stream ran the count its budget stated, `budget: { runs, steered }`, or the runner's 150: numbers
 each suite measured once or inherited. Now no property states it. The stream runs in rounds until the bound its
 residual line prints ("at most p at 95%") is at most 0.02 (features.ts RISK_TARGET), stopping at the first case where
-it is: 451 cases for a property whose cases note nothing, more after each case that reaches something new, so its
+it is: 183 cases for a property whose cases note nothing, more after each case that reaches something new (237 after the first, 297 after the third), so its
 length is a function of its cases' labels alone. Its witnesses stay as they were:
 
 - **`Budget` is `{ floor, steered }`** (property.ts). `floor` is the floor stream's count, which was a quarter of

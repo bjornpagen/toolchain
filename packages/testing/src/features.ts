@@ -147,20 +147,24 @@ export type Phase = WitnessPhase | "independent" | "fuzzed"
 export type SteeringPhase = Exclude<Phase, "independent">
 
 /**
- * How often each situation was reached by the cases of one phase, and how many of its last cases in a row reached no situation an earlier case of it had not (`sinceNew`): all of them when none
- * reached any.
+ * How often each situation was reached by the cases of one phase, how many of its cases reached a situation no earlier
+ * case of it had (`discoveries`), and how many of its last cases in a row reached none (`sinceNew`): all of them when
+ * none reached any.
  */
 export type Tally<P extends Phase> = Readonly<{
 	phase: P
 	cases: number
 	counts: ReadonlyMap<string, number>
+	discoveries: number
 	sinceNew: number
 }>
 
 /**
  * A tally being filled: a passing case adds its notes; `addCases` adds `cases` passing cases at once, a series run
  * elsewhere, from each situation they noted with how many noted it and the place among them of the first that did,
- * from 0, just as adding them one by one would; and `has` says whether a case has reached a situation's key.
+ * from 0, just as adding them one by one would (a discovery is the first case to note a key new to the tally, so the
+ * series' discoveries are the distinct places of its new keys); and `has` says whether a case has reached a
+ * situation's key.
  */
 export type TallyBuilder<P extends Phase> = Readonly<{
 	phase: P
@@ -177,6 +181,7 @@ export type TallyBuilder<P extends Phase> = Readonly<{
 export const tallyOf = <P extends Phase>(phase: P): TallyBuilder<P> => {
 	let cases = 0
 	let lastNew = 0
+	let discoveries = 0
 	const counts = new Map<string, number>()
 	return {
 		phase,
@@ -189,19 +194,25 @@ export const tallyOf = <P extends Phase>(phase: P): TallyBuilder<P> => {
 				}
 				counts.set(key, count + 1)
 			}
+			if (lastNew === cases) {
+				discoveries += 1
+			}
 		},
 		addCases: (added, noted) => {
+			const places = new Set<number>()
 			for (const [key, count, first] of noted) {
 				const before = counts.get(key) ?? 0
 				if (before === 0) {
 					lastNew = Math.max(lastNew, cases + first + 1)
+					places.add(first)
 				}
 				counts.set(key, before + count)
 			}
+			discoveries += places.size
 			cases += added
 		},
 		has: (key) => counts.has(key),
-		tally: () => ({ phase, cases, counts: new Map(counts), sinceNew: cases - lastNew })
+		tally: () => ({ phase, cases, counts: new Map(counts), discoveries, sinceNew: cases - lastNew })
 	}
 }
 
@@ -223,24 +234,40 @@ export type Risk =
 	| Readonly<{ kind: "estimated"; estimate: number; bound: number }>
 
 /**
- * The upper bound on the chance that the next independent case reaches a situation none reached, after `cases`
- * independent cases whose last `sinceNew` in a row reached none an earlier case had not. It holds with probability at
- * least 1 − RISK_BOUND_MISS whatever the generator's distribution, a case's notes being any set of situations. Were
- * that chance above b, it was above b when the run began, since a case that reaches nothing new leaves it as it was;
- * so each case of the run, drawn independently, missed every new situation with chance below 1 − b, and the whole run
- * did with chance below (1 − b)^sinceNew. Spreading RISK_BOUND_MISS over the `cases` lengths the run can have gives
- * b = 1 − (RISK_BOUND_MISS / cases)^(1 / sinceNew). With no such run the bound is 1: nothing is known.
+ * The share of RISK_BOUND_MISS the bound spends on the stretch of cases after a stream's `discoveries`-th discovery (a
+ * case that reached a situation no earlier case had; the 0th is the stream's start): RISK_BOUND_MISS / ((d + 1)(d + 2)).
+ * The shares telescope, 1 / ((d + 1)(d + 2)) = 1 / (d + 1) − 1 / (d + 2), so over every d they sum to RISK_BOUND_MISS
+ * whatever the vocabulary's size, which the runner never knows; they shrink as d grows, so a later stretch is never
+ * shorter than an earlier one (casesToTarget).
  */
-export const riskBoundOf = (cases: number, sinceNew: number): number =>
-	sinceNew === 0 ? 1 : 1 - (RISK_BOUND_MISS / cases) ** (1 / sinceNew)
+export const riskShareOf = (discoveries: number): number =>
+	RISK_BOUND_MISS / ((discoveries + 1) * (discoveries + 2))
+
+/**
+ * The upper bound on the chance that the next independent case reaches a situation none reached, after a stream whose
+ * cases made `discoveries` discoveries, the last `sinceNew` in a row after its last reaching none:
+ * b = 1 − riskShareOf(discoveries)^(1 / sinceNew), 1 when no such case ran. It holds with probability at least
+ * 1 − RISK_BOUND_MISS at the stream's stop, whatever the generator's distribution, a case's notes being any set of
+ * situations, for any stop the stream's labels fix once its last discovery is made: a stream of a stated length, or
+ * rotatingRounds' first case whose bound meets RISK_TARGET. Proof: let p_d be the chance that a case after the d-th
+ * discovery reaches something new, fixed by the situations reached so far, and s_d the stretch the stream then runs
+ * before it stops if nothing new comes, fixed by the same labels. The bound misses only when the stream stops after
+ * some d-th discovery with p_d > b_d, so its next s_d cases, each drawn independently of what came before, all
+ * reached nothing new: given everything up to that discovery, chance (1 − p_d)^s_d < (1 − b_d)^s_d = riskShareOf(d).
+ * A union over the discoveries, at most one per key of the property's closed vocabulary (FiniteVocabulary), bounds the
+ * miss by the shares' sum, RISK_BOUND_MISS. The bound never reads how many cases ran: a stream's length spends nothing.
+ */
+export const riskBoundOf = (discoveries: number, sinceNew: number): number =>
+	sinceNew === 0 ? 1 : 1 - riskShareOf(discoveries) ** (1 / sinceNew)
 
 /**
  * The bound a rotating stream runs to (rotatingRounds): it stops at its first case after which riskBoundOf, the bound
- * its residual line prints, is at most this. A stream whose cases note nothing stops at 451 cases, where
- * 1 − (0.05 / 451)^(1 / 451) ≤ 0.02 first holds: the fewest any stream runs, where a stream of one length fixed in
- * advance would take 149 (the rule of three's 3 / 0.02), since riskBoundOf spreads its miss over every length the
- * stream can stop at. The bound is on a situation no case reached, never on a bug inside one a case did: a stream
- * stopped there runs no case past it, so the target is held to the rotating finds a census made.
+ * its residual line prints, is at most this. A stream whose cases note nothing stops at 183 cases, where
+ * 1 − (0.025)^(1 / 183) ≤ 0.02 first holds: the fewest any stream runs, beside the 149 (the rule of three's 3 / 0.02)
+ * of a stream that could make no discovery; each discovery's stretch is longer by the share it spends (riskShareOf):
+ * 237 after the first, 272 after the second, 297 after the third, 452 after the twentieth. The bound is on a situation
+ * no case reached, never on a bug inside one a case did: a stream stopped there runs no case past it, so the target is
+ * held to the rotating finds a census made.
  *
  * @limitKind measured
  * @owner the testing library's runner (features.ts rotatingRounds)
@@ -249,7 +276,8 @@ export const riskBoundOf = (cases: number, sinceNew: number): number =>
  * @evidence ~/.cache/grizzle/GATE5-logs/census9-test.log, grizzle census 9's run (its residual line for each of 1,440
  *   properties, and its rotating finds), read by ~/.cache/grizzle/TESTRES-audit/audit.mjs into
  *   ~/.cache/grizzle/TESTRES-audit/runs-before-after.tsv: each property's length at a target, its last new case plus
- *   what the bound then needs, computed from its line without a run
+ *   what the bound then needs, computed from its line without a run, under a bound whose miss was spread over every
+ *   length a stream could stop at
  * @observed 2026-11-30 18:32 to 21:18 UTC (census 9), read 2026-12-01
  * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, 247 GiB; grizzle
  *   18c86fb2 with the toolchain at 82e8b751, each rotating stream its stated count or the runner's 150
@@ -268,22 +296,36 @@ export const riskBoundOf = (cases: number, sinceNew: number): number =>
 export const RISK_TARGET = 0.02
 
 /**
- * How many more independent cases a rotating stream runs before it asks again, after `cases` whose last `sinceNew`
- * reached no situation an earlier case had not: 0 when riskBoundOf(cases, sinceNew) is already at most RISK_TARGET,
- * otherwise the fewest m such that m more cases reaching nothing new bring riskBoundOf(cases + m, sinceNew + m) to it.
- * The bound rises with `cases` and falls with `sinceNew`, so a case that reaches something new, which sets `sinceNew` to
- * 0, leaves every later prefix's bound above what it would have been: no prefix inside those m cases but their last can
- * meet the target. Running exactly them and asking again stops a stream at its first case whose bound meets the target,
- * never before it and never past it. The count always exists: riskBoundOf(cases + m, sinceNew + m) is
- * 1 − exp(−ln((cases + m) / RISK_BOUND_MISS) / (sinceNew + m)), which falls to 0 as m grows.
+ * The stretch a stream runs after its `discoveries`-th discovery before it stops, when nothing new comes: the fewest
+ * cases s for which riskBoundOf(discoveries, s) is at most RISK_TARGET. The bound falls as s grows, so s is the one
+ * place it crosses the target: ln(riskShareOf(d)) / ln(1 − RISK_TARGET), rounded up, then moved by single cases until
+ * riskBoundOf itself, read in floating point, agrees, a step or none. It never shrinks as d grows, since the share
+ * does not grow.
  */
-export const casesToTarget = (cases: number, sinceNew: number): number => {
-	let more = 0
-	while (riskBoundOf(cases + more, sinceNew + more) > RISK_TARGET) {
-		more += 1
+const stretchOf = (discoveries: number): number => {
+	let stretch = Math.max(
+		1,
+		Math.ceil(Math.log(riskShareOf(discoveries)) / Math.log(1 - RISK_TARGET))
+	)
+	while (stretch > 1 && riskBoundOf(discoveries, stretch - 1) <= RISK_TARGET) {
+		stretch -= 1
 	}
-	return more
+	while (riskBoundOf(discoveries, stretch) > RISK_TARGET) {
+		stretch += 1
+	}
+	return stretch
 }
+
+/**
+ * How many more independent cases a rotating stream runs before it asks again, after `discoveries` discoveries whose
+ * last `sinceNew` cases reached nothing new: what is left of the stretch after its last discovery (stretchOf), 0 when
+ * none is. No prefix inside those cases but their last can meet the target: a prefix before any discovery among them
+ * is short of the stretch, and one after a discovery has more discoveries, so a stretch at least as long, and fewer
+ * cases since its last. Running exactly them and asking again stops a stream at its first case whose bound meets the
+ * target, never before it and never past it.
+ */
+export const casesToTarget = (discoveries: number, sinceNew: number): number =>
+	Math.max(0, stretchOf(discoveries) - sinceNew)
 
 /**
  * Runs a rotating stream until its bound meets RISK_TARGET: each round asks casesToTarget of the tally how many cases
@@ -300,8 +342,8 @@ export const rotatingRounds = <A, E, R>(
 ): Effect.Effect<Option.Option<A>, E, R> =>
 	Effect.gen(function* () {
 		for (;;) {
-			const { cases, sinceNew } = tally.tally()
-			const count = casesToTarget(cases, sinceNew)
+			const { cases, discoveries, sinceNew } = tally.tally()
+			const count = casesToTarget(discoveries, sinceNew)
 			if (count === 0) {
 				return Option.none()
 			}
@@ -343,7 +385,7 @@ export const residualOf = (tally: Tally<"independent">): Residual => {
 				: {
 						kind: "estimated",
 						estimate: singletons / tally.cases,
-						bound: riskBoundOf(tally.cases, tally.sinceNew)
+						bound: riskBoundOf(tally.discoveries, tally.sinceNew)
 					}
 	return {
 		cases: tally.cases,
