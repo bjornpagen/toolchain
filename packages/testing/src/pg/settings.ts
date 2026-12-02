@@ -316,6 +316,10 @@ export const settingText = (value: SettingValue): string =>
  * - track_io_timing: a plan's buffers come with their read times, as the benchmarks read them.
  * - timezone and log_timezone UTC: the machine's time zone never reaches a member, which initdb would take it from.
  * - password_encryption and ssl_min_protocol_version: SCRAM, and TLS 1.3, as every client signs in over TLS (settle.ts's hba).
+ * - ssl_groups and ssl_tls13_ciphers: the key exchange X25519MLKEM768 alone and the ciphersuites TLS_AES_256_GCM_SHA384
+ *   and TLS_CHACHA20_POLY1305_SHA256 alone, grizzle's one TLS policy (packages/grizzle/src/adapter/connection/tls-policy.ts
+ *   tlsPolicy), which its every connection holds a server to and refuses one short of (TlsRefused); PostgreSQL 19's
+ *   default groups, X25519 and prime256v1, are short of it. The server's OpenSSL 3.5 carries the hybrid group.
  */
 const everyMember: Arr.NonEmptyReadonlyArray<Setting> = [
 	["client_connection_check_interval", `${clientCheckInterval}`],
@@ -324,7 +328,9 @@ const everyMember: Arr.NonEmptyReadonlyArray<Setting> = [
 	["TimeZone", "UTC"],
 	["log_timezone", "UTC"],
 	["password_encryption", "scram-sha-256"],
-	["ssl_min_protocol_version", "TLSv1.3"]
+	["ssl_min_protocol_version", "TLSv1.3"],
+	["ssl_groups", "X25519MLKEM768"],
+	["ssl_tls13_ciphers", "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"]
 ]
 
 /**

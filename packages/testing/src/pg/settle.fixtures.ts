@@ -1,3 +1,4 @@
+import { connect } from "node:tls"
 import { regex } from "arkregex"
 import {
 	Array as Arr,
@@ -31,6 +32,7 @@ import {
 	familySettled,
 	memberSettled,
 	processSettler,
+	type PgMember,
 	type Settler,
 	settleArgv,
 	settled,
@@ -67,6 +69,58 @@ const machineHomes = Effect.orDie(homesHere)
  * workers (`room`) or production's for each backend.
  */
 export type Shape = Readonly<{ tls: boolean; spread: boolean; room: boolean }>
+
+/**
+ * What a TLS client offers a member's server: its key exchange groups and its TLS 1.3 ciphersuites, each as OpenSSL
+ * spells a list.
+ */
+export type TlsOffer = Readonly<{ groups: string; ciphers: string }>
+
+/**
+ * The offers a member's TLS handshake is judged by: grizzle's one policy (packages/grizzle/src/adapter/connection/
+ * tls-policy.ts tlsPolicy), which a member meets; PostgreSQL 19's default groups alone, X25519 and prime256v1, which
+ * share no group with the member's; and TLS_AES_128_GCM_SHA256 alone, a TLS 1.3 ciphersuite outside the policy.
+ */
+export const tlsOffers = {
+	policy: {
+		groups: "X25519MLKEM768",
+		ciphers: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
+	},
+	classicalGroups: {
+		groups: "X25519:prime256v1",
+		ciphers: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
+	},
+	outsideCipher: { groups: "X25519MLKEM768", ciphers: "TLS_AES_128_GCM_SHA256" }
+} as const satisfies Readonly<Record<string, TlsOffer>>
+
+/**
+ * Whether a TLS 1.3 handshake offering `offer` completes with `member`'s server, as grizzle's connection opens one:
+ * direct TLS at localhost from the first byte, ALPN postgresql, the server verified against the member's CA. The
+ * socket is closed once the handshake is judged.
+ */
+export const handshakes = (member: PgMember, offer: TlsOffer) =>
+	Effect.callback<boolean>((resume) => {
+		const socket = connect({
+			host: "localhost",
+			port: member.port,
+			servername: "localhost",
+			ca: member.tls.kind === "tls" ? member.tls.ca : [],
+			ALPNProtocols: ["postgresql"],
+			minVersion: "TLSv1.3",
+			maxVersion: "TLSv1.3",
+			ecdhCurve: offer.groups,
+			ciphers: offer.ciphers
+		})
+		socket.once("secureConnect", () => {
+			socket.destroy()
+			resume(Effect.succeed(true))
+		})
+		socket.once("error", () => {
+			socket.destroy()
+			resume(Effect.succeed(false))
+		})
+		return Effect.sync(() => socket.destroy())
+	})
 
 /** Every shape, one case each. */
 

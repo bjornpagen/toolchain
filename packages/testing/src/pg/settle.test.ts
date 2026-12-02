@@ -2,7 +2,8 @@
  * A cluster's family at a checkout as units of the workbench's PostgreSQL (pg/settle.ts): a settle starts a member's
  * unit and gives it what its spec states, and a read, what a run reads, then answers every member, over its socket or
  * over TLS at a port its family claims, its socket admitting the account as any role by peer authentication through an
- * ident map that names the account alone, and no rule trusting; a member a setting of which was changed behind the spec's back, or that ALTER
+ * ident map that names the account alone, and no rule trusting, and over TLS completing a handshake under grizzle's
+ * one TLS policy and refusing one that offers only classical groups or only a ciphersuite outside it; a member a setting of which was changed behind the spec's back, or that ALTER
  * SYSTEM gave a setting the spec does not state, is refused, naming `toolchain-pg settle`, and settled again, the
  * unstated setting reset; a settled member promotes a relation's predicate locks where production does, whatever its
  * room, and its predicate lock table stays one a read of pg_locks can copy (settings.ts lockStatusConnections); a read
@@ -43,6 +44,7 @@ import {
 	dataOf,
 	failedOf,
 	familyIn,
+	handshakes,
 	holdTaken,
 	leftCluster,
 	lefts,
@@ -63,6 +65,7 @@ import {
 	settledAsItsUnit,
 	settledWhole,
 	shapes,
+	tlsOffers,
 	unitActive,
 	widthCases,
 	widthCluster,
@@ -153,7 +156,7 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 					{ socket: first.socket, port: first.port },
 					"postgres",
 					[
-						"SELECT type, auth_method, pg_catalog.coalesce(options::text, '') FROM pg_catalog.pg_hba_file_rules WHERE error IS NULL ORDER BY rule_number",
+						"SELECT type, auth_method, COALESCE(options::text, '') FROM pg_catalog.pg_hba_file_rules WHERE error IS NULL ORDER BY rule_number",
 						"SELECT map_name, sys_name, pg_username FROM pg_catalog.pg_ident_file_mappings WHERE error IS NULL ORDER BY map_number",
 						"SELECT pg_catalog.count(*) FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT NULL"
 					],
@@ -165,6 +168,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 					script: "SELECT current_user"
 				})
 				const { network } = cluster
+				const handshaken = yield* network.kind === "tls"
+					? Effect.all(Rec.map(tlsOffers, (offer) => handshakes(first, offer)))
+					: Effect.succeed({})
 				const ports = Arr.map(memberNames(family), (_, index) =>
 					network.kind === "tls" ? Arr.get(claims, index) : Option.some(5432)
 				)
@@ -194,7 +200,8 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 						lockStatusFits: lockStatus,
 						promotion,
 						hba,
-						signedIn
+						signedIn,
+						handshaken
 					},
 					{
 						settled: Arr.map(memberNames(family), (name, index) => [
@@ -227,14 +234,18 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 							`${identMap}|${bootstrapSuperuser()}|all`,
 							"0"
 						],
-						signedIn: { kind: "ran", output: `${cluster.owner}\n`, report: "" }
+						signedIn: { kind: "ran", output: `${cluster.owner}\n`, report: "" },
+						handshaken:
+							network.kind === "tls"
+								? { policy: true, classicalGroups: false, outsideCipher: false }
+								: {}
 					}
 				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "a settled cluster's members are read as its spec states them, each its unit's, at its port, and each read alone by its port; over its socket the account signs in as any role by peer authentication through an ident map that names it alone, so no other OS user signs in as any role, and no rule trusts; one changed behind the spec's back, or given a setting its spec does not state, is refused, and settled again, the unstated setting reset; and its predicate lock table, copied whole by a read of pg_locks, a SERIALIZABLEXACT of 168 bytes an entry, stays within PostgreSQL's 1 GB allocation"
+		name: "a settled cluster's members are read as its spec states them, each its unit's, at its port, and each read alone by its port; over its socket the account signs in as any role by peer authentication through an ident map that names it alone, so no other OS user signs in as any role, and no rule trusts; over TLS a handshake under grizzle's one policy completes, and one offering only X25519 and prime256v1, or only a ciphersuite outside it, is refused; one changed behind the spec's back, or given a setting its spec does not state, is refused, and settled again, the unstated setting reset; and its predicate lock table, copied whole by a read of pg_locks, a SERIALIZABLEXACT of 168 bytes an entry, stays within PostgreSQL's 1 GB allocation"
 	},
 	kept: [],
 	kills: [
@@ -281,6 +292,18 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 			original: `\t\t\t\`local   all   all                    peer map=\${identMap}\`,\n`,
 			replacement: '\t\t\t"local   all   all                    peer",\n',
 			why: "Peer authentication without the map admits only the role named as the OS user, so the account no longer signs in over the socket as the cluster's owner or any role its templates make, and a local login needs a secret again; the property fails, the owner's sign-in refused."
+		},
+		{
+			file: "packages/testing/src/pg/settings.ts",
+			original: '\t["ssl_groups", "X25519MLKEM768"],\n',
+			replacement: "",
+			why: "Every member keeps PostgreSQL 19's default key exchange groups, X25519 and prime256v1, as it did: every grizzle connection, which offers X25519MLKEM768 alone (tls-policy.ts), is refused with TlsRefused at connect, so no grizzle test reaches its database (lane PG-TLS, 2026-12-02); the property fails, the policy's handshake refused and the classical one completed."
+		},
+		{
+			file: "packages/testing/src/pg/settings.ts",
+			original: '\t["ssl_tls13_ciphers", "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"]\n',
+			replacement: "",
+			why: "Every member keeps PostgreSQL 19's default TLS 1.3 ciphersuites, TLS_AES_128_GCM_SHA256 among them, so a member serves a client what grizzle's policy refuses, and a test never sees the server production's policy requires; the property fails, the handshake offering TLS_AES_128_GCM_SHA256 alone completed."
 		},
 		{
 			file: "packages/testing/src/pg/settings.ts",
