@@ -5,20 +5,17 @@
  * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (ReadingStep), and
  * a program of its own, run as a child, whose guards are cut short while their reading is out (cutShortAsProgram).
  */
-import {
-	Array as Arr,
-	Effect,
-	Fiber,
-	Option,
-	Order,
-	Record as Rec,
-	type Scope,
-	String as Str
-} from "effect"
+import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
 import { array, boolean, element, type Gen, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
-import { type BackendLedger, backendsIn, type SocketTables, unixTableOf } from "#runner/backends.ts"
+import {
+	type BackendLedger,
+	backendsIn,
+	type Carriers,
+	type SocketTables,
+	unixTableOf
+} from "#runner/backends.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
 import { unwatched } from "#runner/observe.ts"
 import { deadlineBound } from "#runner/work.ts"
@@ -242,202 +239,54 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const
 
-/** The process `pid` of the synthetic /proc at `root` no longer holding the socket `inode` (opens' inverse). */
-export const closes = (root: string, pid: string, inode: string): void => {
-	const fds = path.join(root, pid, "fd")
-	for (const fd of fs.readdirSync(fds)) {
-		if (fs.readlinkSync(path.join(fds, fd)) === `socket:[${inode}]`) {
-			fs.unlinkSync(path.join(fds, fd))
-		}
-	}
-}
-
 /** Another tree one ledger watches beside the case's: a sibling worker of a pool, holding a socket to no server. */
 export const SIBLING = "901"
 
-/** A second postmaster on the machine, serving no socket of either tree, and the backend it serves. */
-const OTHER_POSTMASTER = "600"
-const OTHER_BACKEND = "601"
+/** The sibling's session to the case's server, served by OTHER_LEADER: its socket, and the backend's end of it. */
+const SIBLING_CLIENT = { socket: "102", peer: "202" } as const
 
-/** A backend the second postmaster forks once the trees' first readings are made. */
-export const LATER_BACKEND = "602"
+/** The backend serving the sibling's session (OTHER_LEADER, the case's postmaster's other child). */
+export const SIBLING_BACKEND = OTHER_LEADER
 
 /**
- * The synthetic machine (machineOf, no parallel worker) beside a sibling tree holding FOREIGN's socket, and a second
- * postmaster with one backend of its own: what the pool's one ledger reads as it watches two workers on a machine of
- * two servers, one of them the case's.
+ * The synthetic machine (machineOf, no parallel worker) beside a sibling tree holding a session of its own to the
+ * case's server, OTHER_LEADER its backend: two workers of a pool, each a client of one cluster.
  */
-export const twoTreesMachine = (): ReadonlyArray<SyntheticProcess> => [
-	...machineOf([]),
-	{ ...plain(SIBLING, "node", "1"), sockets: [FOREIGN.socket] },
-	{ ...plain(OTHER_POSTMASTER, "postgres", "1"), children: [OTHER_BACKEND] },
-	{
-		...plain(OTHER_BACKEND, "postgres", OTHER_POSTMASTER),
-		title: "postgres: other other [local] idle"
-	}
-]
-
-/** The second postmaster of `twoTreesMachine` at `root` forking LATER_BACKEND. */
-export const otherServerForks = (root: string): void => {
-	writeProcess(root, {
-		...plain(LATER_BACKEND, "postgres", OTHER_POSTMASTER),
-		title: "postgres: other other [local] idle"
-	})
-	fs.writeFileSync(
-		path.join(root, OTHER_POSTMASTER, "task", OTHER_POSTMASTER, "children"),
-		`${OTHER_BACKEND} ${LATER_BACKEND} `
+export const twoClientsMachine = (): ReadonlyArray<SyntheticProcess> =>
+	Arr.map(
+		[...machineOf([]), { ...plain(SIBLING, "node", "1"), sockets: [SIBLING_CLIENT.socket] }],
+		(p) => (p.pid === OTHER_LEADER ? { ...p, sockets: [SIBLING_CLIENT.peer] } : p)
 	)
-}
 
-/**
- * Where a connection the case opens over TCP goes: to the server of its first session, to the machine's other server,
- * each to a backend its postmaster forks for it, or to a server of another kind, the one the case's tree already holds
- * a connection to.
- */
-export type TcpTarget = "its own server" | "the other server" | "another kind of server"
-
-/** One of the targets a case's later TCP connections go to, and how many it opens, one to three. */
-export const tcpConnectionsGen: Gen<Readonly<{ target: TcpTarget; count: number }>> = (source) => ({
-	target: source.draw(
-		element<TcpTarget>(["its own server", "the other server", "another kind of server"])
+/** The kernel's tables of twoClientsMachine: each tree's session to its backend. */
+export const twoClientsTables = (): SocketTables => ({
+	unix: unixTableOf(
+		[
+			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
+			[
+				CLIENT.peer,
+				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+			],
+			[SIBLING_CLIENT.socket, { connected: true, address: "*", peer: SIBLING_CLIENT.peer }],
+			[
+				SIBLING_CLIENT.peer,
+				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: SIBLING_CLIENT.socket }
+			]
+		],
+		false
 	),
-	count: source.draw(int(1, 3))
+	tcp: []
 })
 
-/** A server of another kind than PostgreSQL's (a cache), listening over TCP; and a postmaster started later. */
-const CACHE_SERVER = "700"
-export const LATER_POSTMASTER = "650"
+/** The carrier the case's server names for a backend's wait: a pid of its own for each backend. */
+export const carrierOf = (backend: string): string => `${backend}0`
 
-/**
- * @formatConstant /proc/net/tcp (proc(5)): an end is `<address>:<port>`, both in hex, the address of 127.0.0.1 as the
- * kernel stores it, 0100007F; a state is two hex digits, `01` established and `0A` listening.
- */
-const TCP = { loopback: "0100007F", established: "01", listening: "0A" } as const
+/** The case's server's answer to what carries its backends' waits (Carriers): each backend, its own carrier. */
+export const eachItsCarrier: Carriers = (backends) =>
+	Promise.resolve(new Map(Arr.map(backends, (backend) => [backend, [carrierOf(backend)]] as const)))
 
-/** The loopback end at `port`, as /proc/net/tcp states it. */
-const loopbackAt = (port: number): string => `${TCP.loopback}:${hexPort(port)}`
-
-/** A port in hex, as /proc/net/tcp states it. */
-const hexPort = (port: number): string => Str.toUpperCase(port.toString(16))
-
-/** Each server's port and the inode of its LISTEN socket: the case's postmaster's, the other's, and the cache's. */
-const LISTENERS = {
-	[POSTMASTER]: { port: 5432, inode: "410" },
-	[OTHER_POSTMASTER]: { port: 5433, inode: "411" },
-	[CACHE_SERVER]: { port: 6379, inode: "412" }
-} as const
-
-/** A TCP connection of the synthetic machine: its client's end and inode, and its server's end, inode and holder. */
-type TcpConnection = Readonly<{
-	client: string
-	port: number
-	server: string
-	holder: string
-	local: number
-}>
-
-/** The connection the case's tree holds to the cache from the start. */
-const CACHE_CONNECTION: TcpConnection = {
-	client: "420",
-	port: LISTENERS[CACHE_SERVER].port,
-	server: "421",
-	holder: CACHE_SERVER,
-	local: 40_000
-}
-
-/**
- * A synthetic machine of TCP servers and the connections the case opens to them: twoTreesMachine's servers each
- * listening over TCP beside a cache, the case's tree holding its server's Unix socket and a connection to the cache;
- * `tables` gives the kernel's tables as they stand, `opens(target, n)` the case's `n`th later connection, a new backend
- * of its postmaster's serving it where it goes to PostgreSQL, and `laterPostmaster` starts LATER_POSTMASTER, a cluster
- * of a port no connection goes to.
- */
-export const tcpMachineAt = (root: string) => {
-	const connections: Array<TcpConnection> = [CACHE_CONNECTION]
-	const children = new Map<string, Array<string>>([
-		[POSTMASTER, [LEADER, OTHER_LEADER]],
-		[OTHER_POSTMASTER, [OTHER_BACKEND]]
-	])
-	for (const [holder, listener] of Rec.toEntries(LISTENERS)) {
-		opens(root, holder, listener.inode)
-	}
-	opens(root, CASE, CACHE_CONNECTION.client)
-	opens(root, CACHE_SERVER, CACHE_CONNECTION.server)
-	const tables = (): SocketTables => ({
-		unix: tablesOf(FOREIGN).unix,
-		tcp: [
-			...Arr.map(Rec.values(LISTENERS), (listener) => ({
-				inode: listener.inode,
-				state: TCP.listening,
-				local: `00000000:${hexPort(listener.port)}`,
-				remote: "00000000:0",
-				uid: "1000"
-			})),
-			...Arr.flatMap(connections, (connection) => [
-				{
-					inode: connection.client,
-					state: TCP.established,
-					local: loopbackAt(connection.local),
-					remote: loopbackAt(connection.port),
-					uid: "1000"
-				},
-				{
-					inode: connection.server,
-					state: TCP.established,
-					local: loopbackAt(connection.port),
-					remote: loopbackAt(connection.local),
-					uid: "1000"
-				}
-			])
-		]
-	})
-	const opened = (target: TcpTarget, n: number): Option.Option<string> => {
-		const server =
-			target === "its own server"
-				? POSTMASTER
-				: target === "the other server"
-					? OTHER_POSTMASTER
-					: CACHE_SERVER
-		const connection: TcpConnection = {
-			client: String(430 + n),
-			port: LISTENERS[server].port,
-			server: String(440 + n),
-			holder: target === "another kind of server" ? CACHE_SERVER : String(510 + 100 * n),
-			local: 40_001 + n
-		}
-		connections.push(connection)
-		opens(root, CASE, connection.client)
-		if (target === "another kind of server") {
-			opens(root, CACHE_SERVER, connection.server)
-			return Option.none()
-		}
-		writeProcess(root, {
-			...plain(connection.holder, "postgres", server),
-			title: "postgres: bench bench 127.0.0.1(40001) idle",
-			sockets: [connection.server]
-		})
-		const forked = [...(children.get(server) ?? []), connection.holder]
-		children.set(server, forked)
-		fs.writeFileSync(
-			path.join(root, server, "task", server, "children"),
-			Arr.join(
-				Arr.map(forked, (c) => `${c} `),
-				""
-			)
-		)
-		return Option.some(connection.holder)
-	}
-	const laterPostmaster = (): void => {
-		writeProcess(root, plain(LATER_POSTMASTER, "postgres", "1"))
-	}
-	return { tables, opened, laterPostmaster }
-}
-
-/** The processes of tcpMachineAt's machine: twoTreesMachine's beside the cache server. */
-export const tcpMachine = (): ReadonlyArray<SyntheticProcess> => [
-	...twoTreesMachine(),
-	plain(CACHE_SERVER, "valkey-server", "1")
-]
+/** The case's server's postmaster, as a ledger's registrations name it. */
+export const CASE_POSTMASTER = POSTMASTER
 
 /** Which tree each of a sequence of one ledger's scans is of, the case's (`true`) or the sibling's, one to five. */
 export const treesGen: Gen<ReadonlyArray<boolean>> = array(boolean, { min: 1, max: 5 })

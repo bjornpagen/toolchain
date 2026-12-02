@@ -8,7 +8,7 @@
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Config, Effect, Option, Order, String as Str } from "effect"
+import { Array as Arr, Config, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
@@ -17,41 +17,41 @@ import { Scratch } from "#resources/scratch.ts"
 import {
 	backendPids,
 	CASE,
+	CASE_POSTMASTER,
 	CLOSED,
+	carrierOf,
 	closedTablesOf,
-	closes,
 	cutShortProgram,
+	eachItsCarrier,
 	FOREIGN,
 	firstReadings,
 	firstTablesOf,
 	guardsGen,
-	LATER_BACKEND,
-	LATER_POSTMASTER,
 	LEADER,
 	lockedServer,
 	machineOf,
 	neverAnsweringSs,
 	opens,
-	otherServerForks,
 	procOf,
 	programEnded,
 	readingsGen,
 	registrationsGen,
 	SIBLING,
+	SIBLING_BACKEND,
 	scriptsGen,
 	tablesOf,
-	tcpConnectionsGen,
-	tcpMachine,
-	tcpMachineAt,
 	treesGen,
-	twoTreesMachine,
+	twoClientsMachine,
+	twoClientsTables,
 	workerPid,
 	workersGen
 } from "#runner/backends.fixtures.ts"
 import {
 	type Carriers,
 	carriersAt,
+	carriersIn,
 	ledgerAt,
+	refreshed,
 	registerServerAt,
 	scanned,
 	serverLetGo,
@@ -67,7 +67,7 @@ export const aParallelWorkerIsItsLeadersWork = property.exhaust(finite(workersGe
 			Effect.gen(function* () {
 				const root = yield* procOf(machineOf(workers))
 				const ledger = ledgerAt(root)
-				yield* scanned(ledger, CASE, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
+				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
 				if (Arr.some(workers, (forTheCase) => forTheCase)) {
 					c.note("a worker of the case's backend")
 				}
@@ -118,7 +118,7 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 					const tables = Effect.succeedSome(tablesOf(FOREIGN))
 					yield* Effect.forEach(
 						Array.from({ length: counts.before }),
-						() => scanned(ledger, CASE, [CASE], tables),
+						() => scanned(ledger, [CASE], tables),
 						{
 							discard: true
 						}
@@ -131,7 +131,7 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 					opens(root, CASE, FOREIGN.socket)
 					yield* Effect.forEach(
 						Array.from({ length: counts.after }),
-						() => scanned(ledger, CASE, [CASE], tables),
+						() => scanned(ledger, [CASE], tables),
 						{
 							discard: true
 						}
@@ -166,229 +166,66 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 )
 
 /**
- * One ledger serves every tree its process watches (the pool's parent watches each of its workers), so a scan lets go
- * only the sockets its own tree let go: whichever order the case's tree and a sibling's are scanned in, the tables are
- * read once a tree, at its first scan, and the case's backend is found throughout. A scan that let go every socket its
- * tree did not hold let the sibling's go, and each worker's next scan read the machine's tables again (lane T-PARENT,
- * 2026-12-01: on 16 workers about a third of the parent's CPU).
+ * The carriers a server names for a tree's backends are that tree's, beside every other tree's one ledger watches:
+ * whichever order the case's tree and a sibling's, each a client of one server, are refreshed in, each refreshed
+ * tree's backend is carried by what the server named for it, the other tree's refresh after it notwithstanding. Each
+ * refresh replaced every tree's carriers with its own, so in the pool's parent one worker's refresh left another
+ * worker's case waiting behind a working holder carried by nothing (lane T-PARENT, 2026-12-01). Oracle: the
+ * specification, over the ledger's carriers (carriersIn).
  */
-export const aScanLetsGoOnlyItsOwnTreesSockets = property.exhaust(finite(treesGen), {
-	box: "one to five scans of one ledger, each of the case's tree (holding its server's socket) or of a sibling's (holding a socket to no server), in every order",
+export const eachTreesCarriersStandBesideTheOthers = property.exhaust(finite(treesGen), {
+	box: "one to five refreshes of one ledger, each of the case's tree or of a sibling's, each tree a client of one server that names a carrier of its own for each backend, in every order",
 	needs: {},
 	situations: ["the trees interleaved"],
 	check: (_, c) => (trees) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				const root = yield* procOf(twoTreesMachine())
+				const root = yield* procOf(twoClientsMachine())
 				const ledger = ledgerAt(root)
-				const tables = Effect.succeedSome(tablesOf(FOREIGN))
+				ledger.servers.set(CASE_POSTMASTER, [eachItsCarrier])
+				const tables = Effect.succeedSome(twoClientsTables())
 				yield* Effect.forEach(
 					trees,
 					(ofTheCase) =>
 						ofTheCase
-							? scanned(ledger, CASE, [CASE], tables)
-							: scanned(ledger, SIBLING, [SIBLING], tables),
+							? refreshed(ledger, CASE, () => [CASE], tables)
+							: refreshed(ledger, SIBLING, () => [SIBLING], tables),
 					{ discard: true }
 				)
 				if (Arr.some(Arr.zip(trees, Arr.drop(trees, 1)), ([one, next]) => one !== next)) {
 					c.note("the trees interleaved")
 				}
-				assert.deepEqual(
-					{ scans: ledger.scans, backends: backendPids(ledger, [CASE]) },
-					{
-						scans: Arr.dedupe(trees).length,
-						backends: Arr.contains(trees, true) ? [LEADER] : []
-					},
-					"the tables read once a tree, the case's backend found once its tree was scanned"
-				)
-			})
-		),
-	oracle: {
-		kind: "specification",
-		name: "a socket is let go only by the tree that held it: each tree's sockets are classified at its first scan and never again, whatever the other tree's scans did"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/runner/backends.ts",
-			original: "\t\tfor (const inode of before) {\n",
-			replacement: "\t\tfor (const inode of [...ledger.clients.keys(), ...ledger.peerless]) {\n",
-			why: "A scan lets go every socket its own tree does not hold, the sibling's among them, so a sibling scanned after the case's tree reads the tables again: on a pool's 16 workers each worker's scans read the machine's whole socket table, about a third of the parent's CPU."
-		}
-	]
-})
-
-/**
- * A socket its tree no longer holds is let go, and classified again should the tree hold it again: the case's tree
- * holding a socket to no server beside its server's, then closing and opening it one to three times, scanned after
- * each, reads the tables once more at each opening. Oracle: the specification, over the ledger's count of its reads of
- * the tables.
- */
-export const aSocketItsTreeLetGoIsClassifiedAgain = property.exhaust(finite(int(1, 3)), {
-	box: "one to three closings and openings again of a socket to no server the case's tree holds beside its server's, scanned after each",
-	needs: {},
-	situations: [],
-	check: () => (cycles) =>
-		Effect.scoped(
-			Effect.gen(function* () {
-				const root = yield* procOf(machineOf([]))
-				const ledger = ledgerAt(root)
-				const tables = Effect.succeedSome(tablesOf(FOREIGN))
-				opens(root, CASE, FOREIGN.socket)
-				yield* scanned(ledger, CASE, [CASE], tables)
-				yield* Effect.forEach(
-					Array.from({ length: cycles }),
-					() =>
-						Effect.gen(function* () {
-							closes(root, CASE, FOREIGN.socket)
-							yield* scanned(ledger, CASE, [CASE], tables)
-							opens(root, CASE, FOREIGN.socket)
-							yield* scanned(ledger, CASE, [CASE], tables)
-						}),
-					{ discard: true }
-				)
-				assert.deepEqual(
-					{ scans: ledger.scans, backends: backendPids(ledger, [CASE]) },
-					{ scans: 1 + cycles, backends: [LEADER] }
-				)
-			})
-		),
-	oracle: {
-		kind: "specification",
-		name: "a socket its tree let go is no longer classified: the tables are read again at each scan that meets it held again"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/runner/backends.ts",
-			original: "\t\t\t\tledger.clients.delete(inode)\n\t\t\t\tledger.peerless.delete(inode)\n",
-			replacement: "",
-			why: "A socket is never let go, so one its tree closed and whose inode a later socket takes is the old socket's class for good: a session opened on a reused inode is never its tree's, its backend's work no case's."
-		}
-	]
-})
-
-/**
- * A scan reads the children of the servers its tree is a client of, no other server's: on a machine of two
- * postmasters, the case's tree a client of one, a backend the other forks after the first scan is read by none of the
- * scans after it, while the case's backend is found at each. The pool's parent read every postmaster the machine ran,
- * each child's stat, at each phase of each unit of each worker. Oracle: the specification, over the backends the
- * ledger has read (BackendLedger known).
- */
-export const aScanReadsOnlyTheServersItsTreeIsAClientOf = property.exhaust(finite(int(1, 3)), {
-	box: "a first scan of the case's tree on a machine of two postmasters, then one to three after the server the case is no client of forks a backend",
-	needs: {},
-	situations: [],
-	check: () => (scans) =>
-		Effect.scoped(
-			Effect.gen(function* () {
-				const root = yield* procOf(twoTreesMachine())
-				const ledger = ledgerAt(root)
-				const tables = Effect.succeedSome(tablesOf(FOREIGN))
-				yield* scanned(ledger, CASE, [CASE], tables)
-				otherServerForks(root)
-				yield* Effect.forEach(
-					Array.from({ length: scans }),
-					() => scanned(ledger, CASE, [CASE], tables),
-					{ discard: true }
-				)
+				const carried = (refreshedOnce: boolean, backend: string) =>
+					refreshedOnce ? [carrierOf(backend)] : []
 				assert.deepEqual(
 					{
-						read: Arr.some(
-							Arr.fromIterable(ledger.known.keys()),
-							Str.startsWith(`${LATER_BACKEND}@`)
-						),
-						backends: backendPids(ledger, [CASE])
+						case: carriersIn(ledger, LEADER),
+						sibling: carriersIn(ledger, SIBLING_BACKEND)
 					},
-					{ read: false, backends: [LEADER] }
+					{
+						case: carried(Arr.contains(trees, true), LEADER),
+						sibling: carried(Arr.contains(trees, false), SIBLING_BACKEND)
+					},
+					"each refreshed tree's backend carried by what its server named for it"
 				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "the servers' children read again at a scan are those of the servers whose backends hold the tree's clients' peers, every postmaster's only when a peer is no backend's yet"
+		name: "a backend's carriers are those its server named at the last refresh of the tree it serves, whatever other trees' refreshes came after"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/backends.ts",
-			original: "\t\t\t\treadServed(ledger, servingOf(ledger, peers))\n",
-			replacement: "\t\t\t\treadServed(ledger, new Set(ledger.postmasters))\n",
-			why: "Every scan reads the children of every postmaster the machine runs, each child's stat: the pool's parent read the machine's dozens of servers at each phase of each unit of each worker."
+			original:
+				"\t\tledger.carried.set(owner, new Map(Arr.flatMap(answers, (answer) => Arr.fromIterable(answer))))\n",
+			replacement:
+				"\t\tledger.carried.clear()\n\t\tledger.carried.set(owner, new Map(Arr.flatMap(answers, (answer) => Arr.fromIterable(answer))))\n",
+			why: "Each refresh replaces every tree's carriers with its own, as it did: a sibling worker's refresh leaves the case's backend carried by nothing, and a case waiting behind a working holder reads no progress; the property fails once the trees interleave."
 		}
 	]
 })
-
-/**
- * A scan walks the machine for its postmasters only where a connection of its tree may go to one no walk found: the
- * case's tree, its first scan having walked the machine, then opening one to three TCP connections to its own server,
- * to the machine's other server or to the cache it already holds a connection to, scanned after each, never walks it
- * again (a postmaster started since is found by no scan), and each new backend is the case's. The pool's parent walked
- * every process's stat at each scan that met a TCP socket, 66 ms on cassowary, every connection a case opened. Oracle:
- * the specification, over the postmasters the ledger has found (BackendLedger postmasters).
- */
-export const aScanWalksTheMachineOnlyForAServerNoWalkFound = property.exhaust(
-	finite(tcpConnectionsGen),
-	{
-		box: "a case's tree holding its server's Unix socket and a TCP connection to a cache, then opening one to three TCP connections to its own server, the machine's other server or the cache, on a machine of two clusters and a cache, a third cluster started after its first scan",
-		needs: {},
-		situations: [],
-		check: () => (connections) =>
-			Effect.scoped(
-				Effect.gen(function* () {
-					const root = yield* procOf(tcpMachine())
-					const machine = tcpMachineAt(root)
-					const ledger = ledgerAt(root)
-					const tables = Effect.sync(() => Option.some(machine.tables()))
-					yield* scanned(ledger, CASE, [CASE], tables)
-					machine.laterPostmaster()
-					const forked = yield* Effect.forEach(Arr.range(1, connections.count), (n) =>
-						Effect.gen(function* () {
-							const backend = machine.opened(connections.target, n)
-							yield* scanned(ledger, CASE, [CASE], tables)
-							return backend
-						})
-					)
-					assert.deepEqual(
-						{
-							walkedAgain: Arr.contains(ledger.postmasters, LATER_POSTMASTER),
-							backends: backendPids(ledger, [CASE])
-						},
-						{
-							walkedAgain: false,
-							backends: Arr.sort([LEADER, ...Arr.getSomes(forked)], Order.String)
-						}
-					)
-				})
-			),
-		oracle: {
-			kind: "specification",
-			name: "the machine's processes are walked for postmasters only for a TCP listener no walk found, a postmaster's or another server's, and for a server's peer no known postmaster's backend holds"
-		},
-		kept: [],
-		kills: [
-			{
-				file: "packages/testing/src/runner/backends.ts",
-				original: "\tif (!Arr.isReadonlyArrayNonEmpty(unknown)) {\n",
-				replacement: "\tif (false) {\n",
-				why: "Every scan that meets a TCP socket walks the machine's processes, 66 ms of CPU on cassowary: the pool's parent walked it for every connection a case opened."
-			},
-			{
-				file: "packages/testing/src/runner/backends.ts",
-				original: "\t\t\tledger.foreignListeners.add(listener)\n",
-				replacement: "",
-				why: "A listener no postmaster holds is walked for again at every connection to it: a case's every connection to its cache walks the machine."
-			},
-			{
-				file: "packages/testing/src/runner/backends.ts",
-				original:
-					"\t\t\t\tif (Arr.some(peers, (peer) => !ledger.served.has(peer))) {\n\t\t\t\t\treadServed(ledger, new Set(ledger.postmasters))\n\t\t\t\t}\n",
-				replacement: "",
-				why: "A new backend of a known server the tree held no session of yet is looked for by a walk of the machine before the known servers' children are read: each first connection to the other cluster walks every process."
-			}
-		]
-	}
-)
 
 /** A guard of a script (backends.fixtures.ts ReadingStep): what had happened when it asked, its withdrawal, and where it is. */
 type Asked = {
@@ -412,13 +249,13 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 			Effect.gen(function* () {
 				const root = yield* procOf(machineOf([]))
 				const ledger = ledgerAt(root)
-				yield* scanned(ledger, CASE, [CASE], Effect.succeed(firstTablesOf(first)))
+				yield* scanned(ledger, [CASE], Effect.succeed(firstTablesOf(first)))
 				assert.deepEqual(
 					backendPids(ledger, [CASE]),
 					[],
 					"no backend found before its peer is told"
 				)
-				yield* scanned(ledger, CASE, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
+				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
 				assert.deepEqual(
 					backendPids(ledger, [CASE]),
 					[LEADER],
@@ -477,7 +314,7 @@ export const aSocketWhosePeerClosedIsReadTwice = property.exhaust(finite(int(1, 
 				const tables = Effect.succeedSome(closedTablesOf(CLOSED))
 				yield* Effect.forEach(
 					Array.from({ length: readings }),
-					() => scanned(ledger, CASE, [CASE], tables),
+					() => scanned(ledger, [CASE], tables),
 					{ discard: true }
 				)
 				assert.deepEqual(
