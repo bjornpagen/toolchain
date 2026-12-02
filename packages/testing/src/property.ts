@@ -706,9 +706,18 @@ export const property = {
 			ready: casesReadied(drawing, spec.needs, spec.check)
 		})
 	},
-	/** Cases checked a batch at a time in one evaluation, still drawn and shrunk one by one. */
-	batched: <S, const F extends string, N extends Needs, E, P extends Space<S> | Aimed<S, F>>(
-		space: P & (Space<S> | Aimed<S, F>),
+	/**
+	 * Cases checked a batch at a time in one evaluation, still drawn and shrunk one by one, over any space a sampled
+	 * property draws from: plain, aimed, or steered (steeredAt, steeredAtList), as explore's.
+	 */
+	batched: <
+		S,
+		const F extends string,
+		N extends Needs,
+		E,
+		P extends Space<S> | Aimed<S, F> | Steered<S, F>
+	>(
+		space: P & (Space<S> | Aimed<S, F> | Steered<S, F>),
 		spec: BatchedSpec<S, F, N, E> & Situated<P, F> & FiniteVocabulary<F>
 	): Property => {
 		const situated = situatedOf(space, spec)
