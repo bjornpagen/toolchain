@@ -1,6 +1,6 @@
 import { Array as Arr, Option, Record as Rec, Schema } from "effect"
 import { enumerated, firstBranch, nextBranch } from "#enumerate.ts"
-import type { Pending } from "#features.ts"
+import type { Pending, Reached } from "#features.ts"
 import {
 	forcedChooser,
 	type Generated,
@@ -161,22 +161,31 @@ export const steered = <A, const F extends string>(
  * A steered space aimed at some of its property's situations: a case whose turn aims at a situation, a key of `aims`,
  * is drawn from that situation's space, and every other case from `space`, so a situation `aims` leaves out is reached
  * by the draws alone. A steered space, so its property states its situations and its steered budget, measured, where
- * aiming at every situation (aimed) derives both.
+ * aiming at every situation (aimed) derives both. Its record's entries, in order, are steeredAtList's aims.
  */
 export const steeredAt = <A, const F extends string>(
 	space: Space<A>,
 	aims: Aims<A, F>
-): Steered<A, F> => {
-	const entries = Rec.toEntries(aims)
-	return steered((steering) =>
+): Steered<A, F> => steeredAtList(space, Rec.toEntries(aims))
+
+/**
+ * A steered space aimed by a list its module builds at run time, a roster mapped or flattened into `[situation, space]`
+ * entries, or an aim at an ordered pair of features, neither of which a record's literal keys state: a case whose turn
+ * aims at a situation an entry names is drawn from the first such entry's space, and every other case from `space`.
+ * A steered space, as steeredAt's.
+ */
+export const steeredAtList = <A, const F extends string>(
+	space: Space<A>,
+	aims: ReadonlyArray<readonly [Reached<F>, Space<A>]>
+): Steered<A, F> =>
+	steered((steering) =>
 		Option.match(
 			Option.flatMap(steering, (pending) =>
-				Arr.findFirst(entries, ([situation]) => pending.aimed(situation))
+				Arr.findFirst(aims, ([situation]) => pending.aimed(situation))
 			),
 			{ onNone: () => space, onSome: ([, aim]) => aim }
 		)
 	)
-}
 
 /**
  * `space`, and beside it the values regressions recorded, each reachable only through its replay token: every case a

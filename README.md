@@ -97,6 +97,11 @@ its budget's docs. Now the aims are one record and the runner reads the rest off
   measured, as before. It is what a property that aims at only some situations, or states a steered budget other than
   its aims' count, is until it aims at every one. A test of the runner's steering under a budget of its own uses
   `steered((steering) => …)`.
+- **`steeredAtList(space, entries)`** (gen.ts) is the same steered space over a list of `[situation, space]` entries
+  its module builds at run time (a roster mapped or flattened, an aim at an ordered pair of features), which no
+  record's literal keys state; steeredAt is it over its record's entries. An `aimed(space, pairs)` the codemod reports
+  it cannot read becomes `steeredAtList(space, pairs)`, its pairs and its properties as they were, so its cases are the
+  cases it drew.
 
 Before you move `vendor/toolchain` past this section, run the codemod from the repository's root, then the
 formatter:
