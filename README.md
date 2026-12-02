@@ -33,7 +33,9 @@ memoized, so a case's count cost grew with the run (grizzle's table-retention: 1
   run). Each heap count moves into an entry, its asserts with it or on what it answers.
 - **What it costs and keys.** One thread per worker and module, warm for every later case of every property that takes
   it; a run interrupted ends its thread and the next run starts one afresh. The thread installs a guard of its own, so
-  its keyable reads and observations are the running property's, as its worker's process's are.
+  its keyable reads and observations are the running property's, as its worker's process's are. Its thread imports its module afresh,
+  beyond its worker's module hook, so the mutator runs an isolate's property from a worker tree, a mutant on disk
+  (mutate/checkout.ts loadingOf), as it runs one that needs `Checkout.dir`.
 
 ## Consumer migration: an aimed space states its situations and its steered budget (2026-12-01)
 

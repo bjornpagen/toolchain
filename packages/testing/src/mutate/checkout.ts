@@ -1,5 +1,6 @@
 import { Array as Arr, Brand, Effect, Record as Rec } from "effect"
 import type { Need, Needs } from "#property.ts"
+import { isIsolateKey } from "#resources/isolate.ts"
 
 /**
  * The directory a worker runs in: the package's directory in the checkout, or, under a mutant whose property runs the
@@ -54,9 +55,10 @@ export const Checkout: Readonly<{ dir: Need<CheckoutDir> }> = {
 
 /**
  * How a property's workers load the repository's code: in process, where its mutants reach them through the module
- * hook (hook.ts), or from a worker tree, for a property that needs Checkout.dir or reads a run need, which opens in
- * the runner's process from the directory its workers run in (property.ts RunNeed), so a mutant reaches it on disk
- * alone.
+ * hook (hook.ts), or from a worker tree, for a property that needs Checkout.dir, reads a run need, which opens in
+ * the runner's process from the directory its workers run in (property.ts RunNeed), or needs an isolate, whose thread
+ * imports its module afresh where the worker's hook does not reach (resources/isolate.ts), so a mutant reaches it on
+ * disk alone.
  */
 export type Loading = "in-process" | "tree"
 
@@ -64,7 +66,10 @@ export type Loading = "in-process" | "tree"
 export const loadingOf = (needs: Needs): Loading =>
 	Arr.some(
 		Rec.values(needs),
-		(need) => need.key === CHECKOUT_DIR || Arr.isReadonlyArrayNonEmpty(need.runNeeds)
+		(need) =>
+			need.key === CHECKOUT_DIR ||
+			isIsolateKey(need.key) ||
+			Arr.isReadonlyArrayNonEmpty(need.runNeeds)
 	)
 		? "tree"
 		: "in-process"

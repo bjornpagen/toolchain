@@ -9,8 +9,10 @@
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
+import { finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
+import { answers, probes } from "#resources/isolate-entries.fixtures.ts"
 import { acts, expectedOf, madeOf } from "#resources/isolate.fixtures.ts"
 import { Scratch } from "#resources/scratch.ts"
 
@@ -57,6 +59,35 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 			original: "\t\t\t\tif (current.ended !== undefined) {\n",
 			replacement: '\t\t\t\tif (current.ended === "never") {\n',
 			why: "A thread ended under an interrupted run is never replaced, so every later case of its worker's properties fails; the interrupted case's next run ends."
+		}
+	]
+})
+
+/**
+ * An isolate runs the checkout's code: an entry run in a property's isolate, its property needing nothing else, answers
+ * by the code on disk where the property's workers run, so a kill's mutant of the isolate's module reaches the thread,
+ * which imports it afresh beyond its worker's module hook (mutate/checkout.ts loadingOf: an isolate's property loads
+ * from a worker tree). Oracle: the specification, the number after the one given.
+ */
+export const anIsolateRunsTheCheckoutsCode = property.exhaust(finite(int(0, 2)), {
+	box: "the numbers 0 to 2, each answered in the isolate",
+	needs: { isolate: probes.need },
+	situations: [],
+	check:
+		({ isolate }) =>
+		(n) =>
+			Effect.gen(function* () {
+				const answered = yield* (yield* isolate).run(answers, n)
+				assert.equal(answered, n + 1)
+			}),
+	oracle: { kind: "specification", name: "the isolate answers the number after the one given" },
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/resources/isolate-entries.fixtures.ts",
+			original: "(n) => n + 1)\n",
+			replacement: "(n) => n + 2)\n",
+			why: "The isolate's module answers wrong; only a thread that imports the mutant from disk, a worker tree's, sees it, so a property of an isolate that loaded in process would pass every mutant of its isolate's code; the property fails."
 		}
 	]
 })

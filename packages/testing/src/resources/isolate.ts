@@ -1,4 +1,4 @@
-import { Effect, Schema, type Scope, Semaphore } from "effect"
+import { Effect, Schema, type Scope, Semaphore, String as Str } from "effect"
 import type { Need } from "#property.ts"
 import type {
 	IsolateActs,
@@ -84,6 +84,18 @@ export class IsolateFailed extends Schema.TaggedError<
 
 /** The thread's entry module: it installs the thread's guard, imports the module and runs what it is sent. */
 const THREAD = new URL("./isolate-thread.ts", import.meta.url)
+
+/** What every isolate need's key begins with: by it the mutator knows a property whose code an isolate loads. */
+const ISOLATE_KEY = "@bjornpagen/testing/resources isolate "
+
+/** The key of `module`'s isolate need. */
+export const isolateKeyOf = (module: string): string => `${ISOLATE_KEY}${module}`
+
+/**
+ * Whether a need is an isolate's (isolateKeyOf): its thread imports the property's code afresh, out of reach of its
+ * worker's module hook, so a mutant reaches it on disk alone (mutate/checkout.ts loadingOf).
+ */
+export const isIsolateKey = (key: string): boolean => Str.startsWith(ISOLATE_KEY)(key)
 
 /** What a thread's step did, made the running property's acts, as if its worker's process had made them. */
 const recorded = (acts: IsolateActs): void => {
@@ -173,7 +185,7 @@ const readied = (module: string, key: string): Effect.Effect<Thread, NeedFailed>
  */
 export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed, Scope.Scope> =>
 	Effect.gen(function* () {
-		const key = keyOf(module)
+		const key = isolateKeyOf(module)
 		let current = yield* readied(module, key)
 		yield* Effect.addFinalizer(() =>
 			Effect.promise(() => current.worker.terminate()).pipe(Effect.asVoid)
@@ -222,9 +234,6 @@ export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed
 		return isolated
 	})
 
-/** The key of `module`'s isolate need. */
-const keyOf = (module: string): string => `@bjornpagen/testing/resources isolate ${module}`
-
 /**
  * `module`'s isolate (the module's doc): `budget` is the CPU, in milliseconds, its open may spend, its thread started
  * and the module imported in it (property.ts Need budget), the module's owner's measured choice.
@@ -243,7 +252,7 @@ export const isolate = (module: string, budget: number): IsolateModule => {
 		return one
 	}
 	const need: Need<Isolate> = {
-		key: keyOf(module),
+		key: isolateKeyOf(module),
 		budget,
 		runNeeds: [],
 		open: Effect.map(isolateOpened(module), Effect.succeed)
