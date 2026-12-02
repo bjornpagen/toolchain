@@ -49,12 +49,13 @@ import { testWorkers } from "#workers.ts"
 /** How many families claim at once, and how many members' ports each claims. */
 type Claiming = Readonly<{ families: number; members: number }>
 
-export const familiesClaimApart = property.explore(
-	(source): Claiming => ({
+export const familiesClaimApart = property.exhaust(
+	finite((source): Claiming => ({
 		families: source.draw(int(1, 4)),
 		members: source.draw(int(1, 3))
-	}),
+	})),
 	{
+		box: "one to four families claiming at once, each claiming one to three members' ports",
 		needs: {},
 		situations: ["several families claiming at once", "a family of several members"],
 		check:

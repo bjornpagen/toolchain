@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Stream, String as Str } from "effect"
+import { Array as Arr, Effect, Option, Stream, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { type MutantPool, servedArgv } from "#mutate/pool.ts"
 import { type Kept, type Kill, Property } from "#property.ts"
@@ -66,6 +66,7 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 							}
 			),
 		keep: () => ({ kind: "unfound", why: "a fixture keeps nothing" }),
+		exhaustible: () => Option.none(),
 		replay: () => Effect.succeed({ kind: "exhausted", cases: 1, box: "the check", measures: [] }),
 		translate: () =>
 			Effect.succeed({ kind: "untranslated", why: "a planted property keeps no token" }),

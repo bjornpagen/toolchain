@@ -17,8 +17,16 @@ import type {
 	StatefulSpec
 } from "#commands.ts"
 import { statefulExplore } from "#commands.ts"
+import { countAtMost } from "#enumerate.ts"
 import type { Oracle } from "#explore.ts"
-import { type FiniteVocabulary, keyOf, type Pending, pendingAt, type Reached } from "#features.ts"
+import {
+	casesToTarget,
+	type FiniteVocabulary,
+	keyOf,
+	type Pending,
+	pendingAt,
+	type Reached
+} from "#features.ts"
 import type { Aimed, FiniteSpace, Gen, Space, Steered } from "#gen.ts"
 import type { Interleaved, InterleaveSpec } from "#interleave.ts"
 import { interleaveExplore } from "#interleave.ts"
@@ -32,6 +40,7 @@ import {
 	type Readying
 } from "#runner/case.ts"
 import { keptOf } from "#runner/keep.ts"
+import { runnerLimits } from "#runner/limits.ts"
 import type { SearchRun, Sense, Verdict } from "#runner/protocol.ts"
 import {
 	type Batching,
@@ -326,10 +335,14 @@ export type ExploreSpec<S, F extends string, N extends Needs, E> = ExploreStated
 		space: Space<S> | Aimed<S, F> | Steered<S, F>
 	}>
 
-/** What an exhaustion states beside its finite space: the box it proves the property inside, in words. */
+/**
+ * What an exhaustion states beside its finite space: the box it proves the property inside, in words. An exhaustion
+ * has no steered phase, so `guide` steers nothing: it names the files its workers perceive the blocks of from before
+ * they load its module, as a check that reads block coverage itself needs (sense.test.ts).
+ */
 export type ExhaustSpec<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
 	RequiredSituations<F> &
-	Readonly<{ box: string }>
+	Readonly<{ box: string; guide?: Guide }>
 
 /**
  * What a batched property states beside its space: cases checked a batch at a time in one evaluation (a type-tier
@@ -420,6 +433,48 @@ const aimPlacesOf = <S, F extends string>(
 	}
 }
 
+/**
+ * A sampled property whose space an exhaustion states better: its space holds `cases`, no more than the `least` cases
+ * the fewest full run of it runs (its floor stream, and the rotating stream's opening round, casesToTarget(0, 0), which
+ * no rotating stream runs fewer cases than), so every case of it, once each, is fewer cases than its sample, and a
+ * proof where the sample is a chance. `toolchain-test load` refuses it (runner/load.ts exhaustibleRefusals): an
+ * exhaustion is the one way to state a property over such a space.
+ */
+export type Exhaustible = Readonly<{ cases: number; least: number }>
+
+/** A property no exhaustion states: an exhaustion itself, or one whose cases are more than a space's draws. */
+const noExhaustion = (): Option.Option<Exhaustible> => Option.none()
+
+/**
+ * Whether a sampled property over `space` under `budget` is Exhaustible: a plain space counted (enumerate.ts
+ * countAtMost, which generates no more cases than the fewest run does); an aimed space when its space and its aims
+ * together hold no more, every case it draws one of theirs; a steered space never, since what it draws is read of a
+ * steering an exhaustion has none of.
+ */
+const exhaustibleOf =
+	<S, F extends string>(space: Space<S> | Aimed<S, F> | Steered<S, F>, budget: CitedBudget) =>
+	(): Option.Option<Exhaustible> => {
+		const least = (budget.floor ?? runnerLimits.floor) + casesToTarget(0, 0)
+		const parts: ReadonlyArray<Gen<S>> =
+			typeof space === "function"
+				? [space]
+				: space.kind === "aimed"
+					? [space.space, ...Arr.map(space.aims, ([, aim]) => aim)]
+					: []
+		if (!Arr.isReadonlyArrayNonEmpty(parts)) {
+			return Option.none()
+		}
+		let cases = 0
+		for (const part of parts) {
+			const counted = countAtMost(part, least - cases)
+			if (Option.isNone(counted)) {
+				return Option.none()
+			}
+			cases += counted.value
+		}
+		return Option.some({ cases, least })
+	}
+
 /** What kind of search a property is, as the report names it. */
 export type PropertyKind = "explore" | "exhaust" | "batched" | "interleave" | "stateful"
 
@@ -438,6 +493,7 @@ type Made = Readonly<{
 	replay: (run: SearchRun, token: string) => Effect.Effect<Verdict>
 	translate: (run: SearchRun, token: string) => Effect.Effect<Translation>
 	keep: (target: unknown) => Keeping
+	exhaustible: () => Option.Option<Exhaustible>
 	ready: Readying
 }>
 
@@ -460,6 +516,7 @@ export class Property {
 	readonly replay: Made["replay"]
 	readonly translate: Made["translate"]
 	readonly keep: Made["keep"]
+	readonly exhaustible: Made["exhaustible"]
 	readonly ready: Made["ready"]
 
 	constructor(made: Made) {
@@ -473,6 +530,7 @@ export class Property {
 		this.replay = made.replay
 		this.translate = made.translate
 		this.keep = made.keep
+		this.exhaustible = made.exhaustible
 		this.ready = made.ready
 	}
 }
@@ -532,15 +590,17 @@ const spaceUnderOf =
 const exploredAs =
 	(kind: "explore" | "interleave" | "stateful") =>
 	<S, F extends string, N extends Needs, E>(spec: ExploreSpec<S, F, N, E>): Property =>
-		exploredUnder(kind, spec, spec.budget ?? {})
+		exploredUnder(kind, spec, spec.budget ?? {}, noExhaustion)
 
 /**
- * An explored property of `kind` under `budget`: its cases one an evaluation, its search an exploration.
+ * An explored property of `kind` under `budget`: its cases one an evaluation, its search an exploration, Exhaustible
+ * as `exhaustible` says (an explore's space counted, none for a harness whose case is more than its space's draw).
  */
 const exploredUnder = <S, F extends string, N extends Needs, E>(
 	kind: "explore" | "interleave" | "stateful",
 	spec: ExploreSpec<S, F, N, E>,
-	budget: CitedBudget
+	budget: CitedBudget,
+	exhaustible: Made["exhaustible"]
 ): Property => {
 	const searched = searchedOf(spec.situations, spec.kept, senseOf(spec.guide))
 	const drawing: Drawing<S, F> = {
@@ -557,6 +617,7 @@ const exploredUnder = <S, F extends string, N extends Needs, E>(
 		kills: spec.kills,
 		...boundedBy({ ...spec, budget }, exploreSearch(searched, oneByOne), searched),
 		keep: keepingOf(drawing, aimPlacesOf(spec.space, spec.situations)),
+		exhaustible,
 		ready: casesReadied(drawing, spec.needs, spec.check)
 	})
 }
@@ -614,14 +675,19 @@ export const property = {
 		spec: ExploreStated<S, F, N, E> & Situated<P, F> & FiniteVocabulary<F>
 	): Property => {
 		const { situations, budget } = situatedOf(space, spec)
-		return exploredUnder("explore", { ...spec, situations, budget, space }, budget)
+		return exploredUnder(
+			"explore",
+			{ ...spec, situations, budget, space },
+			budget,
+			exhaustibleOf(space, budget)
+		)
 	},
 	/** Every case of a finite space: passing is a proof inside the box it names. */
 	exhaust: <S, const F extends string, N extends Needs, E>(
 		space: FiniteSpace<S>,
 		spec: ExhaustSpec<S, F, N, E>
 	): Property => {
-		const searched = searchedOf(spec.situations, spec.kept, { kind: "notes" })
+		const searched = searchedOf(spec.situations, spec.kept, senseOf(spec.guide))
 		const drawing: Drawing<S, F> = {
 			situations: spec.situations,
 			spaceUnder: () => space,
@@ -636,6 +702,7 @@ export const property = {
 			kills: spec.kills,
 			...boundedBy(spec, exhaustSearch(searched, spec.box, 1), searched),
 			keep: keepingOf(drawing, []),
+			exhaustible: noExhaustion,
 			ready: casesReadied(drawing, spec.needs, spec.check)
 		})
 	},
@@ -665,6 +732,7 @@ export const property = {
 				searched
 			),
 			keep: keepingOf(drawing, aimPlacesOf(space, situated.situations)),
+			exhaustible: exhaustibleOf(space, situated.budget),
 			ready: batchesReadied(drawing, spec.needs, checkAll)
 		})
 	},
@@ -693,6 +761,7 @@ export const property = {
 			kills: spec.kills,
 			...boundedBy(spec, exhaustSearch(searched, spec.box, batchingOf(spec).group), searched),
 			keep: keepingOf(drawing, []),
+			exhaustible: noExhaustion,
 			ready: batchesReadied(drawing, spec.needs, checkAll)
 		})
 	},
@@ -720,7 +789,8 @@ export const property = {
 		return exploredUnder(
 			"interleave",
 			interleaveExplore(space, { ...spec, situations, budget }),
-			budget
+			budget,
+			noExhaustion
 		)
 	},
 	/**

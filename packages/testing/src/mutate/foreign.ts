@@ -1,4 +1,4 @@
-import { Array as Arr, type Context, Effect, Stream, String as Str } from "effect"
+import { Array as Arr, type Context, Effect, Option, Stream, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import type { MutantPool } from "#mutate/pool.ts"
 import type { Subject } from "#mutate/schedule.ts"
@@ -82,6 +82,7 @@ export const foreignSubject = (module: string): Subject => ({
 							}
 			),
 		keep: () => ({ kind: "unfound", why: "a foreign module keeps nothing" }),
+		exhaustible: () => Option.none(),
 		replay: () =>
 			Effect.succeed({ kind: "exhausted", cases: 1, box: "the module's run", measures: [] }),
 		translate: () =>

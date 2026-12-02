@@ -42,6 +42,7 @@ export type Fault =
 	| "an export that is no property"
 	| "an exit as it loads"
 	| "a handle left open"
+	| "a sample of a space an exhaustion states"
 
 /** A case: the module that fails to load, if any, and whether the fixture is changed to throw before the second run. */
 export type Package = Readonly<{ fault: Fault; fixtureThrows: boolean }>
@@ -55,7 +56,8 @@ export const packages = finite((source): Package => ({
 			"a throwing initializer",
 			"an export that is no property",
 			"an exit as it loads",
-			"a handle left open"
+			"a handle left open",
+			"a sample of a space an exhaustion states"
 		] as const)
 	),
 	fixtureThrows: source.draw(boolean)
@@ -64,7 +66,11 @@ export const packages = finite((source): Package => ({
 /** The consumer's layout: the library linked, in git, with its lockfile and TypeScript, so its loads are keyed. */
 const layout: Layout = { library: "link", git: true, lockfile: true, typescript: true }
 
-/** A property module's imports and the spec every property of these modules shares; the properties never run. */
+/**
+ * A property module's imports and the spec every property of these modules shares; the properties never run. Each
+ * samples a space of more than 2^20 cases, more than any run's fewest, so the load refuses none of them as one an
+ * exhaustion states (load.ts exhaustibleRefusals), but the fault's sample of 100.
+ */
 const PROLOGUE = Arr.join(
 	[
 		'import { Effect } from "effect"',
@@ -83,22 +89,24 @@ const faultText = (fault: Fault): Option.Option<string> => {
 			return Option.none()
 		case "a temporal dead zone":
 			return Option.some(
-				`${PROLOGUE}export const read = property.explore(int(0, size), spec)\nconst size = 9\n`
+				`${PROLOGUE}export const read = property.explore(int(0, 2 ** 20 + size), spec)\nconst size = 9\n`
 			)
 		case "a throwing initializer":
 			return Option.some(
-				`${PROLOGUE}const size: number = (() => {\n\tthrow new Error("an initializer throws")\n})()\nexport const thrown = property.explore(int(0, size), spec)\n`
+				`${PROLOGUE}const size: number = (() => {\n\tthrow new Error("an initializer throws")\n})()\nexport const thrown = property.explore(int(0, 2 ** 20 + size), spec)\n`
 			)
 		case "an export that is no property":
 			return Option.some(`${PROLOGUE}export const helper = 9\n`)
 		case "an exit as it loads":
 			return Option.some(
-				`${PROLOGUE}process.exit(0)\nexport const exited = property.explore(int(0, 9), spec)\n`
+				`${PROLOGUE}process.exit(0)\nexport const exited = property.explore(int(0, 2 ** 20 + 9), spec)\n`
 			)
 		case "a handle left open":
 			return Option.some(
-				`${PROLOGUE}setInterval(() => undefined, 1000)\nexport const held = property.explore(int(0, 9), spec)\n`
+				`${PROLOGUE}setInterval(() => undefined, 1000)\nexport const held = property.explore(int(0, 2 ** 20 + 9), spec)\n`
 			)
+		case "a sample of a space an exhaustion states":
+			return Option.some(`${PROLOGUE}export const small = property.explore(int(0, 99), spec)\n`)
 	}
 }
 
@@ -116,6 +124,8 @@ const faultMessage = (fault: Fault): Option.Option<string> => {
 			return Option.some("test/fault.test.ts#helper is neither a Property nor a Family")
 		case "an exit as it loads":
 			return Option.some("its process ended before it reported")
+		case "a sample of a space an exhaustion states":
+			return Option.some("test/fault.test.ts#small samples a space of 100 cases, no more than the ")
 	}
 }
 
@@ -141,11 +151,14 @@ const filesOf = (drawn: Package): ConsumerFiles => [
 		"test.config.ts",
 		`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
 	],
-	["test/plain.test.ts", `${PROLOGUE}export const plain = property.explore(int(0, 9), spec)\n`],
+	[
+		"test/plain.test.ts",
+		`${PROLOGUE}export const plain = property.explore(int(0, 2 ** 20 + 9), spec)\n`
+	],
 	["test/shared.ts", FIXTURE],
 	[
 		"test/fixtured.test.ts",
-		`${PROLOGUE}import { shared } from "./shared.ts"\nexport const fixtured = property.explore(int(0, shared), spec)\n`
+		`${PROLOGUE}import { shared } from "./shared.ts"\nexport const fixtured = property.explore(int(0, 2 ** 20 + shared), spec)\n`
 	],
 	...Option.match(faultText(drawn.fault), {
 		onNone: () => [],
@@ -301,7 +314,7 @@ const testModule = (
 ): Module => ({
 	path,
 	imports: [...PROPERTY_IMPORTS, ...own],
-	body: `${SPEC}export const ${name} = property.explore(int(0, ${bound}), spec)\n`
+	body: `${SPEC}export const ${name} = property.explore(int(0, 2 ** 20 + ${bound}), spec)\n`
 })
 
 /** The fixtures, by what imports them: each imports Effect and the deeper fixture. */

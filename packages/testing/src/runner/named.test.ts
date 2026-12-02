@@ -9,6 +9,7 @@
  */
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
+import { finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
@@ -20,7 +21,8 @@ import {
 } from "#runner/named.fixtures.ts"
 import { loadPackage } from "#runner/run.ts"
 
-export const namedArguments = property.explore(selections, {
+export const namedArguments = property.exhaust(finite(selections), {
+	box: "every selection of none to three of the roster's arguments, in order",
 	needs: { directory: Scratch.dir },
 	situations: [
 		"no argument, every property",

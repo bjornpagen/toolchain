@@ -7,11 +7,12 @@
  */
 import { Array as Arr, Effect, Equal, Option } from "effect"
 import { assert } from "#assert.ts"
-import { array, boolean } from "#gen.ts"
+import { array, boolean, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { BRANCH_FILE, perceivedEach } from "#sense.fixtures.ts"
 
-export const senseIndependence = property.explore(array(boolean, { min: 2, max: 5 }), {
+export const senseIndependence = property.exhaust(finite(array(boolean, { min: 2, max: 5 })), {
+	box: "every run of two to five cases, each taking the branch or skipping it",
 	needs: {},
 	situations: ["a skip after a take", "a take after a skip", "two skips in a row"],
 	guide: { blocks: [BRANCH_FILE] },

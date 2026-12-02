@@ -14,6 +14,25 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a space an exhaustion states is never sampled (2026-12-01)
+
+A sampled property (`property.explore`, `property.batched`) over a space of a few cases ran each of them again and
+again: a full run is at least its floor stream and the rotating stream's opening round (38 + 183 cases at the runner's
+budgets), so grizzle's fingerprint pastLongest ran its 2 cases hundreds of times. Now `toolchain-test load` (in `pnpm check`)
+refuses every sampled property whose space holds no more cases than its fewest full run, naming each with its count:
+an exhaustion of it runs each case once, fewer cases, and is a proof. An aimed space counts its space and its aims
+together; a steered space, an interleaving and a stateful machine are never counted. A run counts nothing.
+
+To migrate:
+
+1. **Run `toolchain-test load`** in each package and read its refusals: each names `<module>#<export>` and the count.
+2. **Restate each as an exhaustion**: `property.exhaust(finite(space), { box, ... })` (`property.exhaustBatched` for a
+   batched one), its `box` the space in words. A space whose value the check never reads is
+   `finite(constant(undefined))`, one case. A property that guided its search by blocks only so its workers read
+   coverage from before they load keeps its `guide`, which steers no exhaustion.
+3. **A check that draws from a large space of its own (`c.draw`) samples more than its space holds**: put that draw in
+   the space, which is then as large as what is sampled, and keep it sampled.
+
 ## Consumer migration: a kept child is read as far as it goes, native or Node (2026-12-02)
 
 The guard reads every live child's record directory at each drain, its record and each strace trace in it, up to the

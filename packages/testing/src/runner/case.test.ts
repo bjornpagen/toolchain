@@ -456,9 +456,10 @@ export const heldUntilRetired = property.explore(holdingHistories, {
 	]
 })
 
-export const releasedNeedsClose = property.explore(
-	(source) => ({ cycles: source.draw(int(1, 4)), kept: source.draw(int(0, 2)) }),
+export const releasedNeedsClose = property.exhaust(
+	finite((source) => ({ cycles: source.draw(int(1, 4)), kept: source.draw(int(0, 2)) })),
 	{
+		box: "a need opened and released one to four times, beside none to two other needs held open",
 		needs: {},
 		situations: [],
 		check: () => (shape) =>

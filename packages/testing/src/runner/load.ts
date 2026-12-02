@@ -337,6 +337,28 @@ export const discover = (
 		Arr.flatten
 	)
 
+/**
+ * The load's refusal of these properties' sampled searches over spaces an exhaustion states better (property.ts
+ * Exhaustible), every one of them named in one failure, so a module's load lists all it must restate; none when no
+ * property is one. A run never counts a space: only `toolchain-test load` asks, once per module and closure.
+ */
+export const exhaustibleRefusals = (
+	path: string,
+	discovered: ReadonlyArray<Discovered>
+): Effect.Effect<void, LoadFailed> => {
+	const refused = Arr.flatMap(discovered, ({ id, property }) =>
+		Option.match(property.exhaustible(), {
+			onNone: () => [],
+			onSome: ({ cases, least }) => [
+				`${id} samples a space of ${cases} cases, no more than the ${least} the fewest full run of it runs: state it property.exhaust(finite(space), { box }) (property.exhaustBatched for a batched one), which runs each case once and is a proof`
+			]
+		})
+	)
+	return Arr.isReadonlyArrayNonEmpty(refused)
+		? Effect.fail(LoadFailed.make({ path, message: Arr.join(refused, "\n") }))
+		: Effect.void
+}
+
 /** Where a property identity points: its module, its export, and a family's key. */
 export type Pointed = Readonly<{ module: string; name: string; key: Option.Option<string> }>
 

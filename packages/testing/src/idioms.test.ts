@@ -351,36 +351,43 @@ export const randomReach = property.explore(reachCase, {
 	]
 })
 
-/** UUIDs are canonical, of their version, with RFC 9562's variant. */
-export const uuidForm = property.explore(uuidVersion, {
-	needs: {},
-	situations: [],
-	check: (_resources, c) => (version) =>
-		Effect.sync(() => {
-			const value = c.draw(uuid(version))
-			assert.ok(CANONICAL_UUID.test(value), `${value} is a canonical UUID`)
-			assert.deepEqual(
-				{
-					version: Str.slice(14, 15)(value),
-					simplest: generate(recorder(), uuid(version), simplestChooser).value
-				},
-				{
-					version: `${version}`,
-					simplest: `00000000-0000-${version}000-8000-000000000000`
-				}
-			)
-		}),
-	oracle: { kind: "specification", name: "RFC 9562's canonical form, version and variant" },
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/values.ts",
-			original: "\t\tconst randomB = hex(0x8000 | source.choose(0, 0x3fff), 4)",
-			replacement: "\t\tconst randomB = hex(0xc000 | source.choose(0, 0x3fff), 4)",
-			why: "A UUID's variant bits are 11 where RFC 9562 has 10; the uuid form property fails."
-		}
-	]
-})
+/** UUIDs are canonical, of their version, with RFC 9562's variant: a case is a version and a UUID of it. */
+export const uuidForm = property.explore(
+	(source) => {
+		const version = source.draw(uuidVersion)
+		return { version, value: source.draw(uuid(version)) }
+	},
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			({ version, value }) =>
+				Effect.sync(() => {
+					assert.ok(CANONICAL_UUID.test(value), `${value} is a canonical UUID`)
+					assert.deepEqual(
+						{
+							version: Str.slice(14, 15)(value),
+							simplest: generate(recorder(), uuid(version), simplestChooser).value
+						},
+						{
+							version: `${version}`,
+							simplest: `00000000-0000-${version}000-8000-000000000000`
+						}
+					)
+				}),
+		oracle: { kind: "specification", name: "RFC 9562's canonical form, version and variant" },
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/values.ts",
+				original: "\t\tconst randomB = hex(0x8000 | source.choose(0, 0x3fff), 4)",
+				replacement: "\t\tconst randomB = hex(0xc000 | source.choose(0, 0x3fff), 4)",
+				why: "A UUID's variant bits are 11 where RFC 9562 has 10; the uuid form property fails."
+			}
+		]
+	}
+)
 
 /** Collections shuffle without repeating, every arrangement once. */
 export const shuffledArrangements = property.exhaust(finite(shuffleBox), {

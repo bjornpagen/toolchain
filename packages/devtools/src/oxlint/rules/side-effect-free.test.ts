@@ -19,6 +19,7 @@
  * broken.
  */
 import { assert } from "@bjornpagen/testing/assert"
+import { finite } from "@bjornpagen/testing/gen"
 import { property } from "@bjornpagen/testing/property"
 import { Effect, Option } from "effect"
 import {
@@ -93,7 +94,8 @@ export const markedFunctionRefusals = property.explore(programs, {
 })
 
 /** Holds a proof's own module to the claims the options make of it. */
-export const proofModuleClaims = property.explore(homes, {
+export const proofModuleClaims = property.exhaust(finite(homes), {
+	box: "a proof's own module of its four functions (proven, a factory, a higher-order function and a constant), each kept or broken",
 	needs: {},
 	situations: ["a claim kept", "a claim broken"],
 	check: (_resources, c) => (home) =>

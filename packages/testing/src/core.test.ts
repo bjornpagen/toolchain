@@ -29,7 +29,7 @@ import {
 	tokenFeaturesOf,
 	weightLists
 } from "#core.fixtures.ts"
-import { countWithin, sizeOf } from "#enumerate.ts"
+import { countAtMost, countWithin, sizeOf } from "#enumerate.ts"
 import { array, constant, int, type Weighted, weighted } from "#gen.ts"
 import { property } from "#property.ts"
 import { between, biased, caseSeed, floorSeed, rotatingSeed, wordsOf } from "#random.ts"
@@ -333,7 +333,10 @@ export const chooserSpreads = property.explore(seededRanges, {
 	]
 })
 
-/** Enumeration yields every case of a generator once, in its specified order, and counts them all. */
+/**
+ * Enumeration yields every case of a generator once, in its specified order, and counts them all; a count to at most
+ * `most` (countAtMost, what the load asks of a sampled space) is the whole count at its size, and none a case below it.
+ */
 export const enumerationOrder = property.explore(shapeOf(2), {
 	needs: {},
 	situations: [
@@ -349,8 +352,18 @@ export const enumerationOrder = property.explore(shapeOf(2), {
 			const expected = enumerationOf(shape)
 			const size = yield* sizeOf(generatorOf(shape))
 			assert.deepEqual(
-				{ values: everyValue(generatorOf(shape)), size },
-				{ values: expected, size: expected.length }
+				{
+					values: everyValue(generatorOf(shape)),
+					size,
+					atItsSize: countAtMost(generatorOf(shape), expected.length),
+					belowItsSize: countAtMost(generatorOf(shape), expected.length - 1)
+				},
+				{
+					values: expected,
+					size: expected.length,
+					atItsSize: Option.some(expected.length),
+					belowItsSize: Option.none()
+				}
 			)
 		}),
 	oracle: {
@@ -364,6 +377,20 @@ export const enumerationOrder = property.explore(shapeOf(2), {
 			original: "\t\tvalues[at] = value + 1",
 			replacement: "\t\tvalues[at] = Math.min(value + 2, tape.hi[at] ?? 0)",
 			why: "Enumeration counts each decision up by two, skipping every other value below its highest; the enumeration property fails."
+		},
+		{
+			file: "packages/testing/src/enumerate.ts",
+			original: "\t\tif (cases === most) {\n\t\t\treturn Option.none()\n\t\t}\n",
+			replacement: "",
+			why: "A count to at most `most` counts on past it, so a space a case larger is answered with its whole count; the enumeration property fails below its size."
+		},
+		{
+			file: "packages/testing/src/enumerate.ts",
+			original:
+				"\t\tbelow += (first.generated.tape.hi[at] ?? 0) - (first.generated.tape.values[at] ?? 0)\n",
+			replacement:
+				"\t\tbelow += (first.generated.tape.hi[at] ?? 0) - (first.generated.tape.values[at] ?? 0) + 1\n",
+			why: "The first case's bound counts each decision's own value among those above it, so a space of one range is taken as a case larger than it is and answered none at its size; the enumeration property fails."
 		}
 	]
 })

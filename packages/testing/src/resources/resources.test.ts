@@ -26,7 +26,7 @@ import { ChildProcessSpawner } from "effect/process"
 import { assert } from "#assert.ts"
 import { awaitFact } from "#fact.ts"
 import type { Reached } from "#features.ts"
-import { array, boolean, element, finite, int } from "#gen.ts"
+import { array, boolean, constant, element, finite, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { type Case, property } from "#property.ts"
@@ -170,7 +170,8 @@ export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 
 	]
 })
 
-export const derivedKeepsItsOrigin = property.explore(int(0, 3), {
+export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)), {
+	box: "one template derived from another, its clone read: the case draws nothing, each run's template its own by a fresh token",
 	needs: { services },
 	situations: [],
 	check:
@@ -232,7 +233,8 @@ export const derivedKeepsItsOrigin = property.explore(int(0, 3), {
 	]
 })
 
-export const builtOnce = property.explore(int(2, 8), {
+export const builtOnce = property.exhaust(finite(int(2, 8)), {
+	box: "two to eight builders opening one unbuilt template at once",
 	needs: { services },
 	situations: ["two builders at once", "many builders at once"],
 	check:
@@ -535,7 +537,8 @@ export const pooledOnce = property.explore(array(boolean, { min: 1, max: 12 }), 
 	kills: []
 })
 
-export const clonedAsAsked = property.explore(int(0, 50), {
+export const clonedAsAsked = property.exhaust(finite(int(0, 50)), {
+	box: "a case holding its clone 0 to 50 ms",
 	needs: { services },
 	situations: [],
 	check:
@@ -593,7 +596,8 @@ export const clonedAsAsked = property.explore(int(0, 50), {
 	]
 })
 
-export const staleCollected = property.explore(int(1, 3), {
+export const staleCollected = property.exhaust(finite(int(1, 3)), {
+	box: "one to three clones of an ended worker",
 	needs: { services },
 	situations: ["one clone of an ended worker", "several clones of an ended worker"],
 	check:
@@ -2162,7 +2166,8 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 	]
 })
 
-export const roleSettingCloned = property.explore(int(0, 3), {
+export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
+	box: "one template whose build sets a role's setting in its database, its clone read: the case draws nothing, each run's role its own by a fresh token",
 	needs: { services },
 	situations: [],
 	check:

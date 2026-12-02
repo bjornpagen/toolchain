@@ -8,7 +8,7 @@
  */
 import { Effect, Exit, FileSystem, Option, Scope, String as Str } from "effect"
 import { assert } from "#assert.ts"
-import { array, int } from "#gen.ts"
+import { array, finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { ENDINGS, madeAndEnded, madeGen, PLACES } from "#resources/scratch.fixtures.ts"
@@ -18,7 +18,8 @@ import { moduleClosureAt } from "#runner/module-closure.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 
-export const scratchOwn = property.explore(array(int(0, 3), { min: 0, max: 4 }), {
+export const scratchOwn = property.exhaust(finite(array(int(0, 3), { min: 0, max: 4 })), {
+	box: "a case writing none to four files, each named by its place and one of four contents",
 	needs: {},
 	situations: ["an empty scratch directory", "a scratch directory with files"],
 	check: (_resources, c) => (files) =>
@@ -62,7 +63,8 @@ export const scratchOwn = property.explore(array(int(0, 3), { min: 0, max: 4 }),
 	]
 })
 
-export const scratchOutlivesNoProcess = property.explore(madeGen, {
+export const scratchOutlivesNoProcess = property.exhaust(finite(madeGen), {
+	box: "a maker ending by its scope closed, an exit or a kill, its directory in the run's temporary directory or the cache's, holding none to three files",
 	needs: { checkout: Checkout.dir },
 	situations: [...ENDINGS, ...PLACES],
 	check:

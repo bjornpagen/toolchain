@@ -100,6 +100,36 @@ export const countWithin = (
 	})
 
 /**
+ * How many cases a generator's space holds, counted as sizeOf counts it, when that is at most `most`, and none when it
+ * holds more: what the load asks of an explored space, whether an exhaustion of it runs no more cases than the fewest a
+ * sampled search of it does (property.ts exhaustibleOf). It never generates more than `most` cases, and a space whose
+ * first case alone shows it holds more is answered after that one: every decision of the first case can take each value
+ * above its simplest with every earlier decision kept, and each such prefix leads to a case of its own, so a space holds
+ * at least one case more than the sum over its first case's decisions of how far each lies below its highest.
+ */
+export const countAtMost = (generator: Gen<unknown>, most: number): Option.Option<number> => {
+	const recorded = recorder()
+	const first = enumerated(recorded, generator, firstBranch)
+	let below = 1
+	for (let at = 0; at < first.generated.tape.length; at += 1) {
+		below += (first.generated.tape.hi[at] ?? 0) - (first.generated.tape.values[at] ?? 0)
+	}
+	if (below > most) {
+		return Option.none()
+	}
+	let cases = 1
+	let branch = first.next
+	while (Option.isSome(branch)) {
+		if (cases === most) {
+			return Option.none()
+		}
+		branch = enumerated(recorded, generator, branch.value).next
+		cases += 1
+	}
+	return Option.some(cases)
+}
+
+/**
  * How many cases a generator's space holds, counted by generating alone before any property runs, every case on one
  * recorder's buffers. The count yields to the event loop as often as the runtime yields a fiber, once every
  * MaxOpsBeforeYield of its cases, so the deadline of the test it runs in can end the count of a space too large to

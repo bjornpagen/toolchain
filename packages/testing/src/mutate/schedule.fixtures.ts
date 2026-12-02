@@ -59,6 +59,7 @@ export const fakeProperty = (seen: Ref.Ref<Seen>, guide: Sense): Property =>
 		needs: {},
 		guide,
 		keep: () => ({ kind: "unfound", why: "a fixture keeps nothing" }),
+		exhaustible: () => Option.none(),
 		search: (run) =>
 			Effect.gen(function* () {
 				yield* Ref.update(seen, (s) => ({ ...s, reaches: [...s.reaches, run.reach] }))

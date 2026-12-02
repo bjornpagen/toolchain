@@ -2,17 +2,18 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Array as Arr, Cause, Effect, Option, Schema } from "effect"
 import { reportOf, type ModuleVerdict } from "#runner/load-report.ts"
-import { discover } from "#runner/load.ts"
+import { discover, exhaustibleRefusals } from "#runner/load.ts"
 import { answeredChunk } from "#runner/resolutions.ts"
 
 /**
  * One test module loaded apart (`toolchain-test load`, loads.ts), in a process of its own, which its entry
  * (load-entry.ts) runs once it holds the resolutions its parent handed it: the module imported through the runner's own
  * discover, as a worker loads a property's module, so a module that throws as it loads, or exports anything but
- * properties, fails here as it fails a run. Whatever its module came to, the process writes its compile cache, reports
- * on its descriptor 3 (load-report.ts: its verdict and what Node resolved for it that it was not handed, every specifier
- * of its module's closure resolved before any module of it ran, so a module that throws hands back its whole closure
- * too), closes the descriptor and returns, its effect never failing, so Effect's runMain calls no process.exit; it ends
+ * properties, fails here as it fails a run; and a module one of whose sampled properties an exhaustion states better
+ * fails here alone (load.ts exhaustibleRefusals). Whatever its module came to, the process writes its compile cache,
+ * reports on its descriptor 3 (load-report.ts: its verdict and what Node resolved for it that it was not handed, every
+ * specifier of its module's closure resolved before any module of it ran, so a module that throws hands back its whole
+ * closure too), closes the descriptor and returns, its effect never failing, so Effect's runMain calls no process.exit; it ends
  * as its event loop drains, or its parent ends its process group, whatever its module left open.
  *
  *   node runner/load-entry.ts <package root> <module>
@@ -44,7 +45,8 @@ const main = Effect.gen(function* () {
 	if (root === undefined || module === undefined || Arr.isReadonlyArrayNonEmpty(extra)) {
 		return yield* LoadUnasked.make({ message: "load-entry.ts takes a package root and one module" })
 	}
-	yield* discover(root, [module])
+	const discovered = yield* discover(root, [module])
+	yield* exhaustibleRefusals(module, discovered)
 })
 
 NodeRuntime.runMain(

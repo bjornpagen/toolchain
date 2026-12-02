@@ -1,7 +1,8 @@
 /**
  * `toolchain-test load` (runner/loads.ts) over a consumer package in a git repository. loadsOnce runs it twice: the first run loads
  * every test module apart and fails exactly on a module that throws as it loads (a const read in its temporal dead
- * zone, an initializer that throws, an export that is no property), naming it with what it threw; the second loads
+ * zone, an initializer that throws, an export that is no property), naming it with what it threw, and on one sampling a
+ * space of fewer cases than its fewest run (property.ts Exhaustible), naming the property and its count; the second loads
  * only the modules with no cached load, the failing one again, and a module whose fixture was changed to throw since,
  * which then fails, its closure new though its path is the same; every other module is cached and loads nothing. Each
  * case writes its consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it) and runs the
@@ -34,7 +35,7 @@ import {
 } from "#runner/loads.fixtures.ts"
 
 export const loadsOnce = property.exhaust(packages, {
-	box: "a module reading a const in its temporal dead zone, one whose initializer throws, one exporting no property, one exiting as it loads, one leaving a handle open, or none, beside a module that loads and one that loads through a fixture changed to throw between the runs or not",
+	box: "a module reading a const in its temporal dead zone, one whose initializer throws, one exporting no property, one exiting as it loads, one leaving a handle open, one sampling a space of 100 cases, or none, beside a module that loads and one that loads through a fixture changed to throw between the runs or not",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -51,7 +52,7 @@ export const loadsOnce = property.exhaust(packages, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "load fails exactly on the modules that throw as they load or end their process before it reports, naming each with what it threw, ends every process whatever its module left open, and loads a module again exactly when its closure has no cached load"
+		name: "load fails exactly on the modules that throw as they load, end their process before it reports or sample a space an exhaustion states, naming each with what it threw or the property and its count, ends every process whatever its module left open, and loads a module again exactly when its closure has no cached load"
 	},
 	kept: [],
 	kills: [
@@ -68,6 +69,18 @@ export const loadsOnce = property.exhaust(packages, {
 			replacement:
 				"\t\treturn Effect.succeed([])\n\t\treturn Effect.fail(\n\t\t\tLoadFailed.make({\n\t\t\t\tpath,\n\t\t\t\tmessage: `",
 			why: "Discover takes an export that is no property as nothing, so a module exporting a helper loads, though every run refuses it; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/load-child.ts",
+			original: "\tyield* exhaustibleRefusals(module, discovered)\n",
+			replacement: "\tyield* Effect.void\n",
+			why: "The load counts no space, so a module sampling a space of 100 cases, which an exhaustion runs once each, loads; the property fails."
+		},
+		{
+			file: "packages/testing/src/property.ts",
+			original: "\t\tconst least = (budget.floor ?? runnerLimits.floor) + casesToTarget(0, 0)\n",
+			replacement: "\t\tconst least = budget.floor ?? runnerLimits.floor\n",
+			why: "A sample's fewest run is taken as its floor stream alone, the rotating stream's opening round left out, so a space of 100 cases, more than the floor and fewer than the run, is sampled; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/loads.ts",
