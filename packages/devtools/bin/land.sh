@@ -5,9 +5,7 @@
 # upstream, runs the repository's `trunk` script on a batch of landings and pushes upstream only what passed. Each step
 # is a command a lane would type (the jj-lanes skill):
 #
-#   jj git fetch --remote hub                     the hub's trunk, <trunk>@hub, which the workspace tracks
-#   jj bookmark set <trunk> -r <trunk>@hub -B     the workspace's trunk bookmark is the hub's again, whatever an
-#                                                 earlier landing whose push was refused left it at
+#   jj git fetch --remote hub                     the hub's trunk, <trunk>@hub
 #   jj rebase -b @ -o <trunk>@hub                 the workspace's commits onto it; a commit that conflicts is refused,
 #                                                 and the conflict stays in the workspace for its lane to resolve
 #   jj fix                                        the formatter on the files the landing's commits change, each commit
@@ -20,9 +18,13 @@
 #                                                 typecheck of what changed (`pnpm types`, turbo replaying every
 #                                                 package whose inputs did not), and the test files the landing adds or
 #                                                 changes, by path, each in the package whose test.config.ts holds it
-#   jj bookmark set <trunk> -r @-                 a forward move, which jj refuses for a commit off the trunk
-#   jj git push --remote hub -b <trunk>           a fast-forward of the hub's trunk, which jj pushes only while the hub
-#                                                 still holds the trunk it fetched; trunk@<repo> starts by itself
+#   git push hub <commit>:refs/heads/<trunk>      the gated commit, by its id, as a fast-forward of the hub's trunk,
+#                                                 which git refuses once the trunk is no ancestor of it (no force is
+#                                                 ever passed); trunk@<repo> starts by itself
+#
+# A landing names no bookmark of its own: the local trunk bookmark is the repository's, shared by every jj workspace of
+# it, so another landing moves it while this one's gate runs, and a landing that set it to its own commit was refused
+# as a sideways move after a green gate. What lands is the commit the gate checked, named by its id.
 #
 # A push the hub refuses because its trunk moved since the fetch (another landing's) is landed again from the fetch:
 # rebased onto the new trunk and gated on what lands then. Whoever pushes first wins, and the other lands on top of it.
@@ -65,8 +67,6 @@ runner() {
 while :; do
 	jj git fetch --remote hub
 	trunk=$(jj log --no-graph -r "$branch@hub" -T commit_id)
-	jj --quiet bookmark track "$branch@hub"
-	jj bookmark set "$branch" -r "$branch@hub" --allow-backwards
 	jj rebase -b @ -o "$branch@hub"
 	conflicted=$(jj log --no-graph -r "($branch@hub..@-) & conflicts()" -T 'commit_id.short() ++ " "')
 	[ -z "$conflicted" ] ||
@@ -98,9 +98,10 @@ while :; do
 	unset IFS
 	set +f
 	commit=$(jj log --no-graph -r @- -T commit_id)
-	jj bookmark set "$branch" -r @-
 	printf 'toolchain-land: pushing %s onto the hub'"'"'s %s %s\n' "$commit" "$branch" "$trunk" >&2
-	if jj git push --remote hub -b "$branch"; then
+	# --no-verify: the thin gate above is the landing's whole check, and jj, which pushed before, ran no git hook.
+	if git push --no-verify --quiet hub "$commit:refs/heads/$branch"; then
+		jj git fetch --remote hub
 		exit 0
 	fi
 	jj git fetch --remote hub

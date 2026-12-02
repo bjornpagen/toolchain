@@ -413,6 +413,35 @@ const laneOf = Effect.fn("laneOf")(function* (
 	return lane
 })
 
+/**
+ * A lane that is another jj workspace of `of`'s repository, as `jj workspace add` makes one (a git worktree of the
+ * repository beside it, every bookmark the repository's, shared with `of`), its working copy on `branch`, the trunk,
+ * with the stand-in formatter installed where the repository's oxfmt is.
+ */
+const workspaceOf = Effect.fn("workspaceOf")(function* (
+	sandbox: Sandbox,
+	of: string,
+	name: string,
+	branch: string
+) {
+	const fs = yield* FileSystem.FileSystem
+	const lane = `${sandbox.dir}/${name}`
+	yield* jjDone(sandbox, of, [
+		"jj",
+		"workspace",
+		"add",
+		"--name",
+		name,
+		"-r",
+		`${branch}@hub`,
+		lane
+	])
+	yield* fs.makeDirectory(`${lane}/node_modules/.bin`, { recursive: true })
+	yield* fs.writeFileString(`${lane}/node_modules/.bin/oxfmt`, FORMATTER)
+	yield* fs.chmod(`${lane}/node_modules/.bin/oxfmt`, 0o755)
+	return lane
+})
+
 /** A lane's finished commit of `text` as `file`: written, then `jj commit`, so @- holds it and @ is empty; its message
  * names its lane, as every commit's does. */
 const finished = Effect.fn("finished")(function* (
@@ -500,7 +529,8 @@ const gatedTrees = Effect.fn("gatedTrees")(function* (sandbox: Sandbox) {
 /**
  * A landing scenario: lanes landing at once (one, two or three, each with a file of its own); a lane whose commit
  * conflicts with one landed before it (the two change one line of the readme); or a lane whose trunk moves while it is
- * gated (another lane lands while the first's gate is held), so the first's push is refused and it lands again.
+ * gated (another lane lands while the first's gate is held), so the first's push is refused and it lands again, the
+ * other lane a clone of its own or another jj workspace of the first's repository, whose bookmarks the two share.
  */
 export type Landing =
 	| "one lane"
@@ -508,6 +538,7 @@ export type Landing =
 	| "three lanes at once"
 	| "a lane whose commit conflicts with one landed before it"
 	| "a lane whose trunk moves while it is gated"
+	| "a workspace whose trunk another workspace of its repository moves while it is gated"
 	| "a lane whose hub's trunk is staging"
 	| "a lane whose hub states no trunk"
 
@@ -517,11 +548,12 @@ const LANDINGS = [
 	"three lanes at once",
 	"a lane whose commit conflicts with one landed before it",
 	"a lane whose trunk moves while it is gated",
+	"a workspace whose trunk another workspace of its repository moves while it is gated",
 	"a lane whose hub's trunk is staging",
 	"a lane whose hub states no trunk"
 ] as const
 
-/** Every landing scenario: seven. */
+/** Every landing scenario: eight. */
 export const landings: Gen<Landing> = (source) => source.draw(element(LANDINGS))
 
 /** The situations a landing scenario is in. */
@@ -531,6 +563,7 @@ export type LandingFeature =
 	| "three lanes land at once"
 	| "a landing whose commit conflicts is refused"
 	| "a landing whose push is refused lands again"
+	| "a landing whose trunk a workspace sharing its bookmarks moved lands again"
 	| "a landing pushes the hub's trunk when it is not main, and main stays"
 	| "a hub that states no trunk refuses the landing"
 
@@ -541,6 +574,8 @@ const LANDING_FEATURES: Readonly<Record<Landing, LandingFeature>> = {
 	"a lane whose commit conflicts with one landed before it":
 		"a landing whose commit conflicts is refused",
 	"a lane whose trunk moves while it is gated": "a landing whose push is refused lands again",
+	"a workspace whose trunk another workspace of its repository moves while it is gated":
+		"a landing whose trunk a workspace sharing its bookmarks moved lands again",
 	"a lane whose hub's trunk is staging":
 		"a landing pushes the hub's trunk when it is not main, and main stays",
 	"a lane whose hub states no trunk": "a hub that states no trunk refuses the landing"
@@ -561,6 +596,7 @@ export const trunkOf = (landing: Landing): Trunk => {
 		case "three lanes at once":
 		case "a lane whose commit conflicts with one landed before it":
 		case "a lane whose trunk moves while it is gated":
+		case "a workspace whose trunk another workspace of its repository moves while it is gated":
 			return "main"
 	}
 }
@@ -582,11 +618,21 @@ const lanesIn = (landing: Landing): number => {
 		case "two lanes at once":
 		case "a lane whose commit conflicts with one landed before it":
 		case "a lane whose trunk moves while it is gated":
+		case "a workspace whose trunk another workspace of its repository moves while it is gated":
 			return 2
 		case "three lanes at once":
 			return 3
 	}
 }
+
+/** Whether a scenario's first lane is held in its gate while its second lands, so it lands again. */
+export const heldWhileAnotherLands = (landing: Landing): boolean =>
+	landing === "a lane whose trunk moves while it is gated" ||
+	landing === "a workspace whose trunk another workspace of its repository moves while it is gated"
+
+/** Whether a scenario's lanes after its first are jj workspaces of the first's repository, not clones of their own. */
+const sharesItsRepository = (landing: Landing): boolean =>
+	landing === "a workspace whose trunk another workspace of its repository moves while it is gated"
 
 /** Whether a scenario's lanes change one line, so the lane that lands second conflicts. */
 export const conflicting = (landing: Landing): boolean =>
@@ -621,7 +667,8 @@ const landedAs = Effect.fn("landedAs")(function* (
 			})
 		case "a lane whose commit conflicts with one landed before it":
 			return yield* Effect.forEach(lanes, (lane) => landed(sandbox, lane))
-		case "a lane whose trunk moves while it is gated": {
+		case "a lane whose trunk moves while it is gated":
+		case "a workspace whose trunk another workspace of its repository moves while it is gated": {
 			const [first, second] = lanes
 			const hold = yield* fifo(sandbox, "hold")
 			const held = yield* startedWith(
@@ -661,11 +708,16 @@ export const landedAll = Effect.fn("landedAll")(function* (sandbox: Sandbox, lan
 	const hub = yield* hubOf(sandbox, trunk)
 	const before = yield* hubCommits(sandbox, hub, branch)
 	const mainBefore = yield* hubCommits(sandbox, hub, "main")
+	const first = `${sandbox.dir}/lane0`
 	const lanes = yield* Effect.forEach(
 		Array.from({ length: lanesIn(landing) }, (_, at) => at),
 		(at) =>
 			Effect.gen(function* () {
-				const lane = yield* laneOf(sandbox, hub, `lane${String(at)}`, branch)
+				const name = `lane${String(at)}`
+				const lane =
+					at > 0 && sharesItsRepository(landing)
+						? yield* workspaceOf(sandbox, first, name, branch)
+						: yield* laneOf(sandbox, hub, name, branch)
 				const [file, text] = changeOf(landing, at)
 				yield* finished(sandbox, lane, file, text)
 				return { lane, file }

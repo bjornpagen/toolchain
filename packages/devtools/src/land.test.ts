@@ -6,7 +6,8 @@
  * its gate and pushes nothing. The whole gate is trunk@<repo>'s, never a landing's.
  *
  * Each case draws a scenario (lanes landing at once, a lane whose commit conflicts with one landed before it, a lane
- * whose trunk moves while its gate is held, or a lane whose hub's trunk is staging, behind main as edullm's is, or that
+ * whose trunk moves while its gate is held (by a lane of its own clone, or by another jj workspace of its repository,
+ * whose bookmarks the two share), or a lane whose hub's trunk is staging, behind main as edullm's is, or that
  * states no trunk), builds it from a bare hub and jj workspaces colocated with git clones of it
  * (the remote `hub`) in a scratch directory of its own, HOME pointing there and jj configured for the case alone, and
  * lands from its lanes; the thin gate's typecheck is the probe, and each lane's formatter a stand-in that strips the
@@ -29,6 +30,7 @@ import {
 	conflicting,
 	fixedText,
 	gatedEvery,
+	heldWhileAnotherLands,
 	landedAll,
 	landedAt,
 	landingFeatures,
@@ -40,7 +42,7 @@ import {
 } from "#land.fixtures.ts"
 
 export const landsFastForward = property.exhaust(finite(landings), {
-	box: "one, two or three lanes landing at once with files of their own, a lane whose commit conflicts with one landed before it, a lane whose trunk moves while it is gated, and a lane whose hub's trunk is staging or states none",
+	box: "one, two or three lanes landing at once with files of their own, a lane whose commit conflicts with one landed before it, a lane whose trunk moves while it is gated, its trunk moved by a clone of its own or by another workspace of its repository, and a lane whose hub's trunk is staging or states none",
 	needs: { dir: Scratch.dir, checkout: Checkout.dir, lockfile: workspaceLockfile },
 	situations: [
 		"a lane lands alone",
@@ -48,6 +50,7 @@ export const landsFastForward = property.exhaust(finite(landings), {
 		"three lanes land at once",
 		"a landing whose commit conflicts is refused",
 		"a landing whose push is refused lands again",
+		"a landing whose trunk a workspace sharing its bookmarks moved lands again",
 		"a landing pushes the hub's trunk when it is not main, and main stays",
 		"a hub that states no trunk refuses the landing"
 	],
@@ -94,7 +97,7 @@ export const landsFastForward = property.exhaust(finite(landings), {
 					gatedEvery(done.gained, done.gated),
 					`a commit the trunk gained was never gated: ${said}`
 				)
-				if (landing === "a lane whose trunk moves while it is gated") {
+				if (heldWhileAnotherLands(landing)) {
 					containsText(defined(done.lands[0], "the held landing").stderr, AGAIN)
 					assert.deepEqual(done.gated.length, 3, said)
 				}
@@ -140,6 +143,13 @@ export const landsFastForward = property.exhaust(finite(landings), {
 			original: 'branch=$(git --git-dir="$hub" config --get trunk.branch) ||',
 			replacement: 'branch=$(git --git-dir="$hub" config --get trunk.branch || echo main) ||',
 			why: "A hub that states no trunk falls on main by default, so a landing where the workbench wrote no trunk pushes main; the lands-fast-forward property fails."
+		},
+		{
+			file: "packages/devtools/bin/land.sh",
+			original: '\tif git push --no-verify --quiet hub "$commit:refs/heads/$branch"; then\n',
+			replacement:
+				'\tjj bookmark set "$branch" -r @-\n\tif jj git push --remote hub -b "$branch"; then\n',
+			why: "A landing moves the repository's trunk bookmark to its commit and pushes the bookmark, so a landing whose trunk another workspace of its repository moved while it was gated, that workspace having moved the bookmark they share, is refused as a sideways move after its green gate and never lands; the lands-fast-forward property fails."
 		},
 		{
 			file: "packages/devtools/bin/land.sh",
