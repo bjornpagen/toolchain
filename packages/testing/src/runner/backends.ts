@@ -453,9 +453,10 @@ export type BackendLedger = {
 	postmasters: ReadonlyArray<string>
 	clients: Map<string, Client>
 	peerless: Set<string>
+	holding: Map<string, ReadonlySet<string>>
 	served: Map<string, Backend>
 	workers: Map<string, Readonly<{ worker: Backend; leader: string }>>
-	known: Set<string>
+	known: Map<string, string>
 	servers: Map<string, ReadonlyArray<Carriers>>
 	carried: ReadonlyMap<string, ReadonlyArray<string>>
 	observers: Set<string>
@@ -470,9 +471,10 @@ export const ledgerAt = (root: string): BackendLedger => ({
 	postmasters: [],
 	clients: new Map(),
 	peerless: new Set(),
+	holding: new Map(),
 	served: new Map(),
 	workers: new Map(),
-	known: new Set(),
+	known: new Map(),
 	servers: new Map(),
 	carried: new Map(),
 	observers: new Set(),
@@ -564,12 +566,16 @@ const postmastersAt = (root: string): ReadonlyArray<string> =>
 	)
 
 /**
- * Each postmaster's children not read yet, each read once: its sockets into the ledger's backends, its title into its
- * parallel workers; children gone are let go.
+ * The children of `postmasters` not read yet, each read once: its sockets into the ledger's backends, its title into
+ * its parallel workers; their children gone are let go, and every other postmaster's left as the ledger holds them. A
+ * reading asks only the postmasters serving its tree (scanned), so a guard reads the children of the servers its work
+ * is a client of, not of every server on the machine: the pool's watch of a worker read every postmaster the machine
+ * ran at each phase of each unit, each child's stat, which held the parent at about 1.65 ms of CPU a case over
+ * grizzle's suite (lane T-PARENT, 2026-12-01, census/perf.md T4).
  */
-const readServed = (ledger: BackendLedger): void => {
+const readServed = (ledger: BackendLedger, postmasters: ReadonlySet<string>): void => {
 	const live = new Set<string>()
-	for (const postmaster of ledger.postmasters) {
+	for (const postmaster of postmasters) {
 		for (const child of childrenAt(ledger.root, postmaster)) {
 			Option.map(commandAt(ledger.root, child), (process) => {
 				const key = `${child}@${process.started}`
@@ -577,7 +583,7 @@ const readServed = (ledger: BackendLedger): void => {
 				if (ledger.known.has(key)) {
 					return
 				}
-				ledger.known.add(key)
+				ledger.known.set(key, postmaster)
 				const backend = { pid: child, started: process.started, postmaster }
 				for (const inode of socketsAt(ledger.root, child)) {
 					ledger.served.set(inode, backend)
@@ -588,14 +594,14 @@ const readServed = (ledger: BackendLedger): void => {
 			})
 		}
 	}
-	for (const key of ledger.known) {
-		if (!live.has(key)) {
+	for (const [key, postmaster] of ledger.known) {
+		if (postmasters.has(postmaster) && !live.has(key)) {
 			ledger.known.delete(key)
 			ledger.workers.delete(key)
 		}
 	}
 	for (const [inode, backend] of ledger.served) {
-		if (!live.has(`${backend.pid}@${backend.started}`)) {
+		if (postmasters.has(backend.postmaster) && !live.has(`${backend.pid}@${backend.started}`)) {
 			ledger.served.delete(inode)
 		}
 	}
@@ -618,26 +624,30 @@ const heldBy = (ledger: BackendLedger, pids: ReadonlyArray<string>): ReadonlySet
 	new Set(Arr.flatMap(pids, (pid) => socketsOf(ledger, pid)))
 
 /**
- * The ledger brought up to the sockets `pids` hold: a socket no longer held let go; the socket tables read, by `tables`,
- * only where a held socket is not classified yet, each such socket classified (clientOf), none where the tables could
- * not be read; and where a held socket is a
- * server's client, the servers' children read again (readServed), the machine's postmasters too where its peer is no
- * backend's yet, so a backend forked since and a parallel worker started since are found.
+ * The ledger brought up to the sockets the tree `owner` roots holds, its processes `pids`: a socket the tree held at its
+ * last scan and holds no longer let go; the socket tables read, by `tables`, only where a
+ * held socket is not classified yet, each such socket classified (clientOf), none where the tables could not be read;
+ * and where a held socket is a server's client, the children of the servers its clients' backends serve from read
+ * again (readServed), the machine's postmasters too where its peer is no backend's yet, so a backend forked since and a
+ * parallel worker started since are found. One ledger serves every tree a process watches (the pool's, a tree a
+ * worker), so a socket is let go by the tree that held it: a scan that let go every socket its own tree did not hold
+ * let go the other workers' sockets, and each worker's next scan read the machine's socket tables again to classify
+ * its own, its standard input's closed peer never two readings in a row its own (lane T-PARENT, 2026-12-01: on 16
+ * workers the pool's parent spent about a third of its CPU in the tables).
  */
 export const scanned = (
 	ledger: BackendLedger,
+	owner: string,
 	pids: ReadonlyArray<string>,
 	tables: Effect.Effect<Option.Option<SocketTables>>
 ): Effect.Effect<void> =>
 	Effect.gen(function* () {
 		const held = observed(ledger, () => heldBy(ledger, pids))
-		for (const inode of ledger.clients.keys()) {
+		const before = ledger.holding.get(owner) ?? new Set<string>()
+		ledger.holding.set(owner, held)
+		for (const inode of before) {
 			if (!held.has(inode)) {
 				ledger.clients.delete(inode)
-			}
-		}
-		for (const inode of ledger.peerless) {
-			if (!held.has(inode)) {
 				ledger.peerless.delete(inode)
 			}
 		}
@@ -678,18 +688,29 @@ export const scanned = (
 			)
 		}
 		observed(ledger, () => {
-			const peers = Arr.flatMap(Arr.fromIterable(ledger.clients.values()), (client) =>
-				client.kind === "server" ? [client.peer] : []
-			)
+			const peers = Arr.flatMap(Arr.fromIterable(held), (inode) => {
+				const client = ledger.clients.get(inode)
+				return client?.kind === "server" ? [client.peer] : []
+			})
 			if (Arr.isReadonlyArrayNonEmpty(peers)) {
-				readServed(ledger)
+				readServed(ledger, servingOf(ledger, peers))
 				if (Arr.some(peers, (peer) => !ledger.served.has(peer))) {
 					ledger.postmasters = postmastersAt(ledger.root)
-					readServed(ledger)
+					readServed(ledger, new Set(ledger.postmasters))
 				}
 			}
 		})
 	})
+
+/** The postmasters whose backends hold `peers`, as the ledger last read their children: the servers a tree is a client of. */
+const servingOf = (ledger: BackendLedger, peers: ReadonlyArray<string>): ReadonlySet<string> =>
+	new Set(
+		Arr.flatMap(peers, (peer) =>
+			Option.toArray(
+				Option.map(Option.fromUndefinedOr(ledger.served.get(peer)), (backend) => backend.postmaster)
+			)
+		)
+	)
 
 /** A backend's key as a leader of parallel workers: its server's postmaster and its pid. */
 const leaderKey = (postmaster: string, pid: string): string => `${postmaster}:${pid}`
@@ -919,11 +940,18 @@ const tablesOf = (ledger: BackendLedger): Effect.Effect<Option.Option<SocketTabl
 		)
 	)
 
-/** The ledger brought up to the sockets `pids` hold (scanned), and each of their backends asked of its server (Carriers). */
-const refreshed = (ledger: BackendLedger, pids: () => ReadonlyArray<string>): Effect.Effect<void> =>
+/**
+ * The ledger brought up to the sockets `pids` hold, the tree `owner` roots (scanned), and each of their backends asked
+ * of its server (Carriers).
+ */
+const refreshed = (
+	ledger: BackendLedger,
+	owner: string,
+	pids: () => ReadonlyArray<string>
+): Effect.Effect<void> =>
 	Effect.gen(function* () {
 		const tree = observed(ledger, pids)
-		yield* scanned(ledger, tree, tablesOf(ledger))
+		yield* scanned(ledger, owner, tree, tablesOf(ledger))
 		const backends = observed(ledger, () => backendsIn(ledger, tree))
 		const answers = yield* Effect.forEach(
 			Rec.toEntries(Arr.groupBy(backends, (backend) => backend.postmaster)),
@@ -952,5 +980,7 @@ const refreshed = (ledger: BackendLedger, pids: () => ReadonlyArray<string>): Ef
  * a server past that bound (trunk@toolchain at e8b7ecec, 2026-11-22: a guard waited 69 minutes on an unbounded connect
  * a busy member never answered, and judged nothing).
  */
-export const refreshBackends = (pids: () => ReadonlyArray<string>): Effect.Effect<void> =>
-	Effect.suspend(() => refreshed(ledgerOf(), pids))
+export const refreshBackends = (
+	owner: string,
+	pids: () => ReadonlyArray<string>
+): Effect.Effect<void> => Effect.suspend(() => refreshed(ledgerOf(), owner, pids))

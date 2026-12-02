@@ -78,11 +78,9 @@ export const childrenSince = (before: Option.Option<number>): ChildrenCpu =>
 
 /**
  * One property's run on a pool as the report counts it: its label, its cases, their CPU, its readyings' CPU, the CPU of
- * the children its cases and readyings ran, the wall time its units and its readyings held the pool's workers (ms), and
- * what the budget meter read of its readyings and of its cases (live.ts processWorkNow: the worker's CPU, its
- * descendants' and the PostgreSQL backends it serves, which the worker's own CPU and its reaped children's hold none
- * of), of each of its openings on its own, what a need's budget bounds, of each of its imports (a worker's own CPU in
- * importing its module as it readied it, what the run's import budget bounds), and the CPU of the backends its worker's
+ * the children its cases and readyings ran, the wall time its units and its readyings held the pool's workers (ms), the
+ * CPU of each of its imports (a worker's own CPU in importing its module as it readied it, what the run's import budget
+ * bounds), and the CPU of the backends its worker's
  * sessions opened, as the worker counted them (runner/work.ts sessionsSpent); and of its cases alone, their children's
  * and their backends' as the worker counted them as each unit ended, what the run part holds beside its cases' CPU
  * (ms); and its search's rounds (each a call of the evaluator), their longest units' spans on the workers summed (its
@@ -96,9 +94,6 @@ export type PropertyUsage = Readonly<{
 	childrenCpu: number
 	casesWall: number
 	readyingWall: number
-	readyingWork: number
-	casesWork: number
-	openings: ReadonlyArray<number>
 	imports: ReadonlyArray<number>
 	backends: number
 	casesChildrenCpu: number
@@ -117,9 +112,6 @@ export const unused = (label: string): PropertyUsage => ({
 	childrenCpu: 0,
 	casesWall: 0,
 	readyingWall: 0,
-	readyingWork: 0,
-	casesWork: 0,
-	openings: [],
 	imports: [],
 	backends: 0,
 	casesChildrenCpu: 0,
@@ -138,9 +130,6 @@ export const summed = (before: PropertyUsage, cost: PropertyUsage): PropertyUsag
 	childrenCpu: before.childrenCpu + cost.childrenCpu,
 	casesWall: before.casesWall + cost.casesWall,
 	readyingWall: before.readyingWall + cost.readyingWall,
-	readyingWork: before.readyingWork + cost.readyingWork,
-	casesWork: before.casesWork + cost.casesWork,
-	openings: [...before.openings, ...cost.openings],
 	imports: [...before.imports, ...cost.imports],
 	backends: before.backends + cost.backends,
 	casesChildrenCpu: before.casesChildrenCpu + cost.casesChildrenCpu,
@@ -208,8 +197,7 @@ export type RunUsage = Readonly<{ parent: number; runNeeds: number; pooled: numb
 
 /**
  * One line of the report, every time in ms: a property's label and cases; its CPU (its cases', its readyings' and
- * their children's) and its cases' CPU per case; what the budget meter read of its readyings, of its cases and of each
- * opening, and its session backends' CPU (runner/work.ts sessionsSpent); its wall time on the workers (its units' and its readyings'), its
+ * their children's) and its cases' CPU per case; its imports' CPU and its session backends' CPU (runner/work.ts sessionsSpent); its wall time on the workers (its units' and its readyings'), its
  * units' wall time per case, its share of every property's wall time on the workers and the share of every line before
  * it too; and the rest of its timeline (Timeline): its time queued, its rounds and its chain's critical path.
  */
@@ -221,9 +209,6 @@ const UsageRow = Schema.Struct({
 	readyingCpu: Schema.Finite,
 	childrenCpu: Schema.Finite,
 	cpuPerCase: Schema.Finite,
-	readyingWork: Schema.Finite,
-	casesWork: Schema.Finite,
-	openings: Schema.Array(Schema.Finite),
 	imports: Schema.Array(Schema.Finite),
 	backends: Schema.Finite,
 	casesChildrenCpu: Schema.Finite,
@@ -336,9 +321,6 @@ export const reportOf = (usage: RunUsage, landed: ReadonlyArray<Landed>): UsageR
 				readyingCpu: one.readyingCpu,
 				childrenCpu: one.childrenCpu,
 				cpuPerCase: per(one.casesCpu, one.cases),
-				readyingWork: one.readyingWork,
-				casesWork: one.casesWork,
-				openings: one.openings,
 				imports: one.imports,
 				backends: one.backends,
 				casesChildrenCpu: one.casesChildrenCpu,

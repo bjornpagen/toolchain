@@ -1122,7 +1122,7 @@ export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): 
 			}
 		},
 		refresh: Effect.andThen(
-			refreshBackends(() => [...tree(), ...helpers()]),
+			refreshBackends("self", () => [...tree(), ...helpers()]),
 			Effect.sync(() => {
 				observedRead(() => {
 					backends(tree())
@@ -1211,6 +1211,7 @@ export const processWork = (
 	observers: () => Cpu
 ): TreeWork => {
 	const since = bootMillisNow()
+	const owner = Option.match(pid, { onNone: () => "unstarted", onSome: String })
 	const own = () =>
 		Option.match(
 			Option.flatMap(pid, (id) => statOf(String(id))),
@@ -1286,7 +1287,7 @@ export const processWork = (
 		holding: () => [],
 		effort,
 		refresh: Effect.andThen(
-			refreshBackends(() => [...tree(), ...helpers()]),
+			refreshBackends(owner, () => [...tree(), ...helpers()]),
 			Effect.sync(() =>
 				observedRead(() => {
 					backends(tree())

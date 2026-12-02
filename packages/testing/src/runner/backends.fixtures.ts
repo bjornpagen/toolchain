@@ -233,6 +233,56 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const
 
+/** The process `pid` of the synthetic /proc at `root` no longer holding the socket `inode` (opens' inverse). */
+export const closes = (root: string, pid: string, inode: string): void => {
+	const fds = path.join(root, pid, "fd")
+	for (const fd of fs.readdirSync(fds)) {
+		if (fs.readlinkSync(path.join(fds, fd)) === `socket:[${inode}]`) {
+			fs.unlinkSync(path.join(fds, fd))
+		}
+	}
+}
+
+/** Another tree one ledger watches beside the case's: a sibling worker of a pool, holding a socket to no server. */
+export const SIBLING = "901"
+
+/** A second postmaster on the machine, serving no socket of either tree, and the backend it serves. */
+const OTHER_POSTMASTER = "600"
+const OTHER_BACKEND = "601"
+
+/** A backend the second postmaster forks once the trees' first readings are made. */
+export const LATER_BACKEND = "602"
+
+/**
+ * The synthetic machine (machineOf, no parallel worker) beside a sibling tree holding FOREIGN's socket, and a second
+ * postmaster with one backend of its own: what the pool's one ledger reads as it watches two workers on a machine of
+ * two servers, one of them the case's.
+ */
+export const twoTreesMachine = (): ReadonlyArray<SyntheticProcess> => [
+	...machineOf([]),
+	{ ...plain(SIBLING, "node", "1"), sockets: [FOREIGN.socket] },
+	{ ...plain(OTHER_POSTMASTER, "postgres", "1"), children: [OTHER_BACKEND] },
+	{
+		...plain(OTHER_BACKEND, "postgres", OTHER_POSTMASTER),
+		title: "postgres: other other [local] idle"
+	}
+]
+
+/** The second postmaster of `twoTreesMachine` at `root` forking LATER_BACKEND. */
+export const otherServerForks = (root: string): void => {
+	writeProcess(root, {
+		...plain(LATER_BACKEND, "postgres", OTHER_POSTMASTER),
+		title: "postgres: other other [local] idle"
+	})
+	fs.writeFileSync(
+		path.join(root, OTHER_POSTMASTER, "task", OTHER_POSTMASTER, "children"),
+		`${OTHER_BACKEND} ${LATER_BACKEND} `
+	)
+}
+
+/** Which tree each of a sequence of one ledger's scans is of, the case's (`true`) or the sibling's, one to five. */
+export const treesGen: Gen<ReadonlyArray<boolean>> = array(boolean, { min: 1, max: 5 })
+
 /**
  * One step of a script a socket table's readings are driven by (runner/backends.ts TableReader): a guard asks; the
  * oldest or the newest guard still waiting is interrupted, its ask withdrawn; or the helper answers the reading out, a

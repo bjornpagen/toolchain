@@ -81,8 +81,7 @@ import {
 	deadlineBound,
 	helpersKnown,
 	type Overrun,
-	overrunText,
-	type TreeWork
+	overrunText
 } from "#runner/work.ts"
 import { type Width, widthOf, workerPoolFlag } from "#workers.ts"
 
@@ -156,12 +155,8 @@ type Ending =
 	| Readonly<{ kind: "silent"; overrun: Overrun }>
 	| Readonly<{ kind: "unread"; message: string }>
 
-/**
- * A worker's unit in one of its phases, as the pool watches it: the watch of its silence, and the meter it reads, its
- * process tree's work from the phase's start (live.ts processWorkNow: its CPU, its descendants' and the backends it
- * serves), whose reading the phase's property is credited when the worker ends the phase.
- */
-type Running = Readonly<{ unit: Unit; phase: Phase; silence: Fiber.Fiber<void>; work: TreeWork }>
+/** A worker's unit in one of its phases, as the pool watches it: the watch of its silence. */
+type Running = Readonly<{ unit: Unit; phase: Phase; silence: Fiber.Fiber<void> }>
 
 /**
  * A property's retire on a worker that ran a case of it (Pool `retire`): the first evaluation it ran of it, which it
@@ -983,32 +978,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			})
 
 		/**
-		 * Credits a phase's property with what its meter read from the phase's start to now: a readying's (importing and
-		 * opening) or its cases' (evaluating), and each opening's own beside it, what a need's budget bounds.
-		 */
-		const credited = (ran: Running) => {
-			const metered = ran.work.effort().cpu - ran.work.began.cpu
-			switch (ran.phase.kind) {
-				case "importing":
-					return spent(ran.unit.property, { readyingWork: metered })
-				case "opening":
-					return spent(ran.unit.property, { readyingWork: metered, openings: [metered] })
-				case "evaluating":
-					return spent(ran.unit.property, { casesWork: metered })
-			}
-		}
-
-		/**
-		 * Ends the watch on a worker's running unit as the worker ends its phase (its next phase, or the unit done), its
-		 * process alive to be read, and credits the phase's property with its meter's reading.
-		 */
-		const closed = (worker: Worker) =>
-			Effect.map(settle(worker), (running) => {
-				Option.map(running, credited)
-				return running
-			})
-
-		/**
 		 * Watches a worker in a phase of one of its units: silent while its process tree spends the phase's CPU bound and the
 		 * grace, or does not move over a whole stall window and grace of the time it could run (live.ts overrun), it is
 		 * killed, the leg that fired kept for its report. A worker whose case the machine slows keeps moving and is left to
@@ -1022,7 +991,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		 */
 		const watch = (worker: Worker, id: number, phase: Phase) =>
 			Effect.gen(function* () {
-				yield* closed(worker)
+				yield* settle(worker)
 				const unit = Arr.findFirst(worker.sent, (sent) => sent.id === id)
 				if (Option.isNone(unit)) {
 					return
@@ -1041,7 +1010,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					).pipe(Effect.asVoid),
 					scope
 				)
-				worker.running = Option.some({ unit: unit.value, phase, silence, work })
+				worker.running = Option.some({ unit: unit.value, phase, silence })
 			})
 
 		/**
@@ -1241,7 +1210,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								worker.usage.reported = received.cpu
 								const unit = Arr.findFirst(worker.sent, (sent) => sent.id === received.unit)
 								if (Option.isSome(unit)) {
-									yield* closed(worker)
+									yield* settle(worker)
 									spans.set(unit.value.id, Math.max(0, now - worker.occupiedSince))
 									const held = heldBy(worker)
 									scheduler.occupied(
