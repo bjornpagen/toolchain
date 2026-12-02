@@ -20,11 +20,11 @@ import { NeedFailed } from "#runner/services.ts"
  *
  * A module that runs in an isolate states it once, `isolate(import.meta.url, budget)`, and exports each function the
  * isolate runs as `.entry(crossing, run)`, in the module's own evaluation, so the isolate's thread, which imports the
- * module afresh, makes the same entries in the same order and finds each among the module's exports by its place. A case takes the module's need
- * (`.need`) and runs an entry with a value (`(yield* isolate).run(entry, value)`): the value crosses to the thread by
- * its codec (Crossing), the entry runs there, and what it returns crosses back by its own, or what it threw fails the
- * run. Its module
- * is imported by the property's own module, so it is in the property's closure, which keys its verdict; its acts in the
+ * module afresh, makes the same entries in the same order and finds each among the module's exports by its place. A
+ * case takes the module's need (`.need`) and runs an entry with a value (`(yield* isolate).run(entry, value)`): the
+ * value crosses to the thread by structured clone and is read there by the entry's reader (Crossing), the entry runs,
+ * and what it returns crosses back and is read by its own, or what it threw fails the run. Its module is imported by
+ * the property's own module, so it is in the property's closure, which keys its verdict; its acts in the
  * thread are watched by a guard of the thread's own (runner/observe.ts guardInstalled), and every keyable read and
  * first observation of a run is made the running property's (guardRecorded), as if its worker's process had made it.
  *
@@ -35,18 +35,20 @@ import { NeedFailed } from "#runner/services.ts"
  */
 
 /**
- * How an entry's value and answer cross between a worker and its isolate: each by its codec to JSON, so what the entry
- * is given is what its codec decodes (a class's instance, a branded text) and never a structured clone that lost its
- * prototype.
+ * How an entry's value and answer cross between a worker and its isolate: each by structured clone (what a worker
+ * thread's messages carry: plain data, Maps, Sets, typed arrays; never a function, and a class's instance arrives as a
+ * plain object), read on its far side by its reader, the entry's owner's: one that narrows or rebuilds what crossed (a
+ * Schema's decoder, a narrowing reader of the owner's own), or one that trusts it, where the owner sent the value
+ * itself (a test's own data).
  */
 export type Crossing<A, B> = Readonly<{
-	value: Schema.Codec<A, Schema.Json>
-	answer: Schema.Codec<B, Schema.Json>
+	value: (cloned: unknown) => A
+	answer: (cloned: unknown) => B
 }>
 
 /**
  * A function an isolate runs: its module, its place among the module's entries, how its value and answer cross, and
- * its step, the function itself between them (what the isolate's thread runs: decode the value, run, encode the answer).
+ * its step, the function itself between them (what the isolate's thread runs: read the value that crossed, run).
  */
 export type Isolated<A, B> = Readonly<{
 	module: string
@@ -204,20 +206,19 @@ export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed
 					)
 				}
 				const thread = current
-				const encoded = yield* Effect.mapError(
-					Schema.encodeEffect(at.crossing.value)(value),
-					(error) => failed("threw", `its value does not encode: ${error.message}`)
-				)
-				const request: IsolateRequest = { index: at.index, value: encoded }
-				thread.worker.postMessage(request, [])
+				const request: IsolateRequest = { index: at.index, value }
+				yield* Effect.try({
+					try: () => thread.worker.postMessage(request, []),
+					catch: (error) => failed("threw", `its value does not cross: ${String(error)}`)
+				})
 				const answer = yield* answerOf(thread)
 				switch (answer.kind) {
 					case "returned":
 						recorded(answer.acts)
-						return yield* Effect.mapError(
-							Schema.decodeEffect(at.crossing.answer)(answer.value),
-							(error) => failed("threw", `its answer does not decode: ${error.message}`)
-						)
+						return yield* Effect.try({
+							try: () => at.crossing.answer(answer.value),
+							catch: (error) => failed("threw", `its answer does not read: ${String(error)}`)
+						})
 					case "threw":
 						recorded(answer.acts)
 						return yield* failed("threw", answer.message)
@@ -244,9 +245,7 @@ export const isolate = (module: string, budget: number): IsolateModule => {
 		crossing: Crossing<A, B>,
 		run: (value: A) => B | Promise<B>
 	): Isolated<A, B> => {
-		const decoded = Schema.decodeUnknownPromise(crossing.value)
-		const encoded = Schema.encodePromise(crossing.answer)
-		const step: Step = (value) => decoded(value).then(run).then(encoded)
+		const step: Step = (value) => Promise.resolve(value).then(crossing.value).then(run)
 		const one: Isolated<A, B> = { module, index: made, crossing, step }
 		made += 1
 		return one

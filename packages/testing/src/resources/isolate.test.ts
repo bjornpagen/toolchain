@@ -37,8 +37,8 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 	kills: [
 		{
 			file: "packages/testing/src/resources/isolate.ts",
-			original: "\t\t\t\t\t\trecorded(answer.acts)\n\t\t\t\t\t\treturn yield* Effect.mapError(\n",
-			replacement: "\t\t\t\t\t\treturn yield* Effect.mapError(\n",
+			original: "\t\t\t\t\t\trecorded(answer.acts)\n\t\t\t\t\t\treturn yield* Effect.try({\n",
+			replacement: "\t\t\t\t\t\treturn yield* Effect.try({\n",
 			why: "A run's acts in its thread are dropped, so a property that reads a file only in its isolate is cached past a change to the file; the file's bytes case fails."
 		},
 		{
@@ -51,7 +51,7 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 			file: "packages/testing/src/resources/isolate.ts",
 			original: "\t\t\t\tconst answer = yield* answerOf(thread)\n",
 			replacement:
-				'\t\t\t\tconst answer: IsolateAnswer | Readonly<{ kind: "ended"; message: string }> = { kind: "returned", value: yield* Effect.promise(() => at.step(encoded)), acts: { reads: [], observed: undefined } }\n',
+				'\t\t\t\tconst answer: IsolateAnswer | Readonly<{ kind: "ended"; message: string }> = { kind: "returned", value: yield* Effect.promise(() => at.step(value)), acts: { reads: [], observed: undefined } }\n',
 			why: "The entry runs in the worker's own isolate, so its heap read counts the worker's probes beside its own, as every heap property did before isolates; the count case fails."
 		},
 		{

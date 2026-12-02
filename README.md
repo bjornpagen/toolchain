@@ -37,11 +37,14 @@ memoized, so a case's count cost grew with the run (grizzle's table-retention: 1
 - **The isolate module.** A module of its own states `export const <name> = isolate(import.meta.url, budget)`, the
   CPU its open may spend in milliseconds (its thread started and the module imported there: a Need budget, with its
   evidence), and exports each function the isolate runs as `export const <entry> = <name>.entry({ value, answer },
-  run)`, `value` and `answer` the codecs (to `Schema.Json`) by which the entry's value and answer cross to the thread
-  and back. The module imports only what its entries run, so the isolate's heap holds that and the case's own.
+  run)`: the value and the answer cross to the thread and back by structured clone (plain data, Maps, Sets, typed
+  arrays; a class's instance arrives as a plain object, a function not at all), and `value` and `answer` are their
+  readers on the far side, the owner's: a narrowing reader, or one that trusts what crossed where the owner sent it (a
+  test's own data). The module imports only what its entries run, so the isolate's heap holds that and the case's own
+  (grizzle's table code alone: a 5.2 MB heap, a count 85-98 ms of CPU; its whole test fixture: 31.5 MB, 520-550 ms).
 - **The property** imports the module (so it is in the property's closure, which keys its verdict), needs
   `<name>.need`, and runs an entry: `yield* (yield* resources.isolate).run(entry, value)`, failing with
-  `IsolateFailed` (`threw`: the entry threw, or a value or answer did not cross; `ended`: the thread ended under the
+  `IsolateFailed` (`threw`: the entry threw, or a value or answer did not cross or read; `ended`: the thread ended under the
   run). Each heap count moves into an entry, its asserts with it or on what it answers.
 - **What it costs and keys.** One thread per worker and module, warm for every later case of every property that takes
   it; a run interrupted ends its thread and the next run starts one afresh. The thread installs a guard of its own, so

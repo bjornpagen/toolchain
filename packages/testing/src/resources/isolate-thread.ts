@@ -56,6 +56,19 @@ const threadRun = (): Promise<void> => {
 	const answered = (answer: IsolateAnswer): void => {
 		port.postMessage(answer, [])
 	}
+	/** What an entry returned, answered; or, where it does not cross by structured clone, why. */
+	const returned = (value: unknown): void => {
+		const made = acts()
+		try {
+			answered({ kind: "returned", value, acts: made })
+		} catch (error) {
+			answered({
+				kind: "threw",
+				message: `what it returned does not cross: ${textOf(error)}`,
+				acts: made
+			})
+		}
+	}
 	/** Runs each entry it is sent, from the module's namespace. */
 	const serving = (namespace: object): void => {
 		answered({ kind: "ready", acts: acts() })
@@ -76,7 +89,7 @@ const threadRun = (): Promise<void> => {
 			return
 		}
 		void entry.step(request.value).then(
-			(value) => answered({ kind: "returned", value, acts: acts() }),
+			(value) => returned(value),
 			(error: unknown) => answered({ kind: "threw", message: textOf(error), acts: acts() })
 		)
 	}

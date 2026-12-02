@@ -1,4 +1,3 @@
-import type { Schema } from "effect"
 import type { Observation } from "#runner/observe.ts"
 import type { KeyedRead } from "#runner/strace.ts"
 
@@ -18,14 +17,14 @@ export type IsolateActs = Readonly<{
 export type IsolateAnswer =
 	| Readonly<{ kind: "ready"; acts: IsolateActs }>
 	| Readonly<{ kind: "failed"; message: string; acts: IsolateActs }>
-	| Readonly<{ kind: "returned"; value: Schema.Json; acts: IsolateActs }>
+	| Readonly<{ kind: "returned"; value: unknown; acts: IsolateActs }>
 	| Readonly<{ kind: "threw"; message: string; acts: IsolateActs }>
 
 /** What a thread is sent: run the entry at `index` of its module with `value`. */
-export type IsolateRequest = Readonly<{ index: number; value: Schema.Json }>
+export type IsolateRequest = Readonly<{ index: number; value: unknown }>
 
-/** An entry as its thread runs it: its value's JSON in, its answer's JSON out (Isolated step). */
-export type Step = (encoded: Schema.Json) => Promise<Schema.Json>
+/** An entry as its thread runs it: the value that crossed in, read and run; what it returned out (Isolated step). */
+export type Step = (cloned: unknown) => Promise<unknown>
 
 /**
  * Whether an export of `module`'s is its entry at `index` (Isolated): what the isolate's thread finds among the
