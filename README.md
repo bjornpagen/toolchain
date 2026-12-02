@@ -22,7 +22,9 @@ where it resumes), so a native child a worker keeps across its units, a compiler
 what it read so far keyed as the drain's, as a kept Node child's was. A child still running as its unit ends, or ending
 after its unit's window, is no observation: what it reads after joins the next drain, and the trace of every property
 the worker runs after. Nothing changes for a consumer but that: a need may hold a native server open for its worker's
-life (worker scope) and its properties stay cacheable.
+life (worker scope) and its properties stay cacheable. A connection to a socket under a directory the process made
+(its own data) is no observation either: a server its own child listens at there (`tsgo --api --pipe <dir>`) is the
+process's own, its reads keyed as that child's are.
 
 ## Consumer migration: a case reads the heap in an isolate of its own (2026-12-02)
 

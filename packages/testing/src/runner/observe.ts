@@ -908,7 +908,9 @@ export const guardInstalled = (
 	/**
 	 * A socket's connection, however it is reached (net.connect, net.createConnection, tls.connect, a client's own
 	 * Socket, fetch's), by its first arguments: to one of the run's own servers (guardServers), a keyable read of the
-	 * PostgreSQL that serves it, the runner's or a property's alike; to anything else, an observation. Every socket that
+	 * PostgreSQL that serves it, the runner's or a property's alike; to a socket under the process's own data (isOwn: a
+	 * directory it made), nothing, the server there being one its own children started (a compiler's API server listening
+	 * where the process told it), whose reads the guard keys as it keys theirs; to anything else, an observation. Every socket that
 	 * connects, whoever's, is registered as the process's own (guardSockets) until it closes: connect answers its
 	 * socket.
 	 */
@@ -938,6 +940,9 @@ export const guardInstalled = (
 			const target = connectionTargetOf(args)
 			if (guard.loading === 0 && guard.servers.has(target)) {
 				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())
+				return registered
+			}
+			if (isOwn(target)) {
 				return registered
 			}
 			saw({ kind: "network", call: "connect", target })

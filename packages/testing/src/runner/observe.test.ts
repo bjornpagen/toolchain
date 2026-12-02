@@ -1,7 +1,8 @@
 /**
  * The guard (runner/observe.ts) sorts each act of a property's code made in a unit's window as its verdict depends on
- * it: a connection to the run's own server (one it was told of) is a keyable read of the PostgreSQL that serves it, and
- * a connection to any other an observation past every key; a file's bytes, an absent path's probe, a path's resolution
+ * it: a connection to the run's own server (one it was told of) is a keyable read of the PostgreSQL that serves it, one
+ * to a socket under a directory the process made nothing (the server there its own child), and a connection to any
+ * other an observation past every key; a file's bytes, an absent path's probe, a path's resolution
  * (realpath's own walk of it none of the property's) and a link's text are keyable reads of what they read; a file's
  * status is an observation, which no key holds; what the process made itself is nothing;
  * and a child process runs under strace, its reads keyable reads of the process (the file it reads among them); a child
@@ -18,7 +19,7 @@ import { Scratch } from "#resources/scratch.ts"
 import { acts, expectedOf, madeOf } from "#runner/observe.fixtures.ts"
 
 export const theGuardSortsEachAct = property.exhaust(acts, {
-	box: "one act in a unit's window: a connection to the run's own server or another's, a file's bytes, an absent path's probe, a path's resolution, a link's text, a file's status, the process's own file, a child that reads a file, a Node child or a traced one that reads a file and outlives its unit",
+	box: "one act in a unit's window: a connection to the run's own server, another's or one under its own directory, a file's bytes, an absent path's probe, a path's resolution, a link's text, a file's status, the process's own file, a child that reads a file, a Node child or a traced one that reads a file and outlives its unit",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -32,10 +33,16 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a connection to the run's own server is a read of its PostgreSQL and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live child's as far as its record or its trace goes; a status is an observation; the process's own data is nothing"
+		name: "a connection to the run's own server is a read of its PostgreSQL, one under the process's own directory nothing, and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live child's as far as its record or its trace goes; a status is an observation; the process's own data is nothing"
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\tif (isOwn(target)) {\n\t\t\t\treturn registered\n\t\t\t}\n",
+			replacement: "",
+			why: "A connection to a socket under the process's own directory is an observation, so a worker that keeps a compiler's API server listening where it told it (grizzle's warm type checker) is unclean for life; the connection under its own directory fails."
+		},
 		{
 			file: "packages/testing/src/runner/intercept.ts",
 			original: '\t"--interruptible=waiting",\n',

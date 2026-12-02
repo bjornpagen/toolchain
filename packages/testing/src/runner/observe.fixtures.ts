@@ -9,7 +9,8 @@ import { ran } from "#runner/consumer.fixtures.ts"
  */
 
 /**
- * One act: connecting to a socket the run's own server listens at (one the guard was told of) or to another's; reading
+ * One act: connecting to a socket the run's own server listens at (one the guard was told of), to another's, or to one
+ * the process listens at under a directory it made (as a compiler's API server it started listens); reading
  * a file's bytes; probing a path that is not there; resolving a path through realpath's callback form, which walks it
  * with lstat, stat and readlink; reading a symbolic link's text; reading a file's status; reading what the process made
  * itself; starting a child process that reads a file (cat, which the guard traces under strace once given its reader);
@@ -19,6 +20,7 @@ import { ran } from "#runner/consumer.fixtures.ts"
 const ACTS = [
 	"a connection to the run's own server",
 	"a connection to another server",
+	"a connection to a socket under its own directory",
 	"a file's bytes read",
 	"a path probed and absent",
 	"a path resolved",
@@ -54,6 +56,8 @@ const actText = (act: Act): string => {
 			return "await connected(ownSocket)"
 		case "a connection to another server":
 			return "await connected(otherSocket)"
+		case "a connection to a socket under its own directory":
+			return "fs.mkdirSync(here + '/served'); const own = await listening(here + '/served/api.sock'); await connected(here + '/served/api.sock'); own.close()"
 		case "a file's bytes read":
 			return "fs.readFileSync(data)"
 		case "a path probed and absent":
@@ -86,6 +90,7 @@ const afterText = (act: Act): string => {
 			return "kid.kill(); await new Promise((resolve) => kid.once('exit', resolve))"
 		case "a connection to the run's own server":
 		case "a connection to another server":
+		case "a connection to a socket under its own directory":
 		case "a file's bytes read":
 		case "a path probed and absent":
 		case "a path resolved":
@@ -201,7 +206,7 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 
 /**
  * What the guard must make of `act`, by the specification: a connection to the run's own server a read of the
- * PostgreSQL that serves it, to another an observation; a file's bytes a read of the file, an absent path's probe a read
+ * PostgreSQL that serves it, to one under the process's own directory nothing, to another an observation; a file's bytes a read of the file, an absent path's probe a read
  * of its presence, a path's resolution a read of where it resolves to and nothing of realpath's own walk of it, a link's
  * text a read of the link; a file's status an observation, which no key holds; what the process made itself nothing at
  * all; a child's reads, under strace, reads of what it read (the file among them); a child still running as its unit
@@ -214,6 +219,8 @@ export const expectedOf = (act: Act): Made => {
 			return { reads: ["postgres "], observed: null }
 		case "a connection to another server":
 			return { reads: [], observed: "network" }
+		case "a connection to a socket under its own directory":
+			return { reads: [], observed: null }
 		case "a file's bytes read":
 			return { reads: ["file <here>/data.txt"], observed: null }
 		case "a path probed and absent":
