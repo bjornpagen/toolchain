@@ -35,6 +35,7 @@ import {
 	type BatchCheck,
 	batchesReadied,
 	type Case,
+	type CaseCheck,
 	casesReadied,
 	type Drawing,
 	type Readying
@@ -212,8 +213,9 @@ export const runNeedsOf = (needs: ReadonlyArray<Needs>): ReadonlyArray<RunNeed<u
 export type CheckContext = Scope.Scope | NodeServices
 
 /**
- * One case's check: given the case's resources and its handle (notes, mid-case draws, observations), it checks the
- * property on one value of the space. Any failure falsifies the case but a need's (NeedFailed: a take of its resources,
+ * One case's check: given the case's resources and its handle (notes, observations, measures), it checks the
+ * property on one value of the space, which is the whole case: a check draws nothing (Case has no draw), so every
+ * value it runs on is one its space enumerates and counts. Any failure falsifies the case but a need's (NeedFailed: a take of its resources,
  * or a need it opens itself), which fails its property once, unopened, and is never shrunk.
  */
 export type Check<S, F extends string, N extends Needs, E> = (
@@ -327,9 +329,17 @@ export type Guide = Readonly<{ blocks: Arr.NonEmptyReadonlyArray<string> }>
 export type ExploreStated<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
 	Readonly<{ guide?: Guide }>
 
-/** A sampled search with its space and its situations, as a harness that builds one states it (interleave.ts, commands.ts). */
-export type ExploreSpec<S, F extends string, N extends Needs, E> = ExploreStated<S, F, N, E> &
+/**
+ * A sampled search with its space and its situations, as a harness that builds one states it (interleave.ts,
+ * commands.ts): its check is the harness's own, which draws its schedule or its steps from the case as they run
+ * (DrawingCase), where a property's check draws nothing.
+ */
+export type ExploreSpec<S, F extends string, N extends Needs, E> = Omit<
+	ExploreStated<S, F, N, E>,
+	"check"
+> &
 	Readonly<{
+		check: CaseCheck<S, F, N, E>
 		situations: ReadonlyArray<Reached<F>>
 		budget?: CitedBudget
 		space: Space<S> | Aimed<S, F> | Steered<S, F>

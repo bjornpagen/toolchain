@@ -70,10 +70,11 @@ import {
 import { type Observed, type Recording, recording, simplestChooser } from "#source.ts"
 
 /**
- * What a property sees of the case it runs: it notes the situations it reached; draws more from the case's own tape;
- * and records on the tape what the system under test decided (and learns whether a replay decided the same). A case
- * never gives itself up: a precondition is a property of the space, which constructs only cases that meet it. A note,
- * a draw, an observation or a measure made after the case ended is a misuse, reported as one. `measure` adds an amount
+ * What a property sees of the case it runs: it notes the situations it reached, and records on the tape what the
+ * system under test decided (and learns whether a replay decided the same). It draws nothing: a property's space is its
+ * whole case, so what an exhaustion enumerates and what the load counts (property.ts exhaustibleOf) are its cases. A
+ * case never gives itself up: a precondition is a property of the space, which constructs only cases that meet it. A
+ * note, an observation or a measure made after the case ended is a misuse, reported as one. `measure` adds an amount
  * to a named count of its property (schedules explored), summed over every case its search ran and printed on its
  * report line.
  */
@@ -81,10 +82,17 @@ export type Case<F extends string> = Readonly<{
 	note: (feature: F) => void
 	noteAll: (features: Iterable<F>) => void
 	pair: (first: F, second: F) => void
-	draw: <A>(generator: Gen<A>) => A
 	observe: (decided: string) => Observed
 	measure: (name: string, amount: number) => void
 }>
+
+/**
+ * The case a harness of the library's own runs (interleave.ts's schedules, commands.ts's reactive steps): a Case that
+ * also draws more from the case's own tape, as the run goes, so a schedule or a step replays and shrinks with its case.
+ * No property's check is handed one: its check takes a Case. A draw made after the case ended is a misuse.
+ */
+export type DrawingCase<F extends string> = Case<F> &
+	Readonly<{ draw: <A>(generator: Gen<A>) => A }>
 
 /** A need's resource as one case takes it, in the case's scope. */
 type Taker<A> = Effect.Effect<A, NeedFailed, Scope.Scope>
@@ -429,7 +437,7 @@ type Closed = Readonly<{
 }>
 
 /** A case's handle, and its closing. */
-type Handle<F extends string> = Readonly<{ c: Case<F>; close: () => Closed }>
+type Handle<F extends string> = Readonly<{ c: DrawingCase<F>; close: () => Closed }>
 
 /**
  * The handle of a case drawing on `recorded`: open until closed. A use after it closed (a note, a draw, an observation
@@ -782,10 +790,10 @@ export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never,
 	}
 }
 
-/** A property's check of one case. */
+/** The check of one case a process runs: a property's (a Check, which takes a Case), or a harness's, which draws. */
 export type CaseCheck<S, F extends string, N extends Needs, E> = (
 	resources: Resources<N>,
-	c: Case<F>
+	c: DrawingCase<F>
 ) => (value: S) => Effect.Effect<void, E, CheckContext>
 
 /** A batched property's check of a batch: each case's own effect is its verdict. */

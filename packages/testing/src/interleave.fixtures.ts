@@ -1,5 +1,4 @@
 import { Array as Arr, Deferred, Effect, Formatter, Option, Order, Schema, Struct } from "effect"
-import type { Case } from "#explore.ts"
 import { awaitFact } from "#fact.ts"
 import { array, element, type Gen, int } from "#gen.ts"
 import {
@@ -559,22 +558,28 @@ export const walkScript = (scripted: Scripted): Walked => {
 }
 
 /**
- * A chooser that makes each decision on the case's own tape, so a schedule drawn through it shrinks with the case.
+ * The decisions a case draws in its space for the schedules its runs make over `sessions`: at most one a step a run can
+ * take (each move, and each session's join), and fewer as the case shrinks.
  */
-export const caseChooser = <F extends string>(c: Case<F>): Chooser => ({
+export const decisionsOver = <S extends string, M>(
+	sessions: Sessions<S, M>
+): Gen<ReadonlyArray<number>> =>
+	array(int(0, 2 ** 31 - 1), {
+		min: 0,
+		max: Arr.reduce(
+			Struct.keys(sessions),
+			0,
+			(steps, name) => steps + sessions[name].moves.length + 1
+		)
+	})
+
+/**
+ * A chooser that makes a run's decisions from those its case drew in its space (decisionsOver), each taken into its
+ * decision's range, every one past them at its simplest: a schedule drawn through it shrinks with its case.
+ */
+export const decisionsChooser = (decisions: ReadonlyArray<number>): Chooser => ({
 	exhausted: () => false,
-	draw: (lo, hi, _at, spread) =>
-		c.draw((source) => {
-			switch (spread.kind) {
-				case "leaning":
-					return source.choose(lo, hi)
-				case "weighted":
-					return lo + source.weigh(spread)
-				case "uniform":
-				case "recalled":
-					return source.pick(lo, hi)
-			}
-		})
+	draw: (lo, hi, at) => lo + ((decisions[at] ?? 0) % (hi - lo + 1))
 })
 
 /** The nature of a recording: what a run draws and what the system decided go on the recording's tape. */
@@ -608,19 +613,24 @@ export type ReleaseCase = Readonly<{
 	sessions: Sessions<Named, Move>
 	script: ReadonlyArray<Named>
 	ending: ReleaseEnding
+	decisions: ReadonlyArray<number>
 }>
 
 /**
- * A session set, the script a scripted run follows (moves of any session, so it stops or runs out part-way), and how
- * the case ends its runs, `ending` when given and drawn otherwise.
+ * A session set, the script a scripted run follows (moves of any session, so it stops or runs out part-way), how the
+ * case ends its runs, `ending` when given and drawn otherwise, and the decisions a run of drawn decisions makes.
  */
 export const releaseCases =
 	(ending: Option.Option<ReleaseEnding>): Gen<ReleaseCase> =>
-	(source) => ({
-		sessions: source.draw(sessionSets),
-		script: source.draw(array(element(["a", "b", "c"] as const), { min: 0, max: 6 })),
-		ending: Option.getOrElse(ending, () => source.draw(element(ENDINGS)))
-	})
+	(source) => {
+		const sessions = source.draw(sessionSets)
+		return {
+			sessions,
+			script: source.draw(array(element(["a", "b", "c"] as const), { min: 0, max: 6 })),
+			ending: Option.getOrElse(ending, () => source.draw(element(ENDINGS))),
+			decisions: source.draw(decisionsOver(sessions))
+		}
+	}
 
 /** A schedule a case draws on its tape: each decision drawn, or a PCT schedule of one, two or three priority changes. */
 export const drawnScheduling: Gen<Scheduling<Named, "state">> = element([

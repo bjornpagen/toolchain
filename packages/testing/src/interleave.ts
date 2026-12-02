@@ -76,12 +76,15 @@ export type Choice<S extends string, Q> =
 	| Readonly<{ kind: "join"; session: S }>
 	| Readonly<{ kind: "read"; query: Q }>
 
-/** Where a schedule's decisions come from when they are drawn: the case's own tape, and its record of what the system
- * decided. A property's `Case` is one. */
-export type Nature = Readonly<{
-	draw: <X>(generator: Gen<X>) => X
-	observe: (decided: string) => Observed
-}>
+/**
+ * Where a run records what the system decided: a case's tape, or a recording's. A property's Case is one, so a PCT
+ * schedule drawn in its space runs on it.
+ */
+export type Observer = Readonly<{ observe: (decided: string) => Observed }>
+
+/** Where a schedule's decisions come from when they are drawn: a tape, and its record of what the system decided. A
+ * harness's DrawingCase is one. */
+export type Nature = Observer & Readonly<{ draw: <X>(generator: Gen<X>) => X }>
 
 /**
  * A PCT schedule: the sessions from the highest priority down, and the moves (counted from one) after which the moving
@@ -100,14 +103,15 @@ export type Reduction = "sleep-sets" | "none"
  * - `every` runs every distinct order, as a stateless depth-first search whose tree branches on what the system showed
  *   after each decision, so nature's choices are explored rather than replayed; sleep sets prune orders that differ
  *   only in commuting moves; the runner's case deadline is its one runaway guard;
- * - `pct` runs the highest-priority session that can move, with priorities and change points drawn on the case's tape;
+ * - `pct` runs the highest-priority session that can move, by a schedule of priorities and change points drawn before
+ *   the run (pctSchedule), recording on its observer what the system decided;
  * - `drawn` draws each decision from the case's tape, so a schedule replays from its token, shrinks like any value and
  *   is mutated by a fuzz run;
  * - `script` makes the decisions it lists.
  */
 export type Strategy<S extends string, Q> =
 	| Readonly<{ kind: "every"; reduction: Reduction }>
-	| Readonly<{ kind: "pct"; schedule: PctSchedule<S>; nature: Nature }>
+	| Readonly<{ kind: "pct"; schedule: PctSchedule<S>; nature: Observer }>
 	| Readonly<{ kind: "drawn"; nature: Nature }>
 	| Readonly<{ kind: "script"; choices: ReadonlyArray<Choice<S, Q>> }>
 
@@ -792,7 +796,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 					return Option.some(choice)
 				}
 
-				const observed = (nature: Nature, seen: string) => {
+				const observed = (nature: Observer, seen: string) => {
 					if (nature.observe(seen) === "diverged" && replay.kind === "as-taped") {
 						replay = {
 							kind: "diverged",

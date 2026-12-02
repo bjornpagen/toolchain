@@ -110,80 +110,88 @@ export const writablePrograms = property.exhaust(
  * A run answers every step as the system did, and fails at the first step the system answers otherwise than its
  * model, by the step's feature as predicted and as answered.
  */
-export const verdicts = property.explore(swarmedPrograms(QUEUE, { min: 0, max: 8 }), {
-	needs: {},
-	situations: ["agrees", "diverges"],
-	check: (_resources, c) => (steps) =>
-		Effect.gen(function* () {
-			const lies: ReadonlySet<number> = new Set(c.draw(subarray(Arr.fromIterable(steps.keys()))))
-			const folded = foldOf(QUEUE, steps)
-			const answers = Arr.map(folded.verdicts, (verdict, at) =>
-				lies.has(at) ? lieAbout(verdict) : answerOf(verdict)
-			)
-			let at = 0
-			const answer = (): Effect.Effect<Answer<QueueRefusal>> =>
-				Effect.sync(() => {
-					const given = Arr.getUnsafe(answers, at)
-					at += 1
-					return given
-				})
-			const liar: Real<readonly number[], QueueParameters, QueueRefusal, never, never> = {
-				push: answer,
-				pop: answer,
-				size: answer,
-				peek: answer
-			}
-			const exit = yield* Effect.exit(runProgram(QUEUE, liar, steps))
-			const firstLie = Arr.head(Arr.sort(Arr.fromIterable(lies), Order.Number))
-			if (Option.isSome(firstLie)) {
-				c.note("diverges")
-				const failed = Exit.findErrorOption(exit)
-				assert.ok(Option.isSome(failed), "a lie fails the run")
-				const step = Arr.getUnsafe(steps, firstLie.value)
-				const verdict = Arr.getUnsafe(folded.verdicts, firstLie.value)
-				assert.deepEqual(
-					Option.map(failed, (error) =>
-						error._tag === "VerdictDiverged"
-							? [error.at, error.command, error.allowed, error.answered]
-							: [error._tag]
-					),
-					Option.some([
-						firstLie.value,
-						step.command,
-						[stepFeature<QueueParameters, QueueRefusal>(step.command, answerOf(verdict))],
-						stepFeature<QueueParameters, QueueRefusal>(step.command, lieAbout(verdict))
-					])
-				)
-				return
-			}
-			c.note("agrees")
-			assert.deepEqual(
-				exit,
-				Exit.succeed({
-					model: folded.model,
-					verdicts: Arr.map(steps, (step, index) =>
-						stepFeature<QueueParameters, QueueRefusal>(
-							step.command,
-							answerOf(Arr.getUnsafe(folded.verdicts, index))
-						)
-					)
-				})
-			)
-		}),
-	oracle: {
-		kind: "second-implementation",
-		name: "the machine's own judge folded over the program"
+export const verdicts = property.explore(
+	(source) => {
+		const steps = source.draw(swarmedPrograms(QUEUE, { min: 0, max: 8 }))
+		return { steps, lied: source.draw(subarray(Arr.fromIterable(steps.keys()))) }
 	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/commands.ts",
-			original: "\t\tif (predicted !== answered) {",
-			replacement: '\t\tif (predicted.split(" ")[0] !== answered.split(" ")[0]) {',
-			why: "A step's answer is held against its prediction by its command alone, so a system that answers otherwise than its model passes."
-		}
-	]
-})
+	{
+		needs: {},
+		situations: ["agrees", "diverges"],
+		check:
+			(_resources, c) =>
+			({ steps, lied }) =>
+				Effect.gen(function* () {
+					const lies: ReadonlySet<number> = new Set(lied)
+					const folded = foldOf(QUEUE, steps)
+					const answers = Arr.map(folded.verdicts, (verdict, at) =>
+						lies.has(at) ? lieAbout(verdict) : answerOf(verdict)
+					)
+					let at = 0
+					const answer = (): Effect.Effect<Answer<QueueRefusal>> =>
+						Effect.sync(() => {
+							const given = Arr.getUnsafe(answers, at)
+							at += 1
+							return given
+						})
+					const liar: Real<readonly number[], QueueParameters, QueueRefusal, never, never> = {
+						push: answer,
+						pop: answer,
+						size: answer,
+						peek: answer
+					}
+					const exit = yield* Effect.exit(runProgram(QUEUE, liar, steps))
+					const firstLie = Arr.head(Arr.sort(Arr.fromIterable(lies), Order.Number))
+					if (Option.isSome(firstLie)) {
+						c.note("diverges")
+						const failed = Exit.findErrorOption(exit)
+						assert.ok(Option.isSome(failed), "a lie fails the run")
+						const step = Arr.getUnsafe(steps, firstLie.value)
+						const verdict = Arr.getUnsafe(folded.verdicts, firstLie.value)
+						assert.deepEqual(
+							Option.map(failed, (error) =>
+								error._tag === "VerdictDiverged"
+									? [error.at, error.command, error.allowed, error.answered]
+									: [error._tag]
+							),
+							Option.some([
+								firstLie.value,
+								step.command,
+								[stepFeature<QueueParameters, QueueRefusal>(step.command, answerOf(verdict))],
+								stepFeature<QueueParameters, QueueRefusal>(step.command, lieAbout(verdict))
+							])
+						)
+						return
+					}
+					c.note("agrees")
+					assert.deepEqual(
+						exit,
+						Exit.succeed({
+							model: folded.model,
+							verdicts: Arr.map(steps, (step, index) =>
+								stepFeature<QueueParameters, QueueRefusal>(
+									step.command,
+									answerOf(Arr.getUnsafe(folded.verdicts, index))
+								)
+							)
+						})
+					)
+				}),
+		oracle: {
+			kind: "second-implementation",
+			name: "the machine's own judge folded over the program"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/commands.ts",
+				original: "\t\tif (predicted !== answered) {",
+				replacement: '\t\tif (predicted.split(" ")[0] !== answered.split(" ")[0]) {',
+				why: "A step's answer is held against its prediction by its command alone, so a system that answers otherwise than its model passes."
+			}
+		]
+	}
+)
 
 /**
  * A ring buffer built right meets its queue model on every program, its refusals included: a property of
@@ -387,18 +395,16 @@ export const inapplicableRefused = property.explore(anyProgram, {
 /**
  * A lossy channel built right meets its model, whose sends may be delivered or dropped: property.stateful's reactive
  * form, each step drawn in the state the channel's observations led the model to, the channel's capacity, which the
- * model never reads, drawn from the case.
+ * model never reads, drawn beside the mix.
  */
 export const channelMeetsModel = property.stateful(
 	{
 		kind: "reactive",
 		machine: CHANNEL,
-		mix: channelMixes,
-		real: (_resources, c) => () =>
+		mix: (source) => ({ ...source.draw(channelMixes), capacity: source.draw(int(1, 3)) }),
+		real: () => (mix) =>
 			Effect.sync(() =>
-				channelReal(
-					channelOf({ capacity: c.draw(int(1, 3)), reorders: false, leaksDropped: false })
-				)
+				channelReal(channelOf({ capacity: mix.capacity, reorders: false, leaksDropped: false }))
 			)
 	},
 	{

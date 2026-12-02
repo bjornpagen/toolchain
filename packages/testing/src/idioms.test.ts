@@ -34,6 +34,7 @@ import {
 	constant,
 	element,
 	finite,
+	followed,
 	increasing,
 	int,
 	map,
@@ -187,38 +188,40 @@ export const bigintOrder = property.exhaust(finite(smallBounds), {
 })
 
 /** Bigints stay within their range, however wide. */
-export const bigintBounds = property.explore(boundsOf(bigint(-(2n ** 100n), 2n ** 100n)), {
-	needs: {},
-	situations: [],
-	check:
-		(_resources, c) =>
-		([lo, hi]) =>
-			Effect.sync(() => {
-				const value = c.draw(bigint(lo, hi))
-				assert.ok(lo <= value && value <= hi, `${value} lies within ${lo}..${hi}`)
-			}),
-	oracle: { kind: "specification", name: "lo ≤ value ≤ hi, as bigint states" },
-	kept: [],
-	kills: []
-})
+export const bigintBounds = property.explore(
+	followed(boundsOf(bigint(-(2n ** 100n), 2n ** 100n)), ([lo, hi]) => bigint(lo, hi)),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			([[lo, hi], value]) =>
+				Effect.sync(() => {
+					assert.ok(lo <= value && value <= hi, `${value} lies within ${lo}..${hi}`)
+				}),
+		oracle: { kind: "specification", name: "lo ≤ value ≤ hi, as bigint states" },
+		kept: [],
+		kills: []
+	}
+)
 
 /**
  * Floating-point numbers are finite doubles within their range: a random draw, and each arm's draw at its far end, by
  * place and whole.
  */
 export const doubleBounds = property.explore(
-	boundsOf(double(-Number.MAX_VALUE, Number.MAX_VALUE)),
+	followed(boundsOf(double(-Number.MAX_VALUE, Number.MAX_VALUE)), ([min, max]) => double(min, max)),
 	{
 		needs: {},
 		situations: [],
 		check:
-			(_resources, c) =>
-			([min, max]) =>
+			() =>
+			([[min, max], drawn]) =>
 				Effect.sync(() => {
 					const generator = double(min, max)
 					assert.deepEqual(
 						Rec.filter(
-							{ drawn: c.draw(generator), ...farDraws(generator) },
+							{ drawn, ...farDraws(generator) },
 							(value) => !(Number.isFinite(value) && min <= value && value <= max)
 						),
 						{}
@@ -244,36 +247,39 @@ export const doubleBounds = property.explore(
  * Floating-point numbers are 32-bit floats within their range: a random draw, and each arm's draw at its far end, by
  * place and whole.
  */
-export const floatBounds = property.explore(boundsOf(float(-FLOAT_MAX, FLOAT_MAX)), {
-	needs: {},
-	situations: [],
-	check:
-		(_resources, c) =>
-		([min, max]) =>
-			Effect.sync(() => {
-				const generator = float(min, max)
-				assert.deepEqual(
-					Rec.filter(
-						{ drawn: c.draw(generator), ...farDraws(generator) },
-						(value) => !(Math.fround(value) === value && min <= value && value <= max)
-					),
-					{}
-				)
-			}),
-	oracle: {
-		kind: "specification",
-		name: "a 32-bit float within its range, as float states, for a random draw and for each arm's draw at its far end"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/values.ts",
-			original: "\t\tmax,\n\t\t2 ** 24,",
-			replacement: "\t\tMath.ceil(max),\n\t\t2 ** 24,",
-			why: "float's whole arm runs to max rounded up, past a max that is no whole number; the float bounds property fails."
-		}
-	]
-})
+export const floatBounds = property.explore(
+	followed(boundsOf(float(-FLOAT_MAX, FLOAT_MAX)), ([min, max]) => float(min, max)),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			([[min, max], drawn]) =>
+				Effect.sync(() => {
+					const generator = float(min, max)
+					assert.deepEqual(
+						Rec.filter(
+							{ drawn, ...farDraws(generator) },
+							(value) => !(Math.fround(value) === value && min <= value && value <= max)
+						),
+						{}
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a 32-bit float within its range, as float states, for a random draw and for each arm's draw at its far end"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/values.ts",
+				original: "\t\tmax,\n\t\t2 ** 24,",
+				replacement: "\t\tMath.ceil(max),\n\t\t2 ** 24,",
+				why: "float's whole arm runs to max rounded up, past a max that is no whole number; the float bounds property fails."
+			}
+		]
+	}
+)
 
 /** A failing double drawn whole shrinks to the least whole number that still fails. */
 export const doubleShrink = property.explore(seeds, {
@@ -1135,28 +1141,35 @@ export const corruptedShares = property.explore(corruptionCase, {
 })
 
 /** A pattern generates only strings it matches. */
-export const matchingPatterns = property.explore(honouredPattern, {
-	needs: {},
-	situations: [],
-	check: (_resources, c) => (source) =>
-		Effect.sync(() => {
-			const pattern = regex.as(source, "u")
-			const text = c.draw(matching(pattern))
-			assert.ok(pattern.test(text), `${text} matches ${pattern.source}`)
-		}),
-	oracle: { kind: "universal", name: "the pattern's own RegExp accepts every string it generates" },
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/pattern.ts",
-			original:
-				'\t\t\treturn map(array(generatorOf(node.node), { min: node.min, max: node.max }), Arr.join(""))',
-			replacement:
-				'\t\t\treturn map(array(generatorOf(node.node), { min: node.min, max: node.max + 1 }), Arr.join(""))',
-			why: "A repetition draws up to one item past its max; the matching property fails."
-		}
-	]
-})
+export const matchingPatterns = property.explore(
+	followed(honouredPattern, (source) => matching(regex.as(source, "u"))),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			([source, text]) =>
+				Effect.sync(() => {
+					const pattern = regex.as(source, "u")
+					assert.ok(pattern.test(text), `${text} matches ${pattern.source}`)
+				}),
+		oracle: {
+			kind: "universal",
+			name: "the pattern's own RegExp accepts every string it generates"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/pattern.ts",
+				original:
+					'\t\t\treturn map(array(generatorOf(node.node), { min: node.min, max: node.max }), Arr.join(""))',
+				replacement:
+					'\t\t\treturn map(array(generatorOf(node.node), { min: node.min, max: node.max + 1 }), Arr.join(""))',
+				why: "A repetition draws up to one item past its max; the matching property fails."
+			}
+		]
+	}
+)
 
 /** A pattern draws each member of a class by its index, where the class written out holds it. */
 export const patternClasses = property.explore(writtenClass, {
@@ -1230,35 +1243,38 @@ export const patternGrammar = property.explore(patternPieces, {
 })
 
 /** A wide whole number stays within a range wider than 2^32, every decision at its greatest included. */
-export const wideInts = property.explore(boundsOf(int(-(2 ** 50), 2 ** 50)), {
-	needs: {},
-	situations: [],
-	check:
-		(_resources, c) =>
-		([lo, hi]) =>
-			Effect.sync(() => {
-				const value = c.draw(int(lo, hi))
-				const farthest = generate(recorder(), int(lo, hi), greatestChooser).value
-				assert.ok(
-					lo <= value && value <= hi && Number.isInteger(value),
-					`${value} lies within ${lo}..${hi}`
-				)
-				assert.ok(
-					lo <= farthest && farthest <= hi,
-					`${farthest}, every decision at its greatest, lies within ${lo}..${hi}`
-				)
-			}),
-	oracle: {
-		kind: "specification",
-		name: "lo ≤ value ≤ hi, as int states, for a random draw and for every decision at its greatest"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/gen.ts",
-			original: "\t\tconst low = source.choose(0, high === highest ? lowestAtTop : WORD_SPAN - 1)",
-			replacement: "\t\tconst low = source.choose(0, WORD_SPAN - 1)",
-			why: "A wide int's low word goes unbounded at its high word's top, so the whole passes hi; the wide ints property fails at every decision's greatest."
-		}
-	]
-})
+export const wideInts = property.explore(
+	followed(boundsOf(int(-(2 ** 50), 2 ** 50)), ([lo, hi]) => int(lo, hi)),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			([[lo, hi], value]) =>
+				Effect.sync(() => {
+					const farthest = generate(recorder(), int(lo, hi), greatestChooser).value
+					assert.ok(
+						lo <= value && value <= hi && Number.isInteger(value),
+						`${value} lies within ${lo}..${hi}`
+					)
+					assert.ok(
+						lo <= farthest && farthest <= hi,
+						`${farthest}, every decision at its greatest, lies within ${lo}..${hi}`
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "lo ≤ value ≤ hi, as int states, for a random draw and for every decision at its greatest"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/gen.ts",
+				original:
+					"\t\tconst low = source.choose(0, high === highest ? lowestAtTop : WORD_SPAN - 1)",
+				replacement: "\t\tconst low = source.choose(0, WORD_SPAN - 1)",
+				why: "A wide int's low word goes unbounded at its high word's top, so the whole passes hi; the wide ints property fails at every decision's greatest."
+			}
+		]
+	}
+)

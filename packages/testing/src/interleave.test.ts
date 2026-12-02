@@ -4,13 +4,14 @@
  */
 import { Array as Arr, Effect, Option, String as Str, Struct } from "effect"
 import { assert } from "#assert.ts"
-import { aimed, finite } from "#gen.ts"
+import { aimed, finite, followed } from "#gen.ts"
 import {
 	aftersGen,
 	afterSessions,
-	caseChooser,
 	crossingSessions,
 	decidedBy,
+	decisionsChooser,
+	decisionsOver,
 	drawnScheduling,
 	disjointSessions,
 	followedOf,
@@ -318,32 +319,37 @@ export const drawnSchedulesSound = property.interleave(
 	}
 )
 
-/** A schedule drawn from a case's tape replays exactly from that tape, and every session it starts ends. */
-export const drawnReplay = property.explore(sessionSets, {
+/** A schedule drawn from a recording replays exactly from its tape, and every session it starts ends. */
+export const drawnReplay = property.explore(followed(sessionSets, decisionsOver), {
 	needs: {},
 	situations: [],
-	check: (_resources, c) => (sessions) =>
-		Effect.gen(function* () {
-			const drawnOn = recording(caseChooser(c))
-			const once = yield* oneDrawnRun(sessions, natureOf(drawnOn))
-			const taped = drawnOn.tape()
-			const again = yield* oneDrawnRun(
-				sessions,
-				natureOf(recording(forcedChooser(taped.values, taped.length)))
-			)
-			assert.deepEqual(
-				{ replay: again.replay.kind, schedule: Arr.map(again.tape, (decision) => decision.choice) },
-				{ replay: "as-taped", schedule: Arr.map(once.tape, (decision) => decision.choice) }
-			)
-			assert.equal(once.replay.kind, "as-taped")
-			assert.equal(
-				Struct.keys(sessions).length,
-				Arr.filter([...once.sessions.values()], (end) => end.kind !== "unfinished").length
-			)
-		}),
+	check:
+		() =>
+		([sessions, decisions]) =>
+			Effect.gen(function* () {
+				const drawnOn = recording(decisionsChooser(decisions))
+				const once = yield* oneDrawnRun(sessions, natureOf(drawnOn))
+				const taped = drawnOn.tape()
+				const again = yield* oneDrawnRun(
+					sessions,
+					natureOf(recording(forcedChooser(taped.values, taped.length)))
+				)
+				assert.deepEqual(
+					{
+						replay: again.replay.kind,
+						schedule: Arr.map(again.tape, (decision) => decision.choice)
+					},
+					{ replay: "as-taped", schedule: Arr.map(once.tape, (decision) => decision.choice) }
+				)
+				assert.equal(once.replay.kind, "as-taped")
+				assert.equal(
+					Struct.keys(sessions).length,
+					Arr.filter([...once.sessions.values()], (end) => end.kind !== "unfinished").length
+				)
+			}),
 	oracle: {
 		kind: "universal",
-		name: "round trip: a schedule drawn from a case's tape replays exactly from it"
+		name: "round trip: a schedule drawn from a recording replays exactly from its tape"
 	},
 	kept: [],
 	kills: [
@@ -378,7 +384,7 @@ export const everyStartedSessionReleased = property.explore(
 								choices: Arr.map(released.script, (session) => ({ kind: "move", session }))
 							}
 						: released.ending === "drawn decisions"
-							? { kind: "drawn", nature: c }
+							? { kind: "drawn", nature: natureOf(recording(decisionsChooser(released.decisions))) }
 							: { kind: "every", reduction: "sleep-sets" }
 				const report = yield* interleave(driver, onLocks(released.sessions), strategy, (run) =>
 					Effect.suspend(() => {

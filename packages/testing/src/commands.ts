@@ -546,8 +546,8 @@ export type StatefulFeature<PP, V extends string, PR, O extends string, F extend
  *   steered mix reads the required situations still pending, as an explored space does, and resolves what its steps
  *   should aim at into the mix it draws. Its real (ReactiveReal) is handed that mix, so the state the model starts in
  *   carries what the rules read of it, and answers observations, whose outcome the model's branches choose.
- * `real` builds the system on the case's resources, in its scope, and may note situations of its own and draw from the
- * case. The machine, its mix and its real are one value, so a machine is never run on the other kind's mix or real.
+ * `real` builds the system on the case's resources, in its scope, and may note situations of its own; it draws
+ * nothing, so whatever it builds of the case is in the case's program or mix. The machine, its mix and its real are one value, so a machine is never run on the other kind's mix or real.
  */
 export type StatefulMachine<
 	M,

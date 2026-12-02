@@ -53,6 +53,7 @@ export default defineRunner({
 		"src/typecheck.test.ts",
 		"src/preset.test.ts",
 		"src/preset-types.test.ts",
+		"src/case-draws.test.ts",
 		"src/oxlint/environment.test.ts",
 		"src/workspace/tsconfigs.test.ts",
 		"src/workspace/core-lint.test.ts",

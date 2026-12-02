@@ -71,6 +71,7 @@ import {
 	floorDecides,
 	fullRun,
 	keptOf,
+	leakyChannel,
 	observing,
 	pairsOf,
 	passing,
@@ -440,49 +441,47 @@ export const keptNeverWitnesses = property.explore(
 	}
 )
 
-export const keptDrawsPrinted = property.explore(
-	(source) => ({
-		value: source.draw(int(0, 9)),
-		draw: source.draw(int(990, 1000)),
-		seed: source.draw(seeds)
-	}),
-	{
-		needs: {},
-		situations: [],
-		check:
-			() =>
-			({ value, draw, seed }) =>
-				Effect.gen(function* () {
-					const id = "kept draws/inner"
-					const verdict = yield* searchedAt(
-						rareDraw([
-							keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value, draw] })
-						]),
-						fullRun(id, seed)
-					)
-					assert.deepEqual(
-						shownOf(verdict),
-						Option.some({
-							phase: "kept",
-							printed: { kind: "drawn", value: String(value), draws: [String(draw)] }
-						})
-					)
-				}),
-		oracle: {
-			kind: "specification",
-			name: "a kept case replays its property's own draws and its failure prints them"
-		},
-		kept: [],
-		kills: [
-			{
-				file: "packages/testing/src/runner/case.ts",
-				original: "\tdraws: Arr.map(drew, (draw) => Formatter.format(draw))",
-				replacement: "\tdraws: []",
-				why: "A case's printed form leaves out what its property drew, so a kept case's failure no longer shows the draws its token replays (kept-draws-unprinted, re-anchored from explore.ts's kept report to case.ts printedOf); the kept draws property fails."
-			}
-		]
-	}
-)
+export const keptDrawsPrinted = property.explore(seeds, {
+	needs: {},
+	situations: [],
+	check: () => (seed) =>
+		Effect.gen(function* () {
+			const id = "kept draws/inner"
+			const first = yield* searchedAt(leakyChannel([]), fullRun(id, seed))
+			const found = falsifiedOf(first)
+			assert.ok(Option.isSome(found), "a channel that keeps a dropped message is falsified")
+			const again = yield* searchedAt(
+				leakyChannel([
+					{
+						token: ReplayToken(found.value.token),
+						reason: "its falsified case",
+						since: "2026-12-02"
+					}
+				]),
+				fullRun(id, seed)
+			)
+			assert.deepEqual(
+				{
+					drew: found.value.printed.kind === "drawn" && found.value.printed.draws.length > 0,
+					kept: shownOf(again)
+				},
+				{ drew: true, kept: Option.some({ phase: "kept" as const, printed: found.value.printed }) }
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a kept case replays its harness's draws, a reactive run's steps, and its failure prints them"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "\tdraws: Arr.map(drew, (draw) => Formatter.format(draw))",
+			replacement: "\tdraws: []",
+			why: "A case's printed form leaves out what its harness drew, so a falsified reactive run prints no steps and a kept one no longer shows the steps its token replays (kept-draws-unprinted, re-anchored from explore.ts's kept report to case.ts printedOf); the kept draws property fails."
+		}
+	]
+})
 
 export const keptStale = property.explore(
 	(source) => ({
@@ -754,7 +753,7 @@ export const exhaustsEverything = property.explore(
 		situations: [
 			"a space run whole",
 			"a space run whole, sketches at once",
-			"property draws enumerated",
+			"a third range enumerated",
 			"a space too large to count"
 		],
 		check: (_resources, k) => (shape) =>
@@ -762,7 +761,7 @@ export const exhaustsEverything = property.explore(
 				const space = shape.a * shape.b * shape.c
 				const id = "exhaustive spaces/inner"
 				if (shape.c > 1) {
-					k.note("property draws enumerated")
+					k.note("a third range enumerated")
 				}
 				k.note(shape.width > 1 ? "a space run whole, sketches at once" : "a space run whole")
 				const pairs = pairsOf(shape)
@@ -792,7 +791,7 @@ export const exhaustsEverything = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "a space of a × b values whose property draws one of c more holds a·b·c cases, each run once at any width; a space too large to count within the case deadline fails, uncountable, with no case run"
+			name: "a space of a × b × c values holds a·b·c cases, each run once at any width; a space too large to count within the case deadline fails, uncountable, with no case run"
 		},
 		kept: [],
 		kills: [
@@ -805,9 +804,9 @@ export const exhaustsEverything = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/series.ts",
-				original: "Option.exists(decisions, (drawn) => branch.length > drawn)",
-				replacement: "Option.exists(decisions, (drawn) => branch.length >= drawn)",
-				why: "A sketch's run ends one decision late, so it runs on into the next sketch's first case, which runs twice (exhaust-sketch-ends-one-decision-late, re-anchored from explore.ts to the search's rounds of sketches, which a series of sketches now runs on its process, series.ts sketchesRun); the exhaustive spaces property fails."
+				original: "\twhile (Option.isSome(next) && sketches.length < from.count) {",
+				replacement: "\twhile (Option.isSome(next) && sketches.length < from.count - 1) {",
+				why: "A series enumerates one sketch short of its count, so the last case of each series never runs (re-anchored from the sketch that ran on one decision late, since a sketch is one case: series.ts sketchesOf); the exhaustive spaces property fails."
 			}
 		]
 	}

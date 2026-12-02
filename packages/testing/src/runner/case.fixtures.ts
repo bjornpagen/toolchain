@@ -1,7 +1,7 @@
 import { createHook } from "node:async_hooks"
 import type { NodeServices } from "@effect/platform-node/NodeServices"
 import { Array as Arr, Context, Duration, Effect, Option, Record as Rec, Scope } from "effect"
-import { element, finite, type Gen, int, map, subarray } from "#gen.ts"
+import { element, finite, followed, type Gen, int, map, subarray } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep } from "#live.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import {
@@ -61,8 +61,8 @@ export const hangingInAStep: Property = property.explore(int(0, 9), {
 	kills: []
 })
 
-/** How a property uses its case after the case ended: by a note, a draw, an observation or a measure. */
-export const LATE_USES = ["a note", "a draw", "an observation", "a measure"] as const
+/** How a property uses its case after the case ended: by a note, an observation or a measure. */
+export const LATE_USES = ["a note", "an observation", "a measure"] as const
 
 export type LateUse = (typeof LATE_USES)[number]
 
@@ -73,9 +73,6 @@ const useLate = (use: LateUse, ended: Case<"late">): void => {
 	switch (use) {
 		case "a note":
 			ended.note("late")
-			return
-		case "a draw":
-			ended.draw(int(0, 9))
 			return
 		case "an observation":
 			ended.observe("decided late")
@@ -372,6 +369,9 @@ const failingTake = (counts: Reaches): FailingNeeds => ({
 	}
 })
 
+/** An inner search's cases: one of 0..9, beside a whole number up to 2^30, room a shrink would spend candidates on. */
+const roomy = followed(int(0, 9), () => int(0, 2 ** 30))
+
 /** Where an inner search's case meets the failing need's failure, as `failure` says. */
 const failingOf = (
 	failure: CaseNeedFailure,
@@ -387,8 +387,8 @@ const failingOf = (
 }
 
 /**
- * An inner search over 0..9 whose every case draws a whole number up to 2^30 of its own, room a shrink would spend
- * candidates on, then meets the failing need's failure where `failure` says, checked as `checking` says (a batch of
+ * An inner search over 0..9, each case beside a whole number up to 2^30 of its own, room a shrink would spend
+ * candidates on, whose every case meets the failing need's failure where `failure` says, checked as `checking` says (a batch of
  * four meeting it once); and its counts.
  */
 export const failingInCases = (
@@ -397,19 +397,14 @@ export const failingInCases = (
 ): Readonly<{ counts: Reaches; property: Property }> => {
 	const counts: Reaches = { reached: 0 }
 	const needs = failingTake(counts)
-	const drawn = (c: Case<never>) => c.draw(int(0, 2 ** 30))
 	switch (checking) {
 		case "one at a time":
 			return {
 				counts,
-				property: property.explore(int(0, 9), {
+				property: property.explore(roomy, {
 					needs,
 					situations: [],
-					check: (resources, c) => () =>
-						Effect.andThen(
-							Effect.sync(() => drawn(c)),
-							failingOf(failure, counts, resources)
-						),
+					check: (resources) => () => failingOf(failure, counts, resources),
 					oracle: planted,
 					kept: [],
 					kills: []
@@ -418,18 +413,15 @@ export const failingInCases = (
 		case "a batch at a time":
 			return {
 				counts,
-				property: property.batched(int(0, 9), {
+				property: property.batched(roomy, {
 					needs,
 					situations: [],
 					window: 4,
 					batches: 1,
 					checkAll: (resources) => (cases) =>
-						Effect.andThen(
-							Effect.sync(() => Arr.map(cases, ([, c]) => drawn(c))),
-							Effect.as(
-								failingOf(failure, counts, resources),
-								Arr.map(cases, () => Effect.void)
-							)
+						Effect.as(
+							failingOf(failure, counts, resources),
+							Arr.map(cases, () => Effect.void)
 						),
 					oracle: planted,
 					kept: [],
@@ -440,8 +432,8 @@ export const failingInCases = (
 }
 
 /**
- * An inner search over 0..9 whose property fails when its own draw of a whole number up to 2^30 is `threshold` or
- * more, a failure a shrink lowers toward the threshold; from its failing case after the first `good` on, a case takes
+ * An inner search over 0..9, each case beside a whole number up to 2^30 of its own, whose property fails when that
+ * number is `threshold` or more, a failure a shrink lowers toward the threshold; from its failing case after the first `good` on, a case takes
  * the failing need first, as every clone fails once a template goes missing mid-run; its counts; and how many of its
  * cases failed (`failures`). A shrink that is minimal before it runs `good` failing candidates, its first failing case
  * at the threshold already, never reaches the need.
@@ -455,17 +447,19 @@ export const failingMidShrink = (
 	return {
 		counts,
 		failures: () => failures,
-		property: property.explore(int(0, 9), {
+		property: property.explore(roomy, {
 			needs: failingTake(counts),
 			situations: [],
-			check: (resources, c) => () =>
-				Effect.suspend(() => {
-					if (c.draw(int(0, 2 ** 30)) < threshold) {
-						return Effect.void
-					}
-					failures += 1
-					return failures > good ? Effect.asVoid(resources.failing) : Effect.die("drew too much")
-				}),
+			check:
+				(resources) =>
+				([, drawn]) =>
+					Effect.suspend(() => {
+						if (drawn < threshold) {
+							return Effect.void
+						}
+						failures += 1
+						return failures > good ? Effect.asVoid(resources.failing) : Effect.die("drew too much")
+					}),
 			oracle: planted,
 			kept: [],
 			kills: []

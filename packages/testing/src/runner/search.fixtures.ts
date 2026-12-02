@@ -1,5 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Order, type Scope, String as Str } from "effect"
+import { CHANNEL, channelMixes, channelOf, channelReal } from "#channel.fixtures.ts"
 import { rotatingLengthOf } from "#features.fixtures.ts"
 import { type Residual, residualOf, tallyOf } from "#features.ts"
 import {
@@ -10,6 +11,7 @@ import {
 	constant,
 	element,
 	finite,
+	followed,
 	type Gen,
 	int,
 	map,
@@ -417,32 +419,39 @@ export const residualOfValues = (values: ReadonlyArray<number>): Residual => {
 	return residualOf(tally.tally())
 }
 
-/** An inner search over 0..9 whose property fails, whatever the value, when its own draw of 0..1000 is `threshold`
- * or more. */
+/** An inner search over 0..9, each value beside one of 0..1000, whose property fails, whatever the value, when that
+ * second is `threshold` or more. */
 export const drawsFrom = (threshold: number): Property =>
-	property.explore(int(0, 9), {
+	property.explore(
+		followed(int(0, 9), () => int(0, 1000)),
+		{
+			needs: {},
+			situations: [],
+			check:
+				() =>
+				([, drew]) =>
+					drew >= threshold ? Effect.die("drew too much") : Effect.void,
+			oracle: planted,
+			kept: [],
+			kills: []
+		}
+	)
+
+/** An inner search over pairs of 0..9 that requires "rare". */
+export const drawsOnce: Property = property.explore(
+	followed(int(0, 9), () => int(0, 9)),
+	{
 		needs: {},
-		situations: [],
+		situations: ["rare"],
 		check: (_resources, c) => () =>
-			c.draw(int(0, 1000)) >= threshold ? Effect.die("drew too much") : Effect.void,
+			Effect.sync(() => {
+				c.note("rare")
+			}),
 		oracle: planted,
 		kept: [],
 		kills: []
-	})
-
-/** An inner search over 0..9 that requires "rare" and whose property draws once more from 0..9. */
-export const drawsOnce: Property = property.explore(int(0, 9), {
-	needs: {},
-	situations: ["rare"],
-	check: (_resources, c) => () =>
-		Effect.sync(() => {
-			c.note("rare")
-			c.draw(int(0, 9))
-		}),
-	oracle: planted,
-	kept: [],
-	kills: []
-})
+	}
+)
 
 /** How a replayed token no longer runs as it says. */
 export const STALE_KINDS = [
@@ -487,24 +496,30 @@ export const staleCases: Gen<readonly [StaleKind, ReplayCase]> = (source) => {
 }
 
 /**
- * An inner search over 0..9 requiring "rare", which its property notes only when its own draw of 0..2^30 is `magic`,
+ * An inner search over 0..9, each value beside one of 0..2^30, requiring "rare", which its property notes only when
+ * that second is `magic`,
  * and which keeps the case `kept` names. A magic value in the middle of the range is one neither the random chooser's
  * lean toward the ends nor its floor's few dozen cases reach, so only the kept case reaches "rare".
  */
 export const rareByDraw = (magic: number, kept: ReadonlyArray<Kept>): Property =>
-	property.explore(int(0, 9), {
-		needs: {},
-		situations: ["rare"],
-		check: (_resources, c) => () =>
-			Effect.sync(() => {
-				if (c.draw(int(0, 2 ** 30)) === magic) {
-					c.note("rare")
-				}
-			}),
-		oracle: planted,
-		kept,
-		kills: []
-	})
+	property.explore(
+		followed(int(0, 9), () => int(0, 2 ** 30)),
+		{
+			needs: {},
+			situations: ["rare"],
+			check:
+				(_resources, c) =>
+				([, drew]) =>
+					Effect.sync(() => {
+						if (drew === magic) {
+							c.note("rare")
+						}
+					}),
+			oracle: planted,
+			kept,
+			kills: []
+		}
+	)
 
 /**
  * A batched inner search's shape: its window, its batches, whether it requires the residues, its kept values, its floor
@@ -613,18 +628,40 @@ export const keptOf = (id: string, replayed: ReplayCase): Kept => ({
 	since: "2026-11-16"
 })
 
-/** An inner search over 0..9, printed as the number, whose property fails when its own draw of 0..1000 is 990 or more. */
+/** An inner search over 0..9, each value beside one of 0..1000, whose property fails when that second is 990 or more. */
 export const rareDraw = (kept: ReadonlyArray<Kept>): Property =>
-	property.explore(int(0, 9), {
-		needs: {},
-		situations: [],
-		check: (_resources, c) => () =>
-			c.draw(int(0, 1000)) >= 990 ? Effect.die("a rare draw") : Effect.void,
-		oracle: planted,
-		kept,
-		kills: [],
-		show: String
-	})
+	property.explore(
+		followed(int(0, 9), () => int(0, 1000)),
+		{
+			needs: {},
+			situations: [],
+			check:
+				() =>
+				([, drew]) =>
+					drew >= 990 ? Effect.die("a rare draw") : Effect.void,
+			oracle: planted,
+			kept,
+			kills: []
+		}
+	)
+
+/**
+ * An inner stateful search of a channel that keeps a dropped message (channel.fixtures.ts), so a run that drops a send
+ * and then receives fails; its steps are its harness's draws, which a case prints beside its mix. It keeps `kept`.
+ */
+export const leakyChannel = (kept: ReadonlyArray<Kept>): Property =>
+	property.stateful(
+		{
+			kind: "reactive",
+			machine: CHANNEL,
+			mix: channelMixes,
+			real: () => () =>
+				Effect.sync(() =>
+					channelReal(channelOf({ capacity: 1, reorders: false, leaksDropped: true }))
+				)
+		},
+		{ size: { min: 0, max: 16 }, needs: {}, situations: [], oracle: planted, kept, kills: [] }
+	)
 
 /** An inner search over 0..9 whose property records two decisions of the system under test, and keeps `kept`. */
 export const observing = (
@@ -703,7 +740,7 @@ export const tokenDrawn = (token: string): Effect.Effect<Option.Option<Drawn>> =
 export const copiesOf = <A>(value: A, count: number): ReadonlyArray<A> =>
 	Array.from({ length: count }, () => value)
 
-/** A drawn exhaustion: a × b values, a property drawing one of c more, its width, and the deadline its count races. */
+/** A drawn exhaustion: a × b × c values, its width, and the deadline its count races. */
 export type SpaceShape = Readonly<{
 	a: number
 	b: number
@@ -712,7 +749,7 @@ export type SpaceShape = Readonly<{
 	deadline: number
 }>
 
-/** An inner exhaustion of the pairs below `a` and `b` whose property draws one of `c` more, and what it ran. */
+/** An inner exhaustion of the triples below `a`, `b` and `c`, and what it ran. */
 export const pairsOf = (
 	shape: SpaceShape
 ): Readonly<{ ran: () => number; seen: ReadonlySet<string>; property: Property }> => {
@@ -723,19 +760,24 @@ export const pairsOf = (
 		seen,
 		property: property.exhaust(
 			finite(
-				(source) => [source.draw(int(0, shape.a - 1)), source.draw(int(0, shape.b - 1))] as const
+				(source) =>
+					[
+						source.draw(int(0, shape.a - 1)),
+						source.draw(int(0, shape.b - 1)),
+						source.draw(int(0, shape.c - 1))
+					] as const
 			),
 			{
-				box: "every pair of the drawn ranges, with the draw its property makes",
+				box: "every triple of the drawn ranges",
 				needs: {},
 				situations: [],
 				check:
-					(_resources, c) =>
-					([x, y]) =>
+					() =>
+					([x, y, z]) =>
 						Effect.gen(function* () {
 							yield* Effect.yieldNow
 							ran += 1
-							seen.add(`${x} ${y} ${c.draw(int(0, shape.c - 1))}`)
+							seen.add(`${x} ${y} ${z}`)
 						}),
 				oracle: planted,
 				kept: [],
@@ -766,7 +808,7 @@ export const endless = (): Readonly<{ ran: () => number; property: Property }> =
 }
 
 /**
- * What the width oracle draws: a space of `values` values, each case drawing one of `draws` more; "rare" noted by the
+ * What the width oracle draws: a space of `values` values, each beside one of `draws` more; "rare" noted by the
  * value `rareAt`; failing on the values `failing` at a draw of at least `from`; and the width it runs at beside one.
  */
 export type WidthSketch = Readonly<{
@@ -793,21 +835,22 @@ export const widthSketches: Gen<WidthSketch> = (source) => {
 
 /** The width oracle's inner exhaustion of a sketch. */
 export const sketchExhaustion = (sketch: WidthSketch): Property =>
-	property.exhaust(finite(int(0, sketch.values - 1)), {
-		box: "every value of the sketch's space, with the draw its property makes",
+	property.exhaust(finite(followed(int(0, sketch.values - 1), () => int(0, sketch.draws - 1))), {
+		box: "every value of the sketch's space, beside each of its draws",
 		needs: {},
 		situations: ["rare"],
-		check: (_resources, c) => (value) =>
-			Effect.gen(function* () {
-				yield* Effect.yieldNow
-				const drew = c.draw(int(0, sketch.draws - 1))
-				if (value === sketch.rareAt) {
-					c.note("rare")
-				}
-				if (Arr.contains(sketch.failing, value) && drew >= sketch.from) {
-					return yield* Effect.die("falsified")
-				}
-			}),
+		check:
+			(_resources, c) =>
+			([value, drew]) =>
+				Effect.gen(function* () {
+					yield* Effect.yieldNow
+					if (value === sketch.rareAt) {
+						c.note("rare")
+					}
+					if (Arr.contains(sketch.failing, value) && drew >= sketch.from) {
+						return yield* Effect.die("falsified")
+					}
+				}),
 		oracle: planted,
 		kept: [],
 		kills: []
@@ -1135,38 +1178,44 @@ export const fidelitySketches: Gen<FidelitySketch> = (source) => ({
 	runs: [source.draw(seedsAndWidths), source.draw(seedsAndWidths)]
 })
 
-/** A case of the replay oracle's inner search: its value, and whether an aim at a pending "rare" drew it. */
-type FidelityCase = Readonly<{ value: number; aimed: boolean }>
+/**
+ * A case of the replay oracle's inner search: its value, whether an aim at a pending "rare" drew it, and a number drawn
+ * wider where it was aimed.
+ */
+type FidelityCase = Readonly<{ value: number; aimed: boolean; drew: number }>
 
 const fidelityOf =
 	(aimedAt: boolean): Gen<FidelityCase> =>
-	(source) => ({ value: source.draw(innerValues), aimed: aimedAt })
+	(source) => ({
+		value: source.draw(innerValues),
+		aimed: aimedAt,
+		drew: source.draw(int(0, aimedAt ? 99 : 9))
+	})
 
-/** Whether a case fails, as its sketch says, given its own draw. */
-const failsOn = (failing: Failing, seen: FidelityCase, drew: number): boolean => {
+/** Whether a case fails, as its sketch says. */
+const failsOn = (failing: Failing, seen: FidelityCase): boolean => {
 	switch (failing) {
 		case "often":
 			return seen.value % 7 === 0
 		case "aimed":
-			return seen.aimed && drew >= 90
+			return seen.aimed && seen.drew >= 90
 		case "rarely":
-			return seen.value % 50 === 1 && drew >= 5
+			return seen.value % 50 === 1 && seen.drew >= 5
 	}
 }
 
-/** The replay oracle's inner property: it draws wider where its case was aimed at "rare", and fails as its sketch
- * says. It yields first, so the cases judged at once interleave. */
+/** The replay oracle's inner property: it fails as its sketch says. It yields first, so the cases judged at once
+ * interleave. */
 const failingCheck =
 	(failing: Failing) =>
 	(_resources: Readonly<Record<string, never>>, c: Case<"rare">) =>
 	(drawnCase: FidelityCase): Effect.Effect<void> =>
 		Effect.gen(function* () {
 			yield* Effect.yieldNow
-			const drew = c.draw(int(0, drawnCase.aimed ? 99 : 9))
 			if (drawnCase.value % 50 === 1) {
 				c.note("rare")
 			}
-			if (failsOn(failing, drawnCase, drew)) {
+			if (failsOn(failing, drawnCase)) {
 				return yield* Effect.die("falsified")
 			}
 		})
@@ -1189,9 +1238,14 @@ export const fidelitySearch = (sketch: FidelitySketch, kept: ReadonlyArray<Kept>
 				}
 			)
 		: property.exhaust(
-				finite(map(int(0, 59), (value): FidelityCase => ({ value, aimed: false }))),
+				finite(
+					map(
+						followed(int(0, 59), () => int(0, 9)),
+						([value, drew]): FidelityCase => ({ value, aimed: false, drew })
+					)
+				),
 				{
-					box: "every value of 0..59, with the draw its property makes",
+					box: "every value of 0..59, beside each of 0..9",
 					needs: {},
 					situations: ["rare"],
 					check: failingCheck(sketch.failing),

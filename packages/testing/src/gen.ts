@@ -212,6 +212,18 @@ export const map =
 	(source) =>
 		transform(generator(source))
 
+/**
+ * A value of `first`, then a value of the generator `next` makes of it, drawn in that order on one tape: a case whose
+ * later part ranges over what its first part chose (a value within drawn bounds, a subset of a drawn program's steps).
+ * A property's space is its whole case, so what a check would have drawn of its value is drawn here.
+ */
+export const followed =
+	<A, B>(first: Gen<A>, next: (value: A) => Gen<B>): Gen<readonly [A, B]> =>
+	(source) => {
+		const value = first(source)
+		return [value, next(value)(source)] as const
+	}
+
 /** Labels a generator's decisions, so shrinking and mutation see them as one unit. */
 export const span =
 	<A>(label: string, generator: Gen<A>): Gen<A> =>

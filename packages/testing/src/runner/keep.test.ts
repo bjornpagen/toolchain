@@ -5,27 +5,29 @@
  */
 import { Effect, Formatter } from "effect"
 import { assert } from "#assert.ts"
+import { followed } from "#gen.ts"
 import { property } from "#property.ts"
 import { featuresOf, type KeepFeature, shapes, spaceOf } from "#runner/keep.fixtures.ts"
 import { keptOf } from "#runner/keep.ts"
 
-export const everyDrawnValueHasATapeKeepFinds = property.explore(shapes, {
+export const everyDrawnValueHasATapeKeepFinds = property.explore(followed(shapes, spaceOf), {
 	needs: {},
 	situations: [
 		"an integer spelled past a digit",
 		"an arm only its completion tells apart"
 	] satisfies ReadonlyArray<KeepFeature>,
-	check: (_resources, c) => (parts) =>
-		Effect.sync(() => {
-			const space = spaceOf(parts)
-			const target = c.draw(space)
-			c.noteAll(featuresOf(parts, target))
-			const kept = keptOf(space, target)
-			assert.ok(
-				kept.kind === "found",
-				`keep finds a tape of ${Formatter.format(target)}: ${kept.kind === "unfound" ? kept.why : "found"}`
-			)
-		}),
+	check:
+		(_resources, c) =>
+		([parts, target]) =>
+			Effect.sync(() => {
+				const space = spaceOf(parts)
+				c.noteAll(featuresOf(parts, target))
+				const kept = keptOf(space, target)
+				assert.ok(
+					kept.kind === "found",
+					`keep finds a tape of ${Formatter.format(target)}: ${kept.kind === "unfound" ? kept.why : "found"}`
+				)
+			}),
 	oracle: {
 		kind: "universal",
 		name: "a value the space draws: keep finds a tape the space draws it from, and the tape draws it again"

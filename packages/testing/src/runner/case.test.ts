@@ -197,7 +197,7 @@ export const lateUse = property.explore(
 				original:
 					'\t\t\tresult.outcome.kind === "passed"\n\t\t\t\t? { ...result, outcome: { kind: "misused", printed } }',
 				replacement: '\t\t\tfalse\n\t\t\t\t? { ...result, outcome: { kind: "misused", printed } }',
-				why: "A passing case is judged by its outcome alone, never as misused, so a note, a draw, an observation or a measure after the case ended goes unreported (misuse-unjudged, re-anchored from explore.ts's judgment to protocol.ts judgedLate, which a batch's cases and a series' share); the late use property fails."
+				why: "A passing case is judged by its outcome alone, never as misused, so a note, an observation or a measure after the case ended goes unreported (misuse-unjudged, re-anchored from explore.ts's judgment to protocol.ts judgedLate, which a batch's cases and a series' share); the late use property fails."
 			}
 		]
 	}

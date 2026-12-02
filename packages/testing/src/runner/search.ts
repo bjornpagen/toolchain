@@ -1,5 +1,4 @@
 import { Array as Arr, Effect, Fiber, Option, Result, String as Str } from "effect"
-import { nextBranch } from "#enumerate.ts"
 import {
 	casesToTarget,
 	residualOf,
@@ -47,7 +46,6 @@ import {
 	type Shrinking,
 	type Verdict
 } from "#runner/protocol.ts"
-import { branchChooser } from "#runner/series.ts"
 import { runOfLabel } from "#runner/stack.ts"
 import { seedsOf } from "#seeds.ts"
 import {
@@ -465,7 +463,7 @@ const witnessOf = (
 					? isolated(
 							run,
 							origin,
-							Arr.map(listed.cases, (one) => ({ kind: "listed", ...one }) as const),
+							Arr.map(listed.cases, (order) => ({ kind: "listed", order }) as const),
 							ended,
 							`a series of ${listed.cases.length} ${sent.series.from.kind === "sketches" ? "sketches" : "cases"} its process drew itself`
 						)
@@ -493,18 +491,14 @@ type Witnessed =
 	| Readonly<{ kind: "witness"; witness: Witness }>
 	| Readonly<{ kind: "found"; finding: Finding }>
 
-/**
- * A case its isolation runs alone: one drawn by a known chooser, or one of a series' as its process listed it (its order
- * and the decisions its space made in it, which an exhaustion's sketch's next branch must pass).
- */
+/** A case its isolation runs alone: one drawn by a known chooser, or one of a series' as its process listed it. */
 type Isolating =
 	| Readonly<{ kind: "drawn"; chooser: ChooserSpec; drawn: Drawn }>
-	| Readonly<{ kind: "listed"; order: CaseOrder; decisions: number }>
+	| Readonly<{ kind: "listed"; order: CaseOrder }>
 
 /**
- * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order, a sketch's cases
- * followed down its enumeration (its next branch from each passing case's kept tape, as runner/series.ts sketchesRun
- * follows it): named by its chooser. A case that fails otherwise is the finding (findingOf, as run alone); cases that all
+ * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order: named by its
+ * chooser. A case that fails otherwise is the finding (findingOf, as run alone); cases that all
  * pass, or end some other way that names nothing, leave the case unnamed, why said: the one way a case of a search goes
  * without a token.
  */
@@ -516,48 +510,30 @@ const isolated = (
 	among: string
 ): Effect.Effect<Witnessed> =>
 	Effect.gen(function* () {
-		let ran = 0
-		for (const [at, first] of cases.entries()) {
-			let next: Option.Option<Isolating> = Option.some(first)
-			while (Option.isSome(next)) {
-				const one = next.value
-				next = Option.none()
-				const order = isolatedOrder(run, one)
-				const result = yield* Effect.map(
-					run.evaluator.evaluate([[order]], stops, cases.length - 1 - at),
-					(batches) => Arr.head(Arr.flatten(batches))
-				)
-				ran += 1
-				if (Option.isNone(result)) {
-					continue
+		for (const [at, one] of cases.entries()) {
+			const order = isolatedOrder(run, one)
+			const result = yield* Effect.map(
+				run.evaluator.evaluate([[order]], stops, cases.length - 1 - at),
+				(batches) => Arr.head(Arr.flatten(batches))
+			)
+			if (Option.isNone(result)) {
+				continue
+			}
+			const outcome = result.value.outcome
+			if (outcome.kind === ended) {
+				return {
+					kind: "witness",
+					witness: { kind: "token", token: chooserTokenOf(run.id, order.drawn, order.chooser) }
 				}
-				const outcome = result.value.outcome
-				if (outcome.kind === ended) {
-					return {
-						kind: "witness",
-						witness: { kind: "token", token: chooserTokenOf(run.id, order.drawn, order.chooser) }
-					}
-				}
-				if (outcome.kind === "failed" || outcome.kind === "hung") {
-					const found = yield* findingOf(run, result.value, {
-						...origin,
-						drawn: order.drawn,
-						sent: { kind: "drawn", chooser: order.chooser, alone: true }
-					})
-					if (Option.isSome(found)) {
-						return { kind: "found", finding: found.value }
-					}
-				}
-				if (outcome.kind === "passed" && one.kind === "listed" && outcome.kept.kind === "tape") {
-					const kept = outcome.kept.tape
-					next = Option.map(
-						Option.filter(nextBranch(kept), (branch) => branch.length > one.decisions),
-						(branch): Isolating => ({
-							kind: "listed",
-							order: { ...one.order, chooser: branchChooser(branch) },
-							decisions: one.decisions
-						})
-					)
+			}
+			if (outcome.kind === "failed" || outcome.kind === "hung") {
+				const found = yield* findingOf(run, result.value, {
+					...origin,
+					drawn: order.drawn,
+					sent: { kind: "drawn", chooser: order.chooser, alone: true }
+				})
+				if (Option.isSome(found)) {
+					return { kind: "found", finding: found.value }
 				}
 			}
 		}
@@ -565,7 +541,7 @@ const isolated = (
 			kind: "witness",
 			witness: {
 				kind: "unnamed",
-				why: `it ended ${ended} among ${among}, and run again one case at a time, ${ran} cases, none ended so`
+				why: `it ended ${ended} among ${among}, and run again one case at a time, ${cases.length} cases, none ended so`
 			}
 		}
 	})
@@ -1380,7 +1356,7 @@ export const exploreSearch =
  * An exhaustion's search: kept tokens first; then its space counted before any case runs, within the case deadline of
  * CPU (enumerate.ts countWithin: the count's own CPU, which no load or other search stretches), since a space too large
  * to count is too large to exhaust; then every case in enumeration order. The space is run by
- * sketches, one case of the space alone with every case its property's draws enumerate from it, every series of them
+ * sketches, each one case of the space, which is the whole case (a property's check draws nothing), every series of them
  * sent at once, each the steering window's count of sketches (a batch's worth at least), or as many such windows as
  * leave no more series than the evaluator's workers (seriesSizeOf), sent to one process as one unit
  * (runner/series.ts), so the space's whole work is queued from the start and spreads where that pays: the process enumerates them from the series'

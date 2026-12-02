@@ -341,17 +341,12 @@ const CountAnswer = Schema.Union([
 export type CountAnswer = typeof CountAnswer.Type
 
 /**
- * A series' first cases as its process lists them without running any (Work `list`): each order, with how many
- * decisions its space made in it (a sketch's, which the next branch of its enumeration must pass; none for a stream's
- * case), so its search can run its cases one at a time to find the one that lost its worker (runner/search.ts
- * isolated); or the result that stopped it before it listed, its property not readied on its process or its process
- * lost.
+ * A series' cases as its process lists them without running any (Work `list`): each one's order, so its search can run
+ * them one at a time to find the one that lost its worker (runner/search.ts isolated); or the result that stopped it
+ * before it listed, its property not readied on its process or its process lost.
  */
 const Listed = Schema.Union([
-	Schema.Struct({
-		kind: Schema.Literal("listed"),
-		cases: Schema.Array(Schema.Struct({ order: CaseOrder, decisions: Schema.Finite }))
-	}),
+	Schema.Struct({ kind: Schema.Literal("listed"), cases: Schema.Array(CaseOrder) }),
 	Schema.Struct({ kind: Schema.Literal("stopped"), result: CaseResult })
 ])
 

@@ -11,13 +11,14 @@
  */
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
-import { int } from "#gen.ts"
+import { followed, int } from "#gen.ts"
 import { property } from "#property.ts"
 import {
 	acceptedMovesOf,
 	budgetedProblems,
 	FOUND,
 	failingOf,
+	failingStart,
 	failsBy,
 	formedProblems,
 	generatorOfShape,
@@ -56,17 +57,17 @@ import { shortlex, valuesOf } from "#tape.ts"
  * either way of giving verdicts back: a local least of its moves, none of which it would accept, and its space's least
  * wherever its moves reach it.
  */
-export const shrinksToTheLeast = property.explore(judgedProblems, {
+export const shrinksToTheLeast = property.explore(followed(judgedProblems, failingStart), {
 	needs: {},
 	situations: [...SHAPE_NAMES, ...PREDICATES, ...JUDGING_FEATURES],
 	check:
 		(_resources, c) =>
-		({ problem, judging }) =>
+		([{ problem, judging }, at]) =>
 			Effect.gen(function* () {
 				const { fails, failing } = failingOf(problem)
 				c.note(problem.shape)
 				c.note(problem.predicate)
-				const begun = Arr.getUnsafe(failing, c.draw(int(0, failing.length - 1)))
+				const begun = Arr.getUnsafe(failing, at)
 				const start = { tape: begun.tape, failure: begun.value }
 				const run = judgedBy(generatorOfShape(problem.shape), fails)
 				const alone = yield* shrunkUnder(sequential, start, run, completeShrink)
@@ -126,88 +127,90 @@ export const shrinksToTheLeast = property.explore(judgedProblems, {
  * than where it began, a local least of its moves, which its own decisions replay, the same as the sequential
  * shrink's.
  */
-export const shrinksByItsMoves = property.explore(formedProblems, {
-	needs: {},
-	situations: [...FOUND, ...PREDICATES, ...JUDGING_FEATURES],
-	check:
-		(_resources, c) =>
-		({ form, predicate, found, judging }) =>
-			Effect.gen(function* () {
-				const recorded = recorder()
-				const whole = c.draw(wholeOn(recorded, form))
-				const fails = failsBy(
-					predicate,
-					c.draw(int(1, Math.max(1, thresholdOf(predicate, whole.leaves))))
-				)
-				const attempt = ranOn(
-					recorded,
-					form,
-					fails,
-					found === "inside a draw" ? fails : () => false
-				)
-				const begun = yield* attempt(whole.tape.values)
-				if (begun.kind === "holds") {
-					return
-				}
-				c.note(found)
-				c.note(predicate)
-				const run = (values: Float64Array) => Effect.map(attempt(values), judgedOf)
-				const judged = yield* shrunkUnder(judging, begun, run, completeShrink)
-				const alone = yield* shrunkUnder(sequential, begun, run, completeShrink)
-				c.noteAll(judgingFeaturesOf(judged.rounds))
-				const replayed = yield* attempt(judged.shrunk.best.tape.values)
-				const accepted = yield* acceptedMovesOf(judged.shrunk.best.tape, run)
-				assert.deepEqual(
-					{
-						fails: fails(judged.shrunk.best.failure),
-						noLarger:
-							shortlex(
-								judged.shrunk.best.tape.values,
-								judged.shrunk.best.tape.length,
-								begun.tape.values,
-								begun.tape.length
-							) <= 0,
-						replayed: { kind: replayed.kind, values: valuesOf(replayed.tape) },
-						ended: judged.shrunk.ended,
-						localLeast: Arr.take(accepted, 1),
-						spansWithin: [spansWithin(begun.tape), spansWithin(judged.shrunk.best.tape)],
-						strays: Arr.take(straysOf(judged.rounds), 1),
-						seen: judged.seen,
-						alone: outcomeOf(alone)
-					},
-					{
-						fails: true,
-						noLarger: true,
-						replayed: { kind: "fails", values: valuesOf(judged.shrunk.best.tape) },
-						ended: "minimal",
-						localLeast: [],
-						spansWithin: [true, true],
-						strays: [],
-						seen: reachedOf(judged),
-						alone: outcomeOf(judged)
+export const shrinksByItsMoves = property.explore(
+	followed(
+		followed(formedProblems, ({ form }) => wholeOn(recorder(), form)),
+		([{ predicate }, whole]) => int(1, Math.max(1, thresholdOf(predicate, whole.leaves)))
+	),
+	{
+		needs: {},
+		situations: [...FOUND, ...PREDICATES, ...JUDGING_FEATURES],
+		check:
+			(_resources, c) =>
+			([[{ form, predicate, found, judging }, whole], threshold]) =>
+				Effect.gen(function* () {
+					const recorded = recorder()
+					const fails = failsBy(predicate, threshold)
+					const attempt = ranOn(
+						recorded,
+						form,
+						fails,
+						found === "inside a draw" ? fails : () => false
+					)
+					const begun = yield* attempt(whole.tape.values)
+					if (begun.kind === "holds") {
+						return
 					}
-				)
-			}),
-	oracle: {
-		kind: "second-implementation",
-		name: "the shrinker's documented moves built again from each tape's spans: a span deleted or simplest, an array's item deleted with its count lowered, two of its items exchanged, one decision lowered; its acceptance rule restated over each round's verdicts"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/shrink.ts",
-			original: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo),",
-			replacement: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo - 1),",
-			why: "Lowering a decision first proposes a value below the decision's simplest, a move the shrinker does not document; the moves property fails."
-		}
-	]
-})
+					c.note(found)
+					c.note(predicate)
+					const run = (values: Float64Array) => Effect.map(attempt(values), judgedOf)
+					const judged = yield* shrunkUnder(judging, begun, run, completeShrink)
+					const alone = yield* shrunkUnder(sequential, begun, run, completeShrink)
+					c.noteAll(judgingFeaturesOf(judged.rounds))
+					const replayed = yield* attempt(judged.shrunk.best.tape.values)
+					const accepted = yield* acceptedMovesOf(judged.shrunk.best.tape, run)
+					assert.deepEqual(
+						{
+							fails: fails(judged.shrunk.best.failure),
+							noLarger:
+								shortlex(
+									judged.shrunk.best.tape.values,
+									judged.shrunk.best.tape.length,
+									begun.tape.values,
+									begun.tape.length
+								) <= 0,
+							replayed: { kind: replayed.kind, values: valuesOf(replayed.tape) },
+							ended: judged.shrunk.ended,
+							localLeast: Arr.take(accepted, 1),
+							spansWithin: [spansWithin(begun.tape), spansWithin(judged.shrunk.best.tape)],
+							strays: Arr.take(straysOf(judged.rounds), 1),
+							seen: judged.seen,
+							alone: outcomeOf(alone)
+						},
+						{
+							fails: true,
+							noLarger: true,
+							replayed: { kind: "fails", values: valuesOf(judged.shrunk.best.tape) },
+							ended: "minimal",
+							localLeast: [],
+							spansWithin: [true, true],
+							strays: [],
+							seen: reachedOf(judged),
+							alone: outcomeOf(judged)
+						}
+					)
+				}),
+		oracle: {
+			kind: "second-implementation",
+			name: "the shrinker's documented moves built again from each tape's spans: a span deleted or simplest, an array's item deleted with its count lowered, two of its items exchanged, one decision lowered; its acceptance rule restated over each round's verdicts"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/shrink.ts",
+				original: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo),",
+				replacement: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo - 1),",
+				why: "Lowering a decision first proposes a value below the decision's simplest, a move the shrinker does not document; the moves property fails."
+			}
+		]
+	}
+)
 
 /**
  * A bounded shrink spends at most its budget of candidates at any width, says so when the budget stopped it, and
  * otherwise reaches what a complete shrink reaches.
  */
-export const shrinkSpendsItsBudget = property.explore(budgetedProblems, {
+export const shrinkSpendsItsBudget = property.explore(followed(budgetedProblems, failingStart), {
 	needs: {},
 	situations: [
 		"stopped by its budget",
@@ -216,10 +219,10 @@ export const shrinkSpendsItsBudget = property.explore(budgetedProblems, {
 	],
 	check:
 		(_resources, c) =>
-		({ problem, budget, judging }) =>
+		([{ problem, budget, judging }, at]) =>
 			Effect.gen(function* () {
 				const { fails, failing } = failingOf(problem)
-				const begun = Arr.getUnsafe(failing, c.draw(int(0, failing.length - 1)))
+				const begun = Arr.getUnsafe(failing, at)
 				const start = { tape: begun.tape, failure: begun.value }
 				const run = judgedBy(generatorOfShape(problem.shape), fails)
 				const bounded = yield* shrunkUnder(judging, start, run, boundedShrink(budget))
@@ -277,15 +280,15 @@ export const shrinkSpendsItsBudget = property.explore(budgetedProblems, {
  * failure so far: where the sequential shrink that finds those candidates holding stands at its first round that
  * proposes one, at every width and either way of giving verdicts back.
  */
-export const shrinkStopsUnjudged = property.explore(unjudgedProblems, {
+export const shrinkStopsUnjudged = property.explore(followed(unjudgedProblems, failingStart), {
 	needs: {},
 	situations: ["stopped at an unjudged candidate", "ended before any unjudged candidate"],
 	check:
 		(_resources, c) =>
-		({ problem, every, judging }) =>
+		([{ problem, every, judging }, at]) =>
 			Effect.gen(function* () {
 				const { fails, failing } = failingOf(problem)
-				const begun = Arr.getUnsafe(failing, c.draw(int(0, failing.length - 1)))
+				const begun = Arr.getUnsafe(failing, at)
 				const start = { tape: begun.tape, failure: begun.value }
 				const run = judgedBy(generatorOfShape(problem.shape), fails)
 				const unjudged = unjudgedAt(every)

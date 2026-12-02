@@ -177,6 +177,10 @@ export const failingOf = (
 	}
 }
 
+/** Where a case's shrink begins: the place of one of its problem's failing cases (failingOf), in enumeration order. */
+export const failingStart = ({ problem }: Readonly<{ problem: Problem }>): Gen<number> =>
+	int(0, failingOf(problem).failing.length - 1)
+
 /**
  * How a judge gives a round's verdicts back, as shrinkInOrder admits either: every candidate's, or in candidate order
  * up to the first that fails.
