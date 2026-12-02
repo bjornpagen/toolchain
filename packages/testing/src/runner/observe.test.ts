@@ -4,9 +4,9 @@
  * a connection to any other an observation past every key; a file's bytes, an absent path's probe, a path's resolution
  * (realpath's own walk of it none of the property's) and a link's text are keyable reads of what they read; a file's
  * status is an observation, which no key holds; what the process made itself is nothing;
- * and a child process runs under strace, its reads keyable reads of the process (the file it reads among them); a Node
- * child still running as its unit ends has its reads so far read off its record at the unit's drain, and its end after
- * tells nothing, while a traced child still running then is an observation of the unit, named by its command. Each
+ * and a child process runs under strace, its reads keyable reads of the process (the file it reads among them); a child
+ * still running as its unit ends, Node or traced, has its reads so far read off its record or its trace at the unit's
+ * drain, and its end after tells nothing, so a worker may keep a compiler's server, native or Node, across its units. Each
  * case makes one act in a fresh Node process that installs the checkout's guard as a worker does (Checkout.dir, so a
  * kill's mutant is what it loads). Oracle: the specification, stated per act (observe.fixtures.ts expectedOf).
  */
@@ -32,7 +32,7 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a connection to the run's own server is a read of its PostgreSQL and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live Node child's as far as its record goes; a status, and a live traced child by its command, is an observation; the process's own data is nothing"
+		name: "a connection to the run's own server is a read of its PostgreSQL and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live child's as far as its record or its trace goes; a status is an observation; the process's own data is nothing"
 	},
 	kept: [],
 	kills: [
@@ -87,23 +87,22 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: '\t\tif (one.reading.kind === "recorded") {\n\t\t\tone.reading.drained()\n\t\t}\n',
+			original: "\t\tdrainedSoFar()\n",
 			replacement: "",
-			why: "A live Node child's record is read only once it exits, so what a child a worker keeps across its units read is no unit's that ran while it read; the Node child that outlives its unit fails, its read of the file undrained."
+			why: "A live child's record directory is read only once it exits, so what a child a worker keeps across its units read is no unit's that ran while it read; both children that outlive their unit fail, their reads of the file undrained."
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original:
-				'\t\t\t\t\t{ kind: "child", call: "a child still running as its unit ended", command: one.command },\n',
+			original: "\t\t\t\t\tapplied(soFar.acts, undefined)\n",
+			replacement: "\t\t\t\t\tapplied({ reads: [], made: soFar.acts.made }, undefined)\n",
+			why: "A live child's traces keep none of their reads as they are read so far, so what a traced child read is known only once it exits, as the guard read a traced child before (P-TSGO, 2026-12-01: a kept tsgo server made its worker unclean for life); the traced child that outlives its unit fails, its read of the file undrained."
+		},
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\tguard.live.delete(pid)\n\t\t\twatch.ended()\n",
 			replacement:
-				'\t\t\t\t\t{ kind: "child", call: "a child still running as its unit ended", command: "?" },\n',
-			why: "A child still running as its unit ends is told by no command, so a report says the unit started a child, ?, and nothing names which; the traced child that outlives its unit fails."
-		},
-		{
-			file: "packages/testing/src/runner/observe.ts",
-			original: '\t\t\t\twatch.reading.kind === "recorded" ||\n',
-			replacement: "\t\t\t\tfalse ||\n",
-			why: "A Node child that ends after its unit's window is an observation of that unit, though every read it made was drained, so a property whose worker keeps a Node child is never cached; the Node child that outlives its unit fails."
+				'\t\t\tguard.live.delete(pid)\n\t\t\tif (guard.window.kind === "closed") {\n\t\t\t\twatch.dropped()\n\t\t\t\tobserved({ kind: "child", call: "outlived", command: "?" }, 1)\n\t\t\t\treturn\n\t\t\t}\n\t\t\twatch.ended()\n',
+			why: "A child that ends after its unit's window is an observation of that unit, though every read it made was drained, so a property whose worker keeps a child is never cached; both children that outlive their unit fail."
 		}
 	]
 })

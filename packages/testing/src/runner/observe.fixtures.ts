@@ -14,7 +14,7 @@ import { ran } from "#runner/consumer.fixtures.ts"
  * with lstat, stat and readlink; reading a symbolic link's text; reading a file's status; reading what the process made
  * itself; starting a child process that reads a file (cat, which the guard traces under strace once given its reader);
  * or starting one that reads a file and is still running as the unit ends, a Node child (which records its own reads)
- * or cat (traced), as a worker keeps a child of its own across its units.
+ * or cat (traced), as a worker keeps a child of its own across its units (a compiler's server, native or Node).
  */
 const ACTS = [
 	"a connection to the run's own server",
@@ -191,7 +191,8 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 		return {
 			reads:
 				act === "a child that reads a file" ||
-				act === "a Node child that reads a file and outlives its unit"
+				act === "a Node child that reads a file and outlives its unit" ||
+				act === "a traced child that reads a file and outlives its unit"
 					? Arr.filter(printed.reads, Str.startsWith("file "))
 					: printed.reads,
 			observed: printed.observed
@@ -203,9 +204,9 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
  * PostgreSQL that serves it, to another an observation; a file's bytes a read of the file, an absent path's probe a read
  * of its presence, a path's resolution a read of where it resolves to and nothing of realpath's own walk of it, a link's
  * text a read of the link; a file's status an observation, which no key holds; what the process made itself nothing at
- * all; a child's reads, under strace, reads of what it read (the file among them); a Node child still running as its
- * unit ends its reads so far, read off its record at the drain, and nothing told as it ends after; a traced child still
- * running then an observation of the unit, named by its command.
+ * all; a child's reads, under strace, reads of what it read (the file among them); a child still running as its unit
+ * ends, Node or traced, its reads so far, read off its record or its trace at the drain, and nothing told as it ends
+ * after.
  */
 export const expectedOf = (act: Act): Made => {
 	switch (act) {
@@ -227,8 +228,7 @@ export const expectedOf = (act: Act): Made => {
 			return { reads: [], observed: null }
 		case "a child that reads a file":
 		case "a Node child that reads a file and outlives its unit":
-			return { reads: ["file <here>/data.txt"], observed: null }
 		case "a traced child that reads a file and outlives its unit":
-			return { reads: [], observed: "cat" }
+			return { reads: ["file <here>/data.txt"], observed: null }
 	}
 }

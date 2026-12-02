@@ -14,6 +14,16 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a kept child is read as far as it goes, native or Node (2026-12-02)
+
+The guard reads every live child's record directory at each drain, its record and each strace trace in it, up to the
+last line that has ended (runner/strace.ts straceSoFarOf, a call another thread interrupted carried to the reading
+where it resumes), so a native child a worker keeps across its units, a compiler's server (tsgo's API server), has
+what it read so far keyed as the drain's, as a kept Node child's was. A child still running as its unit ends, or ending
+after its unit's window, is no observation: what it reads after joins the next drain, and the trace of every property
+the worker runs after. Nothing changes for a consumer but that: a need may hold a native server open for its worker's
+life (worker scope) and its properties stay cacheable.
+
 ## Consumer migration: a case reads the heap in an isolate of its own (2026-12-02)
 
 A property that counts what is alive (node:v8 `queryObjects`, which collects the whole heap and then walks every

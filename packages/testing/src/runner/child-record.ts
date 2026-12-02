@@ -6,7 +6,8 @@ import {
 	type KeyedRead,
 	type Made,
 	ownedOut,
-	straceActsOf
+	straceActsOf,
+	straceSoFarOf
 } from "#runner/strace.ts"
 
 /**
@@ -137,11 +138,12 @@ export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
 }
 
 /**
- * What a live Node child's record holds from where its last reading stopped (`text`, its record past that point): the
- * acts and first observation of its lines that have ended, and how many bytes of the text, encoded as the record holds
- * it (UTF-8), they take, where the next reading goes on. The guard reads a child that outlives a unit so at the unit's drain (runner/observe.ts
- * guardDrain), so the reads it made up to then are the unit's, keyed, and once it exits reads its whole record
- * (childOutcomeOf).
+ * What a live child's record holds from where its last reading stopped (`text`, its record past that point): the acts
+ * and first observation of its lines that have ended, and how many bytes of the text, encoded as the record holds it
+ * (UTF-8), they take, where the next reading goes on. The guard reads a child that outlives a unit so at the unit's
+ * drain (runner/observe.ts guardDrain), and each trace in its record directory as far as it goes (runner/strace.ts
+ * TraceSoFar), so the reads it made up to then are the unit's, keyed, and once it exits reads its whole record
+ * directory (childOutcomeOf).
  */
 export type RecordSoFar = Readonly<{
 	acts: ChildActs
@@ -161,7 +163,12 @@ const recordSoFarOf = (text: string): RecordSoFar => {
 }
 
 /**
- * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): a live Node
- * child's record so far (recordSoFarOf), and what an ended child did (childOutcomeOf).
+ * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): a live child's
+ * record so far (recordSoFarOf) and each of its traces so far (runner/strace.ts straceSoFarOf), and what an ended child
+ * did (childOutcomeOf).
  */
-export const childReader = { soFar: recordSoFarOf, outcome: childOutcomeOf } as const
+export const childReader = {
+	recordSoFar: recordSoFarOf,
+	traceSoFar: straceSoFarOf,
+	outcome: childOutcomeOf
+} as const

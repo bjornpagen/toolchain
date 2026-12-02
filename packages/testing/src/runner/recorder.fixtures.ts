@@ -373,7 +373,7 @@ const guardProgramOf = (
 			`const { childReader } = await import("${url.pathToFileURL(`${library}/src/runner/child-record.ts`).href}")`,
 			"const records = []",
 			"let traced = 0",
-			"guardChildren({ soFar: childReader.soFar, outcome: (record) => { records.push(record.record ?? ''); traced += record.traces.length; return childReader.outcome(record) } })",
+			"guardChildren({ recordSoFar: childReader.recordSoFar, traceSoFar: childReader.traceSoFar, outcome: (record) => { records.push(record.record ?? ''); traced += record.traces.length; return childReader.outcome(record) } })",
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', unit: 1 })",
 			ran,

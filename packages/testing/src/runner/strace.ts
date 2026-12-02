@@ -1,5 +1,5 @@
 import { regex } from "arkregex"
-import { String as Str } from "effect"
+import { Array as Arr, String as Str } from "effect"
 import { isLive } from "#runner/intercept.ts"
 import { type Outcome, READ_KINDS } from "#traces.ts"
 
@@ -53,36 +53,47 @@ const UNFINISHED = regex("^([0-9]+) ([a-z0-9_]+)\\((.*) <unfinished \\.\\.\\.>$"
 const RESUMED = regex("^([0-9]+) <\\.\\.\\. ([a-z0-9_]+) resumed>(.*)\\) += (.*)$")
 
 /**
- * The calls of a trace, each whole: a call interrupted by another thread's is joined with its resumption, by process and
- * name; a line of no call (a signal, an exit) is none.
+ * The calls of a trace in progress interrupted by another thread's, not resumed yet: each call's arguments so far, by
+ * its process and name (`<pid> <name>`). A trace read so far (straceSoFarOf) hands them to its next reading, where the
+ * call resumes.
  */
-const callsOf = (text: string): ReadonlyArray<Call> => {
+export type Unfinished = ReadonlyMap<string, string>
+
+/**
+ * The calls of a trace's lines, each whole, and the calls left unfinished: a call interrupted by another thread's is
+ * joined with its resumption, by process and name, `unfinished` those its earlier lines began; a line of no call (a
+ * signal, an exit) is none.
+ */
+const callsOf = (
+	lines: ReadonlyArray<string>,
+	unfinished: Unfinished
+): Readonly<{ calls: ReadonlyArray<Call>; unfinished: Unfinished }> => {
 	const calls: Array<Call> = []
-	const pending = new Map<string, string>()
-	for (const line of Str.split("\n")(text)) {
+	const pending = new Map(unfinished)
+	for (const line of lines) {
 		const whole = WHOLE.exec(line)
 		if (whole !== null) {
 			const [, , name, args, result] = whole
 			calls.push({ name, args, result })
 			continue
 		}
-		const unfinished = UNFINISHED.exec(line)
-		if (unfinished !== null) {
-			const [, pid, name, args] = unfinished
+		const begun = UNFINISHED.exec(line)
+		if (begun !== null) {
+			const [, pid, name, args] = begun
 			pending.set(`${pid} ${name}`, args)
 			continue
 		}
 		const resumed = RESUMED.exec(line)
 		if (resumed !== null) {
 			const [, pid, name, rest, result] = resumed
-			const begun = pending.get(`${pid} ${name}`)
-			if (begun !== undefined) {
+			const first = pending.get(`${pid} ${name}`)
+			if (first !== undefined) {
 				pending.delete(`${pid} ${name}`)
-				calls.push({ name, args: `${begun}${rest}`, result })
+				calls.push({ name, args: `${first}${rest}`, result })
 			}
 		}
 	}
-	return calls
+	return { calls, unfinished: pending }
 }
 
 /**
@@ -204,13 +215,8 @@ const MAKE_SECOND: ReadonlySet<string> = new Set([
 /** Whether open's flags, as strace writes them, write or create. */
 const WRITES = regex("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
 
-/**
- * What a child's trace says it did (ChildActs), its own data among its reads (ownedOut takes it out): each file it opened
- * to read (its bytes), each directory it opened or listed (its entries), each path it probed or failed to open (its
- * presence), each link it read (its text), each program it executed (its bytes), and each path it created, wrote, made,
- * renamed or linked to; its reads of the machine's live state are none of them.
- */
-export const straceActsOf = (text: string): ChildActs => {
+/** What a trace's whole calls say its child did (ChildActs; straceActsOf). */
+const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 	const reads = new Map<string, KeyedRead>()
 	const made: Array<Made> = []
 	const read = (
@@ -223,7 +229,7 @@ export const straceActsOf = (text: string): ChildActs => {
 			reads.set(readKeyOf(one), one)
 		}
 	}
-	for (const call of callsOf(text)) {
+	for (const call of calls) {
 		const path = pathOfCall(call)
 		if (call.name === "openat" || call.name === "open" || call.name === "creat") {
 			if (call.name === "creat" || WRITES.test(call.args)) {
@@ -270,6 +276,43 @@ export const straceActsOf = (text: string): ChildActs => {
 		}
 	}
 	return { reads: [...reads.values()], made }
+}
+
+/**
+ * What a child's trace says it did (ChildActs), its own data among its reads (ownedOut takes it out): each file it opened
+ * to read (its bytes), each directory it opened or listed (its entries), each path it probed or failed to open (its
+ * presence), each link it read (its text), each program it executed (its bytes), and each path it created, wrote, made,
+ * renamed or linked to; its reads of the machine's live state are none of them.
+ */
+export const straceActsOf = (text: string): ChildActs =>
+	actsOfCalls(callsOf(Str.split("\n")(text), new Map()).calls)
+
+/**
+ * What a live child's trace holds from where its last reading stopped (`text`, its trace past that point), its calls
+ * `unfinished` there carried in: the acts of the calls of its lines that have ended (ChildActs, as straceActsOf reads a
+ * whole trace; strace writes a line out whole once its call has answered or another thread's interrupts it), the calls
+ * still unfinished, which the next reading resumes, and how many bytes of the text, encoded as the trace holds it
+ * (UTF-8), those lines take, where the next reading goes on. The guard reads a live child's trace so at each drain
+ * (runner/observe.ts guardDrain), so the reads a traced child that outlives its unit made up to then are the unit's,
+ * keyed, as a Node child's record is read so far (runner/child-record.ts RecordSoFar).
+ */
+export type TraceSoFar = Readonly<{ acts: ChildActs; unfinished: Unfinished; taken: number }>
+
+/** A live child's trace from where its last reading stopped (TraceSoFar). */
+export const straceSoFarOf = (text: string, unfinished: Unfinished): TraceSoFar => {
+	const lines = Str.split("\n")(text)
+	const ended = Arr.dropRight(lines, 1)
+	const read = callsOf(ended, unfinished)
+	return {
+		acts: actsOfCalls(read.calls),
+		unfinished: read.unfinished,
+		taken: new TextEncoder().encode(
+			Arr.join(
+				Arr.map(ended, (line) => `${line}\n`),
+				""
+			)
+		).length
+	}
 }
 
 /**
