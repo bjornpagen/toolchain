@@ -625,7 +625,7 @@ export const boundedOutsideACase = property.exhaust(finite(outsides), {
  * helper's work spends none of the worker's budget: a helper the worker started before the watch began (a stage's
  * server, its browser) burns two and a half or four one-second stall windows of CPU once the worker asks it, while the
  * worker spends nothing of its own. The pool's watch reads the worker's children started before it began as its helpers
- * (runner/work.ts processWork, helpersOf): the helper answers before the watch judges the worker stalled, and the
+ * (runner/work.ts processWork, lineageOf): the helper answers before the watch judges the worker stalled, and the
  * work's CPU, its budget's measure, moves by less than half the burn. The case's own guard in a worker reads its needs'
  * helpers as their opens stated them (pool.test.ts aHelperMovesTheCaseWaitingOnIt). Oracle: the specification, over
  * the watch's verdict and the work's own reading.

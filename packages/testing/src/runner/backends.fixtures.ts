@@ -5,7 +5,16 @@
  * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (ReadingStep), and
  * a program of its own, run as a child, whose guards are cut short while their reading is out (cutShortAsProgram).
  */
-import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	Fiber,
+	Option,
+	Order,
+	Record as Rec,
+	type Scope,
+	String as Str
+} from "effect"
 import { array, boolean, element, type Gen, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
@@ -279,6 +288,156 @@ export const otherServerForks = (root: string): void => {
 		`${OTHER_BACKEND} ${LATER_BACKEND} `
 	)
 }
+
+/**
+ * Where a connection the case opens over TCP goes: to the server of its first session, to the machine's other server,
+ * each to a backend its postmaster forks for it, or to a server of another kind, the one the case's tree already holds
+ * a connection to.
+ */
+export type TcpTarget = "its own server" | "the other server" | "another kind of server"
+
+/** One of the targets a case's later TCP connections go to, and how many it opens, one to three. */
+export const tcpConnectionsGen: Gen<Readonly<{ target: TcpTarget; count: number }>> = (source) => ({
+	target: source.draw(
+		element<TcpTarget>(["its own server", "the other server", "another kind of server"])
+	),
+	count: source.draw(int(1, 3))
+})
+
+/** A server of another kind than PostgreSQL's (a cache), listening over TCP; and a postmaster started later. */
+const CACHE_SERVER = "700"
+export const LATER_POSTMASTER = "650"
+
+/**
+ * @formatConstant /proc/net/tcp (proc(5)): an end is `<address>:<port>`, both in hex, the address of 127.0.0.1 as the
+ * kernel stores it, 0100007F; a state is two hex digits, `01` established and `0A` listening.
+ */
+const TCP = { loopback: "0100007F", established: "01", listening: "0A" } as const
+
+/** The loopback end at `port`, as /proc/net/tcp states it. */
+const loopbackAt = (port: number): string => `${TCP.loopback}:${hexPort(port)}`
+
+/** A port in hex, as /proc/net/tcp states it. */
+const hexPort = (port: number): string => Str.toUpperCase(port.toString(16))
+
+/** Each server's port and the inode of its LISTEN socket: the case's postmaster's, the other's, and the cache's. */
+const LISTENERS = {
+	[POSTMASTER]: { port: 5432, inode: "410" },
+	[OTHER_POSTMASTER]: { port: 5433, inode: "411" },
+	[CACHE_SERVER]: { port: 6379, inode: "412" }
+} as const
+
+/** A TCP connection of the synthetic machine: its client's end and inode, and its server's end, inode and holder. */
+type TcpConnection = Readonly<{
+	client: string
+	port: number
+	server: string
+	holder: string
+	local: number
+}>
+
+/** The connection the case's tree holds to the cache from the start. */
+const CACHE_CONNECTION: TcpConnection = {
+	client: "420",
+	port: LISTENERS[CACHE_SERVER].port,
+	server: "421",
+	holder: CACHE_SERVER,
+	local: 40_000
+}
+
+/**
+ * A synthetic machine of TCP servers and the connections the case opens to them: twoTreesMachine's servers each
+ * listening over TCP beside a cache, the case's tree holding its server's Unix socket and a connection to the cache;
+ * `tables` gives the kernel's tables as they stand, `opens(target, n)` the case's `n`th later connection, a new backend
+ * of its postmaster's serving it where it goes to PostgreSQL, and `laterPostmaster` starts LATER_POSTMASTER, a cluster
+ * of a port no connection goes to.
+ */
+export const tcpMachineAt = (root: string) => {
+	const connections: Array<TcpConnection> = [CACHE_CONNECTION]
+	const children = new Map<string, Array<string>>([
+		[POSTMASTER, [LEADER, OTHER_LEADER]],
+		[OTHER_POSTMASTER, [OTHER_BACKEND]]
+	])
+	for (const [holder, listener] of Rec.toEntries(LISTENERS)) {
+		opens(root, holder, listener.inode)
+	}
+	opens(root, CASE, CACHE_CONNECTION.client)
+	opens(root, CACHE_SERVER, CACHE_CONNECTION.server)
+	const tables = (): SocketTables => ({
+		unix: tablesOf(FOREIGN).unix,
+		tcp: [
+			...Arr.map(Rec.values(LISTENERS), (listener) => ({
+				inode: listener.inode,
+				state: TCP.listening,
+				local: `00000000:${hexPort(listener.port)}`,
+				remote: "00000000:0",
+				uid: "1000"
+			})),
+			...Arr.flatMap(connections, (connection) => [
+				{
+					inode: connection.client,
+					state: TCP.established,
+					local: loopbackAt(connection.local),
+					remote: loopbackAt(connection.port),
+					uid: "1000"
+				},
+				{
+					inode: connection.server,
+					state: TCP.established,
+					local: loopbackAt(connection.port),
+					remote: loopbackAt(connection.local),
+					uid: "1000"
+				}
+			])
+		]
+	})
+	const opened = (target: TcpTarget, n: number): Option.Option<string> => {
+		const server =
+			target === "its own server"
+				? POSTMASTER
+				: target === "the other server"
+					? OTHER_POSTMASTER
+					: CACHE_SERVER
+		const connection: TcpConnection = {
+			client: String(430 + n),
+			port: LISTENERS[server].port,
+			server: String(440 + n),
+			holder: target === "another kind of server" ? CACHE_SERVER : String(510 + 100 * n),
+			local: 40_001 + n
+		}
+		connections.push(connection)
+		opens(root, CASE, connection.client)
+		if (target === "another kind of server") {
+			opens(root, CACHE_SERVER, connection.server)
+			return Option.none()
+		}
+		writeProcess(root, {
+			...plain(connection.holder, "postgres", server),
+			title: "postgres: bench bench 127.0.0.1(40001) idle",
+			sockets: [connection.server]
+		})
+		const forked = [...(children.get(server) ?? []), connection.holder]
+		children.set(server, forked)
+		fs.writeFileSync(
+			path.join(root, server, "task", server, "children"),
+			Arr.join(
+				Arr.map(forked, (c) => `${c} `),
+				""
+			)
+		)
+		return Option.some(connection.holder)
+	}
+	const laterPostmaster = (): void => {
+		writeProcess(root, plain(LATER_POSTMASTER, "postgres", "1"))
+	}
+	return { tables, opened, laterPostmaster }
+}
+
+/** The processes of tcpMachineAt's machine: twoTreesMachine's beside the cache server. */
+export const tcpMachine = (): ReadonlyArray<SyntheticProcess> => [
+	...twoTreesMachine(),
+	plain(CACHE_SERVER, "valkey-server", "1")
+]
 
 /** Which tree each of a sequence of one ledger's scans is of, the case's (`true`) or the sibling's, one to five. */
 export const treesGen: Gen<ReadonlyArray<boolean>> = array(boolean, { min: 1, max: 5 })

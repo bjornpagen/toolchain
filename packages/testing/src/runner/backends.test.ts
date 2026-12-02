@@ -8,7 +8,7 @@
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Config, Effect, Option, String as Str } from "effect"
+import { Array as Arr, Config, Effect, Option, Order, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
@@ -26,6 +26,7 @@ import {
 	firstTablesOf,
 	guardsGen,
 	LATER_BACKEND,
+	LATER_POSTMASTER,
 	LEADER,
 	lockedServer,
 	machineOf,
@@ -39,6 +40,9 @@ import {
 	SIBLING,
 	scriptsGen,
 	tablesOf,
+	tcpConnectionsGen,
+	tcpMachine,
+	tcpMachineAt,
 	treesGen,
 	twoTreesMachine,
 	workerPid,
@@ -314,6 +318,77 @@ export const aScanReadsOnlyTheServersItsTreeIsAClientOf = property.exhaust(finit
 		}
 	]
 })
+
+/**
+ * A scan walks the machine for its postmasters only where a connection of its tree may go to one no walk found: the
+ * case's tree, its first scan having walked the machine, then opening one to three TCP connections to its own server,
+ * to the machine's other server or to the cache it already holds a connection to, scanned after each, never walks it
+ * again (a postmaster started since is found by no scan), and each new backend is the case's. The pool's parent walked
+ * every process's stat at each scan that met a TCP socket, 66 ms on cassowary, every connection a case opened. Oracle:
+ * the specification, over the postmasters the ledger has found (BackendLedger postmasters).
+ */
+export const aScanWalksTheMachineOnlyForAServerNoWalkFound = property.exhaust(
+	finite(tcpConnectionsGen),
+	{
+		box: "a case's tree holding its server's Unix socket and a TCP connection to a cache, then opening one to three TCP connections to its own server, the machine's other server or the cache, on a machine of two clusters and a cache, a third cluster started after its first scan",
+		needs: {},
+		situations: [],
+		check: () => (connections) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const root = yield* procOf(tcpMachine())
+					const machine = tcpMachineAt(root)
+					const ledger = ledgerAt(root)
+					const tables = Effect.sync(() => Option.some(machine.tables()))
+					yield* scanned(ledger, CASE, [CASE], tables)
+					machine.laterPostmaster()
+					const forked = yield* Effect.forEach(Arr.range(1, connections.count), (n) =>
+						Effect.gen(function* () {
+							const backend = machine.opened(connections.target, n)
+							yield* scanned(ledger, CASE, [CASE], tables)
+							return backend
+						})
+					)
+					assert.deepEqual(
+						{
+							walkedAgain: Arr.contains(ledger.postmasters, LATER_POSTMASTER),
+							backends: backendPids(ledger, [CASE])
+						},
+						{
+							walkedAgain: false,
+							backends: Arr.sort([LEADER, ...Arr.getSomes(forked)], Order.String)
+						}
+					)
+				})
+			),
+		oracle: {
+			kind: "specification",
+			name: "the machine's processes are walked for postmasters only for a TCP listener no walk found, a postmaster's or another server's, and for a server's peer no known postmaster's backend holds"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original: "\tif (!Arr.isReadonlyArrayNonEmpty(unknown)) {\n",
+				replacement: "\tif (false) {\n",
+				why: "Every scan that meets a TCP socket walks the machine's processes, 66 ms of CPU on cassowary: the pool's parent walked it for every connection a case opened."
+			},
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original: "\t\t\tledger.foreignListeners.add(listener)\n",
+				replacement: "",
+				why: "A listener no postmaster holds is walked for again at every connection to it: a case's every connection to its cache walks the machine."
+			},
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					"\t\t\t\tif (Arr.some(peers, (peer) => !ledger.served.has(peer))) {\n\t\t\t\t\treadServed(ledger, new Set(ledger.postmasters))\n\t\t\t\t}\n",
+				replacement: "",
+				why: "A new backend of a known server the tree held no session of yet is looked for by a walk of the machine before the known servers' children are read: each first connection to the other cluster walks every process."
+			}
+		]
+	}
+)
 
 /** A guard of a script (backends.fixtures.ts ReadingStep): what had happened when it asked, its withdrawal, and where it is. */
 type Asked = {

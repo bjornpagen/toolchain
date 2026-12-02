@@ -196,15 +196,16 @@ const queuedOf = (pid: string): number =>
  * `read`'s answer, the CPU this thread spent reading it reported to the process's watchdog as observation (live.ts
  * Watchdog observing), so no guard counts its own reading of /proc as the work it reads.
  */
-const observedRead = <A>(read: () => A): A => {
-	const before = threadUsageNow()
-	const answer = read()
-	const spent = cpuMinus(threadUsageNow(), before)
-	Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
-		watchdog.observing(spent)
-	)
-	return answer
-}
+const observedRead = <A>(read: () => A): A =>
+	Option.match(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), {
+		onNone: read,
+		onSome: (watchdog) => {
+			const before = threadUsageNow()
+			const answer = read()
+			watchdog.observing(cpuMinus(threadUsageNow(), before))
+			return answer
+		}
+	})
 
 /**
  * A process's live descendants started at or after `since` (ms since the machine booted): a descendant started earlier
@@ -226,25 +227,33 @@ const descendantsOf = (pid: string, since: number): ReadonlyArray<string> => {
 	)
 }
 
+/** A process's tree read at once (lineageOf): its live descendants started since a work began, and its helpers. */
+type Lineage = Readonly<{ descendants: ReadonlyArray<string>; helpers: ReadonlyArray<string> }>
+
 /**
- * The helpers a worker's needs left running as a work of it began (the pool's watch of a worker, processWork): its live
- * children started before `since` (ms since the machine booted), each with every live descendant of its own whenever it
- * started, the observers left out: a stage's server, its browser, a fake's process. A worker runs one unit at a time
- * (runner/worker.ts), so a helper its needs left running serves no other case, and a case waiting on it waits on its work.
+ * A process's live descendants started at or after `since` (ms since the machine booted; descendantsOf), and the
+ * helpers its needs left running as a work of it began (the pool's watch of a worker, processWork): its live children
+ * started before `since`, each with every live descendant of its own whenever it started, the observers left out: a
+ * stage's server, its browser, a fake's process. A worker runs one unit at a time (runner/worker.ts), so a helper its
+ * needs left running serves no other case, and a case waiting on it waits on its work. Both from one read of its
+ * children and of each child's stat, where a reading of the pool's read them apart, twice (lane T-PARENT, 2026-12-01).
  */
-const helpersOf = (pid: string, since: number): ReadonlyArray<string> => {
+const lineageOf = (pid: string, since: number): Lineage => {
 	const observers = observerPids()
-	const children: ReadonlyArray<string> = Arr.filter(
-		childrenOf(pid),
-		(child) => !observers.has(child)
-	)
-	return Arr.flatMap(children, (child): ReadonlyArray<string> =>
-		Option.match(statOf(child), {
-			onNone: () => [],
-			onSome: (field) =>
-				field(PROC.started) + TICK_MILLIS < since ? [child, ...descendantsOf(child, 0)] : []
-		})
-	)
+	const descendants: Array<string> = []
+	const helpers: Array<string> = []
+	for (const child of childrenOf(pid)) {
+		if (!observers.has(child)) {
+			Option.map(statOf(child), (field) => {
+				if (field(PROC.started) + TICK_MILLIS < since) {
+					helpers.push(child, ...descendantsOf(child, 0))
+				} else {
+					descendants.push(child, ...descendantsOf(child, since))
+				}
+			})
+		}
+	}
+	return { descendants, helpers }
 }
 
 /** A helper a need's open left running: its pid and its start (ms since the machine booted), so a pid reused is not it. */
@@ -578,7 +587,7 @@ const keptBackends = (since: Option.Option<number>): ((tree: ReadonlyArray<strin
 }
 
 /**
- * What the helpers a work waits on add to its effort (helpersLive, helpersOf): their CPU and their backends', all of it
+ * What the helpers a work waits on add to its effort (helpersLive, lineageOf): their CPU and their backends', all of it
  * `carried`, which moves the work and spends none of its budget, and their stir, so a helper the machine keeps from
  * running takes that time out of the work's windows as a process of its tree does (standingOf), each counted from the
  * reading or the refresh that first sees it. A helper's work is counted once where it lives, in its worker's readying and reaped children or the runner's
@@ -1223,32 +1232,26 @@ export const processWork = (
 	const kept = keptEffort()
 	const backends = keptBackends(since)
 	const helping = keptHelpers()
-	const descendants = (): ReadonlyArray<string> =>
-		Option.getOrElse(
-			Option.zipWith(pid, since, (id, at) => descendantsOf(String(id), at)),
-			(): ReadonlyArray<string> => []
+	const read = (): Readonly<{ tree: ReadonlyArray<string>; helpers: ReadonlyArray<string> }> => {
+		const lineage = Option.getOrElse(
+			Option.zipWith(pid, since, (id, at) => lineageOf(String(id), at)),
+			(): Lineage => ({ descendants: [], helpers: [] })
 		)
-	const tree = (): ReadonlyArray<string> => [
-		...Option.toArray(Option.map(pid, String)),
-		...descendants()
-	]
-	const helpers = (): ReadonlyArray<string> => [
-		...Option.getOrElse(
-			Option.zipWith(pid, since, (id, at) => helpersOf(String(id), at)),
-			(): ReadonlyArray<string> => []
-		),
-		...helpersLive()
-	]
+		return {
+			tree: [...Option.toArray(Option.map(pid, String)), ...lineage.descendants],
+			helpers: [...lineage.helpers, ...helpersLive()]
+		}
+	}
 	const runtime = (): number =>
 		observedRead(() =>
 			Option.match(pid, { onNone: () => 0, onSome: (id) => runtimeOf(String(id)) })
 		)
 	const effort = (): Effort =>
 		observedRead(() => {
-			const members = tree()
+			const { tree: members, helpers } = read()
 			const theirs = kept(Arr.drop(members, Option.isSome(pid) ? 1 : 0))
 			const served = backends(members)
-			const helped = helping(helpersApart(helpers(), members))
+			const helped = helping(helpersApart(helpers, members))
 			const its = Option.match(pid, {
 				onNone: () => noStir,
 				onSome: (id) => judgedStir(String(id))
@@ -1287,11 +1290,15 @@ export const processWork = (
 		holding: () => [],
 		effort,
 		refresh: Effect.andThen(
-			refreshBackends(owner, () => [...tree(), ...helpers()]),
+			refreshBackends(owner, () => {
+				const { tree, helpers } = read()
+				return [...tree, ...helpers]
+			}),
 			Effect.sync(() =>
 				observedRead(() => {
-					backends(tree())
-					helping(helpers())
+					const { tree, helpers } = read()
+					backends(tree)
+					helping(helpers)
 				})
 			)
 		)
