@@ -639,7 +639,8 @@ const standingOn = (
 					path: absoluteOf(checkout, { kind: read.place, path: read.path }),
 					outcome: read.outcome
 				})),
-				kept.value.observed ?? undefined
+				kept.value.observed ?? undefined,
+				"a database template's build"
 			)
 			return Option.some(named.value.name)
 		}

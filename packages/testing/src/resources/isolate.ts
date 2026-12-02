@@ -1,0 +1,252 @@
+import { Effect, Schema, type Scope, Semaphore } from "effect"
+import type { Need } from "#property.ts"
+import type {
+	IsolateActs,
+	IsolateAnswer,
+	IsolateRequest,
+	Step
+} from "#resources/isolate-protocol.ts"
+import { guardRecorded, unwatched } from "#runner/observe.ts"
+import { NeedFailed } from "#runner/services.ts"
+
+/**
+ * A V8 isolate of a worker's own, a worker_threads thread, for the cases of the properties that read the heap: a
+ * property that counts what is alive (node:v8 queryObjects, which collects the whole heap and then walks every object
+ * on it) reads, in its worker's main isolate, everything every property that worker ran before it left loaded or
+ * memoized, so its cost grows with the run and is paid by each case (grizzle's GREEN2 suite: table-retention at 1.4 s a
+ * case where it ran 25 cases, 4.6 s at 459). In an isolate of its own a case's heap holds only the modules its entry
+ * module loads and what the case makes: queryObjects there costs a scan of that heap alone, whatever else the worker
+ * ran.
+ *
+ * A module that runs in an isolate states it once, `isolate(import.meta.url, budget)`, and exports each function the
+ * isolate runs as `.entry(crossing, run)`, in the module's own evaluation, so the isolate's thread, which imports the
+ * module afresh, makes the same entries in the same order and finds each among the module's exports by its place. A case takes the module's need
+ * (`.need`) and runs an entry with a value (`(yield* isolate).run(entry, value)`): the value crosses to the thread by
+ * its codec (Crossing), the entry runs there, and what it returns crosses back by its own, or what it threw fails the
+ * run. Its module
+ * is imported by the property's own module, so it is in the property's closure, which keys its verdict; its acts in the
+ * thread are watched by a guard of the thread's own (runner/observe.ts guardInstalled), and every keyable read and
+ * first observation of a run is made the running property's (guardRecorded), as if its worker's process had made it.
+ *
+ * The thread is the runner's own (runner/observe.ts unwatched): one per worker and module, started when the need opens,
+ * its module imported in the open, and kept warm for every later case of every property that takes it; one run at a
+ * time. A run interrupted (its case's deadline) ends the thread, and so does a thread that dies (its heap exhausted, an
+ * exit), each failing the run it was in; the next take starts the module's thread again.
+ */
+
+/**
+ * How an entry's value and answer cross between a worker and its isolate: each by its codec to JSON, so what the entry
+ * is given is what its codec decodes (a class's instance, a branded text) and never a structured clone that lost its
+ * prototype.
+ */
+export type Crossing<A, B> = Readonly<{
+	value: Schema.Codec<A, Schema.Json>
+	answer: Schema.Codec<B, Schema.Json>
+}>
+
+/**
+ * A function an isolate runs: its module, its place among the module's entries, how its value and answer cross, and
+ * its step, the function itself between them (what the isolate's thread runs: decode the value, run, encode the answer).
+ */
+export type Isolated<A, B> = Readonly<{
+	module: string
+	index: number
+	crossing: Crossing<A, B>
+	step: Step
+}>
+
+/** A case's isolate: runs `entry`, one of its module's, with `value`, in the module's thread. */
+export type Isolate = Readonly<{
+	run: <A, B>(entry: Isolated<A, B>, value: A) => Effect.Effect<B, IsolateFailed>
+}>
+
+/** A module's isolate: its need, and the maker of its entries. */
+export type IsolateModule = Readonly<{
+	module: string
+	need: Need<Isolate>
+	entry: <A, B>(crossing: Crossing<A, B>, run: (value: A) => B | Promise<B>) => Isolated<A, B>
+}>
+
+/**
+ * A run in an isolate that did not return: its entry threw (`threw`, its error's stack, or its text where it has none),
+ * its value or answer would not cross by its codec (`threw` as well, the codec's error), or its thread ended
+ * under it (`ended`: its heap exhausted, an exit, the case interrupted), naming the module and the entry.
+ */
+export class IsolateFailed extends Schema.TaggedError<
+	IsolateFailed,
+	{ readonly brand: unique symbol }
+>()("IsolateFailed", {
+	module: Schema.String,
+	entry: Schema.Finite,
+	kind: Schema.Literals(["threw", "ended"]),
+	message: Schema.String
+}) {}
+
+/** The thread's entry module: it installs the thread's guard, imports the module and runs what it is sent. */
+const THREAD = new URL("./isolate-thread.ts", import.meta.url)
+
+/** What a thread's step did, made the running property's acts, as if its worker's process had made them. */
+const recorded = (acts: IsolateActs): void => {
+	guardRecorded(acts.reads, acts.observed, "an isolate's thread")
+}
+
+/** A running thread: its worker, the answer it is waited for by (one at a time), and why it ended, once it has. */
+type Thread = {
+	readonly worker: InstanceType<typeof unwatched.Worker>
+	waiting:
+		| ((answer: IsolateAnswer | Readonly<{ kind: "ended"; message: string }>) => void)
+		| undefined
+	ended: string | undefined
+}
+
+/** A thread of `module`'s, started, its module not yet imported: it answers `ready` once it is. */
+const started = (module: string): Thread => {
+	const worker = new unwatched.Worker(THREAD, { workerData: { module } })
+	const thread: Thread = { worker, waiting: undefined, ended: undefined }
+	const end = (message: string): void => {
+		if (thread.ended !== undefined) {
+			return
+		}
+		thread.ended = message
+		const waiting = thread.waiting
+		thread.waiting = undefined
+		waiting?.({ kind: "ended", message })
+	}
+	worker.on("message", (answer: IsolateAnswer) => {
+		const waiting = thread.waiting
+		thread.waiting = undefined
+		waiting?.(answer)
+	})
+	worker.on("error", (error: Error) => end(error.stack ?? error.message))
+	worker.on("exit", (code: number) => end(`its thread exited with code ${code}`))
+	return thread
+}
+
+/**
+ * The thread's next answer; interrupted, the thread is ended (terminated), since what it runs cannot be stopped short
+ * of that.
+ */
+const answerOf = (
+	thread: Thread
+): Effect.Effect<IsolateAnswer | Readonly<{ kind: "ended"; message: string }>> =>
+	Effect.callback((resume) => {
+		if (thread.ended !== undefined) {
+			resume(Effect.succeed({ kind: "ended", message: thread.ended }))
+			return
+		}
+		thread.waiting = (answer) => resume(Effect.succeed(answer))
+		return Effect.promise(() => {
+			thread.ended ??= "its case was interrupted"
+			thread.waiting = undefined
+			return thread.worker.terminate()
+		})
+	})
+
+/** A thread of `module`'s with its module imported, its import's acts the opening property's; or why it is not. */
+const readied = (module: string, key: string): Effect.Effect<Thread, NeedFailed> =>
+	Effect.gen(function* () {
+		const thread = started(module)
+		const answer = yield* answerOf(thread)
+		switch (answer.kind) {
+			case "ready":
+				recorded(answer.acts)
+				return thread
+			case "failed":
+				recorded(answer.acts)
+				yield* Effect.promise(() => thread.worker.terminate())
+				return yield* NeedFailed.make({ need: key, message: answer.message })
+			case "ended":
+				return yield* NeedFailed.make({ need: key, message: answer.message })
+			case "returned":
+			case "threw":
+				yield* Effect.promise(() => thread.worker.terminate())
+				return yield* NeedFailed.make({
+					need: key,
+					message: `its thread answered ${answer.kind} before it was asked anything`
+				})
+		}
+	})
+
+/**
+ * `module`'s isolate opened (IsolateModule need): its thread started and the module imported, ended when the scope
+ * closes; a run ending its thread starts the next run's afresh.
+ */
+export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const key = keyOf(module)
+		let current = yield* readied(module, key)
+		yield* Effect.addFinalizer(() =>
+			Effect.promise(() => current.worker.terminate()).pipe(Effect.asVoid)
+		)
+		const one = yield* Semaphore.make(1)
+		const ran = <A, B>(at: Isolated<A, B>, value: A): Effect.Effect<B, IsolateFailed> =>
+			Effect.gen(function* () {
+				const failed = (kind: "threw" | "ended", message: string) =>
+					IsolateFailed.make({ module, entry: at.index, kind, message })
+				if (at.module !== module) {
+					return yield* failed("threw", `the entry is ${at.module}'s, not the isolate's module's`)
+				}
+				if (current.ended !== undefined) {
+					current = yield* Effect.mapError(readied(module, key), (error) =>
+						failed("ended", error.message)
+					)
+				}
+				const thread = current
+				const encoded = yield* Effect.mapError(
+					Schema.encodeEffect(at.crossing.value)(value),
+					(error) => failed("threw", `its value does not encode: ${error.message}`)
+				)
+				const request: IsolateRequest = { index: at.index, value: encoded }
+				thread.worker.postMessage(request, [])
+				const answer = yield* answerOf(thread)
+				switch (answer.kind) {
+					case "returned":
+						recorded(answer.acts)
+						return yield* Effect.mapError(
+							Schema.decodeEffect(at.crossing.answer)(answer.value),
+							(error) => failed("threw", `its answer does not decode: ${error.message}`)
+						)
+					case "threw":
+						recorded(answer.acts)
+						return yield* failed("threw", answer.message)
+					case "ended":
+						return yield* failed("ended", answer.message)
+					case "ready":
+					case "failed":
+						return yield* failed("ended", `its thread answered ${answer.kind} to a run`)
+				}
+			})
+		const isolated: Isolate = {
+			run: (at, value) => one.withPermits(1)(ran(at, value))
+		}
+		return isolated
+	})
+
+/** The key of `module`'s isolate need. */
+const keyOf = (module: string): string => `@bjornpagen/testing/resources isolate ${module}`
+
+/**
+ * `module`'s isolate (the module's doc): `budget` is the CPU, in milliseconds, its open may spend, its thread started
+ * and the module imported in it (property.ts Need budget), the module's owner's measured choice.
+ */
+export const isolate = (module: string, budget: number): IsolateModule => {
+	let made = 0
+	const entry = <A, B>(
+		crossing: Crossing<A, B>,
+		run: (value: A) => B | Promise<B>
+	): Isolated<A, B> => {
+		const decoded = Schema.decodeUnknownPromise(crossing.value)
+		const encoded = Schema.encodePromise(crossing.answer)
+		const step: Step = (value) => decoded(value).then(run).then(encoded)
+		const one: Isolated<A, B> = { module, index: made, crossing, step }
+		made += 1
+		return one
+	}
+	const need: Need<Isolate> = {
+		key: keyOf(module),
+		budget,
+		runNeeds: [],
+		open: Effect.map(isolateOpened(module), Effect.succeed)
+	}
+	return { module, need, entry }
+}

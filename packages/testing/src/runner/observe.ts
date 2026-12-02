@@ -254,7 +254,11 @@ const guard: {
 	held: Set<string>
 	runnersOwn: () => boolean
 	collecting: () => CollectedActs | undefined
-	recorded: (reads: ReadonlyArray<KeyedRead>, observation: Observation | undefined) => void
+	recorded: (
+		reads: ReadonlyArray<KeyedRead>,
+		observation: Observation | undefined,
+		by: string
+	) => void
 	sockets: Map<object, Connected> | undefined
 } = {
 	window: { kind: "closed" },
@@ -373,16 +377,18 @@ export const guardCollecting = (probe: () => CollectedActs | undefined): void =>
 }
 
 /**
- * Makes `reads` and `observation` acts of the property now running, as if its process had made them: what a database
- * template's build read and observed, given to every opener of the template that did not build it
- * (resources/template.ts), so a verdict that rests on what the template holds rests on what its build read. Nothing
- * where no guard is installed, or where the runner's own work makes them.
+ * Makes `reads` and `observation` acts of the property now running, as if its process had made them, `by` naming who
+ * made them in a report: what a database template's build read and observed, given to every opener of the template
+ * that did not build it (resources/template.ts), so a verdict that rests on what the template holds rests on what its
+ * build read; what an isolate's thread did in one of the property's steps (resources/isolate.ts), its own guard's acts.
+ * Nothing where no guard is installed, or where the runner's own work makes them.
  */
 export const guardRecorded = (
 	reads: ReadonlyArray<KeyedRead>,
-	observation: Observation | undefined
+	observation: Observation | undefined,
+	by: string
 ): void => {
-	guard.recorded(reads, observation)
+	guard.recorded(reads, observation, by)
 }
 
 /**
@@ -973,15 +979,12 @@ export const guardInstalled = (
 			super(filename, options)
 		}
 	}
-	guard.recorded = (reads, observation) => {
+	guard.recorded = (reads, observation, by) => {
 		if (!acting()) {
 			return
 		}
 		for (const read of reads) {
-			if (
-				read.kind === "postgres" ||
-				reading(read.path, "a database template's build") === "kept"
-			) {
+			if (read.kind === "postgres" || reading(read.path, by) === "kept") {
 				traced(read, guard.collecting())
 			}
 		}

@@ -26,6 +26,7 @@
 		"./gen": "./src/gen.ts",
 		"./inline": "./src/runner/inline.ts",
 		"./interleave": "./src/interleave.ts",
+		"./isolate": "./src/resources/isolate.ts",
 		"./live": "./src/live.ts",
 		"./mutate": "./src/mutate.ts",
 		"./mutants": "./src/mutants.ts",

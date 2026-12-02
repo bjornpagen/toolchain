@@ -14,6 +14,27 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a case reads the heap in an isolate of its own (2026-12-02)
+
+A property that counts what is alive (node:v8 `queryObjects`, which collects the whole heap and then walks every
+object on it) runs that part of its case in an isolate, a worker thread of the worker's (`@bjornpagen/testing/isolate`,
+resources/isolate.ts), where its worker's main heap holds everything every property it ran before left loaded or
+memoized, so a case's count cost grew with the run (grizzle's table-retention: 1.4 s a case at 25 cases, 4.6 s at
+459):
+
+- **The isolate module.** A module of its own states `export const <name> = isolate(import.meta.url, budget)`, the
+  CPU its open may spend in milliseconds (its thread started and the module imported there: a Need budget, with its
+  evidence), and exports each function the isolate runs as `export const <entry> = <name>.entry({ value, answer },
+  run)`, `value` and `answer` the codecs (to `Schema.Json`) by which the entry's value and answer cross to the thread
+  and back. The module imports only what its entries run, so the isolate's heap holds that and the case's own.
+- **The property** imports the module (so it is in the property's closure, which keys its verdict), needs
+  `<name>.need`, and runs an entry: `yield* (yield* resources.isolate).run(entry, value)`, failing with
+  `IsolateFailed` (`threw`: the entry threw, or a value or answer did not cross; `ended`: the thread ended under the
+  run). Each heap count moves into an entry, its asserts with it or on what it answers.
+- **What it costs and keys.** One thread per worker and module, warm for every later case of every property that takes
+  it; a run interrupted ends its thread and the next run starts one afresh. The thread installs a guard of its own, so
+  its keyable reads and observations are the running property's, as its worker's process's are.
+
 ## Consumer migration: an aimed space states its situations and its steered budget (2026-12-01)
 
 A property over an aimed space wrote its situations three times (the feature union, a `*Situations` roster, the aims'

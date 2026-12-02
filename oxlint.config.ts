@@ -259,6 +259,14 @@ export default defineConfig(
 				})
 			},
 			{
+				files: ["packages/testing/src/resources/isolate-thread.ts"],
+				rules: active({
+					/** An isolate's thread's one load of the module its worker names, which it learns only at run time, as
+					 * the runner loads a test module (lane T-HEAPISO, 2026-12-02). */
+					"devtools/no-dynamic-imports": "off"
+				})
+			},
+			{
 				files: ["packages/testing/src/runner/load.ts"],
 				rules: active({
 					/** The runner's one load of a package's test.config.ts and test modules, whose paths it learns only at run
