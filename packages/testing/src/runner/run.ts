@@ -24,6 +24,7 @@ import { PgCluster } from "#resources/cluster.ts"
 import { collect, templatesOf } from "#resources/collect.ts"
 import { Resources } from "#resources/layer.ts"
 import type { DatabaseTemplate } from "#resources/template.ts"
+import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { type RunnerConfig, SMALL_STACK } from "#runner/config.ts"
 import { workerEnvironmentOf } from "#runner/environment.ts"
@@ -42,12 +43,13 @@ import {
 	type Observed,
 	type Pool,
 	PoolFailed,
+	type PoolSpec,
 	placesOf,
 	placesShared,
 	poolOf
 } from "#runner/pool.ts"
 import type { Reach, SearchRun, Verdict } from "#runner/protocol.ts"
-import { failureLines, lineOf } from "#runner/report.ts"
+import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import type { Translation } from "#runner/search.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
@@ -378,9 +380,9 @@ export const drawnSeed: Effect.Effect<number> = Random.nextIntBetween(0, 0xffff_
 
 /**
  * Runs a package's properties on the pool, every property's search at once, its cases spread over every worker, and
- * prints each property's verdict line the moment its search ends (a failure's case, failure and replay token under it),
- * with its timeline (runner/usage.ts Timeline), so a run's first failure shows when it lands, never only once the run
- * ends:
+ * prints each property's verdict line the moment its search ends (a failure's case, failure and replay token under it,
+ * the token judged alone in a fresh process first, runner/alone.ts searchedAlone), with its timeline (runner/usage.ts
+ * Timeline), so a run's first failure shows when it lands, never only once the run ends:
  * loads the package's runner config and the test modules the request names, opens once, here, the run needs their
  * needs read (runner/runs.ts), forks the pool (a worker for every two
  * cores, and never more workers than the run has properties, runWorkers, so a run opens no connection it has no work
@@ -432,23 +434,23 @@ export const runPackage = (
 							)
 						: []
 					const pooling = yield* Effect.sync(() => process.cpuUsage())
+					/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
+					const specOf = ([stack, guide]: Workers): Omit<PoolSpec, "places"> => ({
+						entry: WORKER_ENTRY,
+						root: request.root,
+						cwd: request.root,
+						env: workerEnvironmentOf(config.environment, process.env),
+						compile: sharedStore,
+						execArgv: flagsOf(stack),
+						served: Option.none(),
+						guide,
+						runs: values,
+						stall: needStallMillis,
+						bounding: "summed"
+					})
 					const pools = new Map<string, Pool>()
 					for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
-						const [stack, guide] = kind
-						const pool = yield* poolOf({
-							entry: WORKER_ENTRY,
-							root: request.root,
-							cwd: request.root,
-							env: workerEnvironmentOf(config.environment, process.env),
-							compile: sharedStore,
-							places,
-							execArgv: flagsOf(stack),
-							served: Option.none(),
-							guide,
-							runs: values,
-							stall: needStallMillis,
-							bounding: "summed"
-						})
+						const pool = yield* poolOf({ ...specOf(kind), places })
 						pools.set(label, pool)
 					}
 					const properties = yield* Effect.forEach(
@@ -456,25 +458,24 @@ export const runPackage = (
 						({ found, stack }) =>
 							Effect.gen(function* () {
 								const label = labelOf(found.id, stack)
+								const kind = workersOf(stack, found, request.conductOf(found.id))
 								const pool = yield* Effect.mapError(
-									Effect.fromOption(
-										Option.fromUndefinedOr(
-											pools.get(
-												labelOfWorkers(workersOf(stack, found, request.conductOf(found.id)))
-											)
-										)
-									),
+									Effect.fromOption(Option.fromUndefinedOr(pools.get(labelOfWorkers(kind)))),
 									() => PoolFailed.make({ message: `no pool was forked for ${label}` })
 								)
 								const evaluator = pool.evaluator
-								const verdict = yield* found.property.search({
-									id: label,
-									seed: request.seedOf(found.id),
-									limits: runnerLimits,
-									evaluator,
-									reach: request.reach
-								})
-								const reruns = yield* pool.retire(label)
+								const [verdict, reruns] = yield* searchedAlone(
+									found.property,
+									{
+										id: label,
+										seed: request.seedOf(found.id),
+										limits: runnerLimits,
+										evaluator,
+										reach: request.reach
+									},
+									specOf(kind),
+									pool.retire(label)
+								)
 								const usage = yield* pool.usage
 								const observed = yield* pool.observed(label)
 								const timeline = timelineOf(
@@ -603,7 +604,8 @@ const tokenPropertyOf = (
 					seed: 0,
 					limits: runnerLimits,
 					evaluator: pool.evaluator,
-					reach: "full"
+					reach: "full",
+					bestSoFar: (token: string) => Console.log(bestSoFarLineOf(id, token))
 				} as const
 			}))
 		}

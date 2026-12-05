@@ -1,4 +1,4 @@
-import { Array as Arr, type Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
 import type { Residual } from "#features.ts"
 import { wordsOf } from "#random.ts"
 import { ClosureAnswer } from "#runner/closure-hash.ts"
@@ -661,14 +661,24 @@ export type Evaluator = Readonly<{
  */
 export type Reach = "full" | "witnesses" | "rotating"
 
-/** What a search runs with: its property's identity, the run's seed, the runner's limits, its evaluator and reach. */
+/**
+ * What a search runs with: its property's identity, the run's seed, the runner's limits, its evaluator and reach, and
+ * where it writes each failing case its shrink holds as the smallest so far (`bestSoFar`), by its replay token, as it
+ * takes it: the case as it failed, then each smaller one the shrink accepts (shrink.ts shrinkInOrder). A shrink can
+ * run for hours, and its best is otherwise in memory until it ends, so a run stopped before then keeps the smallest
+ * failure it reached.
+ */
 export type SearchRun = Readonly<{
 	id: string
 	seed: number
 	limits: Limits
 	evaluator: Evaluator
 	reach: Reach
+	bestSoFar: (token: string) => Effect.Effect<void>
 }>
+
+/** A search run that writes no shrink's best as it goes: one whose caller judges its verdict alone, as data. */
+export const unwritten: SearchRun["bestSoFar"] = () => Effect.void
 
 /**
  * Where a case was drawn: a kept token, a phase of its search (the witnesses `floor`, `steered` and `exhaustive`, the
@@ -709,7 +719,11 @@ export type Witness =
  * judged (`unopened`, borne by no case, printed once, never shrunk); a required situation no witness reached; a kept or replayed token that no longer runs as it
  * says (`stale`); or an exhaustion's space too large to count within the case deadline. Every case-borne finding names
  * where its case came from and prints it as it ran, with its replay token: a failed or hung case's by its tape, a stale
- * one's as it was given, and a misused or lost case's as its Witness names it.
+ * one's as it was given, and a misused or lost case's as its Witness names it. A run names a token as a failure's
+ * replay only once the case it names, judged alone in a fresh process, fails as the failure did (runner/alone.ts
+ * judgedAlone); a failure whose token does not is `unreproduced`: the finding as its search reported it, its token and
+ * what that token did alone (its replay's verdict), and the smallest case its shrink held on the way that does fail so
+ * alone, none when none does.
  */
 export type Finding =
 	| Readonly<{
@@ -753,6 +767,19 @@ export type Finding =
 	  }>
 	| Readonly<{ kind: "stale"; phase: CasePhase; where: string; why: string; token: string }>
 	| Readonly<{ kind: "uncountable"; box: string; deadline: number }>
+	| Readonly<{
+			kind: "unreproduced"
+			finding: Replayable
+			token: string
+			alone: Verdict
+			closest: Option.Option<string>
+	  }>
+
+/** A finding a run names by a replay token: a failed case's, a hung one's, and a misused or lost one's (its Witness). */
+export type Replayable = Extract<
+	Finding,
+	Readonly<{ kind: "falsified" | "hung" | "misused" | "lost" }>
+>
 
 /** What a property's cases measured (Case.measure): each name's sum over every case its search ran, by first use. */
 export type Measures = ReadonlyArray<readonly [name: string, sum: number]>

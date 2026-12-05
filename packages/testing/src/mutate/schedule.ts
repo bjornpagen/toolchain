@@ -3,7 +3,7 @@ import type { Loading } from "#mutate/checkout.ts"
 import { type MutantPool, type Serves, Unstarted, type WorkerImage } from "#mutate/pool.ts"
 import { type Property, type PropertyId, runNeedsOf } from "#property.ts"
 import type { Limits } from "#runner/limits.ts"
-import type { Evaluator, Finding } from "#runner/protocol.ts"
+import { type Evaluator, type Finding, unwritten } from "#runner/protocol.ts"
 import { type Width, widthOf } from "#workers.ts"
 
 /**
@@ -63,7 +63,13 @@ const firstRed = <L>(
 	return subject === undefined
 		? Effect.succeed({ kind: "green" })
 		: Effect.flatMap(
-				subject.property.search({ ...run, id: subject.id, evaluator, reach: "witnesses" }),
+				subject.property.search({
+					...run,
+					id: subject.id,
+					evaluator,
+					reach: "witnesses",
+					bestSoFar: unwritten
+				}),
 				(verdict): Effect.Effect<TrialVerdict<L>> =>
 					verdict.kind === "failed"
 						? Effect.succeed({

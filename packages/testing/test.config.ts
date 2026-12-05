@@ -102,6 +102,7 @@ export default defineRunner({
 		"src/runner/work.test.ts",
 		"src/runner/backends.test.ts",
 		"src/runner/search.test.ts",
+		"src/runner/alone.test.ts",
 		"src/runner/case.test.ts",
 		"src/explore.test.ts",
 		"src/runner/pool.test.ts",

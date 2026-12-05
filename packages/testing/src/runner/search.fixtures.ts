@@ -42,12 +42,14 @@ import {
 	type Reach,
 	type SeriesOrder,
 	type SeriesRan,
+	unwritten,
 	type Verdict,
 	workOf
 } from "#runner/protocol.ts"
 import type { Translation } from "#runner/search.ts"
 import type { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { sample } from "#source.ts"
+import { shortlex } from "#tape.ts"
 
 /**
  * What the meta-tests of the runner's searches share: an inner search run as a meta-test states it (its identity, run
@@ -168,9 +170,39 @@ export const searchedAt = (
 			seed: run.seed,
 			reach: run.reach,
 			limits: run.limits,
-			evaluator
+			evaluator,
+			bestSoFar: unwritten
 		})
 	)
+
+/**
+ * An inner search's verdict and each token it wrote out as its shrink's best so far (protocol.ts SearchRun bestSoFar),
+ * in the order it wrote them, on an evaluator of the run's width.
+ */
+export const bestsSoFarAt = (
+	inner: Property,
+	run: InnerRun
+): Effect.Effect<
+	Readonly<{ verdict: Verdict; written: ReadonlyArray<string> }>,
+	never,
+	InProcess
+> =>
+	Effect.gen(function* () {
+		const evaluator = yield* widthEvaluator(inner, run.width, run.stall)
+		const written: Array<string> = []
+		const verdict = yield* inner.search({
+			id: run.id,
+			seed: run.seed,
+			reach: run.reach,
+			limits: run.limits,
+			evaluator,
+			bestSoFar: (token) =>
+				Effect.sync(() => {
+					written.push(token)
+				})
+		})
+		return { verdict, written }
+	})
 
 /**
  * An inner search's verdict and how it cut its series: for each call it made of its evaluator's `series`, in order, how
@@ -202,7 +234,8 @@ export const seriesCutAt = (
 			seed: run.seed,
 			reach: run.reach,
 			limits: run.limits,
-			evaluator: recording
+			evaluator: recording,
+			bestSoFar: unwritten
 		})
 		return { verdict, cuts }
 	})
@@ -238,7 +271,14 @@ export const replayedAt = (
 ): Effect.Effect<Verdict, never, InProcess> =>
 	Effect.flatMap(widthEvaluator(inner, run.width, run.stall), (evaluator) =>
 		inner.replay(
-			{ id: run.id, seed: run.seed, reach: run.reach, limits: run.limits, evaluator },
+			{
+				id: run.id,
+				seed: run.seed,
+				reach: run.reach,
+				limits: run.limits,
+				evaluator,
+				bestSoFar: unwritten
+			},
 			token
 		)
 	)
@@ -251,7 +291,14 @@ export const translatedAt = (
 ): Effect.Effect<Translation, never, InProcess> =>
 	Effect.flatMap(widthEvaluator(inner, run.width, run.stall), (evaluator) =>
 		inner.translate(
-			{ id: run.id, seed: run.seed, reach: run.reach, limits: run.limits, evaluator },
+			{
+				id: run.id,
+				seed: run.seed,
+				reach: run.reach,
+				limits: run.limits,
+				evaluator,
+				bestSoFar: unwritten
+			},
 			token
 		)
 	)
@@ -275,6 +322,13 @@ export const widths: Gen<number> = int(1, 24)
 /** A search's finding, when its verdict is a failure. */
 export const findingOf = (verdict: Verdict): Option.Option<Finding> =>
 	verdict.kind === "failed" ? Option.some(verdict.finding) : Option.none()
+
+/** Whether `values` comes before `than` in shortlex order: shorter, or as long and smaller at its first difference. */
+export const shortlexBelow = (
+	values: ReadonlyArray<number>,
+	than: ReadonlyArray<number>
+): boolean =>
+	shortlex(Float64Array.from(values), values.length, Float64Array.from(than), than.length) === -1
 
 /** The values a token replays, when it reads and names a tape. */
 export const tokenValues = (token: string): Effect.Effect<Option.Option<ReadonlyArray<number>>> =>
@@ -616,7 +670,8 @@ export const evaluationsAt = (
 			seed: run.seed,
 			reach: run.reach,
 			limits: run.limits,
-			evaluator: recording
+			evaluator: recording,
+			bestSoFar: unwritten
 		})
 		return { verdict, sent }
 	})
@@ -1440,7 +1495,8 @@ export const lossSearched = (shape: LossShape) =>
 			seed: run.seed,
 			reach: run.reach,
 			limits: run.limits,
-			evaluator: loser
+			evaluator: loser,
+			bestSoFar: unwritten
 		}
 		const verdict = yield* inner.search(searchRun)
 		const finding = verdict.kind === "failed" ? Option.some(verdict.finding) : Option.none()

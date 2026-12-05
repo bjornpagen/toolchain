@@ -25,6 +25,7 @@ import {
 	resultsOf,
 	type SeriesRan,
 	seriesRanOf,
+	unwritten,
 	type Verdict,
 	type Work
 } from "#runner/protocol.ts"
@@ -171,7 +172,14 @@ export const searchInline = (
 	run: InlineRun
 ): Effect.Effect<Verdict, never, Scope.Scope | InlineContext> =>
 	Effect.flatMap(inlineEvaluator(property, run.stall), (evaluator) =>
-		property.search({ id: run.id, seed: run.seed, reach: run.reach, limits: run.limits, evaluator })
+		property.search({
+			id: run.id,
+			seed: run.seed,
+			reach: run.reach,
+			limits: run.limits,
+			evaluator,
+			bestSoFar: unwritten
+		})
 	)
 
 /** Replays one token of a property in this process, as `toolchain-test replay` does on the pool. */
@@ -182,7 +190,14 @@ export const replayInline = (
 ): Effect.Effect<Verdict, never, Scope.Scope | InlineContext> =>
 	Effect.flatMap(inlineEvaluator(property, run.stall), (evaluator) =>
 		property.replay(
-			{ id: run.id, seed: run.seed, reach: run.reach, limits: run.limits, evaluator },
+			{
+				id: run.id,
+				seed: run.seed,
+				reach: run.reach,
+				limits: run.limits,
+				evaluator,
+				bestSoFar: unwritten
+			},
 			token
 		)
 	)

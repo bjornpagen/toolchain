@@ -624,7 +624,9 @@ const speculated = (
  * at the first candidate in candidate order that `judge` could not judge (`unjudged`), uncounted, with the best so far.
  * Each round is judged with how many rounds the budget leaves after it at most (`ahead`: the candidates left past this
  * round's, each round judging one at least; a complete shrink's unbounded), the chain an evaluator orders its queue by
- * (runner/protocol.ts Evaluator).
+ * (runner/protocol.ts Evaluator). Each case it holds as its best, `failing` first and then each it accepts, it gives
+ * `held` as it takes it, so a caller can write out the smallest failing case so far while it shrinks, and a shrink
+ * stopped before its end loses nothing it reached.
  */
 export const shrinkInOrder = <X, U, R>(
 	failing: Failing<X>,
@@ -633,10 +635,12 @@ export const shrinkInOrder = <X, U, R>(
 		ahead: number
 	) => Effect.Effect<ReadonlyArray<Judged<X, U>>, never, R>,
 	width: Effect.Effect<number, never, R>,
-	budget: ShrinkBudget
+	budget: ShrinkBudget,
+	held: (best: Failing<X>) => Effect.Effect<void, never, R>
 ): Effect.Effect<Ordered<X, U>, never, R> =>
 	Effect.gen(function* () {
 		let best: Parsed<X> = parsedOf(failing)
+		yield* held(failing)
 		let walk = roundOf(best)
 		let candidates = 0
 		const tried = new Map<number, Array<Float64Array>>()
@@ -698,6 +702,7 @@ export const shrinkInOrder = <X, U, R>(
 						-1
 				if (accepted) {
 					best = parsedOf({ tape: judged.tape, failure: judged.failure })
+					yield* held({ tape: best.tape, failure: best.failure })
 					for (const [digest, seen] of tried) {
 						const below = Arr.filter(seen, belowBest)
 						if (Arr.isReadonlyArrayNonEmpty(below)) {

@@ -341,7 +341,8 @@ type Origin = Readonly<{
 }>
 
 /**
- * A case that did not pass, as its search reports it: a failure shrunk under the steering it was drawn under, and
+ * A case that did not pass, as its search reports it: a failure shrunk under the steering it was drawn under, each
+ * failing case its shrink holds as the best so far written out by its token as it holds it (SearchRun bestSoFar), and
  * reported with its phase and token; a hang as drawn, with its token; a misuse and a lost case as drawn, named as
  * witnessed (witnessOf).
  */
@@ -413,7 +414,8 @@ const findingOf = (
 					{ tape: outcome.tape, failure: result },
 					candidatesOf(run, drawn),
 					run.evaluator.width,
-					shrink.budget
+					shrink.budget,
+					(best) => run.bestSoFar(tokenOf(run.id, drawn, best.tape))
 				),
 				(shrunk): Option.Option<Finding> => {
 					const best = shrunk.best.failure.outcome

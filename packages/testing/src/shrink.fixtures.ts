@@ -237,16 +237,25 @@ export type Round = Readonly<{
 	accepted: boolean
 }>
 
-/** What a shrink reached: its best case's values, and the candidates it counted. */
-export type Reached = Readonly<{ values: ReadonlyArray<number>; candidates: number }>
+/**
+ * What a shrink reached: its best case's values, the candidates it counted, and the values of each case it held as its
+ * best, in order, its failing case first.
+ */
+export type Reached = Readonly<{
+	values: ReadonlyArray<number>
+	candidates: number
+	held: ReadonlyArray<ReadonlyArray<number>>
+}>
 
 /**
- * A shrink in candidate order, the rounds its judge saw, and what the judge saw it reach: the best case the acceptance
- * rule restated here tracked, and the verdicts it counted, round by round.
+ * A shrink in candidate order, the rounds its judge saw, each case it gave out as held as its best (`held`, by its
+ * values), and what the judge saw it reach: the best case the acceptance rule restated here tracked, each it took in
+ * turn, and the verdicts it counted, round by round.
  */
 export type Watched<X, U> = Readonly<{
 	shrunk: Ordered<X, U>
 	rounds: ReadonlyArray<Round>
+	held: ReadonlyArray<ReadonlyArray<number>>
 	seen: Reached
 }>
 
@@ -308,6 +317,8 @@ export const shrunkUnder = <X, U>(
 		let reads = 0
 		let read = Arr.headNonEmpty(judging.widths)
 		let best = failing.tape
+		const bests: Array<Tape> = [failing.tape]
+		const held: Array<ReadonlyArray<number>> = []
 		const widthNow = Effect.sync(() => {
 			read = Arr.getUnsafe(judging.widths, reads % judging.widths.length)
 			reads += 1
@@ -328,22 +339,32 @@ export const shrunkUnder = <X, U>(
 					accepted: Option.isSome(accepted)
 				})
 				best = Option.match(accepted, { onNone: () => best, onSome: ({ tape }) => tape })
+				if (Option.isSome(accepted)) {
+					bests.push(accepted.value.tape)
+				}
 				return verdicts
 			})
-		return Effect.map(shrinkInOrder(failing, judge, widthNow, budget), (shrunk) => ({
+		const hold = (taken: Failing<X>) =>
+			Effect.sync(() => {
+				held.push(valuesOf(taken.tape))
+			})
+		return Effect.map(shrinkInOrder(failing, judge, widthNow, budget, hold), (shrunk) => ({
 			shrunk,
 			rounds,
+			held,
 			seen: {
 				values: valuesOf(best),
-				candidates: Arr.reduce(rounds, 0, (counted, round) => counted + round.counted)
+				candidates: Arr.reduce(rounds, 0, (counted, round) => counted + round.counted),
+				held: Arr.map(bests, valuesOf)
 			}
 		}))
 	})
 
-/** What a shrink says it reached. */
-export const reachedOf = <X, U>({ shrunk }: Watched<X, U>): Reached => ({
+/** What a shrink says it reached, and each case it gave out as held as its best. */
+export const reachedOf = <X, U>({ shrunk, held }: Watched<X, U>): Reached => ({
 	values: valuesOf(shrunk.best.tape),
-	candidates: shrunk.candidates
+	candidates: shrunk.candidates,
+	held
 })
 
 /** What a shrink says it reached, and why it ended. */

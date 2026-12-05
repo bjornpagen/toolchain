@@ -52,6 +52,7 @@ import {
 	aimedBudgetSketches,
 	aimedSketches,
 	aimRecorder,
+	bestsSoFarAt,
 	caseOf,
 	copiesOf,
 	cutOf,
@@ -80,6 +81,7 @@ import {
 	replayedAt,
 	searchedAt,
 	seriesCutAt,
+	shortlexBelow,
 	spaceOf,
 	steeredSearch,
 	steeredSituations,
@@ -366,6 +368,66 @@ export const shrunkDraws = property.explore(
 				original: "\t\t\t\t\tif (search.low + 1 >= search.high) {",
 				replacement: "\t\t\t\t\tif (search.low + 2 >= search.high) {",
 				why: "Lowering a decision by bisection stops one short, above the least value that still fails (shrink-binary-short, re-anchored from shrinkAttempt to shrinkInOrder's bisection); the shrunk draws property fails."
+			}
+		]
+	}
+)
+
+/**
+ * A search writes out each failing case its shrink holds as the smallest so far, by its replay token, as it holds it:
+ * each smaller than the one before, each failing again when replayed, the last the finding's own token. So a run
+ * stopped before its shrink ends keeps the token of the smallest failure it reached.
+ */
+export const shrinkingWritesItsBestSoFar = property.explore(
+	(source) => ({ threshold: source.draw(int(1, 500)), seed: source.draw(seeds) }),
+	{
+		needs: {},
+		situations: ["a shrink that took a smaller case"],
+		check:
+			(_resources, c) =>
+			({ threshold, seed }) =>
+				Effect.gen(function* () {
+					const inner = drawsFrom(threshold)
+					const run = fullRun("best so far/inner", seed)
+					const { verdict, written } = yield* bestsSoFarAt(inner, run)
+					const values = yield* Effect.forEach(written, (token) =>
+						Effect.map(
+							tokenValues(token),
+							Option.getOrElse((): ReadonlyArray<number> => [])
+						)
+					)
+					const replayed = yield* Effect.forEach(written, (token) => replayedAt(inner, run, token))
+					if (written.length > 1) {
+						c.note("a shrink that took a smaller case")
+					}
+					assert.deepEqual(
+						{
+							last: Arr.last(written),
+							smaller: Arr.every(Arr.zip(values, Arr.drop(values, 1)), ([before, after]) =>
+								shortlexBelow(after, before)
+							),
+							replayed: Arr.map(replayed, verdictKind)
+						},
+						{
+							last: Option.flatMap(findingOf(verdict), (finding) =>
+								finding.kind === "falsified" ? Option.some(finding.token) : Option.none()
+							),
+							smaller: true,
+							replayed: Arr.map(written, () => "falsified")
+						}
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a shrink holds smaller failing cases only, each its own token replays failing, and ends at the finding's"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/search.ts",
+				original: "\t\t\t\t\t(best) => run.bestSoFar(tokenOf(run.id, drawn, best.tape))",
+				replacement: "\t\t\t\t\t() => Effect.void",
+				why: "A search writes nothing out while it shrinks, its best in memory until the shrink ends, so a run stopped mid-shrink leaves no token; the best-so-far property fails."
 			}
 		]
 	}

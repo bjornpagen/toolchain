@@ -1,11 +1,22 @@
 import { Array as Arr, Duration, Option } from "effect"
 import type { Oracle } from "#explore.ts"
 import { RISK_BOUND_MISS, type Residual } from "#features.ts"
-import type { Finding, Measures, Printed, Shrinking, Verdict, Witness } from "#runner/protocol.ts"
+import type {
+	Finding,
+	Measures,
+	Printed,
+	Replayable,
+	Shrinking,
+	Verdict,
+	Witness
+} from "#runner/protocol.ts"
 
 /**
  * What a run prints: one line per property, its residual risk or its proof, and for each failure exactly the case it
- * ran, the failure and its replay token. Nothing else.
+ * ran, the failure and its replay token, a token the run judged alone in a fresh process to fail so (runner/alone.ts
+ * judgedAlone), or that its tape does not reproduce it and the smallest case its shrink held that does; and, while a
+ * failing case shrinks, a line for each failing case the shrink holds as the smallest so far, with its replay token, as
+ * it holds it (bestSoFarLineOf). Nothing else.
  */
 
 /** How many decimals a risk prints with. */
@@ -91,6 +102,13 @@ const shrinkingText = (shrinking: Shrinking): string => {
 /** The command that replays a token. */
 const replayText = (token: string): string => `replay: toolchain-test replay '${token}'`
 
+/**
+ * The line a search prints as its shrink holds a failing case as the smallest so far (protocol.ts SearchRun bestSoFar):
+ * a run stopped before the shrink ends has the token of the smallest failure it reached.
+ */
+export const bestSoFarLineOf = (id: string, token: string): string =>
+	`${id}: shrinking, the smallest failing case so far: ${replayText(token)}`
+
 /** How a case that gave back no tape is named, as its finding prints it: its token's replay, or why it has none. */
 const witnessText = (witness: Witness): string => {
 	switch (witness.kind) {
@@ -120,25 +138,75 @@ export const headlineOf = (finding: Finding): string => {
 			return `no witness reached ${Arr.join(finding.missing, ", ")}`
 		case "uncountable":
 			return `its space could not be counted within the case deadline of ${Duration.format(Duration.millis(finding.deadline))} of CPU`
+		case "unreproduced":
+			return `${headlineOf(finding.finding)}, and its tape does not reproduce it: judged alone in a fresh worker, its case ${aloneText(finding.alone)}`
 	}
 }
 
-/** A finding's lines below its headline: the case as it ran, the failure, the shrink and the replay token. */
+/**
+ * What a failure's token did judged alone in a fresh process (protocol.ts Finding unreproduced), by its replay's
+ * verdict: passed, or failed otherwise than the failure did.
+ */
+const aloneText = (alone: Verdict): string => {
+	switch (alone.kind) {
+		case "explored":
+		case "exhausted":
+		case "replayed":
+			return "passed"
+		case "failed":
+			return alone.finding.kind === "stale"
+				? `was stale: ${alone.finding.why}`
+				: headlineOf(alone.finding)
+	}
+}
+
+/** A replayable finding's lines above its replay: the case as it ran and the failure and its shrink, or its report. */
+const caseLines = (finding: Replayable): ReadonlyArray<string> => {
+	switch (finding.kind) {
+		case "falsified":
+			return [...printedText(finding.printed), finding.failure, shrinkingText(finding.shrinking)]
+		case "hung":
+		case "misused":
+			return printedText(finding.printed)
+		case "lost":
+			return [finding.report]
+	}
+}
+
+/** A replayable finding's replay: its token's, or why its case has none. */
+const replayLineOf = (finding: Replayable): string => {
+	switch (finding.kind) {
+		case "falsified":
+		case "hung":
+			return replayText(finding.token)
+		case "misused":
+		case "lost":
+			return witnessText(finding.witness)
+	}
+}
+
+/**
+ * A finding's lines below its headline: the case as it ran, the failure, the shrink and the replay token; for one its
+ * tape does not reproduce, its token named as no replay, and the smallest case its shrink held that fails so alone.
+ */
 export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 	switch (finding.kind) {
 		case "falsified":
-			return [
-				...printedText(finding.printed),
-				finding.failure,
-				shrinkingText(finding.shrinking),
-				replayText(finding.token)
-			]
 		case "hung":
-			return [...printedText(finding.printed), replayText(finding.token)]
 		case "misused":
-			return [...printedText(finding.printed), witnessText(finding.witness)]
 		case "lost":
-			return [finding.report, witnessText(finding.witness)]
+			return [...caseLines(finding), replayLineOf(finding)]
+		case "unreproduced":
+			return [
+				...caseLines(finding.finding),
+				`its token, which does not reproduce it: '${finding.token}'`,
+				Option.match(finding.closest, {
+					onNone: () =>
+						"no failing case its search held fails so alone, so the failure has no replay token",
+					onSome: (token) =>
+						`the smallest case its shrink held that fails so alone: ${replayText(token)}`
+				})
+			]
 		case "unopened":
 			return [finding.message]
 		case "stale":

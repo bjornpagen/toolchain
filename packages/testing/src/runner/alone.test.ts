@@ -1,0 +1,128 @@
+/**
+ * A run names a token as a failure's replay only once the case it names, judged alone in a fresh process, fails as the
+ * failure did (runner/alone.ts): judgedAlone over every way a search ends and every way each token judges alone, by the
+ * specification; and a run of a planted package whose property fails after a failure in its worker, whose shrink so
+ * reaches a case that passes alone, against one whose every failure fails alone, each token the run names replayed as
+ * `toolchain-test replay` replays it. Oracles are stated per property.
+ */
+import { Array as Arr, Effect, Ref } from "effect"
+import { assert } from "#assert.ts"
+import { finite } from "#gen.ts"
+import { property } from "#property.ts"
+import { Scratch } from "#resources/scratch.ts"
+import {
+	ALONE_SITUATIONS,
+	aloneCases,
+	aloneOf,
+	expectedOf,
+	heldOf,
+	judgedRunOf,
+	plantedAloneRoot,
+	plantedSpace,
+	searchedOf
+} from "#runner/alone.fixtures.ts"
+import { judgedAlone } from "#runner/alone.ts"
+import { runPackage } from "#runner/run.ts"
+
+export const aFailureNamesOnlyATokenThatFailsSoAlone = property.exhaust(finite(aloneCases), {
+	box: "zero to three held tokens, each way a search ends, its token the last held or one never held, and each token passing, failing so or failing otherwise alone",
+	needs: {},
+	situations: ALONE_SITUATIONS,
+	check: (_resources, c) => (drawn) =>
+		Effect.gen(function* () {
+			const judged = yield* Ref.make<ReadonlyArray<string>>([])
+			const alone = aloneOf(drawn)
+			const verdict = yield* judgedAlone(searchedOf(drawn), heldOf(drawn), (token) =>
+				Effect.as(Ref.update(judged, Arr.append(token)), alone(token))
+			)
+			const expected = expectedOf(drawn)
+			c.note(expected.situation)
+			assert.deepEqual(
+				{ verdict, judged: yield* Ref.get(judged) },
+				{ verdict: expected.verdict, judged: expected.judged }
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a verdict naming no token stands, judging none; one whose token fails so alone stands; any other is unreproduced, its closest the last held token that fails so alone, judged from the last held back to it"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/alone.ts",
+			original: '\talone.kind === "failed" && alone.finding.kind === finding.kind\n',
+			replacement: '\talone.kind === "failed"\n',
+			why: "A token that fails alone otherwise than its finding did, hanging where it failed, counts as reproducing it, so the run names it as the failure's replay; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/alone.ts",
+			original: "\t\t\tArr.reverse(Arr.filter(held, (earlier) => earlier !== token)),\n",
+			replacement: "\t\t\tArr.filter(held, (earlier) => earlier !== token),\n",
+			why: "The held tokens are judged from the case as drawn forward, so the closest is the first held that fails alone, not the smallest; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/alone.ts",
+			original: '\t\t\treturn finding.witness.kind === "token"\n',
+			replacement: "\t\t\treturn false\n",
+			why: "A misused or lost case's token is never judged alone, so a run names it as the failure's replay whatever it does replayed; the property fails."
+		}
+	]
+})
+
+export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedSpace), {
+	box: "a planted property that fails after a failure in its worker, and one that fails alone",
+	needs: { directory: Scratch.dir },
+	situations: [],
+	check:
+		({ directory }) =>
+		(planted) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const root = yield* plantedAloneRoot(scratch, planted)
+				const outcome = yield* runPackage({
+					root,
+					seedOf: () => 1,
+					conductOf: () => "clean",
+					reach: "full",
+					selected: []
+				})
+				const judged = yield* Effect.forEach(outcome.properties, (ran) =>
+					judgedRunOf(root, ran.verdict)
+				)
+				assert.deepEqual(
+					judged,
+					planted === "carried"
+						? [
+								{
+									kind: "unreproduced",
+									finding: "falsified",
+									alone: "replayed",
+									replayed: "replayed",
+									closest: "falsified"
+								}
+							]
+						: [{ kind: "falsified", replayed: "falsified" }]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "toolchain-test replay of a failure's replay token fails as the failure did; a failure whose token passes alone names it as no replay, with the closest case its shrink held that fails alone"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/alone.ts",
+			original:
+				"\t\tconst verdict = yield* judgedAlone(searched, tokens, aloneOn(spec, property, run.id))\n",
+			replacement: "\t\tconst verdict = searched\n",
+			why: "A run prints its search's verdict unjudged: the carried property's failure names its shrunk token as its replay, which passes replayed; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/alone.ts",
+			original:
+				"\t\t\t\tEffect.andThen(\n\t\t\t\t\tRef.update(held, Arr.append(token)),\n\t\t\t\t\tConsole.log(bestSoFarLineOf(run.id, token))\n\t\t\t\t)\n",
+			replacement: "\t\t\t\tConsole.log(bestSoFarLineOf(run.id, token))\n",
+			why: "A run holds none of the cases its shrink printed, so an unreproduced failure never finds the closest held case that fails alone; the carried property's has none; the property fails."
+		}
+	]
+})

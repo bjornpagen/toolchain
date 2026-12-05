@@ -2,10 +2,11 @@ import { Array as Arr, Console, Effect, Option, Random, Schema } from "effect"
 import { budgetOf, FuzzTime, spent } from "#fuzz.ts"
 import { cpuMeter } from "#live.ts"
 import { runNeedsOf } from "#property.ts"
+import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
-import { placesOf, poolOf } from "#runner/pool.ts"
+import { type PoolSpec, placesOf, poolOf } from "#runner/pool.ts"
 import type { Verdict } from "#runner/protocol.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
 import { loadPackage, WORKER_ENTRY } from "#runner/run.ts"
@@ -22,7 +23,7 @@ import { testWorkers } from "#workers.ts"
  * never of wall time, so it reaches the same cases however loaded the machine is; or `100000x` cases, checked after
  * each round. It never reads or writes the verdict cache and never runs
  * in the push gate: a failure prints the round's TEST_SEED, which `toolchain-test run` reproduces, and each failing
- * case's replay token.
+ * case's replay token, judged alone in a fresh process first (runner/alone.ts searchedAlone).
  *
  * The schedule is the consumer's: its own scheduler (a crontab line, a CI schedule) runs the command in each package
  * root that has a test.config.ts, for example nightly `cd <package> && pnpm exec toolchain-test fuzz 1h`. The toolchain
@@ -67,13 +68,12 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 				return 0
 			}
 			const cpuSince = yield* cpuMeter
-			const pool = yield* poolOf({
+			const spec: Omit<PoolSpec, "places"> = {
 				entry: WORKER_ENTRY,
 				root,
 				cwd: root,
 				env: workerEnvironmentOf(config.environment, process.env),
 				compile: sharedStore,
-				places: placesOf(testWorkers),
 				execArgv: process.execArgv,
 				served: Option.none(),
 				guide: Arr.some(sampled, (found) => found.property.guide.kind === "blocks")
@@ -86,7 +86,8 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 				),
 				stall: needStallMillis,
 				bounding: "summed"
-			})
+			}
+			const pool = yield* poolOf({ ...spec, places: placesOf(testWorkers) })
 			let rounds = 0
 			let cases = 0
 			for (;;) {
@@ -95,14 +96,19 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 					sampled,
 					(found) =>
 						Effect.map(
-							found.property.search({
-								id: found.id,
-								seed,
-								limits: runnerLimits,
-								evaluator: pool.evaluator,
-								reach: "rotating"
-							}),
-							(verdict) => ({ found, verdict })
+							searchedAlone(
+								found.property,
+								{
+									id: found.id,
+									seed,
+									limits: runnerLimits,
+									evaluator: pool.evaluator,
+									reach: "rotating"
+								},
+								spec,
+								Effect.void
+							),
+							([verdict]) => ({ found, verdict })
 						),
 					{ concurrency: "unbounded" }
 				)

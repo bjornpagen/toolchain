@@ -3,7 +3,8 @@
  * case shrinks to one that still fails, no larger, the same on a repeat and the same at every width and however its
  * judge gives verdicts back, to a local least of its moves, and to its space's least wherever its moves reach it; it
  * never throws, and proposes only its documented moves of the smallest failing case so far, accepting the first smaller
- * failure in candidate order and counting exactly the verdicts it read, returning one its own decisions replay; and it
+ * failure in candidate order and counting exactly the verdicts it read, giving out each case it holds as its best as it
+ * takes it, its failing case first, and returning one its own decisions replay; and it
  * spends at most its budget of candidates, saying so when the budget stopped it; and it stops at the first candidate in
  * candidate order its judge could not judge, judging none after it. Each shrink is driven directly: a
  * drawn generator and failure, and a judge that replays each candidate's values through the generator. Oracles are
@@ -123,7 +124,8 @@ export const shrinksToTheLeast = property.explore(followed(judgedProblems, faili
 /**
  * Shrinking never throws and proposes only its documented moves of the smallest failing case so far, over tapes of
  * every shape failing at their end or inside a draw on a reused recorder, judged at any width; it accepts the first
- * smaller failure in candidate order and counts exactly the verdicts it read; and it returns a failing case no larger
+ * smaller failure in candidate order, counts exactly the verdicts it read, and gives out its failing case and then each
+ * it accepts, as it takes it; and it returns a failing case no larger
  * than where it began, a local least of its moves, which its own decisions replay, the same as the sequential
  * shrink's.
  */
@@ -201,6 +203,18 @@ export const shrinksByItsMoves = property.explore(
 				original: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo),",
 				replacement: "\t\t\t\t\t\tvalues: replaced(best.tape.values, at, lo - 1),",
 				why: "Lowering a decision first proposes a value below the decision's simplest, a move the shrinker does not document; the moves property fails."
+			},
+			{
+				file: "packages/testing/src/shrink.ts",
+				original: "\t\tyield* held(failing)",
+				replacement: "\t\tyield* Effect.void",
+				why: "A shrink gives out no case before it takes a smaller one, so a run stopped before then has no token, not even the unshrunk failure's; the moves property fails."
+			},
+			{
+				file: "packages/testing/src/shrink.ts",
+				original: "\t\t\t\t\tyield* held({ tape: best.tape, failure: best.failure })",
+				replacement: "\t\t\t\t\tyield* Effect.void",
+				why: "A shrink gives out its failing case and none it accepts after it, so what it gave out last is not the best it reached; the moves property fails."
 			}
 		]
 	}
