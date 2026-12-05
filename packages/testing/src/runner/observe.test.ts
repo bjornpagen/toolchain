@@ -100,9 +100,9 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: "\t\t\t\t\tapplied(soFar.acts, undefined)\n",
-			replacement: "\t\t\t\t\tapplied({ reads: [], made: soFar.acts.made }, undefined)\n",
-			why: "A live child's traces keep none of their reads as they are read so far, so what a traced child read is known only once it exits, as the guard read a traced child before (P-TSGO, 2026-12-01: a kept tsgo server made its worker unclean for life); the traced child that outlives its unit fails, its read of the file undrained."
+			original: "\t\t\t\tapplied(now.acts, now.observation)\n",
+			replacement: "\t\t\t\tapplied({ reads: [], made: now.acts.made }, now.observation)\n",
+			why: "A live child's record directory keeps none of its reads as the reader reads it so far, so what a traced child read is known only once it exits, as the guard read a traced child before (P-TSGO, 2026-12-01: a kept tsgo server made its worker unclean for life); the traced child that outlives its unit fails, its read of the file undrained."
 		},
 		{
 			file: "packages/testing/src/runner/observe.ts",

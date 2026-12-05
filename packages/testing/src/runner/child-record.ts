@@ -1,28 +1,25 @@
 import { Array as Arr, Option, String as Str } from "effect"
 import type { Observation } from "#runner/observe.ts"
 import type { RecordedLine } from "#runner/recorder.ts"
-import {
-	type ChildActs,
-	type KeyedRead,
-	type Made,
-	ownedOut,
-	straceActsOf,
-	straceSoFarOf
-} from "#runner/strace.ts"
+import { type ChildActs, type KeyedRead, type Made, ownedOut } from "#runner/strace.ts"
 
 /**
- * What a child the guard watched did (runner/observe.ts), read off its record directory once it has exited: the record
- * its Node processes' recorders appended (runner/recorder.ts), where the child is Node, and the trace of each process of
- * its tree strace traced (runner/strace.ts); its acts are their reads and makings joined, its own data taken out
- * (ownedOut), and its first observation past every key, if any: one a recorder told, or a Node child whose recorder
- * never started (a child whose reads are then not known).
+ * What a child the guard watched did (runner/observe.ts), read off its record directory as its reader thread read it
+ * (runner/trace-reading.ts), a file at a time, never a whole one: the record its Node processes' recorders appended
+ * (runner/recorder.ts), where the child is Node, and the trace of each process of its tree strace traced
+ * (runner/strace.ts); its acts are their reads and makings joined, its own data taken out (ownedOut), and its first
+ * observation past every key, if any: one a recorder told, or a Node child whose recorder never started (a child whose
+ * reads are then not known).
  */
 
-/** A child's record directory as the guard read it: whether the child is Node, its record file's text, its traces' texts. */
+/**
+ * A child's record directory as its reader read it over the child's life (runner/trace-reading.ts): whether the child
+ * is Node, every line its record held, in order, and each trace's acts, read on from where each reading stopped.
+ */
 export type ChildRecord = Readonly<{
 	node: boolean
-	record: string | undefined
-	traces: ReadonlyArray<string>
+	lines: ReadonlyArray<RecordedLine>
+	traces: ReadonlyArray<ChildActs>
 }>
 
 /** What a child did, by its record directory (ChildRecord): its acts, and its first observation past every key. */
@@ -124,8 +121,8 @@ const recordedOf = (
  * gone) among them.
  */
 export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
-	const recorded = recordedOf(record.record === undefined ? [] : linesOf(record.record).lines)
-	const traced = Arr.map(record.traces, straceActsOf)
+	const recorded = recordedOf(record.lines)
+	const traced = record.traces
 	const acts = ownedOut({
 		reads: Arr.flatMap([recorded.acts, ...traced], (one) => one.reads),
 		made: Arr.flatMap([recorded.acts, ...traced], (one) => one.made)
@@ -138,24 +135,23 @@ export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
 }
 
 /**
- * What a live child's record holds from where its last reading stopped (`text`, its record past that point): the acts
- * and first observation of its lines that have ended, and how many bytes of the text, encoded as the record holds it
- * (UTF-8), they take, where the next reading goes on. The guard reads a child that outlives a unit so at the unit's
- * drain (runner/observe.ts guardDrain), and each trace in its record directory as far as it goes (runner/strace.ts
- * TraceSoFar), so the reads it made up to then are the unit's, keyed, and once it exits reads its whole record
- * directory (childOutcomeOf).
+ * What a record holds from where its last reading stopped (`text`, its record past that point): its lines that have
+ * ended, their acts and first observation, and how many bytes of the text, encoded as the record holds it (UTF-8), they
+ * take, where the next reading goes on (runner/trace-reading.ts).
  */
 export type RecordSoFar = Readonly<{
+	lines: ReadonlyArray<RecordedLine>
 	acts: ChildActs
 	observation: Observation | undefined
 	taken: number
 }>
 
-/** A live Node child's record from where its last reading stopped (RecordSoFar). */
-const recordSoFarOf = (text: string): RecordSoFar => {
+/** A record from where its last reading stopped (RecordSoFar). */
+export const recordSoFarOf = (text: string): RecordSoFar => {
 	const { lines, taken } = linesOf(text)
 	const recorded = recordedOf(lines)
 	return {
+		lines,
 		acts: recorded.acts,
 		observation: recorded.observation,
 		taken: new TextEncoder().encode(Str.slice(0, taken)(text)).length
@@ -163,12 +159,7 @@ const recordSoFarOf = (text: string): RecordSoFar => {
 }
 
 /**
- * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): a live child's
- * record so far (recordSoFarOf) and each of its traces so far (runner/strace.ts straceSoFarOf), and what an ended child
- * did (childOutcomeOf).
+ * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): what an ended
+ * child did (childOutcomeOf), off what its reader thread read of its record directory.
  */
-export const childReader = {
-	recordSoFar: recordSoFarOf,
-	traceSoFar: straceSoFarOf,
-	outcome: childOutcomeOf
-} as const
+export const childReader = { outcome: childOutcomeOf } as const

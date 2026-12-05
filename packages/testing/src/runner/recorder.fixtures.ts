@@ -4,7 +4,7 @@ import type { CheckoutDir } from "#mutate/checkout.ts"
 import { childOutcomeOf, linesOf } from "#runner/child-record.ts"
 import { STRACE, STRACE_PREFIX } from "#runner/intercept.ts"
 import { unwatched } from "#runner/observe.ts"
-import { type KeyedRead, RUNNER_READ_KINDS } from "#runner/strace.ts"
+import { type KeyedRead, RUNNER_READ_KINDS, straceActsOf } from "#runner/strace.ts"
 import { OUTCOMES } from "#traces.ts"
 
 /**
@@ -86,8 +86,15 @@ export const launches: Gen<Launch> = element([
 	{ call: "execFile", node: PERMITTED }
 ] as const)
 
-/** The recorder's own modules, from the checkout's package: the recorder and the interception it imports. */
-const RECORDER_OWN: ReadonlyArray<string> = ["src/runner/recorder.ts", "src/runner/intercept.ts"]
+/**
+ * The recorder's own modules, from the checkout's package: the recorder, the interception it imports, and the traced
+ * calls that imports.
+ */
+const RECORDER_OWN: ReadonlyArray<string> = [
+	"src/runner/recorder.ts",
+	"src/runner/intercept.ts",
+	"src/runner/traced-calls.ts"
+]
 
 /** The tree every program runs in: each file's path under the tree's root and its text. */
 const TREE: ReadonlyArray<readonly [path: string, text: string]> = [
@@ -319,8 +326,8 @@ const ranUnwatched = (
 const tracedReadsOf = (trace: string): ReadonlyArray<KeyedRead> =>
 	childOutcomeOf({
 		node: false,
-		record: undefined,
-		traces: [process.getBuiltinModule("node:fs").readFileSync(trace, "utf8")]
+		lines: [],
+		traces: [straceActsOf(process.getBuiltinModule("node:fs").readFileSync(trace, "utf8"))]
 	}).acts.reads
 
 /** The reads of `command` run in `cwd` alone under strace, as the guard read a child's before the recorder, and what it said. */
@@ -373,7 +380,7 @@ const guardProgramOf = (
 			`const { childReader } = await import("${url.pathToFileURL(`${library}/src/runner/child-record.ts`).href}")`,
 			"const records = []",
 			"let traced = 0",
-			"guardChildren({ recordSoFar: childReader.recordSoFar, traceSoFar: childReader.traceSoFar, outcome: (record) => { records.push(record.record ?? ''); traced += record.traces.length; return childReader.outcome(record) } })",
+			"guardChildren({ outcome: (record) => { records.push(record.lines.map((line) => line.map((field) => field + '\\u0000').join('')).join('')); traced += record.traces.length; return childReader.outcome(record) } })",
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', unit: 1 })",
 			ran,
@@ -387,8 +394,8 @@ const guardProgramOf = (
 }
 
 /**
- * The keyed form of reads past the runtime's own start (`start`'s) and the recorder's own modules' bytes (`own`, which
- * load before it records, and which the toolchain digest keys in every key): each `<kind> <path>`, a read that found its
+ * The keyed form of reads past the runtime's own start (`start`'s) and the recorder's own modules' bytes and presence
+ * (`own`, which load before it records, and which the toolchain digest keys in every key): each `<kind> <path>`, a read that found its
  * path absent (traces.ts Outcome) `absent <path>` where it read its bytes, entries or presence, those alike (each reads
  * `absent`, traces.ts standingOf), and `<kind> absent <path>` where it read a link, sorted, each once: so strace's
  * results and the recorder's answers agree on what each read found.
@@ -500,7 +507,12 @@ export const comparedOf = (
 		const body = bodyOf(program, library)
 		const start = yield* underStrace(out, `${out}/start.trace`, process.execPath, ["-e", ""])
 		const starting = new Set(Arr.map(start.reads, (read) => `${read.kind} ${read.path}`))
-		const own = new Set(Arr.map(RECORDER_OWN, (file) => `file ${library}/${file}`))
+		const own = new Set(
+			Arr.flatMap(RECORDER_OWN, (file) => [
+				`file ${library}/${file}`,
+				`presence ${library}/${file}`
+			])
+		)
 		const traced = yield* underStrace(tree, `${out}/child.trace`, process.execPath, [
 			...launch.node,
 			treeWritten(tree, body)

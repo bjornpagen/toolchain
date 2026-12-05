@@ -207,6 +207,95 @@ export const stalledShareOfCpu = 0.001
  */
 export const waitedWindows = 30
 
+/**
+ * The most a strace(1) of the guard's writes to its trace a second (runner/intercept.ts STRACE_PREFIX): one strace
+ * serves every stop of the tree it traces, so its own work bounds its trace, whatever the child does, at its fastest
+ * calls naming its longest paths.
+ *
+ * @limitKind measured
+ * @owner the testing library's runner (runner/trace-reader-thread.ts)
+ * @unit bytes of trace a second of wall time, per strace
+ * @scope every trace a guard's or a recorder's strace writes, on every process
+ * @evidence ~/.cache/toolchain/isee-strace-evidence/ceiling.sh, ceiling-rename.sh and out/result.txt (lane
+ *   ISEE-STRACE): one, four and sixteen perl tracees under one strace with the toolchain's prefix, each looping for 5 s:
+ *   `stat` of a short path and of a 4,095-byte path of bytes strace escapes, and `rename` of such a path from a working
+ *   directory 4,000 bytes deep (renameat names two paths and two descriptors' paths, the longest line a traced call
+ *   writes); and the lane's RED review's renameat loop (its ceiling.sh, four tracees)
+ * @observed 2026-12-05 15:14:19 to 15:14:49 and 16:03:00 to 16:03:23 machine time (this lane); the RED review's the same
+ *   afternoon
+ * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on an AWS Graviton3 (arm64) instance with 64 logical
+ *   CPUs and 247 GiB, strace 6.19, perl 5.40; load average 81 to 88, 207 to 210 (rename), about 120 (the review's)
+ * @workload each call on a path that is not there, as fast as perl makes it, one to sixteen processes, the trace on ext4
+ * @result short stat: 31,127 lines a second from one tracee (4.1 MB), 136,860 at most from four or sixteen (12.4 MB);
+ *   the 4,095-byte stat: 20,320 lines (168.6 MB) from one, 221.4 MB a second at most (four tracees), strace saturated
+ *   past four; rename: lines of 24,586 bytes, 161 to 186 MB a second at load 207; the review's renameat lines of about
+ *   62 KB, 389 MB a second from four tracees at load 120. A sandboxed server's statx loop under the guard wrote 2.5 to
+ *   4 MB a second (ISEE-PARTS, 2026-12-05), the one-tracee short-path ceiling
+ * @decision 512 MiB a second (536,870,912 bytes): the most measured, 389 MB, rounded up to the next power of two. A
+ *   ceiling too low fails a worker whose reader keeps up; one too high lets its traces hold more of the disk before a
+ *   child fails, so the headroom is on the high side
+ * @revalidate another machine, a strace or kernel upgrade, a new call in runner/traced-calls.ts, a TraceBound on a
+ *   child that was only fast
+ */
+export const straceWriteCeiling = 536_870_912
+
+/**
+ * How often the reader thread reads every live child's record directory on from where it stopped (runner/trace-reader-thread.ts),
+ * beside each drain's and each exit's reading: what a trace holds unread waits at most a period, and the
+ * bytes it has read go from the disk at most a period after.
+ *
+ * @limitKind provisional
+ * @owner the testing library's runner (runner/trace-reader-thread.ts)
+ * @unit milliseconds of wall time
+ * @scope every worker with a watched child alive, one reader thread a process
+ * @guards without a period a trace is read only at a drain, and a unit that runs long (a sandboxed server's statx loop,
+ *   3.45 GB over its unit, ISEE-PARTS 2026-12-05) holds every byte its child wrote until then
+ * @measure the reader thread's CPU and its punches' over a gate's run with traced children, at periods of 0.25, 1 and
+ *   4 s, against the peak bytes the traces held
+ * @origin one second: a reading of an idle directory is a listing and a stat a file, so a period costs nothing a person
+ *   sees, and the next period begins a period after the last pass ended, however long it read
+ * @recorded 2026-12-05
+ */
+export const traceReadPeriodMillis = 1000
+
+/**
+ * The most bytes the reader reads of a file at once (runner/trace-reader-thread.ts): every reading of a record or a trace
+ * goes on from where the last stopped, a chunk at a time, so no reading holds more of a file than this, however large
+ * the file (a whole read of a 3.45 GB trace passed V8's longest string and lost its worker, ISEE-PARTS 2026-12-05).
+ *
+ * @limitKind derived
+ * @owner the testing library's runner (runner/trace-reader-thread.ts)
+ * @unit bytes
+ * @scope each reading of a watched child's record or trace
+ * @derivation sixteen times the longest line strace writes for a traced call (runner/traced-calls.ts): a rename or a
+ *   link names two paths and two descriptors' paths, each at most PATH_MAX bytes escaped in at most four characters a
+ *   byte, about 64 KiB with the call's other arguments (the longest measured, 24,586 bytes; the RED review's, about
+ *   62 KB); a recorder's line is at most four fields of a path or a call's name. A chunk
+ *   holds whole lines, so a reading moves past at least one, and the rest of a cut line waits for the next chunk
+ * @from PATH_MAX (4,096, linux/limits.h); strace(1)'s escape of a byte, `\xHH`
+ */
+export const traceReadChunkBytes = 1_048_576
+
+/**
+ * The most bytes a worker's watched children's traces and records may hold on the disk together, past what its reader
+ * read and punched out, before the reader fails the child whose file holds the most (runner/trace-reader-thread.ts,
+ * TraceBound): the reader reads every live file each period and at each drain, a chunk at a time, and punches out what
+ * it read, so files it keeps up with hold a period's writes and an eighth of the bound at most, however many there are.
+ *
+ * @limitKind derived
+ * @owner the testing library's runner (runner/trace-reader-thread.ts)
+ * @unit bytes
+ * @scope every file of every watched child's record directory of one worker, held together
+ * @derivation the write ceiling a second times two reader periods: two periods of the fastest strace's writes, one
+ *   written and one more while the reader reads it. The reader is slower than the ceiling: it parses 11 to 41 MB of
+ *   distinct lines a second (the RED review, one thread for every file), a repeated line costing it a lookup, so a
+ *   worker whose children write distinct lines faster than that, for as long as the excess takes to reach the bound,
+ *   fails a child loudly, as one whose punch failed or whose file is no trace (a line past traceReadChunkBytes, bytes a
+ *   child wrote there) does, and the disk never holds more than the bound for it
+ * @from straceWriteCeiling, traceReadPeriodMillis
+ */
+export const traceHeldBytes = (2 * straceWriteCeiling * traceReadPeriodMillis) / 1000
+
 /** The budgets one search runs under, and the bound its cases' orders carry: a case's deadline. */
 export type Limits = Readonly<{
 	floor: number

@@ -1,7 +1,7 @@
 import { registerHooks, syncBuiltinESMExports } from "node:module"
 import type { WorkerOptions } from "node:worker_threads"
 import { regex } from "arkregex"
-import type { ChildOutcome, ChildRecord, RecordSoFar } from "#runner/child-record.ts"
+import type { ChildOutcome, ChildRecord } from "#runner/child-record.ts"
 import {
 	type Act,
 	type After,
@@ -36,7 +36,9 @@ import {
 	writes
 } from "#runner/intercept.ts"
 import { recorderArguments } from "#runner/recorder.ts"
-import { type KeyedRead, readKeyOf, type TraceSoFar, type Unfinished } from "#runner/strace.ts"
+import { type KeyedRead, readKeyOf } from "#runner/strace.ts"
+import { traceReaderOf } from "#runner/trace-reader.ts"
+import { CHILD_PREFIX, traceBoundText } from "#runner/trace-reading.ts"
 
 /**
  * What a property does past its verdict's key, watched in the process that runs it (runner/worker.ts). A verdict is
@@ -199,14 +201,11 @@ const targetOf = (given: unknown): string => {
 }
 
 /**
- * What reads a watched child's record directory: a live child's record (`recordSoFar`) and each of its traces
- * (`traceSoFar`) from where their last readings stopped, and the whole directory once the child has exited
- * (`outcome`); the reader a worker gives the guard once its own modules have loaded (runner/child-record.ts
+ * What an ended watched child did, off what the reader thread read of its record directory over its life
+ * (runner/trace-reader.ts): the reader a worker gives the guard once its own modules have loaded (runner/child-record.ts
  * childReader).
  */
 type ChildReader = Readonly<{
-	recordSoFar: (text: string) => RecordSoFar
-	traceSoFar: (text: string, unfinished: Unfinished) => TraceSoFar
 	outcome: (record: ChildRecord) => ChildOutcome
 }>
 
@@ -241,6 +240,7 @@ const guard: {
 	by: ReadBy
 	live: Map<number, () => void>
 	reader: ChildReader | undefined
+	readerStarted: () => void
 	observed: (observation: Observation, unit: number) => void
 	servers: Set<string>
 	held: Set<string>
@@ -262,6 +262,7 @@ const guard: {
 	by: "none",
 	live: new Map(),
 	reader: undefined,
+	readerStarted: () => undefined,
 	observed: () => undefined,
 	servers: new Set(),
 	held: new Set(),
@@ -346,11 +347,12 @@ export const guardServers = (
 }
 
 /**
- * Gives the guard the reader of its children's record directories (runner/child-record.ts childOutcomeOf): until then a
- * child is no keyable act.
+ * Gives the guard the reader of its children's record directories (runner/child-record.ts childOutcomeOf), and starts
+ * the reader thread that reads them (runner/trace-reader.ts), as the worker readies: until then a child is no keyable act.
  */
 export const guardChildren = (reader: ChildReader): void => {
 	guard.reader = reader
+	guard.readerStarted()
 }
 
 /**
@@ -413,8 +415,16 @@ export type Drained = Readonly<{ reads: ReadonlyArray<KeyedRead>; by: ReadBy }>
  * drain's, keyed, whether it is Node or not.
  */
 export const guardDrain = (): Drained => {
+	let failure: Error | undefined
 	for (const drainedSoFar of guard.live.values()) {
-		drainedSoFar()
+		try {
+			drainedSoFar()
+		} catch (error) {
+			failure = failure ?? (Error.isError(error) ? error : new Error(String(error)))
+		}
+	}
+	if (failure !== undefined) {
+		throw failure
 	}
 	const drained: Drained = { reads: guard.undrained, by: guard.by }
 	guard.undrained = []
@@ -443,6 +453,7 @@ export const guardInstalled = (
 		readFileSync: fs.readFileSync,
 		readdirSync: fs.readdirSync,
 		mkdtempSync: fs.mkdtempSync,
+		mkdirSync: fs.mkdirSync,
 		openSync: fs.openSync,
 		closeSync: fs.closeSync,
 		rmSync: fs.rmSync,
@@ -470,6 +481,13 @@ export const guardInstalled = (
 	/** What stands at a path as execvp(3) would run it (intercept.ts Found). */
 	const executable = (file: string) => executableStatus(original, file)
 	const strace = executable(STRACE) === "runs" ? STRACE : undefined
+	/** The reader of the watched children's record directories, its thread started at the first (runner/trace-reader.ts). */
+	const traces = traceReaderOf(unwatched.Worker, unwatched.existsSync)
+	guard.readerStarted = () => {
+		if (watches) {
+			traces.start()
+		}
+	}
 	/** This process's own Node, by its real path: a child running it is a Node child, which records its own reads. */
 	const node = failing(() => original.realpathNative(process.execPath))
 	/** Whether a path is the process's own data (under what it made) or the substrate's (under what a server holds). */
@@ -659,7 +677,8 @@ export const guardInstalled = (
 	}
 	/**
 	 * What a watched child is to the process: its record directory read so far at each drain while it runs (`drained`),
-	 * and once it has ended, read whole and gone (`ended`), its acts the process's own (its makings the process's own data,
+	 * and once it has ended, read on to its end and gone (`ended`, the reader thread's whole-life reading of it, never a
+	 * whole file), its acts the process's own (its makings the process's own data,
 	 * its reads keyable reads, its first observation told), or gone unread where it never started (`dropped`).
 	 */
 	type Watch = Readonly<{
@@ -702,10 +721,18 @@ export const guardInstalled = (
 			saw({ kind: "child", call, command: start.command })
 			return undefined
 		}
+		const ready = traces.ready()
+		if (ready.kind === "failed") {
+			saw({ kind: "child", call, command: `${start.command} (${ready.why})` })
+			return undefined
+		}
 		const into = guard.collecting()
+		original.mkdirSync(ready.root, { recursive: true })
 		const directory = original.mkdtempSync(
-			path.join(process.getBuiltinModule("node:os").tmpdir(), "toolchain-child-")
+			path.join(ready.root, `${CHILD_PREFIX}${String(process.pid)}-`)
 		)
+		const by = `${call} ${start.command}`
+		traces.watch(directory, by)
 		const record = path.join(directory, RECORD_FILE)
 		const sink = isNode ? original.openSync(record, "a") : undefined
 		if (sink === undefined) {
@@ -743,7 +770,6 @@ export const guardInstalled = (
 				original.closeSync(sink)
 			}
 		}
-		const by = `${call} ${start.command}`
 		/**
 		 * A child's acts the process's own: its makings the process's own data, its reads keyable reads (those not of the
 		 * process's own data), and its first observation told.
@@ -762,64 +788,35 @@ export const guardInstalled = (
 			}
 		}
 		/**
-		 * How far each file of the live child's record directory has been read, by its name: the bytes its lines that had
-		 * ended by the last drain take, and, for a trace, its calls then unfinished.
+		 * The reader thread's reading of the child's record directory now (runner/trace-reading.ts Reading): what its files
+		 * held since the last reading, past which the reader read on; a file past its bound (TraceBound) or the reader's
+		 * failure thrown, its child's tree killed, once `finished` with the directory. At the child's end the thread removes
+		 * the directory, once nothing its tree left behind writes there.
 		 */
-		const readTo = new Map<string, Readonly<{ bytes: number; unfinished: Unfinished }>>()
-		/** A file of the record directory past where its last reading stopped, as text; none where nothing was added. */
-		const added = (name: string, from: number): string | undefined => {
-			const fd = original.openSync(path.join(directory, name), "r")
-			try {
-				const size = original.fstatSync(fd).size
-				if (size <= from) {
-					return undefined
-				}
-				const bytes = new Uint8Array(size - from)
-				original.readSync(fd, bytes, 0, bytes.length, from)
-				return new TextDecoder().decode(bytes)
-			} finally {
-				original.closeSync(fd)
+		const readNow = (ending: boolean, finished: () => void) => {
+			const now = traces.read(directory, ending)
+			if (now.kind === "failed") {
+				finished()
+				throw new Error(
+					`the trace reader failed reading ${directory}, of \`${by}\`: ${now.message}`
+				)
 			}
-		}
-		/**
-		 * The live child's record directory past where each file's last reading stopped: the record's lines that have ended
-		 * and each trace's (strace's of the child, or of one a recorder of its tree started), applied (applied), each file's
-		 * reading moved past them.
-		 */
-		const drained = (): void => {
-			for (const name of original.readdirSync(directory)) {
-				const from = readTo.get(name) ?? { bytes: 0, unfinished: new Map() }
-				const text = added(name, from.bytes)
-				if (text === undefined) {
-					continue
-				}
-				if (name === RECORD_FILE) {
-					const soFar = reader.recordSoFar(text)
-					readTo.set(name, { bytes: from.bytes + soFar.taken, unfinished: from.unfinished })
-					applied(soFar.acts, soFar.observation)
-				} else {
-					const soFar = reader.traceSoFar(text, from.unfinished)
-					readTo.set(name, { bytes: from.bytes + soFar.taken, unfinished: soFar.unfinished })
-					applied(soFar.acts, undefined)
-				}
+			if (now.bound !== undefined) {
+				finished()
+				throw new Error(traceBoundText(now.bound))
 			}
+			return now
 		}
 		return {
-			drained,
+			drained: () => {
+				const now = readNow(false, () => undefined)
+				applied(now.acts, now.observation)
+			},
 			ended: () => {
-				let recordText: string | undefined
-				const traces: Array<string> = []
-				for (const name of original.readdirSync(directory)) {
-					const text = original.readFileSync(path.join(directory, name), "utf8")
-					if (name === RECORD_FILE) {
-						recordText = text
-					} else {
-						traces.push(text)
-					}
-				}
-				const outcome = reader.outcome({ node: isNode, record: recordText, traces })
+				const now = readNow(true, closed)
+				const read = now.ended ?? { lines: [], traces: [] }
+				const outcome = reader.outcome({ node: isNode, lines: read.lines, traces: read.traces })
 				closed()
-				original.rmSync(directory, { recursive: true, force: true })
 				if (isNode && runs !== undefined && reading(runs, by) === "kept") {
 					traced({ kind: "file", path: runs, outcome: "present" }, into)
 				}
@@ -827,6 +824,7 @@ export const guardInstalled = (
 				guard.by = "children"
 			},
 			dropped: () => {
+				traces.forget(directory)
 				closed()
 				original.rmSync(directory, { recursive: true, force: true })
 			}

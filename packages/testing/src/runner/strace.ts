@@ -1,6 +1,15 @@
 import { regex } from "arkregex"
 import { Array as Arr, String as Str } from "effect"
 import { isLive } from "#runner/intercept.ts"
+import {
+	EXECUTES,
+	LINK_READS,
+	LISTS,
+	MAKE_DIRECTORY,
+	MAKE_SECOND,
+	OPENS,
+	PROBES
+} from "#runner/traced-calls.ts"
 import { type Outcome, READ_KINDS } from "#traces.ts"
 
 /**
@@ -9,8 +18,8 @@ import { type Outcome, READ_KINDS } from "#traces.ts"
  * and which it read that are the machine's live state (/proc, /sys, /dev: a runtime's look at itself, its CPUs and
  * cgroup, its terminal), which no key holds and which the runner assumes change no verdict. The guard (runner/observe.ts)
  * starts a property's child processes that are not Node under strace, its trace written to a file of its child's record
- * directory, and reads it here once the child has exited (runner/child-record.ts), through the reader a worker gives it once
- * its own modules have loaded (worker.ts); a Node child records its own (runner/recorder.ts), as this reads a trace.
+ * directory, which its reader thread reads here as it goes, a chunk at a time (runner/trace-reading.ts straceSoFarOf's
+ * caller); a Node child records its own (runner/recorder.ts), as this reads a trace.
  */
 
 /**
@@ -181,37 +190,6 @@ const ABSENT = regex("^-1 (?:ENOENT|ENOTDIR) ")
 /** What a call found at its path (traces.ts Outcome): nothing where it failed for no entry (ABSENT), else something. */
 const outcomeOfCall = (call: Call): Outcome => (ABSENT.test(call.result) ? "absent" : "present")
 
-/** The calls whose path a child probes for its presence and kind: stats and accesses. */
-const PROBES: ReadonlySet<string> = new Set([
-	"newfstatat",
-	"fstatat64",
-	"statx",
-	"stat",
-	"lstat",
-	"stat64",
-	"lstat64",
-	"access",
-	"faccessat",
-	"faccessat2"
-])
-
-/** The calls that read a symbolic link's text at their path. */
-const LINK_READS: ReadonlySet<string> = new Set(["readlink", "readlinkat"])
-
-/** The calls that make a directory at their path. */
-const MAKE_DIRECTORY: ReadonlySet<string> = new Set(["mkdir", "mkdirat"])
-
-/** The calls whose second path a child makes: a rename's target, a link's or a symbolic link's name. */
-const MAKE_SECOND: ReadonlySet<string> = new Set([
-	"rename",
-	"renameat",
-	"renameat2",
-	"link",
-	"linkat",
-	"symlink",
-	"symlinkat"
-])
-
 /** Whether open's flags, as strace writes them, write or create. */
 const WRITES = regex("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
 
@@ -231,7 +209,7 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 	}
 	for (const call of calls) {
 		const path = pathOfCall(call)
-		if (call.name === "openat" || call.name === "open" || call.name === "creat") {
+		if (OPENS.has(call.name)) {
 			if (call.name === "creat" || WRITES.test(call.args)) {
 				if (path !== undefined && succeeded(call)) {
 					made.push({ path, directory: false })
@@ -245,11 +223,11 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 			read(Str.includes("O_DIRECTORY")(call.args) ? "directory" : "file", path, "present")
 			continue
 		}
-		if (call.name === "execve" || call.name === "execveat") {
+		if (EXECUTES.has(call.name)) {
 			read(succeeded(call) ? "file" : "presence", path, outcomeOfCall(call))
 			continue
 		}
-		if (call.name === "getdents64" || call.name === "getdents") {
+		if (LISTS.has(call.name)) {
 			const listed = DESCRIPTOR.exec(call.args)
 			if (listed !== null) {
 				read("directory", listed[1], "present")

@@ -6,6 +6,7 @@
  * is in place before any module of the child's loads.
  */
 
+import { TRACED_CALLS } from "#runner/traced-calls.ts"
 import type { Outcome } from "#traces.ts"
 
 /** A callable, as a wrapper wraps one. */
@@ -304,8 +305,10 @@ export const partsOf = (text: string, separator: string): ReadonlyArray<string> 
 }
 
 /**
- * strace's arguments before a child's trace file: every process it starts, its file and listing calls, each fd's path,
- * and its tracees killed with it; and a signal that would end the child ends strace (`--interruptible=waiting`: fatal
+ * strace's arguments before a child's trace file: every process it starts, exactly the calls its trace is read for
+ * (runner/traced-calls.ts TRACED_CALLS), each fd's path, no structure a call points to (a stat's buffer, a listing's
+ * entries, an exec's arguments: an address, where the reader reads none of them) and no signal, and its tracees killed
+ * with it; and a signal that would end the child ends strace (`--interruptible=waiting`: fatal
  * signals held only while it writes a call's line), which hands it to the child it started and lets go of the rest, so a
  * traced child ends as its caller ends it. strace's default with `-o` and a command is `never`, every fatal signal
  * ignored: a caller's kill() of a traced child that outlived its unit reached only strace, which ignored it, and the
@@ -320,7 +323,11 @@ export const STRACE_PREFIX: ReadonlyArray<string> = [
 	"-qq",
 	"-y",
 	"-e",
-	"trace=%file,getdents64",
+	`trace=${TRACED_CALLS}`,
+	"-e",
+	"verbose=none",
+	"-e",
+	"signal=none",
 	"-o"
 ]
 

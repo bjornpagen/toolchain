@@ -14,6 +14,20 @@ A repository takes the toolchain as the submodule `vendor/toolchain`, pinned at 
 `vendor/toolchain/packages/devtools` and `vendor/toolchain/packages/testing`, so both run from source, and it keeps its own decisions in
 `toolchain.config.ts`. How the checks run is in CONTRIBUTING.md.
 
+## Consumer migration: a traced child's trace never holds the disk (2026-12-05)
+
+A watched child's record directory is made under toolchain-test's cache (`${XDG_CACHE_HOME:-~/.cache}/toolchain-test/children`),
+never the temporary directory: three gates' strace traces of 26 to 31 GB filled /tmp, a tmpfs. strace traces exactly
+the calls a trace is read for (runner/traced-calls.ts), structures and signals unprinted. One reader thread a worker
+(runner/trace-reader.ts) reads every live child's record and traces on from where it stopped, a 1 MiB chunk at a time,
+every second and at each drain and exit, and punches what it read out of the file (`fallocate --punch-hole`, which the
+machine must have beside strace), so a trace holds on the disk only what is not read yet, and no reading holds a file
+whole: an ended child is what the thread read of it over its life (a whole read of a 3.45 GB trace passed V8's
+longest string and lost its worker). A file holding more than `traceHeldBytes` (runner/limits.ts: strace's write
+ceiling over two reader periods, 1 GiB, for all of one worker's traces) past what was punched fails the child holding the most: its process tree is killed and the
+guard's next reading of it throws ``TraceBound: <file>, of the watched child `<call> <command>`, held <bytes> bytes ...``.
+Nothing changes for a consumer whose children trace as they did; `TMPDIR` no longer moves the traces.
+
 ## Consumer migration: a space an exhaustion states is never sampled (2026-12-01)
 
 A sampled property (`property.explore`, `property.batched`) over a space of a few cases ran each of them again and

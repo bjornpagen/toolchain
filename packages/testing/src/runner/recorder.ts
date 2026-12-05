@@ -86,8 +86,8 @@ import type { Outcome } from "#traces.ts"
  * (execFile, intercept.ts recordLaunchOf); this recorder gives each Node child it starts its own descriptor so, or, through
  * execFile, the descriptor it holds itself, which the child inherits at the same number. Its trace files are named in the
  * record directory and written by strace, no process of Node's. The guard
- * reads the record once the child has exited (runner/child-record.ts). This module loads only Node's own and the
- * interception it shares with the guard (runner/intercept.ts): a module of the child's it loaded would load before it
+ * reads the record as it goes, through its reader thread (runner/trace-reading.ts). This module loads only Node's own and
+ * the interception it shares with the guard (runner/intercept.ts, and the traced calls it imports): a module of the child's it loaded would load before it
  * records, and that module's reads would never be the child's. Imported with no record directory in its URL (the
  * guard's import, for the arguments that start a child under it), it installs nothing.
  */
@@ -98,13 +98,16 @@ const RECORDER_MODULE = new URL(new URL(import.meta.url).pathname, "file://")
 /** The interception this module imports (runner/intercept.ts), which the hook STRIPS_RECORDER strips too. */
 const INTERCEPT_MODULE = new URL("./intercept.ts", import.meta.url)
 
+/** The traced calls the interception imports (runner/traced-calls.ts), which the hook STRIPS_RECORDER strips too. */
+const TRACED_CALLS_MODULE = new URL("./traced-calls.ts", import.meta.url)
+
 /**
  * Where the library lies under a node_modules directory (a consumer that installs it as files there), the hook a Node
  * child imports before the recorder: Node strips no types from a file under node_modules, so it strips the recorder's
  * and the interception's, and no other module's (reading node:fs off its module, so no ES module of node:fs exists before
  * the recorder wraps it), with Node's own stripping in its internal form that warns of nothing (internal/modules/typescript's, the one its coverage uses).
  */
-const STRIPS_RECORDER = `data:text/javascript,import { createRequire, registerHooks } from "node:module"; const { readFileSync } = process.getBuiltinModule("node:fs"); const { stripTypeScriptTypesForCoverage: strip } = createRequire("/")("node:internal/modules/typescript"); const own = new Set(["${RECORDER_MODULE.href}", "${INTERCEPT_MODULE.href}"]); registerHooks({ load: (url, context, nextLoad) => { const module = new URL(url); module.search = ""; return own.has(module.href) ? { format: "module", source: strip(readFileSync(module, "utf8")), shortCircuit: true } : nextLoad(url, context) } });`
+const STRIPS_RECORDER = `data:text/javascript,import { createRequire, registerHooks } from "node:module"; const { readFileSync } = process.getBuiltinModule("node:fs"); const { stripTypeScriptTypesForCoverage: strip } = createRequire("/")("node:internal/modules/typescript"); const own = new Set(["${RECORDER_MODULE.href}", "${INTERCEPT_MODULE.href}", "${TRACED_CALLS_MODULE.href}"]); registerHooks({ load: (url, context, nextLoad) => { const module = new URL(url); module.search = ""; return own.has(module.href) ? { format: "module", source: strip(readFileSync(module, "utf8")), shortCircuit: true } : nextLoad(url, context) } });`
 
 /** Whether the library lies under a node_modules directory: a component of its path is one. */
 const underNodeModules = (): boolean => {

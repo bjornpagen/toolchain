@@ -1,0 +1,141 @@
+/**
+ * The guard's traced children (runner/observe.ts) never hold the disk: strace traces exactly the calls a trace is read
+ * for (runner/traced-calls.ts), so a child's other calls cost its trace nothing; the reader thread (runner/trace-reader.ts)
+ * reads every live trace on from where it stopped, a chunk at a time, every period and at each drain, and punches what
+ * it read out of the file, so a child writing its trace at strace's own pace for minutes holds a trace within its bound
+ * on the disk (runner/limits.ts traceHeldBytes) under toolchain-test's cache, never the temporary directory, and its end
+ * is read on from where the last reading stopped, never whole (a 3.45 GB trace read whole passed V8's longest string,
+ * ISEE-PARTS 2026-12-05; three gates' traces of 26 to 31 GB filled /tmp the same day); and a file past its bound fails
+ * its child loudly: its tree killed, the reading throwing TraceBound with the file, its bytes and the child. Oracle: the
+ * specification, stated per property.
+ */
+import { Effect } from "effect"
+import { assert } from "#assert.ts"
+import { Checkout } from "#mutate/checkout.ts"
+import { property } from "#property.ts"
+import { Scratch } from "#resources/scratch.ts"
+import {
+	junkOf,
+	standings,
+	tracedOf,
+	unreadCalls,
+	volumeOf,
+	writers
+} from "#runner/trace-reader.fixtures.ts"
+
+export const straceTracesOnlyTheCallsItsTraceIsReadFor = property.exhaust(unreadCalls, {
+	box: "perl making each call that names a path and that no reading reads (chmod, utime, unlink, rmdir, truncate, chdir, chown), then a stat",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(call) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const traced = yield* tracedOf(scratch, library, call)
+				assert.deepEqual(traced, { unread: [], probed: true })
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a trace under the guard's prefix names no call its reading does not read, and holds the stat it does"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/intercept.ts",
+			original: `\t\`trace=\${TRACED_CALLS}\`,\n`,
+			replacement: '\t"trace=%file,getdents64",\n',
+			why: "strace traces every call that names a path, as it did when a sandboxed server's trace filled /tmp: each call the reader reads none of costs the trace a line; every case fails, its call in the trace."
+		}
+	]
+})
+
+export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(standings, {
+	box: "one traced child statting a kilobyte-long path, there or not, with two calls no reading reads beside, at strace's own pace until its trace passes V8's longest string",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(standing) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const volume = yield* volumeOf(scratch, library, standing)
+				assert.deepEqual(volume.saw, volume.expected, volume.detail)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the trace held within traceHeldBytes on the disk, under toolchain-test's cache, read on (never whole) at its end, its read kept, its directory gone"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/trace-reader-thread.ts",
+			original: "\t\treadOn(name, ending)\n",
+			replacement:
+				'\t\tif (ending) {\n\t\t\tfor (const entry of fs.readdirSync(name)) {\n\t\t\t\tfs.readFileSync(path.join(name, entry), "utf8")\n\t\t\t}\n\t\t}\n\t\treadOn(name, ending)\n',
+			why: "An ended child's record directory is read whole again, as the guard read it before (T-LIVETRACE's ended()): a trace past V8's longest string throws ERR_STRING_TOO_LONG at the child's exit, and the worker is lost (ISEE-PARTS, api-2's 3.45 GB trace); the program fails before it reports."
+		},
+		{
+			file: "packages/testing/src/runner/trace-reader-thread.ts",
+			original: "\t\t\t\tif (file.read - file.punched >= PUNCH_BYTES && !punched(at, file)) {\n",
+			replacement:
+				"\t\t\t\tif (file.read - file.punched >= Number.POSITIVE_INFINITY && !punched(at, file)) {\n",
+			why: "What the reader read stays in the file: the trace holds every byte its child wrote, until the bound fails the child (or, as on /tmp, the disk fills); the property fails, its held bytes past the bound and its reading thrown."
+		},
+		{
+			file: "packages/testing/src/runner/trace-reader-thread.ts",
+			original:
+				"\t\tconst waited = Atomics.waitAsync(signal, SIGNAL.clock, 0, traceReadPeriodMillis)\n\t\tvoid (waited.async ? waited.value : Promise.resolve()).then(period)\n",
+			replacement: "",
+			why: "A trace is read only at a drain or at its child's exit, so a unit that runs long (a sandboxed server's statx loop) holds every byte its child wrote until then; the property fails, past its bound before its first drain."
+		},
+		{
+			file: "packages/testing/src/runner/trace-reading.ts",
+			original: `export const childRecordRoot = (): string => \`\${Effect.runSync(toolchainTestCache)}/children\`\n`,
+			replacement: `export const childRecordRoot = (): string => \`\${process.getBuiltinModule("node:os").tmpdir()}/children\`\n`,
+			why: "A child's record directory is made in the temporary directory, a tmpfs here, where three gates' traces filled /tmp; the property fails, its directory not under toolchain-test's cache."
+		}
+	]
+})
+
+export const aTraceNoReaderCanReadFailsItsChildLoudly = property.exhaust(writers, {
+	box: "one traced child, or a process it forked, writing 8 MiB of zeros into its record directory every 50 ms, and four tracees statting distinct 4 KB paths faster than a reader parses their trace",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(writer) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const junk = yield* junkOf(scratch, library, writer)
+				assert.deepEqual(junk.saw, junk.expected, junk.detail)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a reading throws TraceBound naming the file, the child and bytes past traceHeldBytes, and the child's tree is killed"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/trace-reader-thread.ts",
+			original: "\t\tif (total <= traceHeldBytes || most === undefined) {\n",
+			replacement: "\t\tif (total <= 2 ** 53 || most === undefined) {\n",
+			why: "No trace is held to a bound: a child writing into its record directory fills the disk, as three gates' traces filled /tmp; the property fails, nothing thrown and the child running on."
+		},
+		{
+			file: "packages/testing/src/runner/trace-reader-thread.ts",
+			original: "\t\ttreeKilled(name, directory.ended)\n",
+			replacement: "",
+			why: "A trace past its bound is reported but its child runs on, writing; the property fails, the child not killed."
+		},
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\t\tthrow new Error(traceBoundText(now.bound))\n",
+			replacement: "",
+			why: "A child failed by its bound fails nothing: the property that started it passes on a child killed under it, silently; the property fails, no reading thrown."
+		}
+	]
+})
