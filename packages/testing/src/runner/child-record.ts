@@ -1,5 +1,6 @@
 import { Array as Arr, Option, String as Str } from "effect"
 import type { Observation } from "#runner/observe.ts"
+import type { EndedRecord } from "#runner/record-reading.ts"
 import type { RecordedLine } from "#runner/recorder.ts"
 import {
 	type ChildActs,
@@ -118,10 +119,17 @@ const recordedOf = (
 	return { acts: { reads, made }, observation, started }
 }
 
+/** A Node child's first observation where no recorder of it started (its record empty or gone): its reads are not known. */
+const unstartedOf = (node: boolean, started: boolean): Observation | undefined =>
+	node && !started
+		? { kind: "child", call: "a Node child whose recorder never started", command: "node" }
+		: undefined
+
 /**
- * What a child did, read off its record directory (ChildRecord): its Node processes' records' acts and each trace's,
- * joined, its own data taken out; its first observation, a Node child with no recorder started (its record empty or
- * gone) among them.
+ * What a child did, read off its record directory read whole (ChildRecord): its Node processes' records' acts and each
+ * trace's, joined, its own data taken out; its first observation, a Node child with no recorder started (its record
+ * empty or gone) among them. The guard reads a directory as it grows (runner/record-reading.ts), never whole, and ends
+ * with endedOutcomeOf; a trace read whole is a test's oracle of that reading.
  */
 export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
 	const recorded = recordedOf(record.record === undefined ? [] : linesOf(record.record).lines)
@@ -130,24 +138,21 @@ export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
 		reads: Arr.flatMap([recorded.acts, ...traced], (one) => one.reads),
 		made: Arr.flatMap([recorded.acts, ...traced], (one) => one.made)
 	})
-	const unstarted: Observation | undefined =
-		record.node && !recorded.started
-			? { kind: "child", call: "a Node child whose recorder never started", command: "node" }
-			: undefined
-	return { acts, observation: recorded.observation ?? unstarted }
+	return { acts, observation: recorded.observation ?? unstartedOf(record.node, recorded.started) }
 }
 
 /**
  * What a live child's record holds from where its last reading stopped (`text`, its record past that point): the acts
- * and first observation of its lines that have ended, and how many bytes of the text, encoded as the record holds it
- * (UTF-8), they take, where the next reading goes on. The guard reads a child that outlives a unit so at the unit's
- * drain (runner/observe.ts guardDrain), and each trace in its record directory as far as it goes (runner/strace.ts
- * TraceSoFar), so the reads it made up to then are the unit's, keyed, and once it exits reads its whole record
- * directory (childOutcomeOf).
+ * and first observation of its lines that have ended, whether any of them is a recorder's start, and how many bytes of
+ * the text, encoded as the record holds it (UTF-8), they take, where the next reading goes on. The guard reads a
+ * child's record directory so as it grows (runner/record-reading.ts readOn), each trace in it as far as it goes
+ * (runner/strace.ts TraceSoFar), so the reads a child that outlives a unit made up to the unit's drain are the unit's,
+ * keyed, and once it exits reads the rest (endedOutcomeOf).
  */
 export type RecordSoFar = Readonly<{
 	acts: ChildActs
 	observation: Observation | undefined
+	started: boolean
 	taken: number
 }>
 
@@ -158,17 +163,28 @@ const recordSoFarOf = (text: string): RecordSoFar => {
 	return {
 		acts: recorded.acts,
 		observation: recorded.observation,
+		started: recorded.started,
 		taken: new TextEncoder().encode(Str.slice(0, taken)(text)).length
 	}
 }
 
 /**
- * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren): a live child's
- * record so far (recordSoFarOf) and each of its traces so far (runner/strace.ts straceSoFarOf), and what an ended child
- * did (childOutcomeOf).
+ * What an ended child did, by what its record directory held since the guard last took its acts (EndedRecord): those
+ * acts, its own data taken out (ownedOut), and their first observation, or, for a Node child no recorder of which ever
+ * started, that its reads are not known.
+ */
+export const endedOutcomeOf = (record: EndedRecord): ChildOutcome => ({
+	acts: ownedOut(record.acts),
+	observation: record.observation ?? unstartedOf(record.node, record.started)
+})
+
+/**
+ * The reader of a watched child's record directory the guard is given (runner/observe.ts guardChildren,
+ * runner/record-reading.ts ChildReader): a live child's record so far (recordSoFarOf) and each of its traces so far
+ * (runner/strace.ts straceSoFarOf), and what an ended child did (endedOutcomeOf).
  */
 export const childReader = {
 	recordSoFar: recordSoFarOf,
 	traceSoFar: straceSoFarOf,
-	outcome: childOutcomeOf
+	ended: endedOutcomeOf
 } as const

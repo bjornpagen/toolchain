@@ -304,13 +304,54 @@ export const partsOf = (text: string, separator: string): ReadonlyArray<string> 
 }
 
 /**
- * strace's arguments before a child's trace file: every process it starts, its file and listing calls, each fd's path,
- * and its tracees killed with it; and a signal that would end the child ends strace (`--interruptible=waiting`: fatal
- * signals held only while it writes a call's line), which hands it to the child it started and lets go of the rest, so a
- * traced child ends as its caller ends it. strace's default with `-o` and a command is `never`, every fatal signal
- * ignored: a caller's kill() of a traced child that outlived its unit reached only strace, which ignored it, and the
- * caller waited for its exit for ever (toolchain census 8, observe.test.ts#theGuardSortsEachAct hung on "a traced child
- * that reads a file and outlives its unit", 13 ms of CPU over 60 s).
+ * The calls of a trace whose lines a child's acts are read off (runner/strace.ts actsOfCalls), by what each says of its
+ * path: an open's (a file's bytes or a directory's entries read, or a path made where it writes or creates), an
+ * execution's (a program's bytes), a listing's (a directory's entries, by its descriptor's path), a probe's (a path's
+ * presence and kind), a link's text read, a directory made, and a second path made (a rename's target, a link's name).
+ * strace traces these and no other call (TRACED_CALLS), so its trace holds no line the reading drops: a call no set
+ * names says nothing the guard keys.
+ */
+export const TRACED_CALLS = {
+	opens: new Set(["open", "openat", "creat"]),
+	executes: new Set(["execve", "execveat"]),
+	lists: new Set(["getdents", "getdents64"]),
+	probes: new Set([
+		"newfstatat",
+		"fstatat64",
+		"statx",
+		"stat",
+		"lstat",
+		"stat64",
+		"lstat64",
+		"access",
+		"faccessat",
+		"faccessat2"
+	]),
+	linkReads: new Set(["readlink", "readlinkat"]),
+	makesDirectory: new Set(["mkdir", "mkdirat"]),
+	makesSecond: new Set([
+		"rename",
+		"renameat",
+		"renameat2",
+		"link",
+		"linkat",
+		"symlink",
+		"symlinkat"
+	])
+} as const satisfies Readonly<Record<string, ReadonlySet<string>>>
+
+/**
+ * strace's arguments before a child's trace file: every process it starts, the calls the guard reads (TRACED_CALLS, each
+ * `?`-marked, so a name the machine's architecture lacks, `open` or `stat` on arm64, is no error), no structure a call
+ * points to decoded (`verbose=none`: a stat's buffer, an execution's argument and environment arrays, which no reading
+ * reads), each fd's path, and its tracees killed with it; and a signal that would end the child ends strace
+ * (`--interruptible=waiting`: fatal signals held only while it writes a call's line), which hands it to the child it
+ * started and lets go of the rest, so a traced child ends as its caller ends it. strace's default with `-o` and a
+ * command is `never`, every fatal signal ignored: a caller's kill() of a traced child that outlived its unit reached only
+ * strace, which ignored it, and the caller waited for its exit for ever (toolchain census 8,
+ * observe.test.ts#theGuardSortsEachAct hung on "a traced child that reads a file and outlives its unit", 13 ms of CPU
+ * over 60 s). It traced every file call (`%file`) and decoded every structure before: a kept server's statx calls on its
+ * descriptors wrote 2.5 to 4 MB a second (metis's syzkaller-callers readers/api-2-reversal, lane ISEE-PARTS, 2026-12-05).
  */
 export const STRACE_PREFIX: ReadonlyArray<string> = [
 	"-f",
@@ -320,7 +361,9 @@ export const STRACE_PREFIX: ReadonlyArray<string> = [
 	"-qq",
 	"-y",
 	"-e",
-	"trace=%file,getdents64",
+	`trace=${[...Object.values(TRACED_CALLS)].flatMap((calls) => [...calls].map((call) => `?${call}`)).join(",")}`,
+	"-e",
+	"verbose=none",
 	"-o"
 ]
 
