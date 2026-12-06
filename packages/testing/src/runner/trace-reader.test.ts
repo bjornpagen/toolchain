@@ -17,6 +17,8 @@ import { Scratch } from "#resources/scratch.ts"
 import {
 	junkOf,
 	standings,
+	stormOf,
+	storms,
 	tracedOf,
 	unreadCalls,
 	volumeOf,
@@ -136,6 +138,35 @@ export const aTraceNoReaderCanReadFailsItsChildLoudly = property.exhaust(writers
 			original: "\t\t\t\tthrow new Error(traceBoundText(now.bound))\n",
 			replacement: "",
 			why: "A child failed by its bound fails nothing: the property that started it passes on a child killed under it, silently; the property fails, no reading thrown."
+		}
+	]
+})
+
+export const aStormCostsItsReaderNoMoreThanItsWriter = property.exhaust(storms, {
+	box: "one or four traced processes statting one path, or a shell running a new stat(1) each turn, as fast as strace lets them, for ten seconds",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(tracees) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const storm = yield* stormOf(scratch, library, tracees)
+				assert.deepEqual(storm.saw, storm.expected, storm.detail)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the reader's CPU over a storm at most strace's own user CPU writing it, the storm past a megabyte"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/strace.ts",
+			original:
+				"\t\tif (one.line.length === length && memo.scratch.compare(one.line, 0, length, 0, length) === 0) {\n",
+			replacement: "\t\tif (false) {\n",
+			why: "A call read again is decoded and parsed again, as every line was before: a storm costs its reader more than strace spent writing it; every case fails."
 		}
 	]
 })

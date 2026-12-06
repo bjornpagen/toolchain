@@ -267,6 +267,90 @@ const straceBound = (failure: string): boolean =>
 /** The bytes a TraceBound names its worker's traces held together (runner/trace-reading.ts traceBoundText). */
 const HELD = regex("traces ([0-9]+) together")
 
+/**
+ * What storms under one strace: one process statting one path, whose lines are whole; four, whose lines interleave as
+ * strace's beginnings and resumptions; or a shell running a new stat(1) each turn, each process its own addresses and
+ * descriptors (ASLR), so its calls are alike only canonically.
+ */
+const STORMS = ["one process", "four processes", "a process a turn"] as const
+
+export type Storm = (typeof STORMS)[number]
+
+/** Every case: each storm. */
+export const storms = finite((source): Storm => source.draw(element(STORMS)))
+
+/**
+ * The storm program: a traced storm (Storm) as fast as strace lets it (a server's statx loop, a thread pool's, a
+ * script's processes), for ten seconds; the program's own CPU over them (its reader thread's, nearly all) and
+ * strace's user CPU over the same (/proc/<pid>/stat, its 14th field, in clock ticks of 10 ms), with the trace's bytes.
+ */
+const stormProgramOf = (checkout: CheckoutDir, tracees: Storm): string =>
+	Arr.join(
+		[
+			...preambleOf(checkout),
+			"guardWindow({ kind: 'open', unit: 1 })",
+			tracees === "a process a turn"
+				? "const kid = child.spawn('bash', ['-c', 'while :; do /usr/bin/stat -c %s /etc/hostname; done'], { cwd: '/', stdio: 'ignore' })"
+				: `const kid = child.spawn('perl', ['-e', 'for (2 .. ${tracees === "one process" ? "1" : "4"}) { last unless fork } while (1) { -e "/nonexistent-storm" }'], { cwd: '/', stdio: 'ignore' })`,
+			"const straceUser = () => { try { return Number(fs.readFileSync('/proc/' + kid.pid + '/stat', 'utf8').split(') ')[1].split(' ')[11]) * 10 } catch { return Number.NaN } }",
+			"await sleep(1000)",
+			"const cpu = process.cpuUsage()",
+			"const strace = straceUser()",
+			"let dir = undefined",
+			"let apparent = 0",
+			"for (let at = 0; at < 20 && failure === null; at += 1) { await sleep(500); dir = dir ?? own(kid); if (dir !== undefined) apparent = filesOf(root + '/' + dir).apparent }",
+			"const spent = process.cpuUsage(cpu)",
+			"const wrote = straceUser() - strace",
+			"try { guardDrain() } catch (error) { failure = failure ?? String(error.message) }",
+			"kid.kill()",
+			"while (kid.exitCode === null && kid.signalCode === null) await sleep(50)",
+			"guardWindow({ kind: 'closed' })",
+			"console.log(JSON.stringify({ reader: (spent.user + spent.system) / 1000, strace: wrote, apparent, failure }))",
+			"process.exit(0)",
+			""
+		],
+		"\n"
+	)
+
+/** What the storm program printed (stormProgramOf): CPU milliseconds of its reader and of strace, and the trace's bytes. */
+const Stormed = Schema.fromJsonString(
+	Schema.Struct({
+		reader: Schema.Finite,
+		strace: Schema.Finite,
+		apparent: Schema.Finite,
+		failure: Schema.NullOr(Schema.String)
+	})
+)
+
+/**
+ * What the storm program (stormProgramOf) saw with the checkout's guard, against its bound: the reader's CPU over the
+ * storm at most strace's own user CPU writing it (the check reads each line for no more than its writer spent writing
+ * it: a line read again costs a key and a compare), the storm past a megabyte, and no failure.
+ */
+export const stormOf = (directory: string, checkout: CheckoutDir, tracees: Storm) =>
+	Effect.gen(function* () {
+		const printed = yield* printedOf(
+			directory,
+			"storm",
+			stormProgramOf(checkout, tracees),
+			"a traced statx storm"
+		)
+		const storm = yield* Effect.mapError(
+			Schema.decodeEffect(Stormed)(printed.stdout),
+			(error) =>
+				`the program printed no report (${error.message}): ${printed.stdout} ${printed.stderr}`
+		)
+		return {
+			saw: {
+				withinWriter: storm.reader <= storm.strace,
+				stormed: storm.apparent > 1_000_000,
+				failure: storm.failure
+			},
+			detail: `reader ${String(storm.reader)} ms, strace ${String(storm.strace)} ms, over ${String(storm.apparent)} bytes`,
+			expected: { withinWriter: true, stormed: true, failure: null }
+		}
+	}).pipe(Effect.orDie)
+
 /** What the volume program printed (volumeProgramOf). */
 const Volume = Schema.fromJsonString(
 	Schema.Struct({

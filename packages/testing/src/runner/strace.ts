@@ -1,5 +1,5 @@
 import { regex } from "arkregex"
-import { Array as Arr, String as Str } from "effect"
+import { Array as Arr, Option, String as Str } from "effect"
 import { isLive } from "#runner/intercept.ts"
 import {
 	EXECUTES,
@@ -55,55 +55,75 @@ type Call = Readonly<{ name: string; args: string; result: string }>
 /** A line of a call that ran to its end at once: `<pid> <name>(<args>) = <result>`. */
 const WHOLE = regex("^([0-9]+) ([a-z0-9_]+)\\((.*)\\) += (.*)$")
 
-/** A line of a call another thread's interrupted: `<pid> <name>(<args> <unfinished ...>`. */
-const UNFINISHED = regex("^([0-9]+) ([a-z0-9_]+)\\((.*) <unfinished \\.\\.\\.>$")
+/** The tail strace writes after the arguments so far of a call another thread's interrupted. */
+const UNFINISHED_TAIL = " <unfinished ...>"
 
-/** A line that ends an interrupted call: `<pid> <... <name> resumed><rest>) = <result>`. */
-const RESUMED = regex("^([0-9]+) <\\.\\.\\. ([a-z0-9_]+) resumed>(.*)\\) += (.*)$")
+/** The mark a line that resumes an interrupted call begins its call with, after its pid: `<... <name> resumed>`. */
+const RESUMED_MARK = "<... "
 
-/**
- * The calls of a trace in progress interrupted by another thread's, not resumed yet: each call's arguments so far, by
- * its process and name (`<pid> <name>`). A trace read so far (straceSoFarOf) hands them to its next reading, where the
- * call resumes.
- */
-export type Unfinished = ReadonlyMap<string, string>
+/** What follows the name of the call a line resumes. */
+const RESUMED_TAIL = " resumed>"
 
 /**
- * The calls of a trace's lines, each whole, and the calls left unfinished: a call interrupted by another thread's is
- * joined with its resumption, by process and name, `unfinished` those its earlier lines began; a line of no call (a
- * signal, an exit) is none.
+ * The calls of a whole trace's lines, each distinct one once, each whole: a call interrupted by another thread's is
+ * joined with its resumption, by process and name; a line of no call (a signal, an exit) is none (straceActsOf, the
+ * reading the reader's own, straceBytesRead, answers to). Each line is told apart by its tail or its mark before any
+ * pattern reads it, so a line that begins a call never meets the pattern of a whole one.
  */
-const callsOf = (
-	lines: ReadonlyArray<string>,
-	unfinished: Unfinished
-): Readonly<{ calls: ReadonlyArray<Call>; unfinished: Unfinished }> => {
+const callsOf = (lines: ReadonlyArray<string>): ReadonlyArray<Call> => {
 	const calls: Array<Call> = []
-	const pending = new Map(unfinished)
+	const carried = { pending: new Map<string, string>(), seen: new Set<string>() }
 	for (const line of lines) {
-		const whole = WHOLE.exec(line)
+		const body = bodyOf(line, carried)
+		if (body === undefined || carried.seen.has(body)) {
+			continue
+		}
+		carried.seen.add(body)
+		const whole = WHOLE.exec(`0 ${body}`)
 		if (whole !== null) {
 			const [, , name, args, result] = whole
 			calls.push({ name, args, result })
-			continue
-		}
-		const begun = UNFINISHED.exec(line)
-		if (begun !== null) {
-			const [, pid, name, args] = begun
-			pending.set(`${pid} ${name}`, args)
-			continue
-		}
-		const resumed = RESUMED.exec(line)
-		if (resumed !== null) {
-			const [, pid, name, rest, result] = resumed
-			const first = pending.get(`${pid} ${name}`)
-			if (first !== undefined) {
-				pending.delete(`${pid} ${name}`)
-				calls.push({ name, args: `${first}${rest}`, result })
-			}
 		}
 	}
-	return { calls, unfinished: pending }
+	return calls
 }
+
+/**
+ * The call a trace's line finishes, as one line of its own would state it (`<name>(<args>) = <result>`, no pid), by
+ * plain cuts at its first space, its first parenthesis and its tails: a line that begins a call another thread's
+ * interrupted is carried (its process and name, its arguments so far) and finishes none; a line that resumes one joins
+ * what was carried; a line of no call (a signal, an exit) or a resumption of nothing carried finishes none.
+ */
+const bodyOf = (
+	line: string,
+	carried: Readonly<{ pending: Map<string, string> }>
+): string | undefined =>
+	Option.getOrUndefined(
+		Option.flatMap(Str.indexOf(" ")(line), (space) => {
+			const pid = Str.slice(0, space)(line)
+			const rest = Str.slice(space + 1)(line)
+			if (Str.endsWith(UNFINISHED_TAIL)(rest)) {
+				return Option.flatMap(Str.indexOf("(")(rest), (open) => {
+					carried.pending.set(
+						`${pid} ${Str.slice(0, open)(rest)}`,
+						Str.slice(0, rest.length - UNFINISHED_TAIL.length)(rest)
+					)
+					return Option.none()
+				})
+			}
+			if (!Str.startsWith(RESUMED_MARK)(rest)) {
+				return Option.some(rest)
+			}
+			return Option.flatMap(Str.indexOf(RESUMED_TAIL)(rest), (end) => {
+				const key = `${pid} ${Str.slice(RESUMED_MARK.length, end)(rest)}`
+				const first = carried.pending.get(key)
+				carried.pending.delete(key)
+				return first === undefined
+					? Option.none()
+					: Option.some(`${first}${Str.slice(end + RESUMED_TAIL.length)(rest)}`)
+			})
+		})
+	)
 
 /**
  * A quoted C string's escapes as strace writes them: `\"`, `\\`, `\n`, `\t`, `\xHH` and octal `\NNN`; made anew for each
@@ -262,35 +282,359 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
  * presence), each link it read (its text), each program it executed (its bytes), and each path it created, wrote, made,
  * renamed or linked to; its reads of the machine's live state are none of them.
  */
-export const straceActsOf = (text: string): ChildActs =>
-	actsOfCalls(callsOf(Str.split("\n")(text), new Map()).calls)
+export const straceActsOf = (text: string): ChildActs => actsOfCalls(callsOf(Str.split("\n")(text)))
+
+/** A call's acts, each with the key it is kept once under (readKeyOf; a making's madeKeyOf). */
+export type KeyedActs = Readonly<{
+	reads: ReadonlyArray<readonly [string, KeyedRead]>
+	made: ReadonlyArray<readonly [string, Made]>
+}>
+
+/** The key a making is kept once under: whether it is a directory, and its path. */
+export const madeKeyOf = (one: Made): string => `${String(one.directory)}\u0000${one.path}`
+
+/** One call's line as the memo keeps it: its canonical bytes (canonicalInto) and its acts. */
+type Memoized = Readonly<{ line: Buffer; acts: KeyedActs }>
 
 /**
- * What a live child's trace holds from where its last reading stopped (`text`, its trace past that point), its calls
- * `unfinished` there carried in: the acts of the calls of its lines that have ended (ChildActs, as straceActsOf reads a
- * whole trace; strace writes a line out whole once its call has answered or another thread's interrupts it), the calls
- * still unfinished, which the next reading resumes, and how many bytes of the text, encoded as the trace holds it
- * (UTF-8), those lines take, where the next reading goes on. The guard reads a live child's trace so at each drain
- * (runner/observe.ts guardDrain), so the reads a traced child that outlives its unit made up to then are the unit's,
- * keyed, as a Node child's record is read so far (runner/child-record.ts RecordSoFar).
+ * What one process's reader knows of the calls it has read, across every trace it reads and every child: each call's
+ * canonical line (canonicalInto: no pid, no address, no descriptor's number) and its acts, under its hash, so a call
+ * read again, by any child (a server each case starts walks the same node_modules), costs its line's canonical copy,
+ * hash and compare, never its parse; and the bytes it keeps, held under its `bound` (it lets every call go past it),
+ * with a scratch buffer each line is made canonical in.
  */
-export type TraceSoFar = Readonly<{ acts: ChildActs; unfinished: Unfinished; taken: number }>
+export type Memo = {
+	readonly calls: Map<number, Array<Memoized>>
+	kept: number
+	readonly bound: number
+	readonly scratch: Buffer
+	hash: number
+}
 
-/** A live child's trace from where its last reading stopped (TraceSoFar). */
-export const straceSoFarOf = (text: string, unfinished: Unfinished): TraceSoFar => {
-	const lines = Str.split("\n")(text)
-	const ended = Arr.dropRight(lines, 1)
-	const read = callsOf(ended, unfinished)
-	return {
-		acts: actsOfCalls(read.calls),
-		unfinished: read.unfinished,
-		taken: new TextEncoder().encode(
-			Arr.join(
-				Arr.map(ended, (line) => `${line}\n`),
-				""
-			)
-		).length
+/** A memo that knows nothing, keeping at most `bound` bytes of lines, its scratch room for two of the longest. */
+export const memoAnew = (bound: number, longest: number): Memo => ({
+	calls: new Map(),
+	kept: 0,
+	bound,
+	scratch: Buffer.alloc(2 * longest),
+	hash: FNV.basis
+})
+
+/**
+ * What a trace read on from where its last reading stopped carries across readings (straceBytesRead): each thread's
+ * call another thread's interrupted, not resumed yet, its line's call so far (`<name>(<args so far>`) by its pid, a
+ * thread being in one call at a time.
+ */
+export type Carried = Readonly<{ pending: Map<number, Pending> }>
+
+/**
+ * A thread's call so far, kept in a buffer of the thread's own, reused for each call it begins: its bytes, the first
+ * `length` of them (`at`, while the thread is in no call: zero).
+ */
+type Pending = { bytes: Uint8Array; length: number }
+
+/** What a trace's first reading carries in (Carried): nothing. */
+export const carriedAnew = (): Carried => ({ pending: new Map() })
+
+/** @formatConstant The bytes a trace's lines are cut by: newline, space, `"`, `(`, `<`, `>`, `\\`, `x`, 0 and 9. */
+const BYTE = {
+	newline: 10,
+	space: 32,
+	quote: 34,
+	open: 40,
+	less: 60,
+	greater: 62,
+	backslash: 92,
+	comma: 44,
+	slash: 47,
+	x: 120,
+	zero: 48,
+	nine: 57
+} as const
+
+/** UNFINISHED_TAIL, RESUMED_MARK and RESUMED_TAIL as the bytes a trace holds. */
+const TAIL_BYTES = new TextEncoder().encode(UNFINISHED_TAIL)
+const MARK_BYTES = new TextEncoder().encode(RESUMED_MARK)
+const RESUMED_BYTES = new TextEncoder().encode(RESUMED_TAIL)
+
+/** The decoder of the text of a call read for the first time (UTF-8, as strace writes it). */
+const UTF8 = new TextDecoder()
+
+/** @formatConstant FNV-1a's 32-bit offset basis and prime. */
+const FNV = { basis: 0x811c9dc5, prime: 0x01000193 } as const
+
+/** Whether a byte is a decimal digit. */
+const digit = (byte: number): boolean => byte >= BYTE.zero && byte <= BYTE.nine
+
+/** Whether a byte is a lowercase hexadecimal digit, as strace writes an address. */
+const hexDigit = (byte: number): boolean => digit(byte) || (byte >= 97 && byte <= 102)
+
+/**
+ * Copies `bytes[from, to)` into the memo's scratch at `at` as the call's canonical line, hashing what it copies on
+ * from the memo's hash (FNV-1a, one pass for both): outside its quoted strings, an address's
+ * digits (`0x…`, a buffer of the process's, which differs each run) and a descriptor's number before its path (`3</…>`,
+ * which differs each process) left out, every other byte as it is, quoted strings whole (a path's bytes are the
+ * call's), and a descriptor's path no reading reads (unread: an answer's, or the directory of an absolute path) left
+ * out with it; where the copy ends. The reading of a call (actsOfCalls) reads no address, no descriptor's number and
+ * no such path, so calls alike but for them have one canonical line and one set of acts.
+ */
+const canonicalInto = (
+	bytes: Uint8Array,
+	from: number,
+	to: number,
+	memo: Memo,
+	at: number
+): number => {
+	const into = memo.scratch
+	let out = at
+	let hash = memo.hash
+	for (let one = from; one < to; one += 1) {
+		const byte = bytes[one] ?? 0
+		if (byte === BYTE.quote) {
+			const close = quotedEnd(bytes, one + 1, to)
+			into.set(bytes.subarray(one, close), out)
+			for (let copied = one; copied < close; copied += 1) {
+				hash = Math.imul(hash ^ (bytes[copied] ?? 0), FNV.prime)
+			}
+			out += close - one
+			one = close - 1
+			continue
+		}
+		if (byte === BYTE.less) {
+			const close = bytes.indexOf(BYTE.greater, one + 1)
+			if (close > one && close < to && unread(bytes, close + 1, to)) {
+				one = close
+				continue
+			}
+		}
+		if (digit(byte)) {
+			let end = one
+			while (end + 1 < to && digit(bytes[end + 1] ?? 0)) {
+				end += 1
+			}
+			const next = bytes[end + 1] ?? 0
+			if (next === BYTE.less) {
+				one = end
+				continue
+			}
+			if (byte === BYTE.zero && end === one && next === BYTE.x) {
+				into[out] = BYTE.zero
+				into[out + 1] = BYTE.x
+				hash = Math.imul(Math.imul(hash ^ BYTE.zero, FNV.prime) ^ BYTE.x, FNV.prime)
+				out += 2
+				one += 1
+				while (one + 1 < to && hexDigit(bytes[one + 1] ?? 0)) {
+					one += 1
+				}
+				continue
+			}
+			for (; one <= end; one += 1) {
+				into[out] = bytes[one] ?? 0
+				hash = Math.imul(hash ^ (bytes[one] ?? 0), FNV.prime)
+				out += 1
+			}
+			one = end
+			continue
+		}
+		into[out] = byte
+		hash = Math.imul(hash ^ byte, FNV.prime)
+		out += 1
 	}
+	memo.hash = hash
+	return out
+}
+
+/**
+ * Whether a descriptor's path that ends before `at` is one no reading reads: the line's last (an answer's, `= 3</…>`),
+ * or the directory of a path argument that is absolute (`<dir>, "/…"`, which the path does not read from).
+ */
+const unread = (bytes: Uint8Array, at: number, to: number): boolean =>
+	at === to ||
+	(bytes[at] === BYTE.comma &&
+		bytes[at + 1] === BYTE.space &&
+		bytes[at + 2] === BYTE.quote &&
+		bytes[at + 3] === BYTE.slash)
+
+/** Where the quoted string whose body begins at `from` ends: past its closing quote (an escaped one skipped), or `to`. */
+const quotedEnd = (bytes: Uint8Array, from: number, to: number): number => {
+	for (
+		let at = bytes.indexOf(BYTE.quote, from);
+		at >= 0 && at < to;
+		at = bytes.indexOf(BYTE.quote, at + 1)
+	) {
+		let escapes = 0
+		while (bytes[at - 1 - escapes] === BYTE.backslash) {
+			escapes += 1
+		}
+		if (escapes % 2 === 0) {
+			return at + 1
+		}
+	}
+	return to
+}
+
+/** Whether `bytes[at, at + length)` holds `mark`'s first `length` bytes, compared in place. */
+const markedAt = (bytes: Uint8Array, at: number, mark: Uint8Array, length: number): boolean => {
+	for (let one = 0; one < length; one += 1) {
+		if (bytes[at + one] !== mark[one]) {
+			return false
+		}
+	}
+	return true
+}
+
+/** The decimal number `bytes[from, to)` writes; NaN where a byte of it is no digit. */
+const pidOf = (bytes: Uint8Array, from: number, to: number): number => {
+	let pid = 0
+	for (let at = from; at < to; at += 1) {
+		const byte = bytes[at] ?? 0
+		if (!digit(byte)) {
+			return Number.NaN
+		}
+		pid = pid * 10 + byte - BYTE.zero
+	}
+	return pid
+}
+
+/** A call's acts with their keys (KeyedActs), read off its text (`<name>(<args>) = <result>`) by the whole-call pattern. */
+const keyedActsOf = (body: string): KeyedActs => {
+	const whole = WHOLE.exec(`0 ${body}`)
+	if (whole === null) {
+		return { reads: [], made: [] }
+	}
+	const [, , name, args, result] = whole
+	const acts = actsOfCalls([{ name, args, result }])
+	return {
+		reads: Arr.map(acts.reads, (one) => [readKeyOf(one), one] as const),
+		made: Arr.map(acts.made, (one) => [madeKeyOf(one), one] as const)
+	}
+}
+
+/**
+ * The acts of the call whose text is `text()` and whose canonical line is `memo.scratch[0, length)`: the memo's, or
+ * read now and kept (the memo let go whole first where keeping it would pass its bound).
+ */
+const memoized = (memo: Memo, length: number, text: () => string): KeyedActs => {
+	const hash = memo.hash >>> 0
+	const under = memo.calls.get(hash)
+	for (const one of under ?? []) {
+		if (one.line.length === length && memo.scratch.compare(one.line, 0, length, 0, length) === 0) {
+			return one.acts
+		}
+	}
+	const acts = keyedActsOf(text())
+	if (memo.kept + length > memo.bound) {
+		memo.calls.clear()
+		memo.kept = 0
+	}
+	const kept: Memoized = { line: Buffer.from(memo.scratch.subarray(0, length)), acts }
+	memo.calls.set(hash, [...(memo.calls.get(hash) ?? []), kept])
+	memo.kept += length
+	return acts
+}
+
+/**
+ * Reads a live child's trace on from where its last reading stopped, as its bytes (`bytes[0, length)`), what it
+ * carried there carried in and on (Carried): each call its lines that have ended finish handed to `into` with its acts
+ * (as straceActsOf reads a whole trace; strace writes a line out whole once its call has answered or another thread's
+ * interrupts it); how many bytes those lines take, where the next reading goes on. A line is read by its bytes: its
+ * pid, its tail or its mark, and its call's canonical line (canonicalInto), whose acts the memo has once any child's
+ * trace held the call (Memo), so a call made again costs a copy, a hash and a compare of its line, and only a call new
+ * to the memo is decoded and parsed: a reading costs O(bytes) of plain array work and O(distinct calls) of parsing.
+ */
+export const straceBytesRead = (
+	bytes: Uint8Array,
+	length: number,
+	carried: Carried,
+	memo: Memo,
+	into: (acts: KeyedActs) => void
+): number => {
+	let at = 0
+	for (
+		let end = bytes.indexOf(BYTE.newline, at);
+		end >= 0 && end < length;
+		end = bytes.indexOf(BYTE.newline, at)
+	) {
+		const space = bytes.indexOf(BYTE.space, at)
+		const from = space + 1
+		const pid = space > at && space < end ? pidOf(bytes, at, space) : Number.NaN
+		at = end + 1
+		if (!Number.isInteger(pid)) {
+			continue
+		}
+		if (
+			bytes[end - 1] === BYTE.greater &&
+			end - from > TAIL_BYTES.length &&
+			markedAt(bytes, end - TAIL_BYTES.length, TAIL_BYTES, TAIL_BYTES.length)
+		) {
+			const begun = end - TAIL_BYTES.length - from
+			const known = carried.pending.get(pid)
+			const kept: Pending =
+				known !== undefined && known.bytes.length >= begun
+					? known
+					: { bytes: new Uint8Array(Math.max(begun, 2 * (known?.bytes.length ?? 0))), length: 0 }
+			kept.bytes.set(bytes.subarray(from, end - TAIL_BYTES.length))
+			kept.length = begun
+			carried.pending.set(pid, kept)
+			continue
+		}
+		if (bytes[from] !== BYTE.less || !markedAt(bytes, from, MARK_BYTES, MARK_BYTES.length)) {
+			memo.hash = FNV.basis
+			const canonical = canonicalInto(bytes, from, end, memo, 0)
+			into(memoized(memo, canonical, () => UTF8.decode(bytes.subarray(from, end))))
+			continue
+		}
+		const nameAt = from + MARK_BYTES.length
+		const nameEnd = bytes.indexOf(BYTE.space, nameAt)
+		const pending = carried.pending.get(pid)
+		const first =
+			pending === undefined || pending.length === 0
+				? undefined
+				: pending.bytes.subarray(0, pending.length)
+		if (
+			pending === undefined ||
+			first === undefined ||
+			nameEnd < 0 ||
+			nameEnd >= end ||
+			!markedAt(bytes, nameEnd, RESUMED_BYTES, RESUMED_BYTES.length) ||
+			first.indexOf(BYTE.open) !== nameEnd - nameAt ||
+			!markedAt(bytes, nameAt, first, nameEnd - nameAt)
+		) {
+			continue
+		}
+		pending.length = 0
+		const restAt = nameEnd + RESUMED_BYTES.length
+		memo.hash = FNV.basis
+		const begun = canonicalInto(first, 0, first.length, memo, 0)
+		const canonical = canonicalInto(bytes, restAt, end, memo, begun)
+		into(
+			memoized(
+				memo,
+				canonical,
+				() => `${UTF8.decode(first)}${UTF8.decode(bytes.subarray(restAt, end))}`
+			)
+		)
+	}
+	return at
+}
+
+/** What a live child's trace holds from where its last reading stopped, as text (straceBytesRead of its bytes). */
+export type TraceSoFar = Readonly<{ acts: ChildActs; taken: number }>
+
+/** A live child's trace from where its last reading stopped, `text`, read with `memo` (TraceSoFar). */
+export const straceSoFarOf = (text: string, carried: Carried, memo: Memo): TraceSoFar => {
+	const bytes = new TextEncoder().encode(text)
+	const reads = new Map<string, KeyedRead>()
+	const made = new Map<string, Made>()
+	const taken = straceBytesRead(bytes, bytes.length, carried, memo, (acts) => {
+		for (const [key, one] of acts.reads) {
+			reads.set(key, one)
+		}
+		for (const [key, one] of acts.made) {
+			made.set(key, one)
+		}
+	})
+	return { acts: { reads: [...reads.values()], made: [...made.values()] }, taken }
 }
 
 /**

@@ -275,17 +275,30 @@ export const FS_ACTS: ReadonlyArray<readonly [name: string, act: Act]> = [
 /** The directories whose files are the machine's live state, never a program's input: proc(5), sysfs, devices. */
 const LIVE: ReadonlySet<string> = new Set(["/proc", "/sys", "/dev"])
 
-/** Whether an absolute path lies in the machine's live state (LIVE): it or a directory above it is one of them. */
+/**
+ * Whether an absolute path lies in the machine's live state (LIVE): it or a directory above it is one of them, told by
+ * its first component alone, in one compare a root, where a walk up its directories cost a dirname a level.
+ */
 export const isLive = (path: string): boolean => {
-	const { dirname } = process.getBuiltinModule("node:path")
-	for (let at = path; ; at = dirname(at)) {
-		if (LIVE.has(at)) {
+	for (const root of LIVE) {
+		if (path === root || beginsWith(path, `${root}/`)) {
 			return true
 		}
-		if (dirname(at) === at) {
+	}
+	return false
+}
+
+/** Whether `text` begins with `start`, compared a character at a time. */
+const beginsWith = (text: string, start: string): boolean => {
+	if (text.length < start.length) {
+		return false
+	}
+	for (let at = 0; at < start.length; at += 1) {
+		if (text[at] !== start[at]) {
 			return false
 		}
 	}
+	return true
 }
 
 /** The parts of a text between each occurrence of the one character `separator`, in order, empty ones among them. */

@@ -1,5 +1,5 @@
 import { Array as Arr } from "effect"
-import { finite } from "#gen.ts"
+import { element, finite } from "#gen.ts"
 
 /**
  * What the live trace property (strace.test.ts) reads: a trace strace(1) wrote of a Node process whose thread pool
@@ -46,3 +46,30 @@ export const LIVE_TRACE: string = Arr.join(
 export const cuts = finite((source): number =>
 	source.pick(0, new TextEncoder().encode(LIVE_TRACE).length)
 )
+
+/**
+ * Calls whose lines differ only by what a reading never reads, each a pair of lines from two processes: a buffer's
+ * address, an answer's descriptor and its path, a descriptor's number before the path of the directory it lists, and
+ * the directory of an absolute path; a call begun and resumed among them.
+ */
+const ALIKE = [
+	[
+		'101 statx(AT_FDCWD</w>, "/w/a", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0xf98745e3c570) = -1 ENOENT (No such file or directory)\n',
+		'202 statx(AT_FDCWD</x/y>, "/w/a", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0xaa0012e3c590) = -1 ENOENT (No such file or directory)\n'
+	],
+	[
+		'101 openat(AT_FDCWD</w>, "/w/src/f1.ts", O_RDONLY|O_CLOEXEC) = 20</w/src/f1.ts>\n',
+		'202 openat(AT_FDCWD</v>, "/w/src/f1.ts", O_RDONLY|O_CLOEXEC) = 7</w/src/f1.ts>\n'
+	],
+	[
+		"101 getdents64(20</w/src>, 0xf986a80008d0 /* 10 entries */, 32768) = 304\n",
+		"202 getdents64(9</w/src>, 0xab86a80018d0 /* 10 entries */, 32768) = 304\n"
+	],
+	[
+		'101 statx(AT_FDCWD</w>, "/w/b", AT_STATX_SYNC_AS_STAT, STATX_ALL <unfinished ...>\n101 <... statx resumed>, 0xf98745e3c570) = 0\n',
+		'202 statx(AT_FDCWD</w>, "/w/b", AT_STATX_SYNC_AS_STAT, STATX_ALL <unfinished ...>\n202 <... statx resumed>, 0xbb8745e3c111) = 0\n'
+	]
+] as const
+
+/** Every case: each pair of lines alike but for what a reading never reads. */
+export const alike = finite((source): readonly [string, string] => source.draw(element(ALIKE)))

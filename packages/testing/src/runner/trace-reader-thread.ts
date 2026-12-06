@@ -10,8 +10,12 @@ import {
 	type KeyedRead,
 	type Made,
 	readKeyOf,
-	straceSoFarOf,
-	type Unfinished
+	type Carried,
+	carriedAnew,
+	type KeyedActs,
+	madeKeyOf,
+	memoAnew,
+	straceBytesRead
 } from "#runner/strace.ts"
 import {
 	type Answered,
@@ -33,15 +37,14 @@ import {
 const FALLOCATE = "/usr/bin/fallocate"
 
 /**
- * How far the thread has read one file: the bytes it has read and punched; for a trace, its calls unfinished there,
- * the lines it has read whole since its last period (each act already taken), and the acts of its whole life; for the
- * record, its lines.
+ * How far the thread has read one file: the bytes it has read and punched; for a trace, what it carries from one reading
+ * to the next (runner/strace.ts Carried: its calls unfinished, the calls read since the last pass) and the acts of its
+ * whole life; for the record, its lines.
  */
 type FileRead = {
 	read: number
 	punched: number
-	unfinished: Unfinished
-	readSince: Set<string>
+	carried: Carried
 	reads: Map<string, KeyedRead>
 	made: Map<string, Made>
 	lines: Array<RecordedLine>
@@ -65,7 +68,6 @@ type DirectoryRead = {
 }
 
 /** The key a making is kept once under. */
-const madeKeyOf = (one: Made): string => `${String(one.directory)}\u0000${one.path}`
 
 /** `acts` kept in `reads` and `made`, each once. */
 const keptIn = (acts: ChildActs, reads: Map<string, KeyedRead>, made: Map<string, Made>): void => {
@@ -77,12 +79,15 @@ const keptIn = (acts: ChildActs, reads: Map<string, KeyedRead>, made: Map<string
 	}
 }
 
-/**
- * Whether a trace's line is a call that ran to its end at once (runner/strace.ts WHOLE), whose acts a second line alike
- * repeats: not one interrupted (`<unfinished ...>`) or resumed (`<... name resumed>`), which carry a call across lines.
- */
-const repeatable = (line: string): boolean =>
-	!Str.endsWith(" <unfinished ...>")(line) && !Str.includes(" <... ")(line)
+/** A call's acts with their keys (KeyedActs) kept in `reads` and `made`, each once. */
+const keyedIn = (acts: KeyedActs, reads: Map<string, KeyedRead>, made: Map<string, Made>): void => {
+	for (const [key, one] of acts.reads) {
+		reads.set(key, one)
+	}
+	for (const [key, one] of acts.made) {
+		made.set(key, one)
+	}
+}
 
 /**
  * Whether a process was started for `directory`, by its arguments (NUL-separated, as /proc states them): a strace whose
@@ -256,6 +261,8 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 	const directories = new Map<string, DirectoryRead>()
 	const chunk = new Uint8Array(traceReadChunkBytes)
 	const decoder = new TextDecoder()
+	/** What the thread knows of every call it has read, across its traces and children (runner/strace.ts Memo). */
+	const memo = memoAnew(PUNCH_BYTES, traceReadChunkBytes)
 	/** A file's reading, made at its first. */
 	const fileReadOf = (directory: DirectoryRead, name: string): FileRead => {
 		const known = directory.files.get(name)
@@ -265,8 +272,7 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 		const made: FileRead = {
 			read: 0,
 			punched: 0,
-			unfinished: new Map(),
-			readSince: new Set(),
+			carried: carriedAnew(),
 			reads: new Map(),
 			made: new Map(),
 			lines: []
@@ -285,38 +291,15 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 		return soFar.taken
 	}
 	/**
-	 * The first `length` bytes of the chunk as a trace's, kept: its lines that have ended, a line alike to one read since
-	 * the file's last period skipped (its acts taken), the rest read (runner/strace.ts straceSoFarOf) with the calls the
-	 * file left unfinished; the bytes those lines take.
+	 * The first `length` bytes of the chunk as a trace's, kept: its lines that have ended, read by their bytes with what
+	 * the file carried and the thread's memo (runner/strace.ts straceBytesRead: the calls left unfinished, and every call
+	 * any trace held, a call made again costing its line's canonical copy, hash and compare); the bytes those lines take.
 	 */
-	const traceTaken = (directory: DirectoryRead, file: FileRead, length: number): number => {
-		const end = chunk.lastIndexOf(10, length - 1)
-		if (end < 0) {
-			return 0
-		}
-		const kept: Array<string> = []
-		for (const line of Str.split("\n")(decoder.decode(chunk.subarray(0, end + 1)))) {
-			if (line === "") {
-				continue
-			}
-			if (repeatable(line)) {
-				const call = Option.match(Str.indexOf(" ")(line), {
-					onNone: () => line,
-					onSome: (at) => Str.slice(at + 1)(line)
-				})
-				if (file.readSince.has(call)) {
-					continue
-				}
-				file.readSince.add(call)
-			}
-			kept.push(line)
-		}
-		const soFar = straceSoFarOf(`${Arr.join(kept, "\n")}\n`, file.unfinished)
-		file.unfinished = soFar.unfinished
-		keptIn(soFar.acts, file.reads, file.made)
-		keptIn(soFar.acts, directory.reads, directory.made)
-		return end + 1
-	}
+	const traceTaken = (directory: DirectoryRead, file: FileRead, length: number): number =>
+		straceBytesRead(chunk, length, file.carried, memo, (acts) => {
+			keyedIn(acts, file.reads, file.made)
+			keyedIn(acts, directory.reads, directory.made)
+		})
 	/**
 	 * `directory` failed, `why` (a TraceBound, or a punch that failed), its child's tree killed so nothing writes there
 	 * more; an ended child's told on the worker's standard error, since no reading of the guard's will ask.
@@ -459,9 +442,6 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 		}
 		for (const entry of entries) {
 			fileReadOn(name, directory, entry, ending)
-		}
-		for (const file of directory.files.values()) {
-			file.readSince = new Set()
 		}
 	}
 	/**
