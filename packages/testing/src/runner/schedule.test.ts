@@ -4,11 +4,19 @@
  *
  * - Every case of every window runs exactly once, and every search ends, at any width: a worker that holds a module,
  *   waits, takes or steals never loses, repeats or starves a unit.
- * - A module whose whole work is no more than readying it takes is readied by one worker, at any width: a further
- *   worker would spend more readying it than it could take off the holder.
- * - A further worker pays for itself: a module spreads exactly when the queued work its holder leaves undrained while
- *   that worker gets ready (its start, if forked; the module's import and every queued property's opening, measured
- *   apart) covers that time, and the pool wants as many as that work holds the time whole.
+ * - A module whose whole work is no more than readying it takes is readied by one worker, at any width: its holder
+ *   starts every case before a further worker could be readied.
+ * - A module spreads by one rule: an idle worker takes its queued work exactly when its holder would not have started
+ *   every queued case by the time that worker is readied for it (the module's import and its most critical queued
+ *   property's measured opening), the holder starting them in turn, one every mean case's work, once it has run what it
+ *   was sent, the rounds of the chain it leads with that outrank them and its other module's queued work that outranks
+ *   them, shared with that module's other holder; and the pool wants a worker for each queued case its holder would not
+ *   have started once a new worker is started and readied.
+ * - Like modules share the pool whatever their spans: modules alike, of one property each, end within the best their
+ *   workers could do (each starts and imports every module, the work splits over them all) plus a further worker's
+ *   start and import, two measuring cases and one message.
+ * - A module whose warm work is no more than a further worker's start and import stays on one worker, and the pool forks
+ *   no further one for it, however cold its first units run.
  * - A module whose queued work outgrows its holder (cases at least as long as readying it, four or more a worker) is
  *   readied by more than one worker: the spread is measured, never refused.
  * - A module whose cases cost nothing but whose units each hold their worker for a round trip as long as readying it,
@@ -38,6 +46,7 @@ import {
 	cheap,
 	coldCheap,
 	FORKINGS,
+	likeModules,
 	messageStates,
 	messageTaken,
 	outgrowing,
@@ -50,6 +59,7 @@ import {
 	tripBound,
 	unitChains,
 	workloadOfChain,
+	workloadOfLike,
 	workloads
 } from "#runner/schedule.fixtures.ts"
 import { messageWorkMillis } from "#runner/schedule.ts"
@@ -139,8 +149,8 @@ export const cheapReadiedOnce = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"(candidate) =>\n\t\t\t\t\t\tsoonerThanHolders(candidate, view, (opened) =>\n\t\t\t\t\t\t\treadyingOf(candidate, opened, Option.some(worker))\n\t\t\t\t\t\t)\n",
-			replacement: "() =>\n\t\t\t\t\t\ttrue\n",
+				"(candidate) =>\n\t\t\t\t\tsoonerThanHolders(candidate, view, (opened) =>\n\t\t\t\t\t\treadyingOf(candidate, opened, Option.some(worker))\n\t\t\t\t\t)\n",
+			replacement: "() =>\n\t\t\t\t\ttrue\n",
 			why: "An idle worker takes the most critical queued unit whoever holds its module, as the pool did before it kept to its modules: every idle worker imports and readies a module whose work it cannot pay for (GZ-UNIT-A's runner at about twice Vitest's CPU); a cheap module is readied by more than one worker, and this property fails."
 		},
 		{
@@ -152,30 +162,27 @@ export const cheapReadiedOnce = property.explore(cheap, {
 	]
 })
 
-export const spreadPaysForItself = property.explore(
-	(source) => {
-		const starting = source.draw(int(0, 60))
-		return {
-			state: source.draw(spreadStates),
-			starting: { millis: starting, cpu: source.draw(int(0, starting)) }
-		}
-	},
+export const spreadStartsSooner = property.explore(
+	(source) => ({ state: source.draw(spreadStates), starting: { millis: source.draw(int(0, 60)) } }),
 	{
 		needs: {},
 		situations: [
 			"several properties queued",
 			"one property queued",
 			"nothing queued",
-			"a further worker pays for itself",
-			"the cases' CPU pays one worker's readying but not a share beside its holder",
-			"the undrained work covers the wait and the cases' CPU does not",
-			"the rest of the run outlasts the module",
-			"the module leads by its wait and its undrained work falls short of it"
+			"the holder starts every queued case before the idle worker is readied",
+			"a queued case waits past the idle worker's readying",
+			"the most critical queued property unmeasured",
+			"the holder leads with a chain that outranks the module's work",
+			"the holder leads with a chain the module's work outranks, busy past the idle worker's readying",
+			"the holder's other module outranks the module's work",
+			"the other module shared with a second holder"
 		],
 		check:
 			(_resources, c) =>
 			({ state, starting }) =>
 				Effect.sync(() => {
+					type Drawn = SpreadState["properties"][number]
 					const queued = Arr.filter(state.properties, (drawn) => drawn.queued > 0)
 					c.note(
 						queued.length > 1
@@ -184,155 +191,170 @@ export const spreadPaysForItself = property.explore(
 								? "one property queued"
 								: "nothing queued"
 					)
+					const occupancy = (drawn: Drawn) => drawn.caseMillis + drawn.tripMillis
+					const work = (drawn: Drawn) => (drawn.measured ? occupancy(drawn) : 0)
 					const measured = Arr.filter(state.properties, (drawn) => drawn.measured)
-					const work = (count: (drawn: SpreadState["properties"][number]) => number) =>
-						Arr.reduce(
-							measured,
-							0,
-							(sum, drawn) => sum + count(drawn) * (drawn.caseMillis + drawn.tripMillis)
-						)
-					const caseCpu = Arr.reduce(
-						measured,
-						0,
-						(sum, drawn) => sum + drawn.queued * drawn.caseMillis
+					const runMean =
+						Arr.reduce(measured, state.other.caseMillis, (sum, drawn) => sum + occupancy(drawn)) /
+						(measured.length + 1)
+					const chainOf = (drawn: Drawn) => (drawn.measured ? occupancy(drawn) : runMean)
+					const critical = Arr.reduce(queued, Arr.take(queued, 1), (best, drawn) =>
+						Arr.every(best, (other) => chainOf(drawn) > chainOf(other)) ? [drawn] : best
 					)
-					const readyingCpu = Arr.reduce(
-						measured,
-						state.importingCpu,
-						(sum, drawn) => sum + drawn.openingCpu
-					)
-					const readying = Arr.reduce(
-						Arr.filter(queued, (drawn) => drawn.measured),
-						state.importing,
-						(sum, drawn) => sum + drawn.opening
-					)
-					const shortWithin = (within: number) =>
-						work((drawn) => drawn.queued) - Math.max(0, within - work((drawn) => drawn.sent))
-					const remaining = work((drawn) => drawn.queued) + work((drawn) => drawn.sent)
-					const rest = state.other.queued * state.other.caseMillis
-					const pays = (within: number, readyCpu: number) =>
-						shortWithin(within) > 0 &&
-						shortWithin(within) >= within &&
-						caseCpu >= 2 * readyCpu &&
-						remaining - rest > within
-					const leading = (within: number) => {
-						let further = 0
-						while (remaining / (1 + further) - rest > within && further < 3) {
-							further += 1
-						}
-						return further
-					}
-					if (pays(readying, readyingCpu)) {
-						c.note("a further worker pays for itself")
-					}
-					if (
-						caseCpu >= readyingCpu &&
-						caseCpu < 2 * readyingCpu &&
-						shortWithin(readying) >= readying
-					) {
-						c.note("the cases' CPU pays one worker's readying but not a share beside its holder")
-					}
-					if (shortWithin(readying) >= readying && caseCpu < 2 * readyingCpu) {
-						c.note("the undrained work covers the wait and the cases' CPU does not")
-					}
-					if (
-						shortWithin(readying) >= readying &&
-						caseCpu >= 2 * readyingCpu &&
-						remaining - rest <= readying
-					) {
-						c.note("the rest of the run outlasts the module")
-					}
-					if (
-						shortWithin(readying) > 0 &&
-						shortWithin(readying) < readying &&
-						caseCpu >= 2 * readyingCpu &&
-						remaining - rest > readying
-					) {
-						c.note("the module leads by its wait and its undrained work falls short of it")
-					}
-					const forked = readying + starting.millis
-					const forkedCpu = readyingCpu + starting.cpu
-					assert.deepEqual(spreadIn(state, starting), {
-						outgrows: pays(readying, readyingCpu),
-						wanted: pays(forked, forkedCpu)
-							? Math.max(
-									0,
-									Math.min(
-										Math.floor(shortWithin(forked) / Math.max(forked, Number.MIN_VALUE)),
-										Math.floor(caseCpu / Math.max(forkedCpu, Number.MIN_VALUE)) - 1,
-										leading(forked)
-									)
+					const expected = Arr.match(critical, {
+						onEmpty: () => ({ spreads: false, wantedAt: (_millis: number) => 0, freed: 0 }),
+						onNonEmpty: ([most]) => {
+							if (!most.measured) {
+								c.note("the most critical queued property unmeasured")
+							}
+							const chained =
+								state.rounds *
+								Arr.reduce(Arr.take(state.properties, 1), 0, (_, first) => occupancy(first))
+							const lead = chained > chainOf(most) ? chained : 0
+							const ahead =
+								state.other.queued > 0 &&
+								(1 + state.other.ahead) * state.other.caseMillis > chainOf(most)
+									? (state.other.queued * state.other.caseMillis) / (state.other.shared ? 2 : 1)
+									: 0
+							if (lead > 0) {
+								c.note("the holder leads with a chain that outranks the module's work")
+							}
+							if (ahead > 0) {
+								c.note("the holder's other module outranks the module's work")
+							}
+							if (ahead > 0 && state.other.shared) {
+								c.note("the other module shared with a second holder")
+							}
+							const free =
+								Arr.reduce(state.properties, 0, (sum, drawn) => sum + drawn.sent * work(drawn)) +
+								lead +
+								ahead
+							const count = Arr.reduce(queued, 0, (sum, drawn) => sum + drawn.queued)
+							const each = Math.max(
+								Number.MIN_VALUE,
+								Arr.reduce(queued, 0, (sum, drawn) => sum + drawn.queued * work(drawn)) / count
+							)
+							const unstartedAt = (at: number) =>
+								at < free ? count : Math.max(0, count - Math.floor((at - free) / each) - 1)
+							const own = state.importing + (most.measured ? most.opening : 0)
+							c.note(
+								unstartedAt(own) > 0
+									? "a queued case waits past the idle worker's readying"
+									: "the holder starts every queued case before the idle worker is readied"
+							)
+							if (chained > 0 && lead === 0 && free >= own) {
+								c.note(
+									"the holder leads with a chain the module's work outranks, busy past the idle worker's readying"
 								)
-							: 0
+							}
+							return {
+								spreads: unstartedAt(own) > 0,
+								wantedAt: (millis: number) => unstartedAt(millis + own),
+								freed: Math.max(0, free - own)
+							}
+						}
 					})
+					const startings = [starting.millis, expected.freed]
+					assert.deepEqual(
+						Arr.map(startings, (millis) => spreadIn(state, { millis })),
+						Arr.map(startings, (millis) => ({
+							spreads: expected.spreads,
+							wanted: expected.wantedAt(millis)
+						}))
+					)
 				}),
 		oracle: {
 			kind: "specification",
-			name: "a module spreads to a further worker exactly when the measured queued work its holder leaves undrained while that worker gets ready (its start, if forked, its import and every measured queued property's opening) covers that time and the queued cases' CPU, shared with its holder, covers each one's start and readying CPU, and wants as many as that work holds the time whole and that CPU pays for"
+			name: "an idle worker takes a module's queued work exactly when its holder would not have started every queued case by the time that worker is readied for it (its import and its most critical queued property's measured opening), the holder starting them in turn, one every mean case's work, once it has run what it was sent, the rounds of the chain it leads with that outrank them and its other module's outranking queued work, shared with that module's other holder; and the pool wants a worker for each queued case the holder would not have started once a new worker is started and readied, a new worker drawn to start at once or later, or to be readied as the holder frees"
 		},
 		kept: [],
 		kills: [
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\t\treadying += opening\n",
-				replacement: "\t\t\treturn Option.some(readying + opening)\n",
-				why: "A further worker's readying of a module is reckoned as its import and its first queued property's opening alone, as a module's first readying measured it before: a module of several properties costly to open (grizzle's education, a template plan a property and a worker) spreads to workers that each open every property again; this property fails."
-			},
-			{
-				file: "packages/testing/src/runner/schedule.ts",
-				original: "(property) => occupancies.has(property) && openings.has(property)",
-				replacement: "() => true",
-				why: "A queued property no worker has measured holds back its module's spread, as before: with a property's whole streams queued at once, a module stays on its holder until the holder reaches its last property (the unit tier's quarter at 4 busy cores of 64); this property fails."
-			},
-			{
-				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\tshort > 0 &&\n\t\tshort >= within &&\n",
-				replacement: "\t\tshort > 0 &&\n",
-				why: "A module spreads whenever its holders leave any work undrained, however little, as before main's rule: a further worker spends seconds readying for a case or two (education at 959 CPU-s against Vitest's 450); this property fails."
-			},
-			{
-				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\tcaseCpu >= (holding + 1) * readyCpu &&\n",
-				replacement: "",
-				why: "A module spreads by how long its units hold their workers alone, as before: a module of cheap cases whose units wait on PostgreSQL spreads to workers whose start and readying cost more CPU than every case it has left (GZ-NETWORK: 30 network modules on all 64 workers, 155 CPU-s of starts, readying and parent); this property fails."
+				original:
+					"\t\t\t\t\t\t\t\tat < free ? left : Math.max(0, left - Math.floor((at - free) / each) - 1)\n",
+				replacement: "\t\t\t\t\t\t\t\tleft\n",
+				why: "A holder is judged never to start a queued case of its module before an idle worker could, however soon it frees, as when a module spread whenever its holders left any work undrained: a further worker spends its import and opening on cases its holder starts first (education at 959 CPU-s against Vitest's 450); this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
 				original:
-					"\t\t\t\t\t\tMath.floor(shortfall.short / Math.max(shortfall.within, Number.MIN_VALUE)),",
-				replacement:
-					"\t\t\t\t\t\tMath.ceil(shortfall.short / Math.max(shortfall.within, Number.MIN_VALUE)),",
-				why: "The pool forks one worker more than the undrained work holds whole, so the last one's share falls short of its start and readying; this property fails."
+					"workOfCases(property, queued.cases.get(property) ?? 0) / (holders.get(other)?.size ?? 1)",
+				replacement: "workOfCases(property, queued.cases.get(property) ?? 0)",
+				why: "A holder's other module is reckoned as its alone, its other holders forgotten: the holder looks busier with it than it is, so an idle worker readies the module for cases its holder starts first; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\tcaseCpu >= (holding + 1) * readyCpu &&\n",
-				replacement: "\t\tcaseCpu >= readyCpu &&\n",
-				why: "A further worker is judged by the whole of the cases' CPU as if it were its alone, its holders forgotten: a module of a few CPU-s of cases spreads to a worker whose start and readying take most of what is left (GZ-NETWORK: the guard alone still forked all 64 workers for 30 network modules); this property fails."
+				original: "first !== undefined && outranks({ chain: chainOf(first), id: first.id }, rank)",
+				replacement: "first !== undefined",
+				why: "A holder is reckoned to run all its other modules' queued work first, whether or not it outranks the module's (a holder takes the most critical of its modules first): the holder looks busier than it is, so an idle worker readies the module for cases its holder starts first; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\t\t\t\t\t\tshortfall.holding",
-				replacement: "\t\t\t\t\t\t\t0",
-				why: "The pool forks as many workers as the cases' CPU pays one start and readying each, its holders forgotten, so every share falls short; this property fails."
+				original: "const opened = Arr.filter([property], (one) => openings.has(one))",
+				replacement: "const opened: ReadonlyArray<string> = []",
+				why: "A worker's readying of a module is reckoned as its import alone, the opening of the property it would run forgotten, as a module's first readying measured it before: a module of properties costly to open (grizzle's education, a template plan a property and a worker) spreads to workers whose opening outlasts what its holder has left to start; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\twork / Math.max(1, holding) - rest > within\n",
-				replacement: "\t\ttrue\n",
-				why: "A module spreads whatever the rest of the run takes, as before: every module of a small package is spread over idle workers it does not shorten the run on, each paying its start and readying (edullm's sign-in, 3 properties, on 52 workers); this property fails."
+				original: "work > 0 && unit.ahead * chainWorkOf(unit) > rank.chain",
+				replacement: "work > 0",
+				why: "A holder is reckoned to run a search's chain it leads with before a module's queued work even when that work outranks the chain, so the holder looks busier than it is and an idle worker readies the module for cases its holder starts first; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "work / Math.max(1, holding + further) - rest > within && further < workers",
-				replacement: "work / Math.max(1, holding + further) > 0 && further < workers",
-				why: "A leading module forks every worker its other bounds allow, past the run's next longest module, as if its lead never ran out; this property fails."
+				original: "\t\t\t\t\t\t\t\t\t\tworkOf(view.sentOf(holder)) +\n",
+				replacement: "",
+				why: "A holder is reckoned free as soon as it is readied, the units it was sent forgotten: a module whose holder is busy with a long message of it waits for the holder while a worker idles; this property fails."
+			}
+		]
+	}
+)
+
+export const likeModulesShareTheWorkers = property.explore(
+	(source) => ({ like: source.draw(likeModules), forking: source.draw(element(FORKINGS)) }),
+	{
+		needs: {},
+		situations: ["lazily", "whole", "one module", "several modules"],
+		check:
+			(_resources, c) =>
+			({ like, forking }) =>
+				Effect.sync(() => {
+					c.note(forking)
+					c.note(like.modules === 1 ? "one module" : "several modules")
+					const started = forking === "lazily" ? like.starting : 0
+					const work = like.modules * like.cases * like.caseMillis
+					const best =
+						started + like.modules * like.importing + Math.max(like.caseMillis, work / like.workers)
+					const slack =
+						started +
+						like.importing +
+						2 * like.caseMillis +
+						Math.max(like.caseMillis, messageWorkMillis)
+					const ran = simulate(workloadOfLike(like), forking)
+					assert.ok(ran.finished, "every case of every module ran")
+					assert.ok(
+						ran.end <= best + slack,
+						`the run ended at ${ran.end}, past the best its workers could do (${best}) and a further worker's start and import, two measuring cases and one message (${slack}) more`
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "like modules, of one property each, on two to eight workers end within the best the workers could do (each starts and imports every module, the work splits over them all) plus a further worker's start and import, two measuring cases and one message"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original: "Option.exists(unstartedBy(module, view, own), (left) => left > 0)",
+				replacement: "false",
+				why: "An idle worker readies a module only when no worker holds it, as before a module could spread: every module stays on the worker that first took it, so like modules on more workers than modules leave the rest idle (12 of 20 workers idle in a live run of the unit tier); this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\t\tif (!(warm?.has(property) ?? false)) {",
-				replacement: "\t\t\tif (false) {",
-				why: "A worker's cold first unit of a property counts in its occupancy, as before: a cheap module looks dear and spreads to workers whose start costs more than its whole work (SYNC-SS: action-wire on four workers); this property fails."
+				original: "(readying) => start.millis + readying",
+				replacement: "() => Number.POSITIVE_INFINITY",
+				why: "The pool wants no worker for a module that some worker holds, as if its holders always started every queued case before a new worker could: a pool forked as its work wants stops at one worker a module, however much work each queues; this property fails."
 			}
 		]
 	}
@@ -382,14 +404,25 @@ export const coldStaysPut = property.explore(coldCheap, {
 	situations: [],
 	check: () => (workload) =>
 		Effect.sync(() => {
-			assert.equal(simulate(workload, "lazily").readiedBy.get("m0")?.size ?? 0, 1)
+			const ran = simulate(workload, "lazily")
+			assert.deepEqual(
+				{ readied: ran.readiedBy.get("m0")?.size ?? 0, forked: ran.forked },
+				{ readied: 1, forked: 1 }
+			)
 		}),
 	oracle: {
 		kind: "specification",
-		name: "on a pool forked as its work wants, a module whose warm work is less than a worker's start stays on one worker, however cold its first units run"
+		name: "on a pool forked as its work wants, a module whose warm work is no more than a further worker's start and import stays on one worker, and the pool forks no further one for it, however cold its first units run"
 	},
 	kept: [],
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\tif (!(warm?.has(property) ?? false)) {",
+			replacement: "\t\t\tif (false) {",
+			why: "A worker's cold first unit of a property counts in its occupancy, as before: a cheap module looks dear, and the pool forks further workers for it whose start costs more than its whole work (SYNC-SS: action-wire on four workers); this property fails."
+		}
+	]
 })
 
 export const outgrowingSpreads = property.explore(outgrowing, {
@@ -402,7 +435,7 @@ export const outgrowingSpreads = property.explore(outgrowing, {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a module whose queued work outgrows its holder within its readying is readied by a further worker"
+		name: "a module whose queued cases its holder would not all start within a further worker's readying is readied by a further worker"
 	},
 	kept: [],
 	kills: [
@@ -426,7 +459,7 @@ export const sizedToWork = property.explore(cheap, {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a pool forks the workers its queue wants: one for a module that cannot pay for a second"
+		name: "a pool forks the workers its queue wants: one for a module whose holder starts every case before a second worker could be started and readied"
 	},
 	kept: [],
 	kills: [
@@ -582,10 +615,9 @@ export const chainKeepsPace = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original:
-					"\t\t\t\t\t([readying, theirs]) => readying < theirs + leadOf(holder, rank, view)\n",
-				replacement: "\t\t\t\t\t() => false\n",
-				why: "An idle worker readies a module only when no worker holds it, or its measured queued work outgrows its holders, as before: a property beside the chain that no worker ran has no measured work, so it waits for the chain's worker to end the chain, as gatej's seventeen properties waited on two busy workers with three idle; the run ends past the bound and this property fails."
+				original: "\t\t\t\t? Math.max(lead, unit.ahead * work)\n",
+				replacement: "\t\t\t\t? lead\n",
+				why: "A holder is reckoned free of the search's chain it leads with, as when a module spread only by its measured queued work: a property beside the chain that no worker ran has no measured work, so it waits for the chain's worker to end the chain, as gatej's seventeen properties waited on two busy workers with three idle; the run ends past the bound and this property fails."
 			}
 		]
 	}

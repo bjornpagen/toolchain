@@ -855,15 +855,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}
 			})
 
-		/** How long a worker took to start, as the workers measured it, by count, milliseconds and milliseconds of CPU. */
-		const starts = { count: 0, millis: 0, cpu: 0 }
+		/** How long a worker took to start, as the workers measured it, by count and milliseconds. */
+		const starts = { count: 0, millis: 0 }
 
 		/**
 		 * Forks the workers the queue wants and no worker that takes work or is starting will take: one for each queued
-		 * module a new worker would start sooner than every worker that holds it (every module no worker holds), and one
-		 * for each module outgrowing its holders within a new worker's measured start and its readying, so a
-		 * pool is as wide as its work (a module's cases on one worker, a run of one small module on one process) and never
-		 * wider than one worker a core. A worker that could not start stops the forking.
+		 * module no worker holds, and one for each queued case its holders would not yet have started once a new worker is
+		 * started (its measured start) and readied for it (Scheduler.wanted), so a pool is as wide as its work (a module's
+		 * cases on one worker, a run of one small module on one process) and never wider than one worker a core. A worker
+		 * that could not start stops the forking.
 		 */
 		const grow = () => {
 			if (closing || broken.size > 0) {
@@ -873,9 +873,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				starting: Arr.filter(workers, (worker) => !worker.ready).length,
 				most,
 				started:
-					starts.count === 0
-						? Option.none()
-						: Option.some({ millis: starts.millis / starts.count, cpu: starts.cpu / starts.count })
+					starts.count === 0 ? Option.none() : Option.some({ millis: starts.millis / starts.count })
 			})
 			for (let more = forks; more > 0; more -= 1) {
 				workers.push(spawn(workers.length))
@@ -920,7 +918,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			worker.sent = Arr.filter(worker.sent, (sent) => sent.id !== unit.id)
 			const ran = ranOf(done)
 			counts[worker.index] = (counts[worker.index] ?? 0) + ran.cases
-			scheduler.finished(unit.property, ran.cases, ran.millis, ran.cpu)
+			scheduler.finished(unit.property, ran.cases, ran.millis)
 			spent(unit.property, { cases: ran.cases, casesCpu: ran.cpu })
 			if (!worker.ran.has(unit.property)) {
 				Option.map(firstEvaluationOf(unit.work), (again) => worker.ran.set(unit.property, again))
@@ -1197,7 +1195,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								worker.usage.reported = received.cpu
 								starts.count += 1
 								starts.millis += received.millis
-								starts.cpu += received.cpu
 								worker.ready = true
 								yield* startJudged(worker)
 								send(worker, { kind: "runs", values: spec.runs, helpers: helpersKnown() })
@@ -1224,8 +1221,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 									(unit) => {
 										scheduler.readied(worker.index, unit.module, unit.property, {
 											importing: received.imported,
-											opening: Math.max(0, received.millis - received.imported),
-											cpu: received.cpu
+											opening: Math.max(0, received.millis - received.imported)
 										})
 										worker.readyingMillis += received.millis
 										answeredOn(worker, unit.property, received.drained)

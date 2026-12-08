@@ -87,11 +87,10 @@ export const cheap: Gen<Workload> = (source) => {
 }
 
 /**
- * Workloads of one module of one property whose cheap cases together take more than a further worker's start and
- * import, so that a spread is weighed, but less than twice that, so that what a holder leaves undrained, judged warm,
- * never covers it; and whose first unit on a worker runs cold by far longer than its cases do (superstarter's
- * action-wire: six properties of a few hundred sub-millisecond cases on four workers): no further worker pays for
- * itself, judged warm.
+ * Workloads of one module of one property whose cheap cases together take no longer than a further worker's start and
+ * import, four of them at least, so that its holder, judged warm, starts every one before a further worker could; and
+ * whose first unit on a worker runs cold by far longer than its cases do (superstarter's action-wire: six properties of
+ * a few hundred sub-millisecond cases on four workers): no further worker would start a case sooner, judged warm.
  */
 export const coldCheap: Gen<Workload> = (source) => {
 	const starting = source.draw(int(20, 40))
@@ -107,7 +106,7 @@ export const coldCheap: Gen<Workload> = (source) => {
 				properties: [
 					{
 						caseMillis: 1,
-						windows: [source.draw(int(within + 2, 2 * within - 4))],
+						windows: [source.draw(int(4, within))],
 						opening: 0,
 						coldMillis: source.draw(int(50, 200)),
 						unrun: 0
@@ -148,9 +147,9 @@ export const outgrowing: Gen<Workload> = (source) => {
 
 /**
  * Workloads of one module whose cases cost almost nothing but whose units each hold their worker for a round trip at
- * least as long as readying the module, four or more cases a worker in one window, together more case time than
- * readying the module takes but less than twice that: a module bound by its round trips, which only its units'
- * occupancy, never its cases' time, shows outgrowing one worker.
+ * least as long as readying the module, four or more cases a worker in one window, together less case time than
+ * readying the module takes: a module bound by its round trips, whose queued cases only its units' occupancy, never its
+ * cases' time, shows its holder starting after a further worker could.
  */
 export const tripBound: Gen<Workload> = (source) => {
 	const workers = source.draw(int(2, 8))
@@ -165,7 +164,7 @@ export const tripBound: Gen<Workload> = (source) => {
 				properties: [
 					{
 						caseMillis: 1,
-						windows: [source.draw(int(readying + 2, 2 * readying - 4))],
+						windows: [source.draw(int(4 * workers, readying - 4))],
 						opening: 0,
 						coldMillis: 0,
 						unrun: 0
@@ -241,8 +240,8 @@ type SimUnit = Scheduled &
 	Readonly<{ caseMillis: number; importing: number; opening: number; coldMillis: number }>
 
 /**
- * A simulated worker: what it was sent, which modules it imported and which properties it opened, and when its running
- * unit ends.
+ * A simulated worker: what it was sent, which modules it imported and which properties it opened, the readying under
+ * way of its running unit, if any, and when that readying or its running unit ends.
  */
 type SimWorker = {
 	readonly index: number
@@ -252,6 +251,7 @@ type SimWorker = {
 	opened: Set<string>
 	warm: Set<string>
 	cold: boolean
+	readying: Option.Option<Readonly<{ importing: number; opening: number }>>
 	busyUntil: Option.Option<number>
 }
 
@@ -287,9 +287,10 @@ export type Forking = (typeof FORKINGS)[number]
  * (feedAll, afterQueued, afterFinished), a finished unit read (Scheduler.ran) and its worker given its next units
  * before its search queues the next window, as the pool's are (a search reads its round's results after the pool has
  * answered them); a worker runs its units in order, its first unit of a property cold by the property's cold time, every
- * unit's time told as the pool tells it, readying a module the first time it runs a unit of it (the module's readying,
- * reported to the scheduler), then the case. The run ends when every window has run, or, with work left and no worker
- * running, stalled.
+ * unit's time told as the pool tells it, readying a module the first time it runs a unit of it (the module's import and
+ * the property's opening, reported to the scheduler once done, as a worker reports its readying to the pool, and
+ * re-decided as the pool's "readied" is), then the case. The run ends when every window has run, or, with work left and
+ * no worker running, stalled.
  */
 export const simulate = (workload: Workload, forking: Forking): Ran => {
 	const scheduler = schedulerOf<SimUnit>(workload.workers)
@@ -362,19 +363,12 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 				return
 			}
 			const importing = worker.imported.has(unit.module) ? 0 : unit.importing
-			worker.busyUntil = Option.some(
-				now + importing + unit.opening + cold + unit.caseMillis + workload.trip
-			)
+			worker.readying = Option.some({ importing, opening: unit.opening })
+			worker.busyUntil = Option.some(now + importing + unit.opening)
 			worker.imported.add(unit.module)
 			worker.opened.add(unit.property)
 			readiedBy.set(unit.module, (readiedBy.get(unit.module) ?? new Set()).add(worker.index))
 			openedBy.set(unit.property, (openedBy.get(unit.property) ?? new Set()).add(worker.index))
-			scheduler.readied(worker.index, unit.module, unit.property, {
-				importing,
-				opening: unit.opening,
-				cpu: importing + unit.opening
-			})
-			afterFinished(scheduler, view, apply, worker.index, unit.module)
 		})
 	}
 
@@ -406,9 +400,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 		const forks = forksOf(scheduler, view, {
 			starting: Arr.filter(workers, (worker) => !worker.ready).length,
 			most: workload.workers,
-			started: started
-				? Option.some({ millis: workload.starting, cpu: workload.starting })
-				: Option.none()
+			started: started ? Option.some({ millis: workload.starting }) : Option.none()
 		})
 		for (let more = forks; more > 0; more -= 1) {
 			workers.push({
@@ -419,6 +411,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 				opened: new Set(),
 				warm: new Set(),
 				cold: false,
+				readying: Option.none(),
 				busyUntil: Option.some(now + workload.starting)
 			})
 		}
@@ -443,6 +436,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			opened: new Set(),
 			warm: new Set(),
 			cold: false,
+			readying: Option.none(),
 			busyUntil: forking === "whole" ? Option.none() : Option.some(workload.starting)
 		})
 	}
@@ -471,10 +465,22 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			feedEvery()
 			continue
 		}
+		const readied = Option.flatMap(worker.readying, (readying) =>
+			Option.map(Arr.head(worker.sent), (unit) => [unit, readying] as const)
+		)
+		if (Option.isSome(readied)) {
+			const [unit, readying] = readied.value
+			worker.readying = Option.none()
+			scheduler.readied(worker.index, unit.module, unit.property, readying)
+			start(worker)
+			afterFinished(scheduler, view, apply, worker.index, unit.module)
+			grow()
+			continue
+		}
 		Option.map(Arr.head(worker.sent), (unit) => {
 			worker.sent = Arr.drop(worker.sent, 1)
 			runs.set(unit.id, (runs.get(unit.id) ?? 0) + 1)
-			scheduler.finished(unit.property, 1, unit.caseMillis, unit.caseMillis)
+			scheduler.finished(unit.property, 1, unit.caseMillis)
 			scheduler.occupied(
 				worker.index,
 				unit.property,
@@ -522,17 +528,20 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 }
 
 /**
- * A module's state as a spread decision reads it: what importing it took, and for each of its properties what opening
- * its needs took, its occupancy a case, how many of its units are queued and how many its one holder was sent.
+ * A module's state as a spread decision reads it: what importing it took; for each of its properties what opening its
+ * needs took, its case time and its round trip (together its occupancy a case), how many of its units are queued and
+ * how many its one holder (worker 0) was sent, and whether some worker measured it (opened it, and ran it warm); how
+ * many rounds ahead the holder's sent units of the first property are (a search's chain it leads with, none for 0); and
+ * another module `o` the holder holds too, measured, whose queued units are of a search `ahead` rounds from its end,
+ * held by a second worker too when `shared`.
  */
 export type SpreadState = Readonly<{
 	importing: number
-	importingCpu: number
-	other: Readonly<{ queued: number; caseMillis: number }>
+	rounds: number
+	other: Readonly<{ queued: number; caseMillis: number; ahead: number; shared: boolean }>
 	properties: ReadonlyArray<
 		Readonly<{
 			opening: number
-			openingCpu: number
 			caseMillis: number
 			tripMillis: number
 			queued: number
@@ -548,73 +557,77 @@ const measuredness: Gen<boolean> = (source) => source.draw(int(0, 3)) > 0
 /**
  * A property of a spread state, with up to twenty units queued and `sent` sent to the holder, mostly measured: each unit
  * one case of `caseMillis` that holds its worker `tripMillis` longer (its round trip), none half the time, its opening
- * taking `opening` milliseconds of which `openingCpu` of CPU (the rest a wait, a clone's or a plan's).
+ * taking `opening` milliseconds.
  */
 const spreadProperty =
 	(sent: Gen<number>): Gen<SpreadState["properties"][number]> =>
-	(source) => {
-		const opening = source.draw(int(0, 40))
-		return {
-			opening,
-			openingCpu: source.draw(int(0, opening)),
-			caseMillis: source.draw(int(1, 40)),
-			tripMillis: source.draw(boolean) ? 0 : source.draw(int(1, 40)),
-			queued: source.draw(int(0, 20)),
-			sent: source.draw(sent),
-			measured: source.draw(measuredness)
-		}
-	}
+	(source) => ({
+		opening: source.draw(int(0, 40)),
+		caseMillis: source.draw(int(1, 40)),
+		tripMillis: source.draw(boolean) ? 0 : source.draw(int(1, 40)),
+		queued: source.draw(int(0, 20)),
+		sent: source.draw(sent),
+		measured: source.draw(measuredness)
+	})
 
 /**
- * Modules of one to four properties, each measured, with up to twenty units of each queued and up to six sent to the
- * holder, one at least (the holder is busy with its first property's), as a holder is that a spread is decided beside.
+ * Modules of one to four properties, the first measured, with up to twenty units of each queued and up to six sent to
+ * the holder, one at least of the first (the holder is busy with it), as a holder is that a spread is decided beside;
+ * importing them up to 80 ms half the time, and up to 1.6 s (past what the holder has to start, often); the holder's
+ * sent units of the first property no rounds ahead half the time, and up to six; and the holder's other module with up
+ * to twenty units queued, up to six rounds from its search's end, shared half the time.
  */
-export const spreadStates: Gen<SpreadState> = (source) => {
-	const importing = source.draw(int(0, 80))
-	return {
-		importing,
-		importingCpu: source.draw(int(0, importing)),
-		other: { queued: source.draw(int(0, 20)), caseMillis: source.draw(int(1, 40)) },
-		properties: [
-			{ ...source.draw(spreadProperty(int(1, 6))), measured: true },
-			...source.draw(array(spreadProperty(int(0, 6)), { min: 0, max: 3 }))
-		]
-	}
-}
+export const spreadStates: Gen<SpreadState> = (source) => ({
+	importing: source.draw(boolean) ? source.draw(int(0, 80)) : source.draw(int(80, 1600)),
+	rounds: source.draw(boolean) ? 0 : source.draw(int(1, 6)),
+	other: {
+		queued: source.draw(int(0, 20)),
+		caseMillis: source.draw(int(1, 40)),
+		ahead: source.draw(int(0, 6)),
+		shared: source.draw(boolean)
+	},
+	properties: [
+		{ ...source.draw(spreadProperty(int(1, 6))), measured: true },
+		...source.draw(array(spreadProperty(int(0, 6)), { min: 0, max: 3 }))
+	]
+})
 
 /**
- * What the scheduler judges of the module of `state`, beside its one holder (worker 0, which readied every property of
- * it, ran a cold first unit of each that took far longer than the rest, and was sent its units), a second worker idle,
- * and a third holding another module `o` with its own queue, measured, which the run takes as long as besides: whether
- * it outgrows its holder, and how many new workers it wants when a worker takes `starting` to start (milliseconds of
- * wall time and of CPU); the scheduler as the pool feeds it, every number measured.
+ * What the scheduler judges of the module `m` of `state`: whether a second worker, idle and holding nothing of it,
+ * takes its queued work (Scheduler.spreads), and how many new workers the queue wants when a worker takes `starting` to
+ * start; beside its one holder, worker 0, which readied every measured property of it, ran a cold first unit of each
+ * that took far longer than the rest, was sent its units, and holds `o` too, which a third worker ran (cold, then warm)
+ * and holds when `shared`, and which no worker readied; the scheduler as the pool feeds it.
  */
 export const spreadIn = (
 	state: SpreadState,
 	starting: Start
-): Readonly<{ outgrows: boolean; wanted: number }> => {
+): Readonly<{ spreads: boolean; wanted: number }> => {
 	const scheduler = schedulerOf<Scheduled>(3)
 	let ids = 0
 	const sent: Array<Scheduled> = []
+	const other = { id: 0, property: "o#p", module: "o", cases: 1, ahead: state.other.ahead }
 	scheduler.occupied(2, "o#p", 1, 10 * state.other.caseMillis + 100)
 	scheduler.occupied(2, "o#p", 1, state.other.caseMillis)
-	scheduler.finished("o#p", 1, state.other.caseMillis, state.other.caseMillis)
-	scheduler.hand(2, [{ id: 0, property: "o#p", module: "o", cases: 1, ahead: 0 }])
+	scheduler.finished("o#p", 1, state.other.caseMillis)
+	scheduler.hand(0, [other])
+	if (state.other.shared) {
+		scheduler.hand(2, [other])
+	}
 	for (const [at, drawn] of state.properties.entries()) {
 		const property = `m#p${at}`
 		if (drawn.measured) {
 			scheduler.readied(0, "m", property, {
 				importing: at === 0 ? state.importing : 0,
-				opening: drawn.opening,
-				cpu: (at === 0 ? state.importingCpu : 0) + drawn.openingCpu
+				opening: drawn.opening
 			})
 			scheduler.occupied(0, property, 1, 10 * (drawn.caseMillis + drawn.tripMillis) + 100)
 			scheduler.occupied(0, property, 1, drawn.caseMillis + drawn.tripMillis)
-			scheduler.finished(property, 1, drawn.caseMillis, drawn.caseMillis)
+			scheduler.finished(property, 1, drawn.caseMillis)
 		}
 		for (let unit = 0; unit < drawn.sent; unit += 1) {
 			ids += 1
-			sent.push({ id: ids, property, module: "m", cases: 1, ahead: 0 })
+			sent.push({ id: ids, property, module: "m", cases: 1, ahead: at === 0 ? state.rounds : 0 })
 		}
 		for (let unit = 0; unit < drawn.queued; unit += 1) {
 			ids += 1
@@ -624,7 +637,7 @@ export const spreadIn = (
 	scheduler.hand(0, sent)
 	for (let unit = 0; unit < state.other.queued; unit += 1) {
 		ids += 1
-		scheduler.enqueue({ id: ids, property: "o#p", module: "o", cases: 1, ahead: 0 })
+		scheduler.enqueue({ ...other, id: ids })
 	}
 	const view: View<Scheduled> = {
 		workers: 3,
@@ -634,10 +647,48 @@ export const spreadIn = (
 		idle: (worker) => worker === 1
 	}
 	return {
-		outgrows: scheduler.outgrows("m", view),
+		spreads: scheduler.spreads(1, "m", view),
 		wanted: scheduler.wanted(view, Option.some(starting))
 	}
 }
+
+/**
+ * Like modules on a pool (grizzle's full suite under the reckoning before one rule: twelve of twenty workers idle for
+ * hours while modules of like spans each kept the others from spreading): `modules` modules, each one property of one
+ * window of `cases` cases of `caseMillis`, imported in `importing`, on up to `workers` workers that start in
+ * `starting`.
+ */
+export type LikeModules = Readonly<{
+	modules: number
+	workers: number
+	cases: number
+	caseMillis: number
+	importing: number
+	starting: number
+}>
+
+/** One to four like modules of one to two hundred cases of 1 to 40 ms, on two to eight workers. */
+export const likeModules: Gen<LikeModules> = (source) => ({
+	modules: source.draw(int(1, 4)),
+	workers: source.draw(int(2, 8)),
+	cases: source.draw(int(1, 200)),
+	caseMillis: source.draw(int(1, 40)),
+	importing: source.draw(int(1, 60)),
+	starting: source.draw(int(1, 30))
+})
+
+/** Like modules as a workload. */
+export const workloadOfLike = (like: LikeModules): Workload => ({
+	workers: like.workers,
+	starting: like.starting,
+	trip: 0,
+	modules: Arr.makeBy(like.modules, () => ({
+		importing: like.importing,
+		properties: [
+			{ caseMillis: like.caseMillis, windows: [like.cases], opening: 0, coldMillis: 0, unrun: 0 }
+		]
+	}))
+})
 
 /**
  * A queue as one message reads it: a property's measured mean case time, the pool's width, and the cases of each of
@@ -659,7 +710,7 @@ export const messageStates: Gen<MessageState> = (source) => ({
 /** How many of `state`'s queued units the scheduler gives one idle worker in one message. */
 export const messageTaken = (state: MessageState): number => {
 	const scheduler = schedulerOf<Scheduled>(state.workers)
-	scheduler.finished("m#p", 20, 20 * state.meanMillis, 20 * state.meanMillis)
+	scheduler.finished("m#p", 20, 20 * state.meanMillis)
 	for (const [at, cases] of state.units.entries()) {
 		scheduler.enqueue({ id: at + 1, property: "m#p", module: "m", cases, ahead: 0 })
 	}
