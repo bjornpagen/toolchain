@@ -1,7 +1,7 @@
-import { Array as Arr, Effect, FileSystem, Option, String as Str } from "effect"
+import { Array as Arr, Effect, Exit, Fiber, FileSystem, Option, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import { countWithin } from "#enumerate.ts"
-import { array, boolean, finite, int } from "#gen.ts"
+import { array, boolean, element, finite, int } from "#gen.ts"
 import { waitingOn } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
@@ -19,14 +19,17 @@ import { sharedStore } from "#runner/compile-cache.ts"
  * ends is ended within a load's bound and the grace, its units lost, not waited for; and a worker whose parent is killed
  * ends with it, with every process it started in its group (its launch binds the group to the parent, intercept.ts
  * workerLaunchOf), even with its main thread held; and a worker that kept to a search whose shrink ran its last round
- * with rounds ahead in its budget is freed as the search ends, and runs the next search's units. Oracle: stated per
- * property.
+ * with rounds ahead in its budget is freed as the search ends, and runs the next search's units; and a pool none of
+ * whose workers can start (each fails as it starts, as every worker of a kill's probe of a mutant that throws as a module
+ * the runner imports loads) answers every unit lost, one queued after its last worker broke as it is queued, so a search
+ * isolating a lost case never waits on it. Oracle: stated per property.
  */
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { placesLeased } from "#runner/lease.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
 import { heldProgram, orphansProgram } from "#runner/orphans.fixtures.ts"
 import {
+	askedLater,
 	COUNTED,
 	countsEvery,
 	CHILD_FILE,
@@ -42,6 +45,7 @@ import {
 	HELPER_SOCKET,
 	helperCaseOf,
 	helperRuns,
+	LATER_ASKS,
 	leavings,
 	loopingProperty,
 	passesAtOnce,
@@ -64,6 +68,7 @@ import {
 	WAITS_DECLARED,
 	slowlyWorkingProperty,
 	slowStartRoot,
+	startlessRoot,
 	unreadyRoot
 } from "#runner/pool.fixtures.ts"
 import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
@@ -1184,6 +1189,79 @@ export const startsNever = property.exhaust(finite(boolean), {
 		}
 	]
 })
+
+export const aPoolNoWorkerCanStartAnswersEveryUnitLost = property.exhaust(
+	finite((source) => source.draw(element(LATER_ASKS))),
+	{
+		box: "a batch, then a batch or a list, asked of a pool of one worker that fails as it starts",
+		needs: { directory: Scratch.dir },
+		situations: [],
+		check:
+			({ directory }) =>
+			(later) =>
+				Effect.gen(function* () {
+					const scratch = yield* directory
+					const root = yield* startlessRoot(scratch)
+					const answered = yield* Effect.scoped(
+						Effect.gen(function* () {
+							const pool = yield* poolOf({
+								entry: WORKER_ENTRY,
+								root,
+								cwd: root,
+								env: workerEnvironmentOf([], process.env),
+								compile: sharedStore,
+								places: placesOf(widthOf(1)),
+								execArgv: process.execArgv,
+								served: Option.none(),
+								coverage: "none",
+								runs: [],
+								stall: 1000,
+								bounding: "summed"
+							})
+							const first = yield* Effect.map(
+								pool.evaluator.evaluate([shortCase(loopingProperty(false), 100)], () => true, 0),
+								(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
+							)
+							const asked = yield* Effect.forkChild(askedLater(pool.evaluator, later), {
+								startImmediately: true
+							})
+							const polled = asked.pollUnsafe()
+							yield* Fiber.interrupt(asked)
+							return {
+								first,
+								later:
+									polled === undefined
+										? ["unanswered"]
+										: Exit.match(polled, {
+												onFailure: () => ["failed"],
+												onSuccess: (kinds) => kinds
+											})
+							}
+						})
+					)
+					assert.deepEqual(answered, { first: ["lost"], later: ["lost"] })
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a pool none of whose workers can start answers every unit lost, one queued after its last worker broke as it is queued, before the search that asked takes its next step"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original: "\t\t\t\tintake = lost\n",
+				replacement: "",
+				why: "A pool whose every worker broke gives back lost only the units queued or sent by then, as before (KILLGATE-HANG): one queued later, the list or the batch a search isolating a lost case asks for (runner/search.ts witnessOf), waits for a worker the pool will not fork, as every kill's probe of a mutant that throws as a module every worker imports loads did, a kills run that never ended; the later unit is unanswered at the search's next step and this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original: "\t\t\tintake(unit)\n",
+				replacement: "\t\t\tscheduler.enqueue(unit)\n",
+				why: "A unit is queued whatever the pool's workers can do, so one queued after the last worker broke waits for a worker the pool will not fork; the later unit is unanswered at the search's next step and this property fails."
+			}
+		]
+	}
+)
 
 export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 	box: "a package whose runner config's load works slowly past a load's bound and the grace in wall time",

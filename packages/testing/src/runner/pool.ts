@@ -641,6 +641,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			}
 		}
 		const broken = new Set<number>()
+		/**
+		 * Where a unit queued at the pool goes: into its queue, for a worker to take, while a worker the pool forked may
+		 * still start; once none can (breaks), straight back to its search, lost with the report of the last worker that
+		 * could not start. So a unit queued at a pool with no worker, then or later, is answered as it is queued, never
+		 * left waiting for a worker the pool will not fork.
+		 */
+		let intake = (unit: Unit): void => {
+			scheduler.enqueue(unit)
+		}
 		/** Each answered unit's span on its worker, its readying included (heldBy's span), until its round reads it. */
 		const spans = new Map<number, number>()
 
@@ -1030,8 +1039,11 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 
 		/**
 		 * A worker that cannot start (it failed before it was ready, or ended before it was): it is not forked again, and
-		 * the pool forks no further worker. Once every worker forked is so, the pool cannot run a case: every unit queued
-		 * or sent is given back lost with the last worker's report, so no evaluator waits on a pool with no worker.
+		 * the pool forks no further worker. Once every worker forked is so, the pool cannot run a case: its intake gives
+		 * every unit queued at it back lost with the last worker's report, those queued or sent by then first, and each
+		 * queued later as it is queued (a search isolating a lost case queues its series' list, or its cases one at a
+		 * time, runner/search.ts witnessOf), so no evaluator waits on a pool with no worker. The intake is the lost one
+		 * before any unit is answered, since an answer resumes its search at once, which may queue its next round.
 		 */
 		const breaks = (worker: Worker, report: string, lostBy: LostBy) =>
 			Effect.sync(() => {
@@ -1039,15 +1051,14 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				if (broken.size < workers.length) {
 					return
 				}
+				const lost = (unit: Unit) => answer(unit, doneWith(unit.work, lostResult(report, lostBy)))
+				intake = lost
 				const stranded = [...scheduler.drain(), ...Arr.flatMap(workers, (other) => other.sent)]
 				for (const other of workers) {
 					other.sent = []
 				}
 				for (const unit of stranded) {
-					Deferred.doneUnsafe(
-						unit.done,
-						Effect.succeed(doneWith(unit.work, lostResult(report, lostBy)))
-					)
+					lost(unit)
 				}
 			})
 
@@ -1387,7 +1398,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				ahead,
 				done: Deferred.makeUnsafe<Done>()
 			}
-			scheduler.enqueue(unit)
+			intake(unit)
 			return unit
 		}
 

@@ -6,7 +6,7 @@ import { type Need, property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { unwatched } from "#runner/observe.ts"
-import type { Batch } from "#runner/protocol.ts"
+import type { Batch, Evaluator } from "#runner/protocol.ts"
 import { WorkerIndex } from "#runner/services.ts"
 import { helpersMark, helpersSince, helpersStated, ownCpu } from "#runner/work.ts"
 import { syntaxOf } from "#syntax.ts"
@@ -672,6 +672,60 @@ export const unreadyRoot = (directory: string) =>
 		)
 		return directory
 	})
+
+/**
+ * Writes into `directory` a runner config that throws as it loads, and gives the directory, a package root no worker
+ * started over it ever becomes ready in: each fails as it starts, as every worker of a kill's probe of a module its
+ * runner imports does (mutate/mutated.ts probeOf, a mutant that throws as its module loads).
+ */
+export const startlessRoot = (directory: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		yield* fs.writeFileString(
+			`${directory}/test.config.ts`,
+			'throw new Error("a runner config planted to throw as it loads")\n'
+		)
+		return directory
+	})
+
+/**
+ * What a search asks of a pool after a unit of it came back lost: a batch of one case, or the list of a series' cases,
+ * as its isolation of a lost case asks (runner/search.ts witnessOf).
+ */
+export const LATER_ASKS = ["a batch", "a list"] as const
+
+export type LaterAsk = (typeof LATER_ASKS)[number]
+
+/**
+ * Asks `evaluator` for `later`, of a property no worker reaches: what each case of a batch ended as, or the outcome a
+ * list stopped at ("listed" when it listed).
+ */
+export const askedLater = (
+	evaluator: Evaluator,
+	later: LaterAsk
+): Effect.Effect<ReadonlyArray<string>> => {
+	const id = loopingProperty(false)
+	switch (later) {
+		case "a batch":
+			return Effect.map(
+				evaluator.evaluate([shortCase(id, 100)], () => true, 0),
+				(batches) => Arr.map(Arr.flatten(batches), (result) => result.outcome.kind)
+			)
+		case "a list":
+			return Effect.map(
+				evaluator.list(
+					{
+						property: id,
+						from: { kind: "stream", seeds: Float64Array.of(1), drawn: { kind: "unsteered" } },
+						group: 1,
+						deadline: 100
+					},
+					0
+				),
+				(listed) => (listed.kind === "listed" ? ["listed"] : [listed.result.outcome.kind])
+			)
+	}
+}
 
 /** The identity of the one property of a slowly starting package (slowStartRoot), relative to its root. */
 export const SLOW_START_PROPERTY = "starts.test.ts#startedSlowly"
