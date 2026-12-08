@@ -674,20 +674,23 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 /**
  * A case cluster's members' files in memory go with their units: each member's unit owns its data and removes its files
  * in memory as its last step, and the case's removal of its cluster waits for every member's stop before it touches the
- * member's data directory, the link that step finds them by.
+ * member's data directory, the link that step finds them by. The case places its members in memory itself
+ * (settle.fixtures.ts memoryLeftBy), never by the workbench's memory list, which is this machine's policy.
  */
 export const aRemovedCaseClusterLeavesNothingInMemory = property.exhaust(finite(boolean), {
-	box: "a settled cluster of one member or two over its socket, in memory, removed as its case's scope closes",
+	box: "a settled cluster of one member or two over its socket, each member placed in memory by its case, removed as its case's scope closes",
 	needs: {},
 	situations: [],
 	check: () => (spread) =>
-		Effect.gen(function* () {
-			const left = yield* memoryLeftBy(spread)
-			assert.deepEqual(left, [], "no member's files left in memory")
-		}),
+		Effect.scoped(
+			Effect.gen(function* () {
+				const left = yield* memoryLeftBy(spread)
+				assert.deepEqual(left, [], "no member's files left in memory, nor its link to them")
+			})
+		),
 	oracle: {
 		kind: "specification",
-		name: "once a case cluster is removed, nothing any member of it held in memory is there"
+		name: "once a case cluster is removed, nothing any member of it held in memory is there, nor any member's link to it"
 	},
 	kept: [],
 	kills: [

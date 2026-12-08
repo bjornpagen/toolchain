@@ -776,24 +776,72 @@ export const presenceOf = (family: CheckoutFamily) =>
 	})
 
 /**
- * The files in memory a settled family of a case cluster of one member or two, alive, still holds once its cluster is
- * removed (clusterRemoved, as its case's scope closes): each member's data directory's link into memory read while it
- * runs, and each of those its removal left there.
+ * Where the workbench's postgres@ unit keeps a member in memory: a folder a member, by its name, which the member's data
+ * directory links to, its files removed by the unit's last step as the member stops, the link left naming nothing
+ * (~/Documents/beefy-workspace/workbench/parts/postgres/files/postgres-cluster, memory_home).
+ */
+const memoryHome = "/dev/shm/postgres"
+
+/**
+ * What a settled family of a case cluster of one member or two leaves once its cluster is removed (clusterRemoved, as
+ * the case's inner scope closes): each member's files in memory still there, and each member's data directory still a
+ * link. The case places its members in memory itself, one placement, stated: before its first settle each member's
+ * data directory is made a link to a folder of its own in the memory home (memoryHome), as the workbench places a member
+ * its memory list names, so its members are in memory whatever this machine's list holds, a policy of the machine's
+ * the case does not own. Each link is read while its member runs, so a member whose data directory its settle made
+ * again, no link, fails the case; and each folder is removed, with whatever is left in it, as the enclosing scope
+ * closes, once the case has read what is there.
  */
 export const memoryLeftBy = (spread: boolean) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const inMemory = yield* Effect.scoped(
+		const scope = yield* Effect.scope
+		const read = yield* Effect.scoped(
 			Effect.gen(function* () {
-				const family = yield* leftCluster({ spread, alive: true })
-				return yield* Effect.forEach(memberNames(family), (name) =>
-					Effect.flatMap(dataOf(name), (data) => Effect.orDie(fs.readLink(data)))
+				const cluster = yield* clusterOf({ tls: false, spread, room: true })
+				yield* removedAtEnd(cluster)
+				const family = yield* familyIn(cluster, widths.wide)
+				const members = yield* Effect.forEach(memberNames(family), (name) =>
+					Effect.map(dataOf(name), (data) => ({ data, files: `${memoryHome}/${name}` }))
+				)
+				yield* Scope.addFinalizer(
+					scope,
+					Effect.forEach(
+						members,
+						(member) => Effect.ignore(fs.remove(member.files, { recursive: true, force: true })),
+						{ discard: true }
+					)
+				)
+				yield* Effect.forEach(
+					members,
+					(member) =>
+						Effect.orDie(
+							Effect.andThen(
+								fs.makeDirectory(member.files, { recursive: true, mode: 0o700 }),
+								fs.symlink(member.files, member.data)
+							)
+						),
+					{ discard: true }
+				)
+				yield* settledWhole(family)
+				return yield* Effect.forEach(members, (member) =>
+					Effect.map(Effect.orDie(fs.readLink(member.data)), (files) => ({
+						data: member.data,
+						files
+					}))
 				)
 			})
 		)
-		return yield* Effect.filter(inMemory, (files) =>
-			Effect.orElseSucceed(fs.exists(files), () => false)
+		const filesLeft = yield* Effect.filter(read, (member) =>
+			Effect.orElseSucceed(fs.exists(member.files), () => false)
 		)
+		const linksLeft = yield* Effect.filter(read, (member) =>
+			Effect.isSuccess(fs.readLink(member.data))
+		)
+		return [
+			...Arr.map(filesLeft, (member) => member.files),
+			...Arr.map(linksLeft, (member) => member.data)
+		]
 	})
 
 /** Whether an effect failed: its Result's failure, as a fact. */
