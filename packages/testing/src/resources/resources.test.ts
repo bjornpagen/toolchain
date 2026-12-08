@@ -9,6 +9,7 @@
  */
 import {
 	Array as Arr,
+	ConfigProvider,
 	Context,
 	Deferred,
 	Effect,
@@ -29,6 +30,9 @@ import type { Reached } from "#features.ts"
 import { array, boolean, constant, element, finite, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
+import { memberNames } from "#pg/family.ts"
+import { type Afterwards, leftOnceUnheld, membersHeld } from "#pg/hold.fixtures.ts"
+import { clusterOf, familyIn, reaching, removedAtEnd, settledWhole } from "#pg/settle.fixtures.ts"
 import { type Case, property } from "#property.ts"
 import { PgCluster, quoteIdent, required, run as runIn, single } from "#resources/cluster.ts"
 import {
@@ -44,6 +48,7 @@ import {
 	BUILD_READ_CASES,
 	BUILD_READ_CHANGES,
 	type BuildReadChange,
+	caseRunner,
 	claimedBy,
 	claimsGone,
 	derivedMarksTemplate,
@@ -74,6 +79,7 @@ import {
 	undeclaredSession,
 	writtenElsewhere
 } from "#resources/resources.fixtures.ts"
+import { Scratch } from "#resources/scratch.ts"
 import type { DatabaseTemplate } from "#resources/template.ts"
 import { collectedOf } from "#runner/collected.ts"
 import { collectedAround } from "#runner/run.ts"
@@ -81,6 +87,7 @@ import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { deadlocks, heldFor, pollOfWaits } from "#runner/work.fixtures.ts"
 import { deadlineBound, overrunText, readingOf } from "#runner/work.ts"
+import { testWorkers } from "#workers.ts"
 
 export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 6 }), {
 	needs: { db: Database.fresh(marksTemplate), services },
@@ -473,9 +480,68 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/run.ts",
-			original: "\t\t\tEffect.ensuring(effect, collected(config, root, templates))\n",
-			replacement: "\t\t\teffect\n",
+			original: '\t\t\t\t\t\t\tEffect.ensuring(effect, collectedBy(cluster, "after"))\n',
+			replacement: "\t\t\t\t\t\t\teffect\n",
 			why: "A run collects the cluster only before it, as it did: a clone whose drop was refused at its case's end outlives the run, and every such clone a run leaves stays until another run (metis's 5451, 2026-11-20: a clone's DROP refused under autovacuum, its clones and templates left by the thousand); the property fails."
+		}
+	]
+})
+
+export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boolean), {
+	box: "a case's family of one member or spread over two, over its socket, held and brought up whole by a run's one worker, whose hold ends before the run does, in a run between its two collections (runner/run.ts collectedAround)",
+	needs: { checkout: Checkout.dir, directory: Scratch.dir },
+	situations: [],
+	check:
+		({ checkout, directory }) =>
+		(spread) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const root = yield* checkout
+					const scratch = yield* directory
+					const cluster = yield* clusterOf({ tls: false, spread, room: true })
+					yield* removedAtEnd(cluster)
+					const family = yield* familyIn(cluster, testWorkers)
+					const run = Effect.andThen(Effect.scoped(settledWhole(family)), membersHeld(family))
+					const heldPastItsWorker = yield* collectedAround(caseRunner(cluster), root, [
+						marksTemplate
+					])(run).pipe(Effect.provideService(ConfigProvider.ConfigProvider, reaching(family)))
+					const left = yield* leftOnceUnheld(family, scratch)
+					assert.deepEqual(
+						{ heldPastItsWorker, left },
+						{
+							heldPastItsWorker: Arr.map(memberNames(family), () => true),
+							left: {
+								members: Arr.map(memberNames(family), (): Afterwards => "stopped"),
+								leasesActive: false
+							}
+						}
+					)
+				})
+			),
+	oracle: {
+		kind: "specification",
+		name: "a run's process holds its family from the collection before the run to the end of the collection after it, so its last worker's end stops no member the collection after the run reads, and once that collection has ended none is left running"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/resources/cluster.ts",
+			original: "\t\t\t\tconst running = Effect.flatMap(held, (reached) =>\n",
+			replacement: "\t\t\t\tconst running = Effect.flatMap(family, (reached) =>\n",
+			why: "Collection reads the members that run unheld, as it did, so the run's last worker's end stops them under the collection after the run, which failed mid-read in 21 logs of grizzle's gate runs (2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, every member stopping once the worker let go."
+		},
+		{
+			file: "packages/testing/src/runner/run.ts",
+			original: '\t\t\t\t\t\t\tcollectedBy(cluster, "before"),\n',
+			replacement:
+				'\t\t\t\t\t\t\tEffect.scoped(Effect.flatMap(collectorOf(config, root), (alone) => collectedBy(alone, "before"))),\n',
+			why: "Each collection builds its cluster alone, as it did, so the hold the collection before the run takes ends with it and the one after the run is taken only once the run's last worker has let the family go; the property fails, every member stopping before the collection after the run."
+		},
+		{
+			file: "packages/testing/src/runner/run.ts",
+			original: "\t\t\t? Effect.scopedWith((scope) =>\n",
+			replacement: "\t\t\t? Effect.flatMap(Scope.make(), (scope) =>\n",
+			why: "The collector's scope is never closed, so the run's process holds its family until it exits, and a process that runs more than its run (a watch, a campaign, a gate of many runs in one process) keeps every member its runs reached up for good; the property fails, every member left running."
 		}
 	]
 })

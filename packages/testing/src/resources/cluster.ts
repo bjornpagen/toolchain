@@ -155,8 +155,10 @@ export type PgClusterShape = Readonly<{
 	) => Effect.Effect<PgMember, NeedFailed>
 	/**
 	 * The family's members that run now, each read at the width its state was last settled for, none brought up
-	 * (pg/settle.ts membersRunningAt, every width's family): what collection reads, before a run as after it, whatever width
-	 * settled them.
+	 * (pg/settle.ts membersRunningAt, every width's family), the family at this process's width held first, as a need's
+	 * first reach holds it, for the service's life (pg/hold.ts familyHeld): what collection reads, before a run as after
+	 * it, whatever width settled them; so a member of it that runs as it is read runs until the service ends, whatever
+	 * other hold of it ends meanwhile, a run's last worker's among them.
 	 */
 	running: Effect.Effect<ReadonlyArray<PgMember>, NeedFailed>
 	/** The worker's owner on `member`, opened once (Owner). */
@@ -391,7 +393,8 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 	 * The service a repository's runner config provides (its `layer`), built once per worker the first time a case
 	 * there opens a need: it reads nothing then, so a worker whose needs use no database never reaches the cluster; the
 	 * run's checkout and the account's homes are read once the first time a need asks (pg/family.ts checkoutHere,
-	 * homesHere), the family held then for the worker's life (pg/hold.ts familyHeld), and the member a need asks for
+	 * homesHere), the family held from then for the service's life (pg/hold.ts familyHeld), or from a collection's first
+	 * read of the members that run (running) where that comes first, and the member a need asks for
 	 * brought up then, once (memberAt), and an owner per member opened when the worker first reaches it, held until the
 	 * worker ends. Nothing admits a worker or makes it wait: a member past its capacity refuses a connection.
 	 */
@@ -462,7 +465,7 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 							})
 						})
 					)
-				const running = Effect.flatMap(family, (reached) =>
+				const running = Effect.flatMap(held, (reached) =>
 					Effect.mapError(
 						Effect.provideContext(
 							membersRunningAt(reached.cluster, reached.checkout, reached.homes),

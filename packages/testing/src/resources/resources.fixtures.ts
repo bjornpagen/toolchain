@@ -19,6 +19,7 @@ import testingCluster from "#pg.config.ts"
 import { bootstrapSuperuser, serverBin } from "#pg/server.ts"
 import { pgOwnerSession, pgSuperuserSession } from "#pg/session.ts"
 import { templateClaimsTable } from "#pg/settle.ts"
+import type { LocalCluster, WorkerSizing } from "#pg/spec.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import type { Need } from "#property.ts"
 import {
@@ -397,28 +398,43 @@ export const tokenTemplate = (
 		build
 	})
 
-/** The cluster of the fixture's members under a prefix of a case's own, so a case's collection sees only its own. */
-export const ownCluster = (prefix: string): Layer.Layer<PgCluster> =>
+/** `spec`'s cluster as a program outside any worker builds it: worker 0 of 1, on the platform's services. */
+const builtAlone = (spec: PgClusterSpec): Layer.Layer<PgCluster> =>
 	Layer.provide(
-		PgCluster.layer({ ...fixtureCluster, prefix: DatabasePrefix(prefix) }),
+		PgCluster.layer(spec),
 		Layer.mergeAll(NodeServices.layer, Layer.succeed(WorkerIndex, { index: 0, workers: 1 }))
 	)
 
+/** The cluster of the fixture's members under a prefix of a case's own, so a case's collection sees only its own. */
+export const ownCluster = (prefix: string): Layer.Layer<PgCluster> =>
+	builtAlone({ ...fixtureCluster, prefix: DatabasePrefix(prefix) })
+
 /**
- * A runner config whose services are the fixture's cluster under `prefix` (ownCluster), as a package's test.config.ts
- * states its own: what a run's collection, and a program outside any property (resources/layer.ts Resources.layer),
- * build their cluster from. No run of it is judged, so its budget is none a run spends.
+ * A runner config whose services are `cluster`, as a package's test.config.ts states its own: what a run's
+ * collection, and a program outside any property (resources/layer.ts Resources.layer), build their cluster from. No
+ * run of it is judged, so its budget is none a run spends.
  */
-export const ownRunner = (prefix: string): RunnerConfig =>
+const runnerOf = (cluster: Layer.Layer<PgCluster>): RunnerConfig =>
 	defineRunner({
 		budget: { run: UNRUN_BUDGET, import: UNRUN_BUDGET },
 		include: [],
 		smallStack: [],
 		conditions: [],
 		environment: [],
-		layer: ownCluster(prefix),
+		layer: cluster,
 		mutation: noMutation
 	})
+
+/** A runner config whose services are the fixture's cluster under `prefix` (ownCluster, runnerOf). */
+export const ownRunner = (prefix: string): RunnerConfig => runnerOf(ownCluster(prefix))
+
+/**
+ * A runner config whose services are a case's own cluster `cluster` (pg/settle.fixtures.ts clusterOf), its sessions
+ * the fixture's (runnerOf): the family it reaches is the one the environment of the process that builds it names
+ * (pg/family.ts checkoutHere, homesHere; pg/settle.fixtures.ts reaching).
+ */
+export const caseRunner = (cluster: LocalCluster<WorkerSizing>): RunnerConfig =>
+	runnerOf(builtAlone({ ...fixtureCluster, cluster }))
 
 /** The runs a list of takers forms: each taker alone, but consecutive takers marked together run at once. */
 export const runsOf = (together: ReadonlyArray<boolean>): ReadonlyArray<ReadonlyArray<boolean>> => {

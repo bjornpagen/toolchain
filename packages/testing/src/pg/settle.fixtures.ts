@@ -2,6 +2,7 @@ import { connect } from "node:tls"
 import { regex } from "arkregex"
 import {
 	Array as Arr,
+	ConfigProvider,
 	Effect,
 	Exit,
 	FileSystem,
@@ -623,6 +624,16 @@ export const familyIn = (cluster: LocalCluster, width: number) =>
 			width
 		)
 	})
+
+/**
+ * The environment a process of `family`'s run reads to reach it (family.ts checkoutHere, homesHere): its checkout and
+ * its states home as a settle unit of it is given them (settle.ts settleEnvironment), and the process's own beside them.
+ */
+export const reaching = (family: CheckoutFamily) =>
+	ConfigProvider.orElse(
+		ConfigProvider.fromEnvRecord(settleEnvironment(family)),
+		ConfigProvider.fromEnv()
+	)
 
 /**
  * `family` settled whole in this process and held by it for the enclosing scope (hold.ts familyHeld), as a run's
