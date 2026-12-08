@@ -1,7 +1,7 @@
-import type { Session } from "node:inspector/promises"
-import { Array as Arr, Context, Effect, Scope, String as Str } from "effect"
+import { Array as Arr, Context, Effect, String as Str } from "effect"
+import { countingOf } from "#coverage.ts"
 import type { Sense, Trace } from "#runner/protocol.ts"
-import { classOf, coverageSession, type ScriptCoverage } from "#sense.ts"
+import { classOf, type ScriptCoverage } from "#sense.ts"
 
 /**
  * What a process perceives of a case beyond its notes, as its order's sense asks: nothing, or V8's block coverage of
@@ -39,40 +39,41 @@ const traceOf = (scripts: ReadonlyArray<ScriptCoverage>, files: ReadonlyArray<st
 	return Arr.fromIterable(classes.entries())
 }
 
-/** Coverage V8 took through a session: every script's, its counts reset by the taking. */
-const taken = (session: Session): Effect.Effect<ReadonlyArray<ScriptCoverage>> =>
-	Effect.promise((): Promise<ReadonlyArray<ScriptCoverage>> =>
-		session.post("Profiler.takePreciseCoverage").then((took) => took.result)
-	)
+/**
+ * The block coverage this process counts, its counts reset by the taking: its coverage started in `blocks` mode, as a
+ * guided search's workers start it before they load any test module (runner/coverage-entry.ts), or the case is
+ * perceived in a process that counts no blocks, a defect of its pool.
+ */
+const blocksTaken = (): ReadonlyArray<ScriptCoverage> => {
+	const counting = countingOf()
+	if (counting?.mode !== "blocks") {
+		throw new Error(
+			"a case perceived by blocks runs on a worker whose coverage counts blocks, and this one's does not"
+		)
+	}
+	return counting.take()
+}
 
 /**
- * This process's perception: a `notes` case runs as it is, with an empty trace; a `blocks` case reads V8's precise
- * coverage before and after it, through the process's coverage session (sense.ts startProcessCoverage, which a worker
- * starts before it loads any test module when its run guides a search by blocks) or, opened the first time a case
- * asks and kept for the process's scope, one of its own. Taking the counts resets them, and a process runs one case
- * at a time, so each trace is its case's alone.
+ * This process's perception: a `notes` case runs as it is, with an empty trace; a `blocks` case reads V8's block
+ * coverage before and after it, which a guided search's workers count from before they load any module
+ * (runner/coverage-entry.ts). Taking the counts resets them, and a process runs one case at a time, so each trace is
+ * its case's alone.
  */
-export const perceptionOf: Effect.Effect<
-	Context.Service.Shape<typeof Perception>,
-	never,
-	Scope.Scope
-> = Effect.gen(function* () {
-	const scope = yield* Scope.Scope
-	const session = yield* Effect.cached(Scope.provide(scope)(coverageSession))
-	return {
+export const perceptionOf: Effect.Effect<Context.Service.Shape<typeof Perception>> = Effect.sync(
+	() => ({
 		perceive: <A, E, R>(sense: Sense, effect: Effect.Effect<A, E, R>) => {
 			switch (sense.kind) {
 				case "notes":
 					return Effect.map(effect, (value) => [value, []] as const)
 				case "blocks":
 					return Effect.gen(function* () {
-						const opened = yield* session
-						yield* taken(opened)
+						yield* Effect.sync(blocksTaken)
 						const value = yield* effect
-						const after = yield* taken(opened)
+						const after = yield* Effect.sync(blocksTaken)
 						return [value, traceOf(after, sense.files)] as const
 					})
 			}
 		}
-	}
-})
+	})
+)

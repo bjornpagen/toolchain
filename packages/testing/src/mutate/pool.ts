@@ -1,4 +1,5 @@
 import { type Effect, Option, Schema, type Scope, String as Str } from "effect"
+import type { CoverageMode } from "#coverage.ts"
 import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
 import type { RunNeed } from "#property.ts"
 import type { CompileStore } from "#runner/compile-cache.ts"
@@ -100,9 +101,9 @@ export type MutantPool<E> = Readonly<{
 }>
 
 /**
- * What a lease's properties need of its workers: `guide`, "blocks" when one of them guides its search by blocks, so its
- * workers start V8's coverage before they load a module, as a run's do (runner/run.ts), otherwise "notes"; and `runs`,
+ * What a lease's properties need of its workers: `coverage`, the mode its workers' coverage starts in before they load
+ * a module, the one that serves them all (coverage.ts servingOf); and `runs`,
  * the run needs their needs read (property.ts runNeedsOf), which the lease opens once in its image before its workers
  * start, as a run does.
  */
-export type Serves = Readonly<{ guide: "notes" | "blocks"; runs: ReadonlyArray<RunNeed<unknown>> }>
+export type Serves = Readonly<{ coverage: CoverageMode; runs: ReadonlyArray<RunNeed<unknown>> }>

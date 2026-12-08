@@ -89,7 +89,7 @@ export const workersLeaveNoChild = property.exhaust(finite(leavings), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
@@ -180,7 +180,7 @@ export const loadsNever = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -234,7 +234,7 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -286,7 +286,7 @@ export const silentBeforeReadying = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -344,7 +344,7 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -441,7 +441,7 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 								places: placesOf(widthOf(1)),
 								execArgv: process.execArgv,
 								served: Option.none(),
-								guide: "notes",
+								coverage: "none",
 								runs: [],
 								stall: 1000,
 								bounding: "summed"
@@ -511,7 +511,7 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
@@ -577,7 +577,7 @@ export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -642,7 +642,7 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -715,7 +715,7 @@ export const countedOnAWorker = property.exhaust(finite(countsEvery), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
@@ -790,7 +790,7 @@ export const openDiesUnopened = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
@@ -953,7 +953,7 @@ export const workersTakeTheirPlaces = property.exhaust(
 								places: { at: [at], of: widthOf(of) },
 								execArgv: process.execArgv,
 								served: Option.none(),
-								guide: "notes",
+								coverage: "none",
 								runs: [],
 								stall: needStallMillis,
 								bounding: "summed"
@@ -1070,7 +1070,7 @@ export const startsNever = property.exhaust(finite(boolean), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -1124,7 +1124,7 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 							places: placesOf(widthOf(1)),
 							execArgv: process.execArgv,
 							served: Option.none(),
-							guide: "notes",
+							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -1325,7 +1325,7 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 						places: placesOf(widthOf(1)),
 						execArgv: process.execArgv,
 						served: Option.none(),
-						guide: "notes",
+						coverage: "none",
 						runs: [],
 						stall: needStallMillis,
 						bounding: "summed"

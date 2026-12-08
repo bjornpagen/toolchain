@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Schema, type Scope } from "effect"
+import { servingOf } from "#coverage.ts"
 import type { Loading } from "#mutate/checkout.ts"
 import { type MutantPool, type Serves, Unstarted, type WorkerImage } from "#mutate/pool.ts"
 import { type Property, type PropertyId, runNeedsOf } from "#property.ts"
@@ -83,16 +84,13 @@ const firstRed = <L>(
 }
 
 /**
- * What a stage's properties need of its workers (mutate/pool.ts Serves): coverage before they load a module when one
- * guides its search by blocks, and the run needs their needs read.
+ * What a stage's properties need of its workers (mutate/pool.ts Serves): the mode their coverage starts in before they
+ * load a module, the one that serves them all (coverage.ts servingOf), and the run needs their needs read.
  */
-const servesOf = (properties: Arr.NonEmptyReadonlyArray<Subject>): Serves => {
-	const blocks = Arr.some(properties, (subject) => subject.property.guide.kind === "blocks")
-	return {
-		guide: blocks ? "blocks" : "notes",
-		runs: runNeedsOf(Arr.map(properties, (subject) => subject.property.needs))
-	}
-}
+const servesOf = (properties: Arr.NonEmptyReadonlyArray<Subject>): Serves => ({
+	coverage: servingOf(Arr.map(properties, (subject) => subject.property.coverage)),
+	runs: runNeedsOf(Arr.map(properties, (subject) => subject.property.needs))
+})
 
 /** One stage on `workers` fresh workers of its image, for the stage's scope: the first of its properties to go red. */
 const stageOn = <E, L>(

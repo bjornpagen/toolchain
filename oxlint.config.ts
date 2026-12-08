@@ -13,7 +13,7 @@ export default defineConfig(
 		restrictedGlobals: [],
 		restrictedProperties: [],
 		restrictions: [],
-		unassignedImports: [],
+		unassignedImports: ["#runner/coverage-entry.ts", "#resources/isolate-coverage.ts"],
 		environment: { library: [], readers: [] },
 		ceremony: ["packages/devtools/**"],
 		plugin: {

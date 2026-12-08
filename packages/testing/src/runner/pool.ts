@@ -14,6 +14,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
+import type { CoverageMode } from "#coverage.ts"
 import {
 	HUNG_CLEANUP_GRACE,
 	overrun,
@@ -215,7 +216,7 @@ export type Places = Readonly<{ at: Arr.NonEmptyReadonlyArray<number>; of: Width
 
 /**
  * The places of a run whose pools are `weights.length` kinds of workers sharing one width (runner/run.ts: one pool for
- * each stack and guide): disjoint runs of places, each kind's at least one, the width's rest shared in proportion to
+ * each stack, coverage mode and conduct): disjoint runs of places, each kind's at least one, the width's rest shared in proportion to
  * the kinds' weights (their properties) by largest remainder, the earlier kind first on a tie, so the run holds
  * `width` workers in all and no two of its workers take one place (a worker's place picks its cluster member). A machine narrower than its kinds gives each kind one place, the kinds sharing them in turn.
  */
@@ -277,8 +278,8 @@ export const placesOf = (workers: Width): Places => ({
  * process's CPU allowance, which every worker is given (workers.ts allowanceVariable), so a worker forked late, after
  * its cgroup's quota moved, is of the run's width still;
  * the store its workers keep Node's compile cache in, in their root's
- * directory (runner/compile-cache.ts); the places its workers take (one a core for a run); and whether any
- * search guides by blocks (each worker then starts V8's coverage before it loads a module); and the values of the run
+ * directory (runner/compile-cache.ts); the places its workers take (one a core for a run); the mode
+ * its workers' coverage starts in, before any of their modules loads (coverage.ts CoverageMode); and the values of the run
  * needs its properties read (runner/runs.ts), opened once before the pool, which every worker it forks is sent before
  * any unit. A worker the parent kills is forked again from the same spec, in the same place. `stall` is the stall window
  * the pool watches its workers' loads and opens under (runner/limits.ts needStallMillis; a meta-test's own, shorter):
@@ -296,7 +297,7 @@ export type PoolSpec = Readonly<{
 	places: Places
 	execArgv: ReadonlyArray<string>
 	served: Option.Option<Served>
-	guide: "notes" | "blocks"
+	coverage: CoverageMode
 	runs: ReadonlyArray<RunValue>
 	stall: number
 	bounding: Bounding
@@ -537,14 +538,14 @@ const lostIn = (phase: Phase, stall: number): string => {
 
 /**
  * A worker's compile cache (runner/compile-cache.ts childCompileCacheOf): its root's directory in the pool's store, for
- * workers that read no coverage (their guide is notes and neither their image nor this process names
- * NODE_V8_COVERAGE), and none for the others.
+ * workers that read no block coverage (their coverage counts no blocks and neither their image nor this process
+ * names NODE_V8_COVERAGE), and none for the others.
  */
 const compilingOf = (spec: PoolSpec) =>
 	childCompileCacheOf(
 		spec.compile,
 		spec.root,
-		spec.guide === "blocks" || "NODE_V8_COVERAGE" in spec.env
+		spec.coverage === "blocks" || "NODE_V8_COVERAGE" in spec.env
 	)
 
 /**
@@ -914,7 +915,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				spec.root,
 				String(Arr.get(spec.places.at, index).pipe(Option.getOrElse(() => index))),
 				String(spec.places.of),
-				spec.guide
+				spec.coverage
 			])
 			const child = childProcesses.spawn(launch.command, launch.args, {
 				cwd: spec.cwd,

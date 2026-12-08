@@ -9,6 +9,7 @@ import {
 	Schema,
 	type Scope
 } from "effect"
+import { CALL_COUNTING_KEY, type CallCounter, type Calls } from "#calls.ts"
 import type {
 	CommandName,
 	NoCommands,
@@ -17,6 +18,7 @@ import type {
 	StatefulSpec
 } from "#commands.ts"
 import { statefulExplore } from "#commands.ts"
+import type { CoverageMode } from "#coverage.ts"
 import { countAtMost } from "#enumerate.ts"
 import type { Oracle } from "#explore.ts"
 import {
@@ -212,6 +214,18 @@ export const runNeedsOf = (needs: ReadonlyArray<Needs>): ReadonlyArray<RunNeed<u
 /** What a check may require beyond its resources: the case's scope and the platform. */
 export type CheckContext = Scope.Scope | NodeServices
 
+/** Whether `N` holds a need that counts calls (calls.ts callCounting): `true` where one does. */
+type CountsCalls<N extends Needs> = [Extract<N[keyof N], Need<Calls>>] extends [never]
+	? false
+	: true
+
+/**
+ * What a check of a property whose needs are `N` may require beyond CheckContext: the call counter (calls.ts
+ * CallCounter) where its needs hold callCounting, so a check that counts calls states it in its needs, and the runner,
+ * which reads its needs, runs it on workers that count them from their start; nothing otherwise.
+ */
+export type CountingContext<N extends Needs> = CountsCalls<N> extends true ? CallCounter : never
+
 /**
  * One case's check: given the case's resources and its handle (notes, observations, measures), it checks the
  * property on one value of the space, which is the whole case: a check draws nothing (Case has no draw), so every
@@ -221,7 +235,7 @@ export type CheckContext = Scope.Scope | NodeServices
 export type Check<S, F extends string, N extends Needs, E> = (
 	resources: Resources<N>,
 	c: Case<F>
-) => (value: S) => Effect.Effect<void, E, CheckContext>
+) => (value: S) => Effect.Effect<void, E, CheckContext | CountingContext<N>>
 
 /** The day a kept case was kept, as YYYY-MM-DD. */
 export type Since = `${number}-${number}-${number}`
@@ -322,12 +336,18 @@ const situatedOf = <S, F extends string>(
 export type Guide = Readonly<{ blocks: Arr.NonEmptyReadonlyArray<string> }>
 
 /**
+ * The guide a property whose needs are `N` may state: none where its needs count calls, since a guided property's
+ * workers count blocks, which cannot count calls, and no worker changes the mode it counts in (coverage.ts).
+ */
+export type GuideOf<N extends Needs> = CountsCalls<N> extends true ? never : Guide
+
+/**
  * What a sampled search states beside its space: `property.explore(space, spec)`. `guide` steers its steered phase by
  * block coverage too; without one it steers by notes alone. The space is the constructor's first argument, so the
  * value type a check takes is inferred from it before the check is read.
  */
 export type ExploreStated<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
-	Readonly<{ guide?: Guide }>
+	Readonly<{ guide?: GuideOf<N> }>
 
 /**
  * A sampled search with its space and its situations, as a harness that builds one states it (interleave.ts,
@@ -352,7 +372,7 @@ export type ExploreSpec<S, F extends string, N extends Needs, E> = Omit<
  */
 export type ExhaustSpec<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
 	RequiredSituations<F> &
-	Readonly<{ box: string; guide?: Guide }>
+	Readonly<{ box: string; guide?: GuideOf<N> }>
 
 /**
  * What a batched property states beside its space: cases checked a batch at a time in one evaluation (a type-tier
@@ -374,7 +394,7 @@ export type BatchedSpec<S, F extends string, N extends Needs, E> = Omit<
 			resources: Resources<N>
 		) => (
 			cases: Arr.NonEmptyReadonlyArray<readonly [S, Case<F>]>
-		) => Effect.Effect<ReadonlyArray<Effect.Effect<void, E>>, E, CheckContext>
+		) => Effect.Effect<ReadonlyArray<Effect.Effect<void, E>>, E, CheckContext | CountingContext<N>>
 	}>
 
 /**
@@ -508,17 +528,35 @@ type Made = Readonly<{
 }>
 
 /**
+ * The mode a property's workers' coverage starts in (coverage.ts): blocks for a guided property's, whose steering reads
+ * them; calls for one whose needs count calls (calls.ts callCounting); none for the rest. A property that would need
+ * both is refused where it is made, since block coverage counts no calls exactly and no worker changes its mode; its
+ * constructors' types refuse it first (GuideOf).
+ */
+const coverageOf = (needs: Needs, guide: Sense): CoverageMode => {
+	const counts = Arr.some(Rec.values(needs), (need) => need.key === CALL_COUNTING_KEY)
+	if (guide.kind === "blocks" && counts) {
+		throw new Error(
+			"a guided property counts no calls: its workers count blocks, which cannot count them"
+		)
+	}
+	return guide.kind === "blocks" ? "blocks" : counts ? "calls" : "none"
+}
+
+/**
  * What the runner runs: a property, its case type, needs and failures erased at construction into closures (its
  * search, its replay of one token, and how a process readies it: its needs opened, outside any case's deadline, then the
  * evaluation of a batch of its cases), so one runner holds properties of
  * every type with no cast. Its needs stay readable, by key, so the mutator knows a property that needs Checkout.dir, and
- * its kept cases and kills, which the census (mutate/census.ts) reads. A test module only ever builds one with a constructor of `property` or a harness
- * constructor that returns one or a Family.
+ * its kept cases and kills, which the census (mutate/census.ts) reads; and the mode its workers' coverage starts in
+ * (coverageOf), which the runner pools its workers by. A test module only ever builds one with a constructor of
+ * `property` or a harness constructor that returns one or a Family.
  */
 export class Property {
 	readonly kind: PropertyKind
 	readonly needs: Needs
 	readonly guide: Sense
+	readonly coverage: CoverageMode
 	readonly oracle: Oracle
 	readonly kept: ReadonlyArray<Kept>
 	readonly kills: ReadonlyArray<Kill>
@@ -533,6 +571,7 @@ export class Property {
 		this.kind = made.kind
 		this.needs = made.needs
 		this.guide = made.guide
+		this.coverage = coverageOf(made.needs, made.guide)
 		this.oracle = made.oracle
 		this.kept = made.kept
 		this.kills = made.kills

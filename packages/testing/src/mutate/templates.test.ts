@@ -91,7 +91,7 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 							const evaluator = yield* pool.lease(
 								{ ...image, env: { [MARK_TOKEN]: token, [MARK_FILE]: file } },
 								widthOf(1),
-								{ guide: "notes", runs: [] }
+								{ coverage: "none", runs: [] }
 							)
 							const results = yield* evaluator.evaluate(
 								[markedCase(runnerLimits.deadline)],

@@ -16,6 +16,7 @@ import {
 	Scope,
 	Struct
 } from "effect"
+import type { CallCounter } from "#calls.ts"
 import { cpuOf, threadCpuNow } from "#cpu.ts"
 import { countWithin } from "#enumerate.ts"
 import { failureText } from "#failure.ts"
@@ -293,10 +294,10 @@ export const needKeysOf = (needs: Needs): ReadonlyArray<string> =>
 	Arr.dedupe(Arr.map(Rec.values(needs), (need) => need.key))
 
 /**
- * What an evaluating process provides every case of a property it readied: its opened needs, its perception, the
- * platform, and where it reports a late use and holds a stopped case.
+ * What an evaluating process provides every case of a property it readied: its opened needs, its perception, its call
+ * counter (calls.ts), the platform, and where it reports a late use and holds a stopped case.
  */
-export type CaseEnv = NeedCache | Perception | LateUses | Stopped | NodeServices
+export type CaseEnv = NeedCache | Perception | CallCounter | LateUses | Stopped | NodeServices
 
 /**
  * A property's needs opened on this process, all at once, as one group under their budgets summed (NeedCache.opened),
@@ -790,18 +791,21 @@ export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never,
 	}
 }
 
-/** The check of one case a process runs: a property's (a Check, which takes a Case), or a harness's, which draws. */
+/**
+ * The check of one case a process runs: a property's (a Check, which takes a Case), or a harness's, which draws; its
+ * call counter is the one a check of a property whose needs count calls requires (property.ts CountingContext).
+ */
 export type CaseCheck<S, F extends string, N extends Needs, E> = (
 	resources: Resources<N>,
 	c: DrawingCase<F>
-) => (value: S) => Effect.Effect<void, E, CheckContext>
+) => (value: S) => Effect.Effect<void, E, CheckContext | CallCounter>
 
 /** A batched property's check of a batch: each case's own effect is its verdict. */
 export type BatchCheck<S, F extends string, N extends Needs, E> = (
 	resources: Resources<N>
 ) => (
 	cases: Arr.NonEmptyReadonlyArray<readonly [S, Case<F>]>
-) => Effect.Effect<ReadonlyArray<Effect.Effect<void, E>>, E, CheckContext>
+) => Effect.Effect<ReadonlyArray<Effect.Effect<void, E>>, E, CheckContext | CallCounter>
 
 /** One case once drawn: its order, recording, value and handle, its sketch's decisions, and its place among its
  * batch's drawn cases, where a batched check's verdict for it is. */

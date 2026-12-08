@@ -1,4 +1,5 @@
 import { Effect, Schema, type Scope, Semaphore, String as Str } from "effect"
+import { countingOf } from "#coverage.ts"
 import type { Need } from "#property.ts"
 import type {
 	IsolateActs,
@@ -31,7 +32,9 @@ import { NeedFailed } from "#runner/services.ts"
  * The thread is the runner's own (runner/observe.ts unwatched): one per worker and module, started when the need opens,
  * its module imported in the open, and kept warm for every later case of every property that takes it; one run at a
  * time. A run interrupted (its case's deadline) ends the thread, and so does a thread that dies (its heap exhausted, an
- * exit), each failing the run it was in; the next take starts the module's thread again.
+ * exit), each failing the run it was in; the next take starts the module's thread again. Its coverage counts calls
+ * where its worker's does (coverage.ts), from before it imports the module, so an entry counts calls (calls.ts
+ * processCalls) exactly where the property that runs it holds callCounting, and nowhere else.
  */
 
 /**
@@ -113,9 +116,13 @@ type Thread = {
 	ended: string | undefined
 }
 
-/** A thread of `module`'s, started, its module not yet imported: it answers `ready` once it is. */
+/**
+ * A thread of `module`'s, started, its module not yet imported: it answers `ready` once it is. Its coverage counts calls
+ * where this worker's does (resources/isolate-coverage.ts).
+ */
 const started = (module: string): Thread => {
-	const worker = new unwatched.Worker(THREAD, { workerData: { module } })
+	const coverage = countingOf()?.mode === "calls" ? "calls" : "none"
+	const worker = new unwatched.Worker(THREAD, { workerData: { module, coverage } })
 	const thread: Thread = { worker, waiting: undefined, ended: undefined }
 	const end = (message: string): void => {
 		if (thread.ended !== undefined) {

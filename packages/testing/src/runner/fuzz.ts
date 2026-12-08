@@ -1,4 +1,5 @@
 import { Array as Arr, Console, Effect, Option, Random, Schema } from "effect"
+import { servingOf } from "#coverage.ts"
 import { budgetOf, FuzzTime, spent } from "#fuzz.ts"
 import { cpuMeter } from "#live.ts"
 import { runNeedsOf } from "#property.ts"
@@ -76,9 +77,7 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 				compile: sharedStore,
 				execArgv: process.execArgv,
 				served: Option.none(),
-				guide: Arr.some(sampled, (found) => found.property.guide.kind === "blocks")
-					? "blocks"
-					: "notes",
+				coverage: servingOf(Arr.map(sampled, (found) => found.property.coverage)),
 				runs: yield* openedRuns(
 					runNeedsOf(Arr.map(sampled, (found) => found.property.needs)),
 					root,

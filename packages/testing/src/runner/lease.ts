@@ -95,7 +95,7 @@ export const mutantPoolOf = (
 						places: { at: taken, of: testWorkers },
 						execArgv: process.execArgv,
 						served: image.served,
-						guide: serves.guide,
+						coverage: serves.coverage,
 						runs,
 						stall: needStallMillis,
 						bounding: "per case"

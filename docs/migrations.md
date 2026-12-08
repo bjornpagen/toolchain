@@ -2,6 +2,38 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a property that counts calls says so in its needs (2026-12-08)
+
+V8 counts one call twice in a function whose tier-up was asked for before its process's precise coverage started, or
+under another mode (Node 26.13, V8 14.6): the call that meets the standing request is counted where it asks for
+optimized code and again by the code it runs. A count read through a session its consumer opened the first time a
+check counted (grizzle's test/support/kernel/coverage.ts) read one call too many whenever the worker's earlier work had
+warmed the counted function so: grizzle's compiler-once counted extractNames 1 against 2, red in a long run under load
+and green alone. Now each worker's coverage starts in one mode as its first act, before it loads any module
+(runner/coverage-entry.ts), and never changes: `calls` for a property that counts calls, `blocks` for a guided one,
+`none` for every other, each mode a pool of workers of its own.
+
+To migrate:
+
+1. **A property that counts calls holds `callCounting`** (`@bjornpagen/testing/calls`) among its needs:
+   `needs: { ..., calls: callCounting }`. Its check may then require `CallCounter`, whose `restart()` starts the count
+   again in its worker's mode (every function deoptimized, every count cleared, so a count runs over code compiled under
+   it) and whose `take()` gives the counts since the last take (`Coverage`, V8's `Profiler.ScriptCoverage` of each
+   script), each answered in the turn that asks it. A helper that counts returns `Effect.Effect<A, E, CallCounter>`. A
+   guided property cannot hold it (its type refuses a `guide`, its constructor throws): block coverage counts no call
+   exactly. Delete any session of your own that starts counting at a check's first count: it is what miscounts.
+2. **An isolate's entry that counts** (resources/isolate.ts) provides its thread's counter,
+   `Effect.provideService(CallCounter, processCalls)`: an isolate's thread counts calls from before it imports its module
+   where its worker does, so the property that runs the entry holds `callCounting` too.
+3. **A process of your own that counts** (a counting child, for work that waits on I/O) imports
+   `@bjornpagen/testing/calls-start` before anything else and counts with `processCalls`; oxlint's `unassignedImports`
+   lists `"@bjornpagen/testing/calls-start"`.
+
+What it costs: only a property that counts calls runs on workers that count them. Counting calls in every worker from
+its start, measured over grizzle's test/unit/lower, served and kernel (222 properties, one seed, 5 workers), cost 3,410
+s of CPU against 2,870 (+19%), not evenly: the median property ran at 0.96 of its time, and the compile-heavy ones at
+twice theirs (served/installed-types 205 to 421 s, lower/rewrite/generated's composed phases 68 to 169).
+
 ## Consumer migration: a traced child's trace never holds the disk (2026-12-05)
 
 A watched child's record directory is made under toolchain-test's cache (`${XDG_CACHE_HOME:-~/.cache}/toolchain-test/children`),

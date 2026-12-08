@@ -1,9 +1,11 @@
+import "#resources/isolate-coverage.ts"
 import { type IsolateAnswer, type IsolateRequest, isEntryOf } from "#resources/isolate-protocol.ts"
 import { guardDrain, guardInstalled, guardWindow, type Observation } from "#runner/observe.ts"
 
 /**
- * An isolate's thread (resources/isolate.ts), started by its worker with its module (workerData.module): it installs a
- * guard of its own first, before any other module loads, so every act of the module and its entries is watched as its
+ * An isolate's thread (resources/isolate.ts), started by its worker with its module (workerData.module): its coverage
+ * starts first, in its worker's mode (resources/isolate-coverage.ts); it installs a guard of its own next, before any
+ * other module loads, so every act of the module and its entries is watched as its
  * worker's own are (runner/observe.ts); then imports the module, whose evaluation makes its entries, and answers
  * `ready`, or `failed` with why the import failed; then runs each entry it is sent, one at a time, found among the
  * module's exports by its place, and answers what it returned or threw. Each answer carries the step's keyable reads

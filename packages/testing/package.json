@@ -12,6 +12,8 @@
 	},
 	"exports": {
 		"./assert": "./src/assert.ts",
+		"./calls": "./src/calls.ts",
+		"./calls-start": "./src/calls-start.ts",
 		"./checkout": "./src/mutate/checkout.ts",
 		"./closure": "./src/closure.ts",
 		"./compile-cache": "./src/runner/compile-cache.ts",

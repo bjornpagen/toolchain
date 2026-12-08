@@ -56,8 +56,11 @@ export const scheduledTrials = property.explore(scheduleGen, {
 				c.note("a trial all green")
 			}
 			const seen = yield* Ref.make<Seen>(unseen)
-			const notes = fakeProperty(seen, { kind: "notes" })
-			const blocks = fakeProperty(seen, { kind: "blocks", files: ["guided.ts"] })
+			const fakes = {
+				none: fakeProperty(seen, "none"),
+				calls: fakeProperty(seen, "calls"),
+				blocks: fakeProperty(seen, "blocks")
+			}
 			const root = yield* realPathOf(".")
 			const trials = Arr.map(schedule.trials, (stages, t) =>
 				Arr.map(stages, (stage, s): Stage<never, number> => ({
@@ -75,7 +78,7 @@ export const scheduledTrials = property.explore(scheduleGen, {
 					),
 					properties: Arr.map(stage.properties, (p): Subject => ({
 						id: PropertyId(p.name),
-						property: p.guided ? blocks : notes,
+						property: fakes[p.coverage],
 						loading: "in-process"
 					})),
 					label: s
@@ -110,11 +113,13 @@ export const scheduledTrials = property.explore(scheduleGen, {
 					),
 					strays: Arr.copy(after.strays),
 					witnessesOnly: Arr.every(after.reaches, (r) => r === "witnesses"),
-					guidedAsTheirProperties: Arr.every(after.guides, ([key, guide]) => {
+					servedAsTheirProperties: Arr.every(after.coverages, ([key, coverage]) => {
 						const stage = stages.get(key)
+						const modes = Arr.map(stage?.properties ?? [], (p) => p.coverage)
 						return (
 							stage !== undefined &&
-							guide === (Arr.some(stage.properties, (p) => p.guided) ? "blocks" : "notes")
+							coverage ===
+								(modes.includes("blocks") ? "blocks" : modes.includes("calls") ? "calls" : "none")
 						)
 					})
 				},
@@ -126,21 +131,28 @@ export const scheduledTrials = property.explore(scheduleGen, {
 					leasedAsShared: true,
 					strays: Arr.empty<string>(),
 					witnessesOnly: true,
-					guidedAsTheirProperties: true
+					servedAsTheirProperties: true
 				}
 			)
 		}),
 	oracle: {
 		kind: "second-implementation",
-		name: "the trials run one at a time by hand, each stage's properties in order, on workers guided as its properties are"
+		name: "the trials run one at a time by hand, each stage's properties in order, on workers whose coverage serves its properties: blocks where one guides by blocks, else calls where one counts calls"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/mutate/schedule.ts",
-			original: 'Arr.some(properties, (subject) => subject.property.guide.kind === "blocks")',
-			replacement: "false",
-			why: "Every trial's workers start guided by notes, so a property that guides its search by blocks perceives no block coverage under a kill and goes red with no mutant (sense.test.ts#senseIndependence's kill read as killed)."
+			original: "servingOf(Arr.map(properties, (subject) => subject.property.coverage))",
+			replacement: '"none"',
+			why: "Every trial's workers start counting nothing, so a property that guides its search by blocks perceives no block coverage under a kill and goes red with no mutant (sense.test.ts#senseIndependence's kill read as killed), and one that counts calls fails unopened."
+		},
+		{
+			file: "packages/testing/src/coverage.ts",
+			original: 'modes.includes("blocks") ? "blocks" : modes.includes("calls") ? "calls" : "none"',
+			replacement:
+				'modes.includes("calls") ? "calls" : modes.includes("blocks") ? "blocks" : "none"',
+			why: "A stage that holds a guided property beside one that counts calls starts its workers counting calls, so the guided one perceives no block coverage and goes red with no mutant."
 		},
 		{
 			file: "packages/testing/src/mutate/schedule.ts",

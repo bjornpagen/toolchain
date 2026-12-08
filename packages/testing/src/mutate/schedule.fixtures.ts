@@ -1,21 +1,29 @@
 import { Array as Arr, Effect, Option, Ref } from "effect"
+import { callCounting } from "#calls.ts"
+import type { CoverageMode } from "#coverage.ts"
 import { array, boolean, element, type Gen, int, shuffled } from "#gen.ts"
 import type { MutantPool, Serves, WorkerImage } from "#mutate/pool.ts"
 import { lost, oneCase, passed } from "#mutate/processes.fixtures.ts"
 import { SHARINGS, type Sharing, type TrialVerdict } from "#mutate/schedule.ts"
 import { Property, PropertyId } from "#property.ts"
-import { type Batch, lostOtherwise, type Reach, type Sense } from "#runner/protocol.ts"
+import { type Batch, lostOtherwise, type Reach } from "#runner/protocol.ts"
 import { type Width, widthOf } from "#workers.ts"
 
 /** The properties a stage's draw names. */
 const NAMES = ["p0", "p1", "p2", "p3"] as const
 
+/** The modes a property's workers' coverage may start in. */
+const COVERAGES = ["none", "calls", "blocks"] as const
+
 /**
- * A stage as drawn: its properties, distinct and in order, whether each goes red on the stage's image, and whether each
- * guides its search by blocks.
+ * A stage as drawn: its properties, distinct and in order, whether each goes red on the stage's image, and the mode its
+ * workers' coverage serves each in (property.ts Property coverage): blocks where it guides its search by blocks, calls
+ * where its needs count calls, none otherwise.
  */
 export type DrawnStage = Readonly<{
-	properties: Arr.NonEmptyReadonlyArray<Readonly<{ name: string; red: boolean; guided: boolean }>>
+	properties: Arr.NonEmptyReadonlyArray<
+		Readonly<{ name: string; red: boolean; coverage: CoverageMode }>
+	>
 }>
 
 /** A case: the pool's width, the trials, each its stages, and how they share the pool. */
@@ -25,13 +33,15 @@ export type Schedule = Readonly<{
 	sharing: Sharing
 }>
 
-/** What the fake pool saw over a run: among it, each lease's stage (by its image's STAGE) and the guide it asked. */
+/**
+ * What the fake pool saw over a run: among it, each lease's stage (by its image's STAGE) and the coverage mode it asked.
+ */
 export type Seen = Readonly<{
 	live: number
 	most: number
 	open: number
 	leased: ReadonlyArray<number>
-	guides: ReadonlyArray<readonly [stage: string, guide: "notes" | "blocks"]>
+	coverages: ReadonlyArray<readonly [stage: string, coverage: CoverageMode]>
 	strays: ReadonlyArray<string>
 	reaches: ReadonlyArray<Reach>
 }>
@@ -41,23 +51,24 @@ export const unseen: Seen = {
 	most: 0,
 	open: 0,
 	leased: [],
-	guides: [],
+	coverages: [],
 	strays: [],
 	reaches: []
 }
 
 /**
  * A property whose search orders one case under its identity and reads its verdict from the result: red when the case
- * did not pass. It records the reach every search ran with.
+ * did not pass. It records the reach every search ran with. Its workers' coverage serves it in `coverage`: it guides
+ * its search by blocks, or its needs count calls, or neither.
  */
-export const fakeProperty = (seen: Ref.Ref<Seen>, guide: Sense): Property =>
+export const fakeProperty = (seen: Ref.Ref<Seen>, coverage: CoverageMode): Property =>
 	new Property({
 		kind: "explore",
 		oracle: { kind: "unstated" },
 		kept: [],
 		kills: [],
-		needs: {},
-		guide,
+		needs: coverage === "calls" ? { calls: callCounting } : {},
+		guide: coverage === "blocks" ? { kind: "blocks", files: ["guided.ts"] } : { kind: "notes" },
 		keep: () => ({ kind: "unfound", why: "a fixture keeps nothing" }),
 		exhaustible: () => Option.none(),
 		search: (run) =>
@@ -118,7 +129,7 @@ export const fakePool = (
 	seen: Ref.Ref<Seen>
 ): MutantPool<never> => ({
 	width,
-	lease: (image: WorkerImage, workers: number, { guide }: Serves) =>
+	lease: (image: WorkerImage, workers: number, { coverage }: Serves) =>
 		Effect.acquireRelease(
 			Effect.as(
 				Ref.update(seen, (s) => ({
@@ -126,7 +137,7 @@ export const fakePool = (
 					live: s.live + workers,
 					most: Math.max(s.most, s.live + workers),
 					leased: [...s.leased, workers],
-					guides: [...s.guides, [image.env["STAGE"] ?? "", guide] as const]
+					coverages: [...s.coverages, [image.env["STAGE"] ?? "", coverage] as const]
 				})),
 				{
 					series: () => Effect.succeed([]),
@@ -185,7 +196,7 @@ export const expectedOf = (stages: ReadonlyArray<DrawnStage>): TrialVerdict<numb
 	return { kind: "green" }
 }
 
-/** A stage: one to three of the properties, distinct, each red or not, each guided by blocks or not. */
+/** A stage: one to three of the properties, distinct, each red or not, each served by a coverage mode of its own. */
 const stageGen: Gen<DrawnStage> = (source) => {
 	const first = source.draw(element(NAMES))
 	const rest = source.draw(
@@ -198,7 +209,7 @@ const stageGen: Gen<DrawnStage> = (source) => {
 		properties: Arr.map(Arr.prepend(rest, first), (name) => ({
 			name,
 			red: source.draw(boolean),
-			guided: source.draw(boolean)
+			coverage: source.draw(element(COVERAGES))
 		}))
 	}
 }

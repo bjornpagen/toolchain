@@ -1,4 +1,5 @@
 import { Array as Arr, Context, Effect, Option, Semaphore, type Scope } from "effect"
+import { CallCounter, processCalls } from "#calls.ts"
 import { type NeedContext, type Property, runNeedsOf } from "#property.ts"
 import {
 	LateUses,
@@ -85,6 +86,7 @@ export const inlineEvaluator = (
 			Effect.flatMap(readiedHere, (made) => doneOf(made, work)).pipe(
 				Effect.provideService(NeedCache, cache),
 				Effect.provideService(Perception, perception),
+				Effect.provideService(CallCounter, processCalls),
 				Effect.provideService(Stopped, stopped),
 				Effect.provideService(LateUses, {
 					report: (order, printed) => {

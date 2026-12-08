@@ -15,6 +15,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
+import { type CoverageMode, servingOf } from "#coverage.ts"
 import { cpuOf } from "#cpu.ts"
 import type { Oracle } from "#explore.ts"
 import { failureText } from "#failure.ts"
@@ -147,22 +148,24 @@ export type RunRequest = Readonly<{
 export const WORKER_ENTRY = `${import.meta.dirname}/worker-entry.ts`
 
 /**
- * Which workers a run's cases go to: its stack, whether they start V8's precise coverage before loading any module (a
- * guided property's), so only a guided property's workers pay for counting blocks, and what its properties are known to
+ * Which workers a run's cases go to: its stack, the mode their coverage starts in before they load any module (its
+ * property's, coverage.ts CoverageMode), so only a guided property's workers pay for counting blocks and only a
+ * property that counts calls runs where they are counted, and what its properties are known to
  * do past their keys (Conduct), so a worker an observer makes unclean runs no property whose verdict could be kept, and
  * a reader's reads join no clean property's trace.
  */
-type Workers = readonly [stack: Stack, guide: "notes" | "blocks", conduct: Conduct]
+type Workers = readonly [stack: Stack, coverage: CoverageMode, conduct: Conduct]
 
 /** The workers a property's run on `stack` takes its cases to, `conduct` what it is known to do past its key. */
 const workersOf = (stack: Stack, found: Discovered, conduct: Conduct): Workers => [
 	stack,
-	found.property.guide.kind,
+	found.property.coverage,
 	conduct
 ]
 
 /** A kind of workers as a key. */
-const labelOfWorkers = ([stack, guide, conduct]: Workers): string => `${stack}/${guide}/${conduct}`
+const labelOfWorkers = ([stack, coverage, conduct]: Workers): string =>
+	`${stack}/${coverage}/${conduct}`
 
 /** The flags a stack's workers run under: this process's, and the small stack's on top for the small stack. */
 const flagsOf = (stack: Stack): ReadonlyArray<string> => {
@@ -435,7 +438,7 @@ export const runPackage = (
 						: []
 					const pooling = yield* Effect.sync(() => process.cpuUsage())
 					/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
-					const specOf = ([stack, guide]: Workers): Omit<PoolSpec, "places"> => ({
+					const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> => ({
 						entry: WORKER_ENTRY,
 						root: request.root,
 						cwd: request.root,
@@ -443,7 +446,7 @@ export const runPackage = (
 						compile: sharedStore,
 						execArgv: flagsOf(stack),
 						served: Option.none(),
-						guide,
+						coverage,
 						runs: values,
 						stall: needStallMillis,
 						bounding: "summed"
@@ -590,7 +593,7 @@ const tokenPropertyOf = (
 			places: placesOf(widthOf(1)),
 			execArgv: flagsOf(named.stack),
 			served: Option.none(),
-			guide: "notes",
+			coverage: servingOf(Arr.map(found, (discovered) => discovered.property.coverage)),
 			runs: values,
 			stall: needStallMillis,
 			bounding: "summed"

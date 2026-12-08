@@ -48,7 +48,7 @@ const heldAsProgram = (root: string, held: string, pidFile: string, childFile: s
 				places: placesOf(widthOf(1)),
 				execArgv: process.execArgv,
 				served: Option.none(),
-				guide: "notes",
+				coverage: "none",
 				runs: [],
 				stall: 3_600_000,
 				bounding: "summed"

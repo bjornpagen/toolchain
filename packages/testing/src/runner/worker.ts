@@ -13,6 +13,7 @@ import {
 	Schema,
 	Scope
 } from "effect"
+import { CallCounter, processCalls } from "#calls.ts"
 import { cpuOf } from "#cpu.ts"
 import {
 	holdingsOf,
@@ -58,7 +59,6 @@ import { providedOf, RunValues } from "#runner/services.ts"
 import { runOfLabel } from "#runner/stack.ts"
 import { childrenCpuNow, childrenSince } from "#runner/usage.ts"
 import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
-import { startProcessCoverage } from "#sense.ts"
 
 /**
  * A worker of the pool: a child process the parent forks, one for every two CPUs of the run's allowance (testWorkers), warm across properties. It loads the package's
@@ -73,10 +73,10 @@ import { startProcessCoverage } from "#sense.ts"
  * need did not open) gives every case of it here that one outcome. When the parent retires a property (its search
  * ended), after the units of it sent before, the worker runs the first evaluation it ran of it again, warm, and tells
  * the parent what its first case spent cold beyond what it spends warm (protocol.ts Rerun), then releases the needs no
- * other property readied here uses. When its run guides a search by blocks, it starts
- * V8's precise coverage before it loads any module.
+ * other property readied here uses. Its coverage started in the mode it was forked for, before it loaded any module
+ * (runner/coverage-entry.ts), and every check it runs counts calls under its counter (calls.ts CallCounter).
  *
- *   node runner/worker-entry.ts <package root> <index> <workers> <notes | blocks>
+ *   node runner/worker-entry.ts <package root> <index> <workers> <none | calls | blocks>
  */
 
 /** One unit the parent sent: its id, and the batch it evaluates. */
@@ -99,7 +99,7 @@ const Arguments = Schema.Tuple([
 	Schema.String,
 	Schema.FiniteFromString,
 	Schema.FiniteFromString,
-	Schema.Literals(["notes", "blocks"])
+	Schema.Literals(["none", "calls", "blocks"])
 ])
 
 /** Sends a message to the parent over the IPC channel the worker was forked with, now. */
@@ -117,12 +117,9 @@ const millisPerSecond = 1000
 const millisOf = (spent: NodeJS.CpuUsage): number => cpuOf(spent).work
 
 const main = Effect.gen(function* () {
-	const [root, index, workers, guide] = yield* Schema.decodeUnknownEffect(Arguments)(
+	const [root, index, workers] = yield* Schema.decodeUnknownEffect(Arguments)(
 		Arr.drop(process.argv, 2)
 	)
-	if (guide === "blocks") {
-		yield* startProcessCoverage
-	}
 	guardChildren(childReader)
 	guardRunnerOwn(inInfrastructure)
 	guardCollecting(collectingNow)
@@ -257,6 +254,7 @@ const main = Effect.gen(function* () {
 		doneOf(made, given).pipe(
 			Effect.provideService(NeedCache, cache),
 			Effect.provideService(Perception, perception),
+			Effect.provideService(CallCounter, processCalls),
 			Effect.provideService(Stopped, stopped),
 			Effect.provideService(LateUses, {
 				report: (order, printed) => {
