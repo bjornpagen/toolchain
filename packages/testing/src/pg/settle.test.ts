@@ -97,8 +97,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 				yield* removedAtEnd(cluster)
 				const family = yield* familyIn(cluster, testWorkers)
 				const members = yield* settledWhole(family)
-				const read = yield* membersRunning(family)
-				const atPorts = yield* Effect.forEach(read, (member) => memberAtPort(family, member.port))
+				const held = yield* familyHeld(family)
+				const read = yield* membersRunning(held)
+				const atPorts = yield* Effect.forEach(read, (member) => memberAtPort(held, member.port))
 				const claims = yield* portsHeld(family)
 				const first = Arr.headNonEmpty(members)
 				const bin = yield* serverBin({ cluster: family.name, doing: "the property" })
@@ -112,9 +113,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 					],
 					{ cluster: family.name, doing: "changing a setting behind the spec's back" }
 				)
-				const refusedAfterChange = yield* failedOf(memberRead(family, 0))
+				const refusedAfterChange = yield* failedOf(memberRead(held, 0))
 				yield* settled(family, processSettler)
-				const readAgain = yield* membersRunning(family)
+				const readAgain = yield* membersRunning(held)
 				yield* adminSql(
 					bin,
 					{ socket: first.socket, port: first.port },
@@ -140,7 +141,7 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 					],
 					{ cluster: family.name, doing: "reading its relation promotion" }
 				)
-				const refusedAfterUnstated = yield* failedOf(memberRead(family, 0))
+				const refusedAfterUnstated = yield* failedOf(memberRead(held, 0))
 				yield* settled(family, processSettler)
 				const unstatedLeft = yield* adminSql(
 					bin,
@@ -430,7 +431,7 @@ export const aReadStartsNothingANeedItsOwnMember = property.exhaust(finite(shape
 				const held = yield* familyHeld(family)
 				const names = memberNames(family)
 				const refused = yield* Effect.forEach(names, (_, index) =>
-					failedOf(memberRead(family, index))
+					failedOf(memberRead(held, index))
 				)
 				const active = yield* Effect.forEach(names, unitActive)
 				const data = yield* Effect.forEach(names, (name) =>
@@ -489,14 +490,14 @@ export const runsOfTwoWidthsKeepTheirOwnFamilies = property.exhaust(finite(width
 					width.move === "wider" ? [widths.narrow, widths.wide] : [widths.wide, widths.narrow]
 				const settledFor = yield* familyIn(cluster, before)
 				yield* settledWhole(settledFor)
-				yield* familyHeld(settledFor)
-				const first = yield* memberRead(settledFor, 0)
+				const heldFor = yield* familyHeld(settledFor)
+				const first = yield* memberRead(heldFor, 0)
 				const postmasterBefore = yield* postmasterOf(first)
 				const reached = familyOf(cluster, settledFor.checkout, settledFor.homes, after)
 				const names = memberNames(reached)
 				const held = yield* familyHeld(reached)
 				const refusedBefore = yield* Effect.forEach(names, (_, index) =>
-					failedOf(memberRead(reached, index))
+					failedOf(memberRead(held, index))
 				)
 				const brought = yield* Effect.forEach(names, (_, index) =>
 					memberBroughtUp(held, index, joinedSettler)
@@ -504,9 +505,9 @@ export const runsOfTwoWidthsKeepTheirOwnFamilies = property.exhaust(finite(width
 				const recorded = yield* stateWidth(reached)
 				const recordedBefore = yield* stateWidth(settledFor)
 				const refusedAfter = yield* Effect.forEach(names, (_, index) =>
-					failedOf(memberRead(reached, index))
+					failedOf(memberRead(held, index))
 				)
-				const otherRefused = yield* failedOf(memberRead(settledFor, 0))
+				const otherRefused = yield* failedOf(memberRead(heldFor, 0))
 				const postmasterAfter = yield* postmasterOf(first)
 				assert.deepEqual(
 					{
@@ -571,9 +572,9 @@ export const aSettleUnitSettlesAtTheWidthItIsGiven = property.exhaust(finite(int
 				yield* removedAtEnd(cluster)
 				const family = yield* familyIn(cluster, widths.wide)
 				yield* familySettled(family)
-				yield* familyHeld(family)
+				const held = yield* familyHeld(family)
 				yield* settledAsItsUnit(family, index, 2 * (widths.wide + 1))
-				const read = yield* memberRead(family, index)
+				const read = yield* memberRead(held, index)
 				assert.deepEqual(read.name, Arr.getUnsafe(memberNames(family), index))
 			})
 		),

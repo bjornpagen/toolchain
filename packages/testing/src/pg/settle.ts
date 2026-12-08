@@ -9,6 +9,7 @@ import {
 	Record as Rec,
 	Redacted,
 	Result,
+	type Scope,
 	String as Str
 } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
@@ -697,12 +698,13 @@ const memberIn = (state: FamilyState, index: number, step: Step) =>
 	)
 
 /**
- * Member `index` of `family` as a run reads it from `state`, writing nothing: its socket and port, its settings against
- * its spec's and its template claims table. A member whose unit runs no server, or that holds a setting other than its
- * spec states, fails, naming `toolchain-pg settle`.
+ * Member `index` of `family`, which this process holds (hold.ts HeldFamily), so no member of it is stopping, as a run
+ * reads it from `state`, writing nothing: its socket and port, its settings against its spec's and its template claims
+ * table. A member whose unit runs no server, or that holds a setting other than its spec states, fails, naming
+ * `toolchain-pg settle`.
  */
 const memberReadIn = (
-	family: CheckoutFamily,
+	family: HeldFamily,
 	state: FamilyState,
 	index: number
 ): Effect.Effect<PgMember, ClusterFailed, Platform> =>
@@ -750,14 +752,15 @@ const memberReadIn = (
 	})
 
 /**
- * Member `index` of `family` as a run reads it, writing nothing: what its family's state holds for it (the owner's
- * password, its port, and over TLS the CA the workbench's part names and the family's unrelated CA), its socket, its
- * settings against its spec's and its template claims table. A member whose unit runs no server, whose port its family
- * does not claim, or that holds a setting other than its spec states, fails, naming `toolchain-pg settle`. A read
- * starts nothing and changes no server: a worker's first need brings up its own member (memberBroughtUp).
+ * Member `index` of `family`, which this process holds (hold.ts HeldFamily), as a run reads it, writing nothing: what its
+ * family's state holds for it (the owner's password, its port, and over TLS the CA the workbench's part names and the
+ * family's unrelated CA), its socket, its settings against its spec's and its template claims table. A member whose
+ * unit runs no server, whose port its family does not claim, or that holds a setting other than its spec states, fails,
+ * naming `toolchain-pg settle`. A read starts nothing and changes no server: a worker's first need brings up its own
+ * member (memberBroughtUp). Held, a member it reads runs while the hold lasts, and none is read mid-stop.
  */
 export const memberRead = (
-	family: CheckoutFamily,
+	family: HeldFamily,
 	index: number
 ): Effect.Effect<PgMember, ClusterFailed, Platform> =>
 	Effect.flatMap(familyState(family, { cluster: family.name, doing: "reading it" }), (state) =>
@@ -765,13 +768,13 @@ export const memberRead = (
 	)
 
 /**
- * The member of `family` whose port its family's claims give as `port` (over its socket alone every member is at
- * PostgreSQL's default port, so the first), read as a run reads it (memberRead), reading no other member: what a process
- * its parent lent a member by its port reaches (grizzle's command line children, which read a member a command). A port
- * no member of the family is at fails, naming the members' ports.
+ * The member of `family`, which this process holds (hold.ts HeldFamily), whose port its family's claims give as `port`
+ * (over its socket alone every member is at PostgreSQL's default port, so the first), read as a run reads it
+ * (memberRead), reading no other member: what a process its parent lent a member by its port reaches (grizzle's command
+ * line children, which read a member a command). A port no member of the family is at fails, naming the members' ports.
  */
 export const memberAtPort = (
-	family: CheckoutFamily,
+	family: HeldFamily,
 	port: number
 ): Effect.Effect<PgMember, ClusterFailed, Platform> =>
 	Effect.gen(function* () {
@@ -792,12 +795,13 @@ export const memberAtPort = (
 	})
 
 /**
- * `family`'s members that run now, in member order, each read as a run reads it (memberRead): a member whose socket
- * directory holds no socket, its unit stopped or never started, is not among them. What collection reads
- * (resources/collect.ts) and `toolchain-pg check`: a family runs only the members its runs' workers reached.
+ * `family`'s members that run now, which this process holds (hold.ts HeldFamily), in member order, each read as a run
+ * reads it (memberRead): a member whose socket directory holds no socket, its unit stopped or never started, or stopped
+ * as the hold was made, is not among them. What collection reads (resources/collect.ts) and `toolchain-pg check`, each
+ * width's family held first (membersRunningAt): a family runs only the members its runs' workers reached.
  */
 export const membersRunning = (
-	family: CheckoutFamily
+	family: HeldFamily
 ): Effect.Effect<ReadonlyArray<PgMember>, ClusterFailed, Platform> =>
 	Effect.gen(function* () {
 		const step: Step = { cluster: family.name, doing: "reading the members that run" }
@@ -880,7 +884,7 @@ export const memberSettled = (
 			if (cluster.network.kind === "tls") {
 				yield* portFree(name, port, at)
 			}
-			yield* familyHeld(family)
+			const held = yield* familyHeld(family)
 			yield* freedForgotten(family.homes.data, name, at)
 			yield* seededFromImage(family, name, at)
 			const ranBefore = yield* Effect.isSuccess(socketNow(name, at))
@@ -923,7 +927,7 @@ export const memberSettled = (
 				}
 				yield* leaseRestarted(family, name, at)
 			}
-			return yield* memberReadIn(family, state, index)
+			return yield* memberReadIn(held, state, index)
 		})
 	)
 
@@ -1006,17 +1010,19 @@ export const familiesAsSettled = (
 	familiesAt(cluster, checkout, homes)
 
 /**
- * The members that run of every family of `cluster` at `checkout` in `homes` (familiesAsSettled, membersRunning): what
- * collection reads, before a run as after it, whatever width the families were settled at.
+ * The members that run of every family of `cluster` at `checkout` in `homes` (familiesAsSettled, membersRunning), each
+ * family held by this process for the enclosing scope first (hold.ts familyHeld), so every member it answers runs while
+ * the scope is open, whatever other hold of it ends meanwhile, and none is read mid-stop: what collection reads, before
+ * a run as after it, whatever width the families were settled at.
  */
 export const membersRunningAt = (
 	cluster: LocalCluster,
 	checkout: Checkout,
 	homes: Homes
-): Effect.Effect<ReadonlyArray<PgMember>, ClusterFailed, Platform> =>
+): Effect.Effect<ReadonlyArray<PgMember>, ClusterFailed, Platform | Scope.Scope> =>
 	Effect.map(
 		Effect.flatMap(familiesAsSettled(cluster, checkout, homes), (families) =>
-			Effect.forEach(families, membersRunning)
+			Effect.forEach(families, (family) => Effect.flatMap(familyHeld(family), membersRunning))
 		),
 		Arr.flatten
 	)

@@ -393,3 +393,130 @@ export const hbaHeld = (family: CheckoutFamily) => {
 			})
 	)
 }
+
+/**
+ * Member `name`'s stops held for the enclosing scope: a transient unit of `family`'s repository's slice,
+ * `<member>-stop-held.service`, ordered after the member's unit (After=) and running `sleep infinity`, is started and
+ * its stop begun (`systemctl --user stop --no-block`), a stop that runs a shell reading a FIFO in `scratch` this process
+ * holds open for reading and writing. systemd orders stops in the reverse of starts, so a stop of the member waits for
+ * that unit's, and none can end while the scope is open: as it closes, a line is written into the FIFO, so the unit's
+ * stop ends and the member's with it, the unit's stop waited on (`systemctl --user stop`) and the FIFO closed. No clock
+ * decides how long a stop is held, and nothing but the stopping units waits.
+ */
+export const stopHeld = (family: CheckoutFamily, name: string, scratch: string) =>
+	Effect.gen(function* () {
+		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const fs = process.getBuiltinModule("node:fs")
+		const unit = `${name}-stop-held.service`
+		const fifo = `${scratch}/${name}-stop-held`
+		yield* Effect.acquireRelease(
+			Effect.sync(() => {
+				process.getBuiltinModule("node:child_process").execFileSync("mkfifo", ["-m", "0600", fifo])
+				return fs.openSync(fifo, fs.constants.O_RDWR)
+			}),
+			(fd) =>
+				Effect.ensuring(
+					Effect.andThen(
+						Effect.sync(() => fs.writeSync(fd, "go\n")),
+						Effect.ignore(
+							spawner.exitCode(ChildProcess.make("systemctl", ["--user", "stop", unit]))
+						)
+					),
+					Effect.sync(() => fs.closeSync(fd))
+				)
+		)
+		const started = yield* Effect.orDie(
+			spawner.exitCode(
+				ChildProcess.make("systemd-run", [
+					"--user",
+					"--quiet",
+					"--collect",
+					`--unit=${unit}`,
+					`--slice=${sliceOf(family.cluster)}`,
+					"-p",
+					`After=${unitOf(name)}`,
+					"-p",
+					"TimeoutStopSec=infinity",
+					"-p",
+					`ExecStop=/bin/sh -c 'read -r _ < ${fifo}'`,
+					"--",
+					"sleep",
+					"infinity"
+				])
+			)
+		)
+		if (started !== 0) {
+			return yield* Effect.die(`${unit} was not started: systemd-run exited ${started}`)
+		}
+		yield* Effect.orDie(
+			spawner.exitCode(ChildProcess.make("systemctl", ["--user", "stop", "--no-block", unit]))
+		)
+	})
+
+/**
+ * Member `name`'s lease's stop begun (`systemctl --user stop --no-block`), as the end of its family's last hold begins
+ * it (hold.ts leaseArgv StopWhenUnneeded=), and with it the member's stop (PropagatesStopTo=), queued in the same
+ * transaction.
+ */
+export const leaseStopBegun = (name: string) =>
+	Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+		Effect.asVoid(
+			Effect.orDie(
+				spawner.exitCode(
+					ChildProcess.make("systemctl", ["--user", "stop", "--no-block", leaseOf(name)])
+				)
+			)
+		)
+	)
+
+/**
+ * The wait, however long, until a start job of a hold's wait for its members' jobs (hold.ts jobsEnded,
+ * `<family>-hold-<random>-jobs.service`) waits on a job of member `name`'s unit: the manager's jobs of that unit read
+ * (`systemctl --user list-jobs --after`, each job's line followed by a line for each job it blocks) until one blocks
+ * such a start. A wait that runs no hold's wait never ends, so a property races it against what it waits on.
+ */
+export const holdWaitingOn = (
+	family: CheckoutFamily,
+	name: string
+): Effect.Effect<void, never, ChildProcessSpawner.ChildProcessSpawner> =>
+	Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) => {
+		const blocks = Effect.map(
+			Effect.orDie(
+				spawner.string(
+					ChildProcess.make("systemctl", [
+						"--user",
+						"list-jobs",
+						"--after",
+						"--no-legend",
+						"--plain",
+						unitOf(name)
+					])
+				)
+			),
+			(lines) =>
+				Arr.some(
+					Str.split("\n")(lines),
+					(line) =>
+						Str.includes(`(${family.name}-hold-`)(line) &&
+						Str.includes("-jobs.service/start)")(line)
+				)
+		)
+		const waiting: Effect.Effect<void> = Effect.flatMap(blocks, (blocked) =>
+			blocked ? Effect.void : Effect.suspend(() => waiting)
+		)
+		return waiting
+	})
+
+/** A member as a read of systemd's finds it: active with no job pending, stopping or starting, or stopped. */
+export type MemberNow = "running" | "in a job" | "stopped"
+
+/** Each member of `family` as systemd says it is now (MemberNow). */
+export const membersNow = (family: CheckoutFamily) =>
+	Effect.forEach(memberNames(family), (name) =>
+		Effect.map(unitNow(unitOf(name)), (now): MemberNow => {
+			if (Str.isNonEmpty(now.job) && now.job !== "0") {
+				return "in a job"
+			}
+			return now.state === "active" ? "running" : "stopped"
+		})
+	)

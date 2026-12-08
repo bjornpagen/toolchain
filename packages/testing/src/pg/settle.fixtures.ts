@@ -542,6 +542,21 @@ export const widthCluster = (kind: WidthCase["family"]) =>
 	)
 
 /**
+ * A case's cluster spread a member a worker over its socket, a room for its workers, its family reached at the wide
+ * width (widths.wide): two members whatever this run's width, where clusterOf's spread family has one on a run of one
+ * worker, so a property of one member among others reads its first and its last apart.
+ */
+export const pairCluster = clusterSized(
+	{
+		tls: false,
+		family: { kind: "spread", workersPerMember: 1 },
+		room: { kind: "perWorker", targets: caseRoomTargets },
+		preload: []
+	},
+	widths.wide
+)
+
+/**
  * A family's settles run in this process as a worker that finds its family's settle unit running runs them
  * (settle.ts unitSettler): the family's state settled, as the first asker's unit settles it, and then refused, as
  * systemd refuses to start that unit again while it runs and the joiner's wait answers nothing of how it ended; and the

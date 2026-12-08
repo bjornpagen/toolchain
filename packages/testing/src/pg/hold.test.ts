@@ -24,14 +24,27 @@ import {
 	membersHeld,
 	runEnded,
 	hbaHeld,
+	holdWaitingOn,
+	leaseStopBegun,
+	type MemberNow,
+	membersNow,
 	runningStartsOf,
 	runStarted,
 	spreadShape,
+	stopHeld,
 	whichMember
 } from "#pg/hold.fixtures.ts"
 import { familyHeld, leaseRestarted, leaseStarted } from "#pg/hold.ts"
-import { clusterOf, failedOf, familyIn, removedAtEnd } from "#pg/settle.fixtures.ts"
-import { familySettled } from "#pg/settle.ts"
+import {
+	clusterOf,
+	failedOf,
+	familyIn,
+	pairCluster,
+	removedAtEnd,
+	settledWhole,
+	widths
+} from "#pg/settle.fixtures.ts"
+import { familySettled, membersRunning } from "#pg/settle.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { exitOf } from "#runner/pool.fixtures.ts"
@@ -293,6 +306,88 @@ export const aLeasedRestartWaitsInNoStartJob = property.exhaust(finite(whichMemb
 			original: '\t\t\t\t"Type=exec",\n',
 			replacement: '\t\t\t\t"Type=oneshot",\n',
 			why: "The member's restart is waited on by a client inside its unit's start, a oneshot's, so a lease's stop ordered after that unit waits on its start while the restart waits on the stop: no job of the account's manager runs (2026-11-26 06:20Z, 147 jobs)."
+		}
+	]
+})
+
+export const aHoldMidStopWaitsForTheStop = property.exhaust(finite(whichMember), {
+	box: "a family of two members settled whole and held, each running under its lease, one of them, its first or its last, stopping by its lease's stop while systemd holds that stop (stopHeld), and a hold of the family made meanwhile, its members and the members that run read through it as it is handed out",
+	needs: { directory: Scratch.dir },
+	situations: [],
+	check:
+		({ directory }) =>
+		(which) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const scratch = yield* directory
+					const cluster = yield* pairCluster
+					yield* removedAtEnd(cluster)
+					const family = yield* familyIn(cluster, widths.wide)
+					yield* settledWhole(family)
+					const names = memberNames(family)
+					const name = which === "first" ? Arr.headNonEmpty(names) : Arr.lastNonEmpty(names)
+					yield* Effect.forEach(
+						names,
+						(member) =>
+							leaseStarted(family, member, { cluster: family.name, doing: "starting it" }),
+						{ discard: true }
+					)
+					const { holding, waited } = yield* Effect.scoped(
+						Effect.gen(function* () {
+							yield* stopHeld(family, name, scratch)
+							yield* leaseStopBegun(name)
+							const forked = yield* Effect.forkChild(
+								Effect.scoped(
+									Effect.gen(function* () {
+										const held = yield* familyHeld(family)
+										const members = yield* membersNow(family)
+										const running = yield* membersRunning(held)
+										return { members, running: Arr.map(running, (member) => member.name) }
+									})
+								)
+							)
+							const first = yield* Effect.raceFirst(
+								Effect.as(Fiber.await(forked), false),
+								Effect.as(holdWaitingOn(family, name), true)
+							)
+							return { holding: forked, waited: first }
+						})
+					)
+					const handedOut = yield* Fiber.join(holding)
+					assert.deepEqual(
+						{ waited, handedOut },
+						{
+							waited: true,
+							handedOut: {
+								members: Arr.map(names, (member): MemberNow =>
+									member === name ? "stopped" : "running"
+								),
+								running: Arr.filter(names, (member) => member !== name)
+							}
+						},
+						"a hold made while a member's stop is held is handed out only once that stop has ended, the member read as stopped and no member that runs read stopping"
+					)
+				})
+			),
+	oracle: {
+		kind: "specification",
+		name: "a hold is handed out only once every job of its members pending as it was made has ended (hold.ts jobsEnded): a hold made while a member's stop has begun waits on that stop, so the member it hands out is stopped, never stopping, and the members that run read through it are the ones that stay up while it lasts"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/pg/hold.ts",
+			original:
+				"\t\tEffect.tap(Effect.acquireRelease(holderMade(family), holderEnded), (holder) =>\n\t\t\tjobsEnded(family, holder)\n\t\t),\n",
+			replacement: "\t\tEffect.acquireRelease(holderMade(family), holderEnded),\n",
+			why: "A hold is handed out as soon as its scope is made, as it was: a hold made as the last before it ends, its leases' stops stopping their members, hands out a member mid-stop, which a collection then reads and loses mid-read (grizzle's gate runs, 2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, the stopping member read as running."
+		},
+		{
+			file: "packages/testing/src/pg/hold.ts",
+			original:
+				'\t\t\t...Arr.flatMap(memberNames(family), (name) => ["-p", `After=${unitOf(name)}`]),\n',
+			replacement: '\t\t\t"-p",\n\t\t\t`After=${unitOf(Arr.headNonEmpty(memberNames(family)))}`,\n',
+			why: "A hold waits on its first member's jobs alone, so a hold made while a later member stops hands that member out mid-stop; the property fails where the last member's stop is held."
 		}
 	]
 })

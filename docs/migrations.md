@@ -2,6 +2,25 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a member is read only through a hold of its family (2026-12-08)
+
+A collection read a member mid-stop: the hold it made of the family began as the last hold before it ended, that
+hold's leases' stops already queued, and its read of member 0 lost the server under it (21 logs of grizzle's gate
+runs: "server closed the connection unexpectedly"). Now a hold is handed out only once every job of its members pending
+as it was made has ended (`pg/hold.ts` jobsEnded: `<hold>-jobs.service`, ordered after each member's unit, waited on by
+`systemd-run --wait`), so a member it hands out runs or is stopped, never stopping; and every read of a member takes a
+hold, as a bring-up does. `PgCluster.running` holds its own family first, then each width's it reads, for the
+service's life, so a run's two collections read what neither the run's end nor another hold's stops under them.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Read through a hold**: `memberRead`, `memberAtPort` and `membersRunning` take a `HeldFamily` (`familyHeld`'s), as
+   `memberBroughtUp` does. A process that reads a member holds its family for the read:
+   `Effect.scoped(Effect.flatMap(familyHeld(family), (held) => memberAtPort(held, port)))` where it read
+   `memberAtPort(family, port)`.
+2. **`familyHeld` needs `ChildProcessSpawner`** beside its `Scope` (its wait runs `systemd-run`), which `Platform`
+   (`@bjornpagen/testing/pg`) holds.
+
 ## Consumer migration: a property that counts calls says so in its needs (2026-12-08)
 
 V8 counts one call twice in a function whose tier-up was asked for before its process's precise coverage started, or

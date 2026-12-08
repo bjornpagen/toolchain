@@ -528,7 +528,7 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 			file: "packages/testing/src/resources/cluster.ts",
 			original: "\t\t\t\tconst running = Effect.flatMap(held, (reached) =>\n",
 			replacement: "\t\t\t\tconst running = Effect.flatMap(family, (reached) =>\n",
-			why: "Collection reads the members that run unheld, as it did, so the run's last worker's end stops them under the collection after the run, which failed mid-read in 21 logs of grizzle's gate runs (2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, every member stopping once the worker let go."
+			why: "Collection holds only the families already settled as it reads, not its own first, so the collection before the run holds none of the family the run settles and the run's last worker's end stops its members before the collection after the run reads them, which failed mid-read in 21 logs of grizzle's gate runs (2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, every member stopping once the worker let go."
 		},
 		{
 			file: "packages/testing/src/runner/run.ts",

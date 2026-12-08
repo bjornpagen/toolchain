@@ -244,12 +244,14 @@ const commands = (
 			),
 		check: () =>
 			Effect.as(
-				Effect.flatMap(membersRunningAt(cluster, checkout, homes), (members) =>
-					Console.log(
-						`as its spec states: ${Arr.join(
-							Arr.map(members, (member) => member.name),
-							", "
-						)}`
+				Effect.scoped(
+					Effect.flatMap(membersRunningAt(cluster, checkout, homes), (members) =>
+						Console.log(
+							`as its spec states: ${Arr.join(
+								Arr.map(members, (member) => member.name),
+								", "
+							)}`
+						)
 					)
 				),
 				0

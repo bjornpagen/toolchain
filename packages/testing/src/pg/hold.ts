@@ -28,6 +28,12 @@ import { type ClusterFailed, failed, type Step, unitAwaited } from "#pg/server.t
  *   shell reads the end of its input and exits, and the scope, empty, ends. A hold binds to the process, never to a
  *   unit it runs in: a terminal's scope lives for days, and a unit's service may run many runs.
  *
+ * - A hold is handed out (HeldFamily) only once every job of its members that systemd held as the hold was made has
+ *   ended (jobsEnded): a hold made as the last hold before it ends, its leases' stops stopping their members, waits for
+ *   those stops, so a member is never read mid-stop, whichever process reads it. A member is read only through a held
+ *   family (settle.ts memberRead, memberAtPort, membersRunning take HeldFamily): one that runs as it is read runs while
+ *   the hold lasts, and one whose stop had begun is stopped, its data gone with it in memory, and is brought up fresh.
+ *
  * So a member is started only while its lease is active, stopped as its lease stops, its lease active only while some
  * hold wants it, and a hold only while its process lives; systemd counts the holds, so a run's workers, and two runs of
  * one checkout, share members, and the last hold's end stops them, a member in memory taking its data with its stop
@@ -38,9 +44,11 @@ import { type ClusterFailed, failed, type Step, unitAwaited } from "#pg/server.t
 export const leaseOf = (name: string): string => `${name}-lease.service`
 
 /**
- * A family that this process holds for the enclosing scope (familyHeld), so every member of it it brings up stays up
- * while the scope is open: what a worker's first need takes (settle.ts memberBroughtUp), whose read after a settle finds
- * the member the settle started only while some process holds it.
+ * A family that this process holds for the enclosing scope (familyHeld), no member of it stopping: every job of its
+ * members pending as the hold was made has ended (jobsEnded), so a member of it that runs stays up while the scope is
+ * open, and none is stopping. The one handle a member is read through (settle.ts memberRead, memberAtPort,
+ * membersRunning) and brought up through (memberBroughtUp): a read without a hold, or of a member mid-stop, is no call
+ * there is.
  */
 export type HeldFamily = CheckoutFamily & Brand.Brand<"HeldFamily">
 
@@ -126,15 +134,55 @@ const holderEnded = (holder: Holder): Effect.Effect<void> =>
 	})
 
 /**
- * `family` held by this process for the enclosing scope: a hold of its own (holderMade), wanting every member's lease,
- * which ends as the scope closes or as this process ends, however it ends. While it lasts, every member of the family
- * that a lease started stays up; once the last hold of the family ends, systemd stops every lease no hold wants, and
- * each lease its member.
+ * Every job of `family`'s members that systemd holds once `holder`'s hold is made, run to its end: a transient unit of
+ * the family's repository's slice, `<hold>-jobs.service`, ordered after every member's unit (After=) and running
+ * /bin/true, made and waited on by `systemd-run --wait`. systemd starts a unit only once every job of each unit it is
+ * ordered after has ended, a stop's whatever the order, so the unit runs once each member's start, restart or stop
+ * pending then has ended: a member whose last hold ended just before, its lease's stop stopping it, is stopped, its
+ * data gone with it in memory, before the hold is handed out. No unit is ordered after it, so no job waits on it.
+ */
+const jobsEnded = (family: CheckoutFamily, holder: Holder) => {
+	const unit = `${Str.replace(/\.scope$/, "")(holder.unit)}-jobs.service`
+	return unitAwaited(
+		{
+			cluster: family.name,
+			doing: `waiting for its members' jobs as ${holder.unit} holds it: ${unit}`
+		},
+		unit,
+		ChildProcess.make("systemd-run", [
+			"--user",
+			"--quiet",
+			"--collect",
+			"--wait",
+			`--unit=${unit}`,
+			`--slice=${sliceOf(family.cluster)}`,
+			...Arr.flatMap(memberNames(family), (name) => ["-p", `After=${unitOf(name)}`]),
+			"--",
+			"/bin/true"
+		])
+	)
+}
+
+/**
+ * `family` held by this process for the enclosing scope (HeldFamily): a hold of its own (holderMade), wanting every
+ * member's lease, which ends as the scope closes or as this process ends, however it ends, handed out once every job of
+ * its members pending as it was made has ended (jobsEnded). While it lasts, every member of the family that a lease
+ * started stays up; once the last hold of the family ends, systemd stops every lease no hold wants, and each lease its
+ * member.
  */
 export const familyHeld = (
 	family: CheckoutFamily
-): Effect.Effect<HeldFamily, ClusterFailed, Scope.Scope> =>
-	Effect.as(Effect.acquireRelease(holderMade(family), holderEnded), heldOf(family))
+): Effect.Effect<
+	HeldFamily,
+	ClusterFailed,
+	Scope.Scope | ChildProcessSpawner.ChildProcessSpawner
+> =>
+	Effect.as(
+		Effect.tap(Effect.acquireRelease(holderMade(family), holderEnded), (holder) =>
+			jobsEnded(family, holder)
+		),
+		heldOf(family)
+	)
 
 /**
  * What systemd-run is given to make member `name`'s lease (leaseOf) of `family` and start it: a transient unit in the

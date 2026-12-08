@@ -274,7 +274,9 @@ their 23 fail with a member a worker.
   holding process writes, so the hold ends with that process however it ends, a SIGKILL to its unit included. A run's
   worker holds its family from its first need to its end; a member's settle while it settles; `toolchain-pg settle`,
   `psql`, `admin` and `run` while they run. systemd counts the holds: the last one's end stops every lease no hold
-  wants, and each lease its member. The workbench's postgres@ unit takes no dependency at run time (systemd's
+  wants, and each lease its member. A hold is handed out only once every job of its members pending as it was made has
+  ended (`jobsEnded`: `<hold>-jobs.service`, ordered after each member's unit), so a member it hands out runs or is
+  stopped, never stopping, and every read of a member (`memberRead`, `memberAtPort`, `membersRunning`) takes one. The workbench's postgres@ unit takes no dependency at run time (systemd's
   set-property refuses BindsTo= on a loaded unit), and starts no member whose lease is not active (beefy da1e9fc), so
   the dependency lives in the lease, nothing starts or stops a member but its lease, and no cleanup stops one; and a hold binds to a
   process, never to the unit it runs in, since a terminal's scope lives for days and a service may run many runs.
