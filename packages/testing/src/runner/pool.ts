@@ -325,7 +325,8 @@ export type Bounding = "summed" | "per case"
  * ended and waits until each that ran a case of it has answered or ended, a worker running the first evaluation it ran
  * of the property again warm, so the property's readying there holds what its first case spent cold beyond that
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
- * worker that ended while it ran it again; how many cases each worker finished, how many
+ * worker that ended while it ran it again, the workers it tells those ready when it runs, whenever it was built (a run
+ * builds it before its search, runner/alone.ts searchedAlone's `ended`); how many cases each worker finished, how many
  * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); and
  * what each property observed (runner/observe.ts), by its label (Observed).
  */
@@ -741,46 +742,53 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		 * under that evaluation's bound and the grace, as it watches a unit's evaluation: a worker silent past it (a
 		 * property's code holding its main thread after its cases, a rerun that hangs) is ended, and its retire with it.
 		 * Only the pool's handling of its events runs it, after each event (a retire queued, a unit done or given back, a
-		 * retire answered), so no two retires of one worker are ever sent at once.
+		 * retire answered), so no two retires of one worker are ever sent at once. It reads the worker when it runs.
 		 */
 		const rerunNext = (worker: Worker): Effect.Effect<void> =>
-			Option.match(free(worker) ? Arr.head(worker.retiring) : Option.none(), {
-				onNone: () => Effect.void,
-				onSome: (retiring) =>
-					Effect.gen(function* () {
-						worker.retiring = Arr.drop(worker.retiring, 1)
-						send(worker, { kind: "retire", property: retiring.property })
-						const work = yield* watchedWork(worker)
-						const silence = yield* Effect.forkIn(
-							Effect.flatMap(
-								overrun(work, graced(evaluationBound(retiring.again, spec.bounding))),
-								(verdict) =>
-									Queue.offer(events, {
-										kind: "silent",
-										worker,
-										watched: { kind: "rerun", property: retiring.property },
-										overrun: verdict
-									})
-							).pipe(Effect.asVoid),
-							scope
-						)
-						worker.rerunning = Option.some({ retiring, silence })
-					})
-			})
+			Effect.suspend(() =>
+				Option.match(free(worker) ? Arr.head(worker.retiring) : Option.none(), {
+					onNone: () => Effect.void,
+					onSome: (retiring) =>
+						Effect.gen(function* () {
+							worker.retiring = Arr.drop(worker.retiring, 1)
+							send(worker, { kind: "retire", property: retiring.property })
+							const work = yield* watchedWork(worker)
+							const silence = yield* Effect.forkIn(
+								Effect.flatMap(
+									overrun(work, graced(evaluationBound(retiring.again, spec.bounding))),
+									(verdict) =>
+										Queue.offer(events, {
+											kind: "silent",
+											worker,
+											watched: { kind: "rerun", property: retiring.property },
+											overrun: verdict
+										})
+								).pipe(Effect.asVoid),
+								scope
+							)
+							worker.rerunning = Option.some({ retiring, silence })
+						})
+				})
+			)
 
-		/** Ends the retire a worker runs, as `ended` says: answered, none; or the report of the worker's end. */
-		const unwatchRerun = (worker: Worker, ended: Option.Option<string>) =>
-			Option.match(worker.rerunning, {
-				onNone: () => Effect.void,
-				onSome: (rerunning) =>
-					Effect.andThen(
-						Effect.sync(() => {
-							worker.rerunning = Option.none()
-							Deferred.doneUnsafe(rerunning.retiring.retired, Effect.succeed(ended))
-						}),
-						Fiber.interrupt(rerunning.silence)
-					)
-			})
+		/**
+		 * Ends the retire a worker runs, as `ended` says: answered, none; or the report of the worker's end. It reads the
+		 * worker when it runs.
+		 */
+		const unwatchRerun = (worker: Worker, ended: Option.Option<string>): Effect.Effect<void> =>
+			Effect.suspend(() =>
+				Option.match(worker.rerunning, {
+					onNone: () => Effect.void,
+					onSome: (rerunning) =>
+						Effect.andThen(
+							Effect.sync(() => {
+								worker.rerunning = Option.none()
+								Deferred.doneUnsafe(rerunning.retiring.retired, Effect.succeed(ended))
+							}),
+							Fiber.interrupt(rerunning.silence)
+						)
+				})
+			)
 
 		/** The units a worker was sent that it has not started: all but the one it runs. */
 		const unstartedOf = (worker: Worker) =>
@@ -1062,18 +1070,20 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}
 			})
 
-		/** Ends the judge of a worker's start (the "forked" event's), once it is ready or has ended. */
+		/** Ends the judge of a worker's start (the "forked" event's), once it is ready or has ended, reading it as it runs. */
 		const startJudged = (worker: Worker): Effect.Effect<void> =>
-			Option.match(worker.starting, {
-				onNone: () => Effect.void,
-				onSome: (judge) =>
-					Effect.andThen(
-						Effect.sync(() => {
-							worker.starting = Option.none()
-						}),
-						Fiber.interrupt(judge)
-					)
-			})
+			Effect.suspend(() =>
+				Option.match(worker.starting, {
+					onNone: () => Effect.void,
+					onSome: (judge) =>
+						Effect.andThen(
+							Effect.sync(() => {
+								worker.starting = Option.none()
+							}),
+							Fiber.interrupt(judge)
+						)
+				})
+			)
 
 		const handle = (event: Event): Effect.Effect<void> =>
 			Effect.gen(function* () {
@@ -1522,27 +1532,29 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		return {
 			evaluator,
 			retire: (property) =>
-				Effect.flatMap(
-					Effect.forEach(
-						Arr.filter(workers, (worker) => worker.ready && worker.child.connected),
-						(worker) =>
-							Option.match(Option.fromUndefinedOr(worker.ran.get(property)), {
-								onNone: () =>
-									Effect.sync(() => {
-										send(worker, { kind: "retire", property })
-										return Option.none<Deferred.Deferred<Option.Option<string>>>()
-									}),
-								onSome: (again) => {
-									const retired = Deferred.makeUnsafe<Option.Option<string>>()
-									worker.retiring = [...worker.retiring, { property, again, retired }]
-									return Effect.as(
-										Queue.offer(events, { kind: "retiring", worker }),
-										Option.some(retired)
-									)
-								}
-							})
-					),
-					(waits) => Effect.map(Effect.forEach(Arr.getSomes(waits), Deferred.await), Arr.getSomes)
+				Effect.suspend(() =>
+					Effect.flatMap(
+						Effect.forEach(
+							Arr.filter(workers, (worker) => worker.ready && worker.child.connected),
+							(worker) =>
+								Option.match(Option.fromUndefinedOr(worker.ran.get(property)), {
+									onNone: () =>
+										Effect.sync(() => {
+											send(worker, { kind: "retire", property })
+											return Option.none<Deferred.Deferred<Option.Option<string>>>()
+										}),
+									onSome: (again) => {
+										const retired = Deferred.makeUnsafe<Option.Option<string>>()
+										worker.retiring = [...worker.retiring, { property, again, retired }]
+										return Effect.as(
+											Queue.offer(events, { kind: "retiring", worker }),
+											Option.some(retired)
+										)
+									}
+								})
+						),
+						(waits) => Effect.map(Effect.forEach(Arr.getSomes(waits), Deferred.await), Arr.getSomes)
+					)
 				),
 			cases: Effect.sync(() => Arr.take(counts, workers.length)),
 			held: Effect.sync(() => Arr.take(scheduler.held(), workers.length)),
