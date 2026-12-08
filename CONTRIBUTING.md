@@ -2,7 +2,8 @@
 
 The toolchain is two workspace packages, `@bjornpagen/devtools` and `@bjornpagen/testing`, which every repository
 takes as the submodule `vendor/toolchain`. This file says how the checks run, here and in every repository that takes
-the toolchain; README.md says what a repository changes to take it.
+the toolchain; [README.md](README.md) introduces the packages and commands, and [docs/migrations.md](docs/migrations.md)
+lists what a repository changes when bumping its pin.
 
 ## When each check runs
 
