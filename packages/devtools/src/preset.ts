@@ -10,6 +10,7 @@ import {
 	ENVIRONMENT_PROPERTIES
 } from "#oxlint/environment.ts"
 import type { OptionsOf, Plugin } from "#oxlint/rule.ts"
+import { KEPT_TAGS } from "#oxlint/rules/no-comment.ts"
 import {
 	CLASS_RULE_IDS,
 	type ClassRuleId,
@@ -82,7 +83,8 @@ const PLUGINS = [
  * `@environment`, `@workload`, `@result`, `@decision`, `@revalidate`; a derived one's `@derivation`, `@from`; a
  * provisional one's `@guards`, `@measure`, `@origin`, `@recorded`), and `@formatConstant`, which marks a format's own
  * numbers as no limit; and `@stability`, the Effect language service's mark of an unstable API, which its
- * unstableApiUsage diagnostic reads. jsdoc/check-tag-names refuses any other tag.
+ * unstableApiUsage diagnostic reads. jsdoc/check-tag-names refuses any other tag but the tags of the comments a tool
+ * reads, which no-comment keeps (KEPT_TAGS): the JSX pragma TypeScript reads, a legal notice's and a bundler's.
  */
 const LIMIT_TAGS = [
 	"limitKind",
@@ -163,7 +165,7 @@ export const GENERIC_RULES = {
 		"eslint/prefer-template": "error",
 		"eslint/radix": "error",
 		"import/extensions": ["error", "always", { ignorePackages: true, checkTypeImports: true }],
-		"jsdoc/check-tag-names": ["error", { definedTags: [...LIMIT_TAGS] }],
+		"jsdoc/check-tag-names": ["error", { definedTags: [...LIMIT_TAGS, ...KEPT_TAGS] }],
 		"node/no-exports-assign": "error",
 		"oxc/approx-constant": "error",
 		"oxc/misrefactored-assign-op": "error",

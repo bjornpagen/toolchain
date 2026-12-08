@@ -19,7 +19,7 @@ import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/
 import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
 import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
 import { deadPathFindings } from "#workspace/dead-paths.ts"
-import { tsOnlyExtensionFindings } from "#workspace/extensions.ts"
+import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { parentSnapshot } from "#workspace/parent.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeOf } from "#workspace/root-files.ts"
@@ -35,7 +35,8 @@ import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-comp
  * holds every tsconfig to the Effect diagnostics the standard sets and the repository rejects (rejected-diagnostics),
  * the shared base to the installed @effect/tsgo's roster (diagnostic-roster), the root tsconfig to the one Effect
  * plugin block every package inherits (effect-plugin-block), each Effect-free package's tsconfig and manifest to
- * carrying no Effect (effect-free-packages), every file git shows to a TypeScript extension (ts-only-extensions), every
+ * carrying no Effect (effect-free-packages), every file git shows to a TypeScript extension, but a JSON file's loader
+ * and its declaration, each holding its code alone (ts-only-extensions, workspace/extensions.ts), every
  * oxlint override glob and exception path to naming a file (dead-paths), every root script named as a generic turbo
  * task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks), turbo.json
  * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs (turbo-compile-cache), and
@@ -119,7 +120,6 @@ const checkRepository = Effect.gen(function* () {
 		effectFree: config.effectFree,
 		rejectedDiagnostics: Record.keys(config.rejected.diagnostics)
 	})
-	const extensions = yield* tsOnlyExtensionFindings
 	const fs = yield* FileSystem.FileSystem
 	const read = (path: string) =>
 		fs
@@ -128,18 +128,20 @@ const checkRepository = Effect.gen(function* () {
 	const tracked = yield* gitFilesUnder(root)
 	const files = Arr.map(tracked, relativeTo(root))
 	const textsRead = yield* Effect.forEach(
-		Arr.filter(files, readsText),
+		Arr.filter(files, (path) => readsText(path) || readsLoaderText(path)),
 		(path) => Effect.map(read(path), (text) => [path, text] as const),
 		{ concurrency: "unbounded" }
 	)
 	const texts = new Map(textsRead)
+	const textOf = (path: string) => Option.fromUndefinedOr(texts.get(path))
+	const extensions = tsOnlyExtensionFindings({ root, files, textOf })
 	const overrides = yield* repositoryOverrides
 	const parent = yield* parentSnapshot(root)
 	const testSystem = testSystemFindings(
 		{
 			root,
 			files,
-			textOf: (path) => Option.fromUndefinedOr(texts.get(path)),
+			textOf,
 			parent,
 			lintConfig: LINT_CONFIG_FILE,
 			shapeExemptions: Arr.flatMap(overrides, (override) =>

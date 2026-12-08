@@ -6,18 +6,24 @@ import { ancestorsOf } from "#oxlint/syntax.ts"
 /** A stretch of the file's text. */
 type Span = Readonly<{ start: number; end: number }>
 
-/** The leads of the comments a tool reads: legal notices, bundler annotations, formatter ignores and the JSX pragma.
- * A directive counts only where it begins the comment. */
+/** The tags of the comments a tool reads, by name: legal notices, bundler annotations and the JSX pragma. The preset's
+ * jsdoc/check-tag-names admits each (preset.ts), so a JSDoc block this rule keeps for its tool is one that rule passes. */
+export const KEPT_TAGS = [
+	"license",
+	"preserve",
+	"__PURE__",
+	"__NO_SIDE_EFFECTS__",
+	"jsxImportSource"
+] as const
+
+/** The leads of the comments a tool reads: its tags, each after its `@`, and the bundler annotations and formatter
+ * ignores that are no tag. A directive counts only where it begins the comment. */
 const KEPT_LEADS: ReadonlyArray<string> = [
-	"@license",
-	"@preserve",
+	...Arr.map(KEPT_TAGS, (tag) => `@${tag}`),
 	"#__PURE__",
-	"@__PURE__",
 	"#__NO_SIDE_EFFECTS__",
-	"@__NO_SIDE_EFFECTS__",
 	"oxfmt-ignore",
-	"prettier-ignore",
-	"@jsxImportSource"
+	"prettier-ignore"
 ]
 
 /** The bundlers whose magic comments (`webpackChunkName: "x"`) steer a dynamic import. */
