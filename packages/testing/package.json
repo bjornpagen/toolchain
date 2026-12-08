@@ -75,6 +75,7 @@
 		"mutate": "toolchain-test mutate",
 		"pg": "toolchain-pg",
 		"codemod": "node scripts/codemod/main.ts",
+		"codemod:aimed": "node scripts/codemod/aimed.ts",
 		"codemod:budgets": "node scripts/codemod/budgets.ts"
 	},
 	"dependencies": {

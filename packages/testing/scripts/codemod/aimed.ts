@@ -108,8 +108,7 @@ const declaredOf = (repo: Repo, module: Module, name: string): Option.Option<Dec
 		}
 		if (
 			ts.isImportDeclaration(statement) &&
-			statement.importClause !== undefined &&
-			statement.importClause.namedBindings !== undefined &&
+			statement.importClause?.namedBindings !== undefined &&
 			ts.isNamedImports(statement.importClause.namedBindings) &&
 			ts.isStringLiteral(statement.moduleSpecifier)
 		) {
@@ -157,8 +156,12 @@ const listedOf = (
 				if (Result.isFailure(spread)) {
 					return spread
 				}
-				values.push(...spread.success.values)
-				from.push(...spread.success.from)
+				for (const listed of spread.success.values) {
+					values.push(listed)
+				}
+				for (const bound of spread.success.from) {
+					from.push(bound)
+				}
 				continue
 			}
 			const value = stringValueOf(element)
@@ -328,8 +331,12 @@ const entriesOf = (
 				if (Result.isFailure(mapped)) {
 					return Result.fail(mapped.failure)
 				}
-				entries.push(...mapped.success.entries)
-				rosters.push(...mapped.success.rosters)
+				for (const entry of mapped.success.entries) {
+					entries.push(entry)
+				}
+				for (const roster of mapped.success.rosters) {
+					rosters.push(roster)
+				}
 				continue
 			}
 			const pair = pairOf(element, Option.none())
@@ -542,19 +549,22 @@ const restatedDoc = (doc: string): string => {
 			)
 			if (rest !== "" && !Str.startsWith("steered")(rest)) {
 				derivations += 1
-				out.push(
-					...wrapped(
-						Arr.filter(Str.split(`@derivation ${rest}`, " "), Str.isNonEmpty),
-						`${parsed.value.indent}* `,
-						`${parsed.value.indent}*   `,
-						width
-					)
+				const rewrapped = wrapped(
+					Arr.filter(Str.split(`@derivation ${rest}`, " "), Str.isNonEmpty),
+					`${parsed.value.indent}* `,
+					`${parsed.value.indent}*   `,
+					width
 				)
+				for (const written of rewrapped) {
+					out.push(written)
+				}
 			}
 			at = paragraph.next
 			continue
 		}
-		out.push(...Arr.take(Arr.drop(lines, at), paragraph.next - at))
+		for (const kept of Arr.take(Arr.drop(lines, at), paragraph.next - at)) {
+			out.push(kept)
+		}
 		at = paragraph.next
 	}
 	const kept =
@@ -626,7 +636,7 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 		Effect.gen(function* () {
 			const manifest = path.join(repoDir, dir, "package.json")
 			const read = yield* Effect.option(fs.readFileString(manifest))
-			const parsed = Option.map(Option.flatMap(read, manifestOf), (manifest) => manifest.imports)
+			const parsed = Option.map(Option.flatMap(read, manifestOf), (held) => held.imports)
 			if (Option.isSome(parsed)) {
 				return Option.some([dir, parsed.value] as const)
 			}
@@ -678,8 +688,10 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 	const note = (module: Module, node: ts.Node, what: string) =>
 		rows.push({ file: module.file, line: lineAt(module, node.getStart(module.tree)), what })
 
-	// Every property-like call that reads an aimed space: a call whose first argument is a space resolving to an aimed
-	// call and whose second is an object literal stating situations (property.explore and its kin, a helper's call).
+	/**
+	 * Every property-like call that reads an aimed space: a call whose first argument is a space resolving to an aimed
+	 * call and whose second is an object literal stating situations (property.explore and its kin, a helper's call).
+	 */
 	const readers = new Map<ts.CallExpression, Array<Reader>>()
 	const aimedCalls: Array<readonly [Module, ts.CallExpression]> = []
 	for (const module of modules.values()) {
@@ -740,7 +752,6 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 		const derived =
 			Arr.isReadonlyArrayNonEmpty(calledBy) &&
 			Arr.every(calledBy, (reader) => restates(repo, reader, keys, aimsName))
-		// The record stands where the pairs were written: in the call, or as the const the call names.
 		Option.match(read.success.bound, {
 			onNone: () => {
 				module.edits.push({
@@ -775,7 +786,9 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 			)
 			continue
 		}
-		consumed.push(...read.success.rosters)
+		for (const roster of read.success.rosters) {
+			consumed.push(roster)
+		}
 		for (const reader of calledBy) {
 			derivedReaders.push(reader)
 			for (const situations of Option.toArray(assignmentOf(reader.spec, "situations"))) {
@@ -804,7 +817,6 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 		note(module, call, `aimed: ${calledBy.length} properties derive ${keys.length} situations`)
 	}
 
-	// The gen import of each module that now calls steeredAt.
 	for (const module of modules.values()) {
 		const writes = Arr.some(module.edits, (edit) => edit.text === "steeredAt")
 		if (!writes) {
@@ -831,7 +843,7 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 		}
 	}
 
-	// A roster no module reads once its maps and its properties' situations went: deleted, with its imports.
+	/** A roster no module reads once its maps and its properties' situations went: deleted, with its imports. */
 	const rosterKeys = Arr.dedupeWith(
 		consumed,
 		(a, b) => a.module.file === b.module.file && a.declaration === b.declaration
@@ -896,25 +908,26 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 	}
 
 	for (const module of modules.values()) {
-		if (Arr.isReadonlyArrayNonEmpty(module.edits)) {
-			const deduped = Arr.dedupeWith(
-				module.edits,
-				(a, b) => a.start === b.start && a.end === b.end && a.text === b.text
-			)
-			const ordered = Arr.sort(
-				deduped,
-				Order.mapInput(Order.Number, (edit: Edit) => edit.start)
-			)
-			const overlapping = Arr.some(
-				ordered,
-				(edit, index) => index > 0 && Arr.getUnsafe(ordered, index - 1).end > edit.start
-			)
-			if (overlapping) {
-				rows.push({ file: module.file, line: 0, what: "left: overlapping edits, written by hand" })
-				continue
-			}
-			yield* fs.writeFileString(path.join(repoDir, module.file), applied(module.text, ordered))
+		if (!Arr.isReadonlyArrayNonEmpty(module.edits)) {
+			continue
 		}
+		const deduped = Arr.dedupeWith(
+			module.edits,
+			(a, b) => a.start === b.start && a.end === b.end && a.text === b.text
+		)
+		const ordered = Arr.sort(
+			deduped,
+			Order.mapInput(Order.Number, (edit: Edit) => edit.start)
+		)
+		const overlapping = Arr.some(
+			ordered,
+			(edit, index) => index > 0 && Arr.getUnsafe(ordered, index - 1).end > edit.start
+		)
+		if (overlapping) {
+			rows.push({ file: module.file, line: 0, what: "left: overlapping edits, written by hand" })
+			continue
+		}
+		yield* fs.writeFileString(path.join(repoDir, module.file), applied(module.text, ordered))
 	}
 	yield* fs.writeFileString(
 		path.resolve(input.report),
