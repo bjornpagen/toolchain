@@ -231,17 +231,18 @@ export const aWorkerStartsWithinItsBudget = property.exhaust(startWorkers, {
 })
 
 /**
- * A run's run part holds none of what more workers cost: the width consumer's four properties, each in a module of its
- * own so a wider run spreads them, run on one worker and on two or four, each property's cases many and short (xp's
- * shape) or few and long (mastery-narration's). A wider run forks, feeds and watches more workers, which its parent's
- * CPU while its pools run holds (runner/usage.ts RunUsage `pooled`), so its run part grows by less than half of what it
- * spends beyond the narrower run's in all. Each worker's need asks the parent for the closure walk of a chain of its own
- * (budget.fixtures.ts walkedNeed), so the wider run's pooled CPU grows by about a walk for each worker it forks more, past
- * what its workers' starts and readyings grow by, which the property states first (`walks`): a run part that counted
- * the pooled CPU would then grow past the partition's share, by construction, where without the walks the parent's
- * per-worker machinery cost less than the starts beside it and the kill survived (census 7, 2026-11-30). Its properties
- * stay one on each worker however wide (a module's cases keep to one), so the first cases each worker runs cold are as
- * many at each width; aRunsPartHoldsNoWarmUp states their part.
+ * A run's run part holds none of what more workers cost its parent: the width consumer's four properties, each in a
+ * module of its own so a wider run spreads them, run on one worker and on two or four, each property's cases many and
+ * short (xp's shape) or few and long (mastery-narration's). A wider run forks, feeds and watches more workers, which its
+ * parent's CPU while its pools run holds (runner/usage.ts RunUsage `pooled`), so its run part grows by less than half
+ * of what its parent spent more while its pools ran: a run part that leaves the pooled CPU out grows by none of it and
+ * one that counts it by all of it, so the half, their midpoint, separates the two with the most margin either way
+ * (WIDTH_PARTITION_SHARE), and since both sides are CPU the runner attributes, the verdict does not ride on the
+ * machine's load. Each worker's need asks the parent for the closure walk of a chain of its own (budget.fixtures.ts
+ * walkedNeed), so the wider run's pooled CPU grows by about a walk for each worker it forks more, which holds the
+ * midpoint clear of what the run part grows by otherwise (CHAIN_MODULES). Its properties stay one on each worker
+ * however wide (a module's cases keep to one), so the first cases each worker runs cold are as many at each width;
+ * aRunsPartHoldsNoWarmUp states their part.
  * Each run writes the consumer from the checkout's own library (Checkout.dir). Oracle: the specification, over each
  * run's own record.
  */
@@ -258,22 +259,14 @@ export const aRunsPartHoldsNoWidth = property.exhaust(widthRuns, {
 				const wideDirectory = yield* wide
 				const seen = yield* widthSeen(narrowDirectory, wideDirectory, library, run)
 				const grown = seen.wide - seen.narrow
-				const beside = seen.wideRest - seen.narrowRest
 				assert.deepEqual(
 					{
-						walks:
-							seen.pooledGrown > seen.workersGrown
-								? "the parent's walks grew its pooled CPU past its workers' own"
-								: `pooled grew ${String(seen.pooledGrown)} ms, the workers' own ${String(seen.workersGrown)} ms`,
 						run:
-							grown < beside * WIDTH_PARTITION_SHARE
-								? "grown by less than half of what the wider run spent beside it"
-								: `${String(seen.narrow)} ms on one worker, ${String(seen.wide)} ms on ${String(run.workers)}, ${String(beside)} ms more beside it`
+							grown < seen.pooledGrown * WIDTH_PARTITION_SHARE
+								? "grown by less than half of what its parent spent more while its pools ran"
+								: `${String(seen.narrow)} ms on one worker, ${String(seen.wide)} ms on ${String(run.workers)}, its parent ${String(seen.pooledGrown)} ms more while its pools ran`
 					},
-					{
-						walks: "the parent's walks grew its pooled CPU past its workers' own",
-						run: "grown by less than half of what the wider run spent beside it"
-					}
+					{ run: "grown by less than half of what its parent spent more while its pools ran" }
 				)
 			}),
 	oracle: {

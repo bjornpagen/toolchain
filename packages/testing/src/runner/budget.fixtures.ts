@@ -30,18 +30,14 @@ const layout: Layout = { library: "link", git: false, lockfile: false, typescrip
 
 /**
  * What a run's JSON record says it spent (runner/usage.ts UsageRecord), in ms: beyond its workers' starts and readyings
- * and its run needs' opens (`run`), each worker's start, and each property's imports on its workers, its rows in the
- * record's order.
+ * and its run needs' opens (`run`), its parent's while its pools ran (`pooled`), each worker's start, and each
+ * property's imports on its workers, its rows in the record's order.
  */
 const Recorded = Schema.fromJsonString(
 	Schema.Struct({
 		report: Schema.Struct({
 			run: Schema.Finite,
-			metered: Schema.Finite,
 			pooled: Schema.Finite,
-			workersStarted: Schema.Finite,
-			readying: Schema.Finite,
-			workersOther: Schema.Finite,
 			workerStarts: Schema.Array(Schema.Finite),
 			rows: Schema.Array(
 				Schema.Struct({ label: Schema.String, imports: Schema.Array(Schema.Finite) })
@@ -314,19 +310,18 @@ export const startsRun = (directory: string, library: string, workers: number) =
 	})
 
 /**
- * The share of what a wider run spends beside its run part (its workers' starts and readyings, its parent's CPU while
- * its pools run), or of what a costly first case spends cold, by which its run part may grow: a partition's midpoint.
- * The run part of a correct partition grows by about none of it, and either defect, the parent's per-worker machinery or
- * each worker's first cases counted cold as the run's, grows it by about all of it, so the midpoint tells the two apart
- * however the spend's size falls. The side spend of each case is at least its extra workers' starts, about 0.8 s each (the
- * median of 60 starts, WORKER_START_BUDGET's evidence).
+ * The share of a spend by which a run part may grow, a partition's midpoint: of what a wider run's parent spends more
+ * while its pools run (forking, feeding and watching its workers), or of what a costly first case spends cold. The run
+ * part of a correct partition holds none of the spend, and the defect each property kills, the parent's per-worker
+ * machinery or each worker's first cases counted cold as the run's, holds all of it, so the midpoint separates the two
+ * with the most margin either way, however the spend's size falls.
  *
  * @limitKind derived
  * @owner the testing library's budget properties (budget.test.ts aRunsPartHoldsNoWidth and aRunsPartHoldsNoWarmUp)
- * @unit a fraction of the side spend, or of the first case's cold cost
- * @scope each width case of the one, against its side spend, and each warm-up case of the other, against its first case's
- *   cold cost
- * @from the two outcomes each property tells apart, a growth of about none of the spend and one of about all of it
+ * @unit a fraction of the wider run's pooled growth, or of the first case's cold cost
+ * @scope each width case of the one, against its parent's pooled growth, and each warm-up case of the other, against its
+ *   first case's cold cost
+ * @from the two outcomes each property tells apart, a growth of none of the spend and one of all of it
  * @derivation their midpoint, a half
  */
 export const WIDTH_PARTITION_SHARE = 1 / 2
@@ -358,22 +353,22 @@ const widthLayout: Layout = { ...layout, lockfile: true }
 
 /**
  * How many modules each of the width consumer's chains holds (widthFiles): enough that the run's parent's walk of one
- * chain, which each worker the run forks asks for once (walkedNeed), costs more of the parent's CPU while its pools run
- * than the worker's own start and readying cost it, so a wider run's pooled CPU grows past everything else it spends
- * beyond the narrower run's, by construction, and a run part that counts it grows past the partition's share.
+ * chain, which each worker the run forks asks for once (walkedNeed), grows a wider run's pooled CPU by far more than its
+ * run part grows by otherwise (its cases' CPU on more workers), so half the pooled growth stands clear both of a run part
+ * that leaves it out and of one that counts it.
  *
  * @limitKind provisional
  * @owner the testing library's budget properties (budget.test.ts aRunsPartHoldsNoWidth)
  * @unit modules in one chain, each of about 1.3 kB
  * @scope each of the four chains of each width consumer
- * @guards fewer, and a wider run's pooled CPU may grow by less than its workers' starts and readyings, so a run part that
- *   counts the parent's CPU while its pools run grows by less than the partition's share of its side spend and the
- *   property cannot tell it apart: the kill census of 2026-11-30 at toolchain 0d007fc1 and at 8dc4da26 found the
- *   property's kill surviving with no chain (every witness passed), its parent's per-worker machinery cheaper than the
- *   starts beside it
- * @measure the property asserts what this must make true (aRunsPartHoldsNoWidth `walks`): the wider run's pooled CPU
- *   grown past its workers' starts, readyings and other work grown, each run's record stating both; a case red there
- *   asks for more modules
+ * @guards fewer, and a wider run's pooled CPU grows by its parent's per-worker machinery alone, which the kill census of
+ *   2026-11-30 at toolchain 0d007fc1 and at 8dc4da26 found cheaper than a worker's start (the property's kill survived
+ *   with no chain), so half of it may fall within what a correct run part grows by otherwise and the property tells
+ *   neither outcome apart
+ * @measure the property's own check, each run's record stating both growths: a case red with its run part grown by about
+ *   half its pooled growth asks for more modules; on 2026-12-08 at toolchain c21f287 the four cases' run parts grew by
+ *   -60 to 155 ms and their pooled CPU by 536 to 1,879 ms, so the midpoint stood at least 268 ms above the run part's
+ *   growth and at least 267 ms below the growth a run part that counts the pooled CPU would make
  * @origin set at 3,000 on 2026-11-30 against a worker's start of about 0.8 s (WORKER_START_BUDGET's evidence) and a
  *   parse and hash of a module of this size of well under a millisecond of the parent's CPU: about 1 to 3 s a chain
  * @recorded 2026-11-30
@@ -424,17 +419,9 @@ const widthFiles = (shape: WidthRun["shape"]): ReadonlyArray<readonly [string, s
 
 /**
  * What the width consumer's runs at one worker and at `workers` spent, as their records say: each run's run part, and
- * everything else it spent (its workers' starts and readyings, its parent's CPU while its pools ran and its run needs'
- * opens); and how much more the wider run's parent spent while its pools ran, and its workers spent beyond their cases.
+ * how much more the wider run's parent spent while its pools ran.
  */
-type WidthSeen = Readonly<{
-	narrow: number
-	wide: number
-	narrowRest: number
-	wideRest: number
-	pooledGrown: number
-	workersGrown: number
-}>
+type WidthSeen = Readonly<{ narrow: number; wide: number; pooledGrown: number }>
 
 /**
  * Writes the width consumer of `shape` into `narrowDirectory` and `wideDirectory` from the library at `library`, runs
@@ -453,15 +440,10 @@ export const widthSeen = (
 		yield* consumerIn(wideConsumer, widthLayout, library, widthFiles(run.shape))
 		const narrow = yield* recordOn(narrowDirectory, narrowConsumer, 1)
 		const wide = yield* recordOn(wideDirectory, wideConsumer, run.workers)
-		const workersOwn = (spent: Spent): number =>
-			spent.workersStarted + spent.readying + spent.workersOther
 		return {
 			narrow: narrow.run,
 			wide: wide.run,
-			narrowRest: narrow.metered - narrow.run,
-			wideRest: wide.metered - wide.run,
-			pooledGrown: wide.pooled - narrow.pooled,
-			workersGrown: workersOwn(wide) - workersOwn(narrow)
+			pooledGrown: wide.pooled - narrow.pooled
 		} satisfies WidthSeen
 	})
 
