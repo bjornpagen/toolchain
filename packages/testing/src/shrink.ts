@@ -177,9 +177,9 @@ const arrangementOf = (values: Float64Array): Order.Order<Run> =>
  * decision kept.
  */
 const sortedRun = ({ values, bounds }: Collection, at: number, run: number): Float64Array => {
-	const items = Arr.map(Arr.range(at, at + run - 1), (item) => ({
-		start: bounds[item] ?? 0,
-		end: bounds[item + 1] ?? 0
+	const items = Array.from({ length: run }, (_, item) => ({
+		start: bounds[at + item] ?? 0,
+		end: bounds[at + item + 1] ?? 0
 	}))
 	const copy = values.slice()
 	let to = bounds[at] ?? 0

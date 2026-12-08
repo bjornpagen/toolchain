@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, Order } from "effect"
+import { Array as Arr, Effect, Option, Order, Record as Rec } from "effect"
 import { assert } from "#assert.ts"
 import { everyCase } from "#chance.fixtures.ts"
 import { array, boolean, element, type Gen, int, map, oneOf, span, weighted } from "#gen.ts"
@@ -1017,14 +1017,17 @@ export const reorderingsOf = (rounds: ReadonlyArray<Round>): number =>
 
 /** The most candidates a shrink counted lowering one decision of one best case. */
 export const mostLoweringsOf = (rounds: ReadonlyArray<Round>): number => {
-	const lowerings = new Map<string, number>()
-	for (const { best, candidate } of countedOf(rounds)) {
-		if (lowered(best, candidate)) {
-			const values = valuesOf(best)
-			const position = Arr.findFirstIndex(values, (value, at) => value !== candidate[at])
-			const key = `${Arr.join(Arr.map(values, String), ",")}@${Option.getOrElse(position, () => -1)}`
-			lowerings.set(key, (lowerings.get(key) ?? 0) + 1)
-		}
-	}
-	return Arr.reduce(Arr.fromIterable(lowerings.values()), 0, (most, count) => Math.max(most, count))
+	const counted = Arr.filter(countedOf(rounds), ({ best, candidate }) => lowered(best, candidate))
+	const lowerings = Arr.flatMap(counted, ({ best, candidate }) => {
+		const values = valuesOf(best)
+		return Option.toArray(
+			Option.map(
+				Arr.findFirstIndex(values, (value, at) => value !== candidate[at]),
+				(position) => `${Arr.join(Arr.map(values, String), ",")}@${position}`
+			)
+		)
+	})
+	return Arr.reduce(Rec.values(Arr.groupBy(lowerings, (key) => key)), 0, (most, same) =>
+		Math.max(most, same.length)
+	)
 }

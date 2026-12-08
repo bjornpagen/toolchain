@@ -218,7 +218,7 @@ export const workloadOfChain = (chain: ChainBeside): Workload => ({
 			properties: [
 				{
 					caseMillis: chain.roundMillis,
-					windows: Arr.makeBy(chain.rounds, () => 1),
+					windows: Array.from({ length: chain.rounds }, () => 1),
 					opening: 0,
 					coldMillis: 0,
 					unrun: 0
@@ -682,7 +682,7 @@ export const workloadOfLike = (like: LikeModules): Workload => ({
 	workers: like.workers,
 	starting: like.starting,
 	trip: 0,
-	modules: Arr.makeBy(like.modules, () => ({
+	modules: Array.from({ length: like.modules }, () => ({
 		importing: like.importing,
 		properties: [
 			{ caseMillis: like.caseMillis, windows: [like.cases], opening: 0, coldMillis: 0, unrun: 0 }

@@ -774,8 +774,9 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			if (
 				unit.ahead * chainWorkOf(unit) > rivals &&
 				!(queue.get(unit.module)?.byProperty.has(unit.property) ?? false) &&
-				!Arr.some(Arr.makeBy(view.workers, view.sentOf), (sent) =>
-					Arr.some(sent, (other) => other.property === unit.property)
+				!Arr.some(
+					Array.from({ length: view.workers }, (_, each) => view.sentOf(each)),
+					(sent) => Arr.some(sent, (other) => other.property === unit.property)
 				)
 			) {
 				keeping.set(unit.property, { worker, unit })
@@ -864,7 +865,7 @@ export const forksOf = <U extends Scheduled>(
 /** How many of the pool's workers take work now (Scheduler.takes). */
 const takingOf = <U extends Scheduled>(scheduler: Scheduler<U>, view: View<U>): number =>
 	Arr.filter(
-		Arr.makeBy(view.workers, (worker) => worker),
+		Array.from({ length: view.workers }, (_, worker) => worker),
 		(worker) => scheduler.takes(worker, view)
 	).length
 

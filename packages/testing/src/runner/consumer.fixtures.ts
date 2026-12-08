@@ -1,4 +1,4 @@
-import { createRequire } from "node:module"
+import { findPackageJSON } from "node:module"
 import {
 	Array as Arr,
 	Effect,
@@ -274,12 +274,11 @@ const decodeManifest = Schema.decodeUnknownEffect(Manifest)
 
 /**
  * Each package the library's packages name as a dependency or a peer, with the directory Node loads it from for the
- * package that names it: the first of the directories Node's resolution looks in from that package's manifest
- * (createRequire's resolve.paths: the package's own node_modules, then each one above it) that holds it by its name,
- * where an import of it from the library lands whatever layout installed the checkout, its own install or vendored in
- * another workspace's, whose root holds that workspace's packages and none of the toolchain root's. Its name, not its
- * package.json, which a package's exports need not export (arkregex's does not). A name no directory holds is left out,
- * as Node finds it nowhere; a name two packages name is the first's.
+ * package that names it: the directory of the manifest Node's resolution finds for the name from that package's
+ * manifest (findPackageJSON: the package's own node_modules, then each one above it), where an import of it from the
+ * library lands whatever layout installed the checkout, its own install or vendored in another workspace's, whose root
+ * holds that workspace's packages and none of the toolchain root's. A name Node finds nowhere is left out; a name two
+ * packages name is the first's.
  */
 const libraryResolved = (checkout: string) =>
 	Effect.gen(function* () {
@@ -290,16 +289,21 @@ const libraryResolved = (checkout: string) =>
 				const named = yield* Effect.orDie(
 					Effect.flatMap(fs.readFileString(manifest), decodeManifest)
 				)
-				const { resolve } = createRequire(manifest)
 				return yield* Effect.forEach(
 					Arr.dedupe([...Rec.keys(named.dependencies), ...Rec.keys(named.peerDependencies)]),
 					(dependency) =>
 						Effect.map(
-							Effect.findFirst(
-								Arr.map(resolve.paths(dependency) ?? [], (at) => `${at}/${dependency}`),
-								(at) => fs.exists(at)
+							Effect.option(
+								Effect.try({
+									try: () => findPackageJSON(dependency, manifest),
+									catch: () => "no package by the name" as const
+								})
 							),
-							Option.map((at) => [dependency, at] as const)
+							(held) =>
+								Option.map(
+									Option.flatMap(held, Option.fromUndefinedOr),
+									(at) => [dependency, Arr.join(Arr.initNonEmpty(Str.split("/")(at)), "/")] as const
+								)
 						)
 				)
 			})
@@ -343,14 +347,14 @@ export const consumerIn = Effect.fn("consumerIn")(function* (
 			yield* fs.symlink(`../../vendor/${name}`, `${directory}/node_modules/@bjornpagen/${name}`)
 		}
 	}
-	for (const [name, at] of yield* libraryResolved(checkout)) {
-		if (layout.typescript || name !== "typescript") {
-			const link = `${directory}/node_modules/${name}`
-			yield* fs.makeDirectory(Arr.join(Arr.initNonEmpty(Str.split("/")(link)), "/"), {
-				recursive: true
-			})
-			yield* fs.symlink(at, link)
-		}
+	const resolved = yield* libraryResolved(checkout)
+	const linked = Arr.filter(resolved, ([name]) => layout.typescript || name !== "typescript")
+	for (const [name, at] of linked) {
+		const link = `${directory}/node_modules/${name}`
+		yield* fs.makeDirectory(Arr.join(Arr.initNonEmpty(Str.split("/")(link)), "/"), {
+			recursive: true
+		})
+		yield* fs.symlink(at, link)
 	}
 	if (layout.lockfile) {
 		const text = yield* fs.readFileString(`${checkout}/pnpm-lock.yaml`)
