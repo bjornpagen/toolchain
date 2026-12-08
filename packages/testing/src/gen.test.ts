@@ -8,22 +8,12 @@
  */
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { keyOf, pendingAt, type Reached } from "#features.ts"
-import { array, constant, element, finite, int, steeredAtList } from "#gen.ts"
+import { keyOf, pendingAt } from "#features.ts"
+import { REQUIRED, steeredLists } from "#gen.fixtures.ts"
+import { constant, steeredAtList } from "#gen.ts"
 import { property } from "#property.ts"
 import { floorSeed } from "#random.ts"
 import { sample } from "#source.ts"
-
-/** The situations a steered list's box requires: two features, their pair, and one no entry names. */
-const REQUIRED: ReadonlyArray<Reached<"a" | "b" | "c">> = ["a", "b", ["a", "b"], "c"]
-
-/** Every list of up to three entries over the first three required situations, and a pending set with its turn. */
-const steeredLists = finite((source) => ({
-	entries: source.draw(array(int(0, 2), { min: 0, max: 3 })),
-	turn: source.draw(int(0, 3)),
-	others: source.draw(array(element([0, 1, 2, 3] as const), { min: 0, max: 2 })),
-	unsteered: source.draw(element([false, true] as const))
-}))
 
 export const steeredAtListDrawsFromTheFirstEntryItsTurnNames = property.exhaust(steeredLists, {
 	box: "every list of up to three entries over two features and their pair, under every pending set of four situations and its turn, and unsteered",
@@ -34,7 +24,7 @@ export const steeredAtListDrawsFromTheFirstEntryItsTurnNames = property.exhaust(
 		({ entries, turn, others, unsteered }) =>
 			Effect.sync(() => {
 				const space = steeredAtList(
-					constant(-1),
+					constant<number | "base">("base"),
 					Arr.map(entries, (at, place) => [Arr.getUnsafe(REQUIRED, at), constant(place)] as const)
 				)
 				const places = Arr.dedupe([turn, ...Arr.filter(others, (other) => other !== turn)])
@@ -45,10 +35,10 @@ export const steeredAtListDrawsFromTheFirstEntryItsTurnNames = property.exhaust(
 				)
 				const aimedAt = keyOf(Arr.getUnsafe(REQUIRED, turn))
 				const expected = unsteered
-					? -1
+					? "base"
 					: Option.getOrElse(
 							Arr.findFirstIndex(entries, (at) => keyOf(Arr.getUnsafe(REQUIRED, at)) === aimedAt),
-							() => -1
+							() => "base" as const
 						)
 				assert.deepEqual(drawn, [expected])
 			}),

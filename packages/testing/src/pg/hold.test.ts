@@ -382,9 +382,8 @@ export const aHoldMidStopWaitsForTheStop = property.exhaust(finite(whichMember),
 		},
 		{
 			file: "packages/testing/src/pg/hold.ts",
-			original:
-				'\t\t\t...Arr.flatMap(memberNames(family), (name) => ["-p", `After=${unitOf(name)}`]),\n',
-			replacement: '\t\t\t"-p",\n\t\t\t`After=${unitOf(Arr.headNonEmpty(memberNames(family)))}`,\n',
+			original: `\t\t\t...Arr.flatMap(memberNames(family), (name) => ["-p", \`After=\${unitOf(name)}\`]),\n`,
+			replacement: `\t\t\t"-p",\n\t\t\t\`After=\${unitOf(Arr.headNonEmpty(memberNames(family)))}\`,\n`,
 			why: "A hold waits on its first member's jobs alone, so a hold made while a later member stops hands that member out mid-stop; the property fails where the last member's stop is held."
 		}
 	]
