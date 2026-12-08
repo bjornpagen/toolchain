@@ -86,7 +86,16 @@ import { collectedAround } from "#runner/run.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { deadlocks, heldFor, pollOfWaits } from "#runner/work.fixtures.ts"
-import { deadlineBound, overrunText, readingOf } from "#runner/work.ts"
+import {
+	deadlineBound,
+	firstWindowOf,
+	overrunText,
+	type Reading,
+	readingOf,
+	type Standing,
+	standingOf,
+	type TreeWork
+} from "#runner/work.ts"
 import { testWorkers } from "#workers.ts"
 
 export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 6 }), {
@@ -2124,9 +2133,9 @@ export const carriedFromItsNaming = property.exhaust(finite(int(1, 2)), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				'\t\t},\n\t\trefresh: Effect.andThen(\n\t\t\trefreshBackends("self", () => [...tree(), ...helpers()]),\n\t\t\tEffect.sync(() => {\n\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t\tobserversTold()\n\t\t\t})\n\t\t)\n',
+				'\t\t},\n\t\trefresh: Effect.andThen(\n\t\t\trefreshBackends("self", () => [...tree(), ...helpers()]),\n\t\t\tEffect.sync(() => {\n\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() => new Set([...backends(tree()).members, ...helping(helpers()).members])\n\t\t\t\t)\n\t\t\t\tobserversTold()\n\t\t\t\treturn counted\n\t\t\t})\n\t\t)\n',
 			replacement:
-				'\t\t},\n\t\trefresh: refreshBackends("self", () => [...tree(), ...helpers()])\n',
+				'\t\t},\n\t\trefresh: Effect.as(refreshBackends("self", () => [...tree(), ...helpers()]), new Set<string>())\n',
 			why: "A carrier counts only from the first reading that sees it, so a carried wait shows no progress in the window its carrier is first named in, and a case whose statement waits behind a working holder just after a reading is judged stalled; the property fails."
 		}
 	]
@@ -2226,6 +2235,139 @@ export const aFreshCarrierCountsFromItsNaming = property.exhaust(finite(int(1, 2
 		}
 	]
 })
+
+/**
+ * A stall window of an hour, in ms, which windowStandingAfter judges a case's first window under at two of them past
+ * its work's beginning: whole whatever its processes waited on a runqueue, and moved by no CPU they spent in the few
+ * seconds the property takes (progressOver: 3.6 s), so a process first counted or leaving moves it alone.
+ */
+const AN_HOUR = 3_600_000
+
+/** Where `work`'s first window (`window`) stands, read again and judged at two stall windows of an hour past its beginning. */
+const windowStandingAfter = (work: TreeWork, window: Reading): Effect.Effect<Standing["kind"]> =>
+	Effect.map(
+		work.refresh,
+		() =>
+			standingOf({
+				began: work.began,
+				window,
+				now: readingOf(work, work.began.wall + 2 * AN_HOUR),
+				bound: deadlineBound(AN_HOUR)
+			}).kind
+	)
+
+/**
+ * A case's first window over which a process it counts beside its tree left or was first counted (runner/work.ts
+ * membersChanged): `ended`, the backend of a session it opened before its work began, which worked half a second over
+ * the window, read by no reading, and ended, its session closed; `carried`, the holder of an advisory lock, another
+ * process's session that works, first named as the carrier of the statement the case's session asked behind it once its
+ * window began. Either moves the window, whatever CPU it shows. A backend that served the case from before its
+ * beginning and stood idle, `idle`, is none of either, its first window holding it (firstWindowOf), and the window is a
+ * stall. Each reading counts the sessions alone the case opened before its work began.
+ */
+export const aProcessLeavingOrFirstCountedMovesItsWindow = property.exhaust(
+	finite((source) => source.draw(element(["ended", "carried", "idle"] as const))),
+	{
+		box: "a case's first window under a stall window of an hour, over which a backend of its session worked half a second and ended, a working holder of an advisory lock was first named as the carrier of its session's statement, or its session's backend stood idle",
+		needs: { services },
+		situations: [],
+		check:
+			({ services: context }) =>
+			(moved) =>
+				Effect.flatMap(context, (ctx) =>
+					Effect.provideContext(
+						Effect.scoped(
+							Effect.gen(function* () {
+								const cluster = yield* PgCluster
+								const member = yield* cluster.memberAt(0)
+								const ended = Effect.gen(function* () {
+									const [work, window] = yield* Effect.scoped(
+										Effect.gen(function* () {
+											const session = yield* cluster.connect(member, cluster.maintenance)
+											const opened = yield* ownWorkNow
+											const first = yield* firstWindowOf(opened)
+											yield* runIn(session, busyFor(500), [])
+											return [opened, first] as const
+										})
+									)
+									return yield* windowStandingAfter(work, window)
+								})
+								const carried = Effect.gen(function* () {
+									const waiter = yield* cluster.connect(member, cluster.maintenance)
+									const watcher = yield* cluster.superuser(member, cluster.maintenance)
+									const pid = yield* single(waiter, "SELECT pg_catalog.pg_backend_pid()::text", [])
+									const key = pid ?? ""
+									const holder = yield* outsideSession(member, cluster.maintenance)
+									yield* holder("BEGIN")
+									yield* holder(`SELECT pg_catalog.pg_advisory_xact_lock(0, ${key})`)
+									yield* holder(busyFor(HOLDER_BUSY_MILLIS))
+									yield* holder("COMMIT")
+									const lockOf = (granted: string) =>
+										`SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::oid AND objsubid = 2 AND ${granted}`
+									const holderPid = yield* awaitFact(
+										Effect.map(single(watcher, lockOf("granted"), [key]), Option.fromNullishOr)
+									)
+									const work = yield* ownWorkNow
+									const window = yield* firstWindowOf(work)
+									const read = yield* Effect.forkScoped(
+										waiter.query(
+											"SELECT count(*)::text FROM (SELECT pg_catalog.pg_advisory_xact_lock(0, $1::int4)) AS taken",
+											[key]
+										)
+									)
+									yield* awaitFact(
+										Effect.map(single(watcher, lockOf("NOT granted"), [key]), Option.fromNullishOr)
+									)
+									const standing = yield* windowStandingAfter(work, window)
+									yield* single(watcher, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
+										holderPid
+									])
+									yield* Fiber.join(read)
+									return standing
+								})
+								const idle = Effect.gen(function* () {
+									yield* cluster.connect(member, cluster.maintenance)
+									const work = yield* ownWorkNow
+									const window = yield* firstWindowOf(work)
+									return yield* windowStandingAfter(work, window)
+								})
+								const standing = yield* { ended, carried, idle }[moved]
+								assert.deepEqual(
+									{ moved, standing },
+									{ moved, standing: moved === "idle" ? "stalled" : "working" }
+								)
+							})
+						),
+						ctx
+					)
+				),
+		oracle: {
+			kind: "specification",
+			name: "a process a case's work counts beside its tree that leaves its window or is first counted in it moves the window, its CPU unread over it, and one counted from the window's beginning that only stood idle does not"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "\t\t\tmembers: new Set([...own.members, ...carrying.members])\n",
+				replacement: "\t\t\tmembers: new Set(carrying.members)\n",
+				why: "A tree's backends are no members of its work, so one that ends is no sign: a window over whose end a backend that worked for it ended, its work after its last reading read by nothing, is judged on the CPU its readings saw, as cloneDropBehindAWorkingHolder's drop was once its holder's backend, busy for all of the window but its last 0.1 s, had ended before the window's end (\"moved 2 ms over 1.0 s\", toolchain main at 282685e0, 2026-12-08); the property fails, the ended backend's window judged a stall."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "\t\t\tmembers: new Set([...own.members, ...carrying.members])\n",
+				replacement: "\t\t\tmembers: new Set(own.members)\n",
+				why: "A carrier of a backend's wait is no member of its work, so one first named at a window's end is no sign: a wait carried for all of a window and first named at its end is judged on the CPU no reading saw, as cloneDropBehindAWorkingHolder's drop was behind a holder that worked all of its first window (\"moved 6 ms over 1.0 s\", toolchain main at df6a23d1, 2026-11-30); the property fails, the carried window judged a stall."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "\t\tmembers: new Set([...work.began.members, ...counted])\n",
+				replacement: "\t\tmembers: work.began.members\n",
+				why: "A guard's first window holds its beginning's members alone, so each backend that served the work from before it began, a session the case opened first, reads as first counted at the window's end, and an idle case with a session is judged a whole window late; the property fails, the idle window read as working."
+			}
+		]
+	}
+)
 
 export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes), {
 	box: "a statement of a case's session behind a lock a session holds idle in its transaction, while another process's session works on the same server forty deadlines, under a deadline of 1 or 2 s",

@@ -324,9 +324,10 @@ const noStir: Stir = { queued: 0, written: 0 }
  * no more than its CPU's reading did; `carried`, the CPU of the processes carrying its backends' waits and of its
  * needs' helpers, which spends none of its budget; `moving`, the CPU (ms) each process it counts has spent as counted
  * (its judged process under JUDGED, every other by its pid and its start), so a guard reads which one moved, never only
- * their sum; `members`, the processes of its tree by the same keys, so a guard sees one start or end; and `carriers`,
- * the processes carrying its backends' waits by the same keys, so a guard sees a carrier named that it did not count
- * before.
+ * their sum; and `members`, the processes it counts at this reading by the same keys, its tree's, its backends', the
+ * carriers of their waits and its helpers', so a guard sees one first counted or no longer counted: a start or an end of
+ * its tree's, and for any process it counts, work over the window that no reading read, before its first count or after
+ * its last.
  */
 export type Effort = Readonly<{
 	cpu: number
@@ -334,7 +335,6 @@ export type Effort = Readonly<{
 	carried: number
 	moving: ReadonlyMap<string, number>
 	members: ReadonlySet<string>
-	carriers: ReadonlySet<string>
 }>
 
 /** No effort: no process. */
@@ -343,8 +343,7 @@ const noEffort: Effort = {
 	stir: noStir,
 	carried: 0,
 	moving: new Map(),
-	members: new Set(),
-	carriers: new Set()
+	members: new Set()
 }
 
 /** The key a work's judged process is counted under (Effort moving and members): one process for its life. */
@@ -386,8 +385,7 @@ const effortOfFields = (pid: string, field: (field: number) => number): Effort =
 		stir: { queued, written },
 		carried: 0,
 		moving: new Map(),
-		members: new Set(),
-		carriers: new Set()
+		members: new Set()
 	}
 }
 
@@ -473,8 +471,7 @@ const keptEffort = (): ((pids: ReadonlyArray<string>) => Effort) => {
 			stir: stirOfLedger(ledger),
 			carried: 0,
 			moving: new Map(Arr.map(read, ([key, , pid]) => [key, ranMillis(pid)] as const)),
-			members: new Set(Arr.map(read, ([key]) => key)),
-			carriers: new Set()
+			members: new Set(Arr.map(read, ([key]) => key))
 		}
 	}
 }
@@ -497,9 +494,10 @@ const counterMax = (one: Effort, other: Effort): Effort => ({
  * the refresh it was first seen at, or all of its effort where it started since the work began (`since`, ms since the
  * machine booted; none, for a set that counts each from its first sight alone), and frozen at its last reading once it
  * leaves the set, so a pooled connection's backend counts only what it did for this work, and the total only grows;
- * each one's count apart (moving). Each counter of a process is the largest it was read at (counterMax), so a process
- * that ends between its naming and its reading, whose files then read as nothing, stays at what it last did, where it
- * read as having run back to none and took its whole count out of the work's.
+ * each one's count apart (moving), and the set it was handed now that lives (members), so a process that leaves it, its
+ * work since its last reading read by nothing, is seen to leave. Each counter of a process is the largest it was read at
+ * (counterMax), so a process that ends between its naming and its reading, whose files then read as nothing, stays at
+ * what it last did, where it read as having run back to none and took its whole count out of the work's.
  */
 const keptServed = (since: Option.Option<number>): ((members: ReadonlyArray<Served>) => Effort) => {
 	const counted = new Map<
@@ -539,6 +537,12 @@ const keptServed = (since: Option.Option<number>): ((members: ReadonlyArray<Serv
 					Arr.fromIterable(counted),
 					([key, { baseRan, lastRan }]) => [key, lastRan - baseRan] as const
 				)
+			),
+			members: new Set(
+				Arr.map(
+					Arr.filter(members, (member) => member.started > 0),
+					(member) => keyOf(member.pid, member.started)
+				)
 			)
 		}
 	}
@@ -552,11 +556,15 @@ const keptServed = (since: Option.Option<number>): ((members: ReadonlyArray<Serv
  * backends as it names their carriers, so a carrier counts from the ask that names it): what it did before it carried
  * the wait moved nothing of this work, and its count rests on no comparison of its start with the work's beginning, so
  * none turns on how near that beginning it started. So a wait is named only at a refresh, a window's end, and what its
- * carrier did over the window before is read by nothing: each carrier named is in `carriers`, by its key, and a window in
- * which one was first named is not judged on its CPU (standingOf), where a wait carried for all of a window and first
- * named at its end read as a stall: resources.test.ts cloneDropBehindAWorkingHolder's drop, behind a holder that worked
- * all of its first window, "moved 6 ms over 1.0 s" (toolchain main at df6a23d1, 2026-11-30). A carrier gone by its
- * reading is no carrier.
+ * carrier did over the window before is read by nothing; and a backend or a carrier that leaves the set, its client's
+ * session closed or its wait over, is frozen at its last reading, so what it did since is read by nothing. Each backend
+ * and each carrier named is a member, by its key, so a window in which one was first counted or left is not judged on its
+ * CPU (standingOf membersChanged), as one in which a process of the tree started or ended is not: a wait carried for all
+ * of a window and first named at its end read as a stall (resources.test.ts cloneDropBehindAWorkingHolder's drop, behind
+ * a holder that worked all of its first window, "moved 6 ms over 1.0 s", toolchain main at df6a23d1, 2026-11-30), and
+ * so did the same drop's wait out of its holder's exit once the holder's backend, busy for all of the window but its
+ * last 0.1 s, had ended before the window's end ("moved 2 ms over 1.0 s", toolchain main at 282685e0, 2026-12-08). A
+ * carrier gone by its reading is no carrier.
  */
 const keptBackends = (since: Option.Option<number>): ((tree: ReadonlyArray<string>) => Effort) => {
 	const served = keptServed(since)
@@ -580,8 +588,7 @@ const keptBackends = (since: Option.Option<number>): ((tree: ReadonlyArray<strin
 			stir: own.stir,
 			carried: carrying.cpu,
 			moving: movingPlus(own.moving, carrying.moving),
-			members: new Set(),
-			carriers: new Set(Arr.map(named, (carrier) => keyOf(carrier.pid, carrier.started)))
+			members: new Set([...own.members, ...carrying.members])
 		}
 	}
 }
@@ -590,7 +597,8 @@ const keptBackends = (since: Option.Option<number>): ((tree: ReadonlyArray<strin
  * What the helpers a work waits on add to its effort (helpersLive, lineageOf): their CPU and their backends', all of it
  * `carried`, which moves the work and spends none of its budget, and their stir, so a helper the machine keeps from
  * running takes that time out of the work's windows as a process of its tree does (standingOf), each counted from the
- * reading or the refresh that first sees it. A helper's work is counted once where it lives, in its worker's readying and reaped children or the runner's
+ * reading or the refresh that first sees it, and each a member of its (Effort members) while it is counted, as a
+ * process of its tree is. A helper's work is counted once where it lives, in its worker's readying and reaped children or the runner's
  * run part, so a run on more workers, each of whose servers warms up on its first case, spends no more of any budget;
  * and a case whose only progress is a server working for it under load is never judged idle.
  */
@@ -605,8 +613,7 @@ const keptHelpers = (): ((helpers: ReadonlyArray<string>) => Effort) => {
 			stir: stirPlus(theirs.stir, backends.stir),
 			carried: theirs.cpu + backends.cpu + backends.carried,
 			moving: movingPlus(theirs.moving, backends.moving),
-			members: new Set(),
-			carriers: backends.carriers
+			members: new Set([...theirs.members, ...backends.members])
 		}
 	}
 }
@@ -1030,7 +1037,10 @@ const ownWaited = (wall: number): number => waitedBy(processWaits().waits, wall)
  * wall milliseconds it has spent in declared waits on work by a moment on the live clock (Waits), and what the declared
  * waits holding it now wait on (`holding`: a process's own, waitsHolding; another's reach its pool unnamed, so none).
  * Its live descendants count only when started since it began; a descendant started earlier (a helper a need left
- * running) and the run's helpers are no part of its budget, and their work, carried, moves it (keptHelpers).
+ * running) and the run's helpers are no part of its budget, and their work, carried, moves it (keptHelpers). Its
+ * `refresh` reads its backends again, asks their servers what carries their waits and counts each from then, giving
+ * the processes it counts beside its tree as it ends (Effort members), so the window a guard begins with holds those its
+ * first refresh counted (firstWindowOf).
  */
 export type TreeWork = Readonly<{
 	began: Reading
@@ -1038,7 +1048,7 @@ export type TreeWork = Readonly<{
 	holding: () => ReadonlyArray<string>
 	effort: () => Effort
 	runtime: () => number
-	refresh: Effect.Effect<void>
+	refresh: Effect.Effect<ReadonlySet<string>>
 }>
 
 /** A reading of `work` at `wall` on the live clock. */
@@ -1053,10 +1063,22 @@ export const readingOf = (work: TreeWork, wall: number): Reading => {
 		carried: effort.carried,
 		runtime: work.runtime(),
 		moving: effort.moving,
-		members: effort.members,
-		carriers: effort.carriers
+		members: effort.members
 	}
 }
+
+/**
+ * The window a guard of `work` begins with (live.ts overrun): its beginning, after a first refresh (TreeWork refresh),
+ * with the processes that refresh counts beside its tree among its members, each counted from then: so a backend that
+ * served the work from its beginning, a session a case opened before it began, is no start of its first window, where a
+ * window began with its beginning's members alone read each such backend as first counted at its end, and an idle case
+ * with a session was judged a whole window late.
+ */
+export const firstWindowOf = (work: TreeWork): Effect.Effect<Reading> =>
+	Effect.map(work.refresh, (counted) => ({
+		...work.began,
+		members: new Set([...work.began.members, ...counted])
+	}))
 
 /**
  * This process's work, begun at `wall` on the live clock with `ownThen` CPU (ownUsage, read as the work began), read at
@@ -1096,8 +1118,7 @@ export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): 
 			carried: 0,
 			runtime: ownRuntime(),
 			moving: new Map([[JUDGED, ownThen.ran + reaped.ran]]),
-			members: new Set([JUDGED]),
-			carriers: new Set()
+			members: new Set([JUDGED])
 		},
 		waited: ownWaited,
 		holding: waitsHolding,
@@ -1126,18 +1147,17 @@ export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): 
 					movingPlus(movingPlus(new Map([[JUDGED, own.ran]]), descendants.moving), served.moving),
 					helped.moving
 				),
-				members: new Set([JUDGED, ...descendants.members]),
-				carriers: new Set([...served.carriers, ...helped.carriers])
+				members: new Set([JUDGED, ...descendants.members, ...served.members, ...helped.members])
 			}
 		},
 		refresh: Effect.andThen(
 			refreshBackends("self", () => [...tree(), ...helpers()]),
 			Effect.sync(() => {
-				observedRead(() => {
-					backends(tree())
-					helping(helpers())
-				})
+				const counted = observedRead(
+					() => new Set([...backends(tree()).members, ...helping(helpers()).members])
+				)
 				observersTold()
+				return counted
 			})
 		)
 	}
@@ -1177,8 +1197,7 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 			carried: 0,
 			runtime: 0,
 			moving: new Map([[JUDGED, began.ran]]),
-			members: new Set([JUDGED]),
-			carriers: new Set()
+			members: new Set([JUDGED])
 		},
 		waited: ownWaited,
 		holding: waitsHolding,
@@ -1193,11 +1212,10 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 				stir: descendants.stir,
 				carried: 0,
 				moving: movingPlus(new Map([[JUDGED, cpu.ran]]), descendants.moving),
-				members: new Set([JUDGED, ...descendants.members]),
-				carriers: new Set()
+				members: new Set([JUDGED, ...descendants.members])
 			}
 		},
-		refresh: Effect.void
+		refresh: Effect.succeed(new Set())
 	}
 }
 
@@ -1267,8 +1285,7 @@ export const processWork = (
 					movingPlus(movingPlus(new Map([[JUDGED, judged]]), theirs.moving), served.moving),
 					helped.moving
 				),
-				members: new Set([JUDGED, ...theirs.members]),
-				carriers: new Set([...served.carriers, ...helped.carriers])
+				members: new Set([JUDGED, ...theirs.members, ...served.members, ...helped.members])
 			}
 		})
 	const began = effort()
@@ -1282,8 +1299,7 @@ export const processWork = (
 			carried: began.carried,
 			runtime: runtime(),
 			moving: began.moving,
-			members: began.members,
-			carriers: began.carriers
+			members: began.members
 		},
 		waited,
 		runtime,
@@ -1297,8 +1313,7 @@ export const processWork = (
 			Effect.sync(() =>
 				observedRead(() => {
 					const { tree, helpers } = read()
-					backends(tree)
-					helping(helpers)
+					return new Set([...backends(tree).members, ...helping(helpers).members])
 				})
 			)
 		)
@@ -1356,7 +1371,7 @@ export const judgeOf = (
  * A reading of a case's work: the live clock, the work its process tree has spent (cpu.ts Cpu), and the wall time it
  * has spent in declared waits on work (Waits), all in milliseconds; the stir of the processes of its tree but the guard's own (Stir);
  * the CPU carrying its waits; its runtime's own threads' CPU (runtimeOf); each counted process's CPU apart (Effort
- * moving), its tree's processes (Effort members) and the processes carrying its backends' waits (Effort carriers).
+ * moving), and the processes it counts (Effort members).
  */
 export type Reading = Readonly<{
 	wall: number
@@ -1368,7 +1383,6 @@ export type Reading = Readonly<{
 	runtime: number
 	moving: ReadonlyMap<string, number>
 	members: ReadonlySet<string>
-	carriers: ReadonlySet<string>
 }>
 
 /**
@@ -1383,8 +1397,9 @@ export type Standing = Readonly<{ kind: "working"; window: Reading; readAgainAt:
  * began (`spent`, ms) at its CPU budget (`budget`, ms), a runaway; `stalled`, the busiest of the processes it counts
  * moved `moved` ms of CPU over a window of `over` ms of wall time outside its declared waits on work, a whole stall
  * window (`window`, ms), which is less than the `progress` ms that shows progress there even with the `queued` ms the
- * tree's other processes waited on a runqueue for more (queuedBetween), while no process of its tree started or ended
- * (membersChanged) and none wrote to storage (wroteBetween), so it waited on something that did not come; `waited`, the window's wall time in declared waits on work besides, which the leg counts none of.
+ * tree's other processes waited on a runqueue for more (queuedBetween), while no process it counts was first counted or
+ * left, none of its tree started or ended (membersChanged), and none wrote to storage (wroteBetween), so it waited on
+ * something that did not come; `waited`, the window's wall time in declared waits on work besides, which the leg counts none of.
  * `waited`, the wall time its declared waits on work held it since it began (`waited`, ms) at its bound (`bound`, ms):
  * waits answered one after another, a window never whole between them. A schema, since a case lost with a worker its
  * pool ended carries the leg that fired in its result (runner/protocol.ts LostBy).
@@ -1485,20 +1500,15 @@ const movedOf = (before: Reading, after: Reading, key: string, cpu: number): num
 	cpu - (before.moving.get(key) ?? 0) - (key === JUDGED ? after.runtime - before.runtime : 0)
 
 /**
- * Whether a process of a work's tree started or ended between two readings (Effort members): a start or an end is the
- * tree's work, whatever CPU it took, a child that ran a moment and was reaped among them.
+ * Whether a process a work counts was first counted or left between two readings (Effort members): a start or an end
+ * of its tree's is the tree's work, whatever CPU it took, a child that ran a moment and was reaped among them; and any
+ * process counted after the window began, or no longer counted at its end, a backend of its tree, a carrier of their
+ * waits or a helper, did work over the window that no reading read, before it was first counted or after it was last
+ * (keptServed), so its CPU is no measure of the window.
  */
 const membersChanged = (before: Reading, after: Reading): boolean =>
 	Arr.some(Arr.fromIterable(after.members), (key) => !before.members.has(key)) ||
 	Arr.some(Arr.fromIterable(before.members), (key) => !after.members.has(key))
-
-/**
- * Whether a process carrying a work's backends' waits was named between two readings that the first did not count
- * (Effort carriers): its CPU before its naming is read by nothing, so a window it carried for all its length read as no
- * move (keptBackends).
- */
-const carrierNamed = (before: Reading, after: Reading): boolean =>
-	Arr.some(Arr.fromIterable(after.carriers), (key) => !before.carriers.has(key))
 
 /**
  * A piece of work's standing at `now`, having begun at `began`, its current window begun at `window`, under `bound`: its
@@ -1512,10 +1522,10 @@ const carrierNamed = (before: Reading, after: Reading): boolean =>
  * it, lane TEARDOWN, 2026-11-30), are no case's. A window is whole once a stall window of time the work could have run lies in it:
  * its wall time outside declared waits on work, less the time its processes waited on a runqueue (queuedBetween), so a
  * tree the machine starves is never whole. Its work moves by one process's CPU, at least progressOver, the busiest of
- * those it counts deciding (busiestBetween), by a process of its tree starting or ending (membersChanged), by any
- * write to storage of its processes (wroteBetween), or by a process first named as carrying its backends' waits
- * (carrierNamed), whose work over the window before its naming nothing read; a tree that only wakes now and then,
- * however many its processes, or a held thread that waits by its own choice, does not.
+ * those it counts deciding (busiestBetween), by a process it counts first counted or leaving, a start or an end of its
+ * tree's among them, whose work over the window before or after nothing read (membersChanged), or by any write to
+ * storage of its processes (wroteBetween); a tree that only wakes now and then, however many its processes, or a held
+ * thread that waits by its own choice, does not.
  * Work whose declared waits have held it its bound's `waited` in all is over it, whatever its windows. Working work is
  * read again when its window could next be whole, or sooner when its remaining CPU, spent at one CPU, or its remaining
  * waits, held without a break, would reach their bounds first.
@@ -1538,7 +1548,7 @@ export const standingOf = (
 	const progress = progressOver(bound.stall)
 	const moved = busiestBetween(window, now)
 	const whole = over >= bound.stall
-	const sign = membersChanged(window, now) || wroteBetween(window, now) || carrierNamed(window, now)
+	const sign = membersChanged(window, now) || wroteBetween(window, now)
 	if (whole && moved < progress && !sign) {
 		return judged({ kind: "stalled", moved, queued, over, waited, progress, window: bound.stall })
 	}

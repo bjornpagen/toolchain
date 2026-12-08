@@ -18,6 +18,7 @@ import {
 	type Bound,
 	deadlineBound,
 	enterWait,
+	firstWindowOf,
 	judgeOf,
 	leaveWait,
 	noWaits,
@@ -839,7 +840,8 @@ export const waitingOn =
  * carrying a backend's wait (runner/backends.ts), with the leg that fired and what it measured (Overrun). It reads the
  * work only when its live-clock timer fires, at a window's end or when the CPU left could run out sooner, so work that
  * ends in time pays one timer and no reading; before each reading it reads the work's backends again and asks their
- * servers what carries their waits, each ask bounded by its monitor (runner/backends.ts refreshBackends).
+ * servers what carries their waits, each ask bounded by its monitor (runner/backends.ts refreshBackends), its first
+ * window the work's beginning with what its first refresh counts (runner/work.ts firstWindowOf).
  */
 export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> => {
 	const watch = (window: Reading, readAt: number): Effect.Effect<Overrun> =>
@@ -857,9 +859,8 @@ export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> =>
 					: Effect.succeed(standing)
 			}
 		)
-	return Effect.andThen(
-		work.refresh,
-		watch(work.began, work.began.wall + Math.min(bound.cpu, bound.stall))
+	return Effect.flatMap(firstWindowOf(work), (window) =>
+		watch(window, work.began.wall + Math.min(bound.cpu, bound.stall))
 	)
 }
 

@@ -364,9 +364,8 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tconst sign = membersChanged(window, now) || wroteBetween(window, now) || carrierNamed(window, now)\n",
-			replacement: "\tconst sign = membersChanged(window, now) || carrierNamed(window, now)\n",
+			original: "\tconst sign = membersChanged(window, now) || wroteBetween(window, now)\n",
+			replacement: "\tconst sign = membersChanged(window, now)\n",
 			why: "The guard reads CPU alone in its window: a child blocked on storage or swap is no move, so a wait behind it is stalled (land #4's contended red, 2026-11-20, load 230 to 330, memory pressure full near 20%); the property fails on the child that stored."
 		},
 		{
@@ -392,9 +391,9 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				"\tconst sign = membersChanged(window, now) || wroteBetween(window, now) || carrierNamed(window, now)\n",
-			replacement: "\tconst sign = membersChanged(window, now) || wroteBetween(window, now)\n",
-			why: "A carrier first named at a window's end is read from its naming alone, as it was: a wait carried for all of a window, first named at its end, is stalled, as resources.test.ts cloneDropBehindAWorkingHolder's drop behind a holder that worked all its first window was (\"moved 6 ms over 1.0 s\", toolchain main at df6a23d1, 2026-11-30); the property fails on the carrier first named."
+				"\tArr.some(Arr.fromIterable(after.members), (key) => !before.members.has(key)) ||\n",
+			replacement: "\tfalse ||\n",
+			why: "A process first counted at a window's end is read from its first count alone, as a carrier first named was: a wait carried for all of a window, first named at its end, is stalled, as resources.test.ts cloneDropBehindAWorkingHolder's drop behind a holder that worked all its first window was (\"moved 6 ms over 1.0 s\", toolchain main at df6a23d1, 2026-11-30), and a child that started with little CPU moves nothing; the property fails on the child started and the carrier first named."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
@@ -754,9 +753,9 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\t\tobservedRead(() => {\n\t\t\t\t\tbackends(tree())\n\t\t\t\t\thelping(helpers())\n\t\t\t\t})\n\t\t\t\tobserversTold()\n\t\t\t})\n\t\t)\n\t}\n}\n",
+					"\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() => new Set([...backends(tree()).members, ...helping(helpers()).members])\n\t\t\t\t)\n",
 				replacement:
-					"\t\t\t\tbackends(tree())\n\t\t\t\thelping(helpers())\n\t\t\t\tobserversTold()\n\t\t\t})\n\t\t)\n\t}\n}\n",
+					"\t\t\t\tconst counted = new Set([...backends(tree()).members, ...helping(helpers()).members])\n",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]

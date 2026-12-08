@@ -513,8 +513,7 @@ export const windowOf = (
 			[HOLDER, 3],
 			...Arr.map(MANY, (key) => [key, 0] as const)
 		]),
-		members: new Set([JUDGED, CHILD, ...MANY]),
-		carriers: new Set([HOLDER])
+		members: new Set([JUDGED, CHILD, HOLDER, ...MANY])
 	}
 	const moved = (key: string, by: number): ReadonlyMap<string, number> =>
 		new Map([...window.moving, [key, (window.moving.get(key) ?? 0) + by]])
@@ -613,7 +612,7 @@ export const windowOf = (
 				now: {
 					...later,
 					moving: new Map([...window.moving, [NAMED, 0]]),
-					carriers: new Set([...window.carriers, NAMED])
+					members: new Set([...window.members, NAMED])
 				}
 			}
 	}
@@ -678,8 +677,7 @@ export const waitingWindowOf = (
 		carried: 0,
 		runtime: 0,
 		moving: new Map([[JUDGED, 7]]),
-		members: new Set([JUDGED]),
-		carriers: new Set()
+		members: new Set([JUDGED])
 	}
 	return {
 		window,
@@ -692,8 +690,7 @@ export const waitingWindowOf = (
 			carried: window.carried,
 			runtime: window.runtime,
 			moving: new Map([[JUDGED, 7 + thread.moved]]),
-			members: window.members,
-			carriers: window.carriers
+			members: window.members
 		},
 		bound: deadlineBound(thread.deadline)
 	}
