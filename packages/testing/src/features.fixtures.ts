@@ -180,10 +180,10 @@ export const rotatingLengthOf = (notesOf: (index: number) => ReadonlySet<string>
 export type Group = Readonly<{ count: number; chance: number }>
 
 /** The counts of situations a stopping-bound group holds. */
-export const GROUP_COUNTS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48] as const
+const GROUP_COUNTS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48] as const
 
 /** The chances with which a case notes each situation of a stopping-bound group. */
-export const GROUP_CHANCES = [1 / 2, 1 / 8, 1 / 32, 1 / 128, 1 / 512, 1 / 2048] as const
+const GROUP_CHANCES = [1 / 2, 1 / 8, 1 / 32, 1 / 128, 1 / 512, 1 / 2048] as const
 
 /** What a stopping-bound box holds beside its first group: nothing, or a few situations of their own chances. */
 const SECOND_GROUPS = [
@@ -237,7 +237,7 @@ export const stopMissOf = (groups: ReadonlyArray<Group>): number => {
 		const exceeded = p > riskBoundOf(discoveries, stretch) ? stops : 0
 		const outcomes = Arr.reduce(
 			unseen,
-			[{ left: [] as ReadonlyArray<number>, chance: 1 }],
+			[{ left: Arr.empty<number>(), chance: 1 }],
 			(partial, count, group) =>
 				Arr.flatMap(partial, ({ left, chance }) =>
 					Arr.map(binomialOf(count, Arr.getUnsafe(groups, group).chance), (reached, k) => ({

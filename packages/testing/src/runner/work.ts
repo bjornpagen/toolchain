@@ -240,20 +240,18 @@ type Lineage = Readonly<{ descendants: ReadonlyArray<string>; helpers: ReadonlyA
  */
 const lineageOf = (pid: string, since: number): Lineage => {
 	const observers = observerPids()
-	const descendants: Array<string> = []
-	const helpers: Array<string> = []
-	for (const child of childrenOf(pid)) {
-		if (!observers.has(child)) {
-			Option.map(statOf(child), (field) => {
-				if (field(PROC.started) + TICK_MILLIS < since) {
-					helpers.push(child, ...descendantsOf(child, 0))
-				} else {
-					descendants.push(child, ...descendantsOf(child, since))
-				}
-			})
-		}
-	}
-	return { descendants, helpers }
+	const stated = Arr.getSomes(
+		Arr.map(
+			Arr.filter(childrenOf(pid), (child) => !observers.has(child)),
+			(child) => Option.map(statOf(child), (field) => ({ child, started: field(PROC.started) }))
+		)
+	)
+	const [descendants, helpers] = Arr.partition(stated, ({ child, started }) =>
+		started + TICK_MILLIS < since
+			? Result.fail([child, ...descendantsOf(child, 0)])
+			: Result.succeed([child, ...descendantsOf(child, since)])
+	)
+	return { descendants: Arr.flatten(descendants), helpers: Arr.flatten(helpers) }
 }
 
 /** A helper a need's open left running: its pid and its start (ms since the machine booted), so a pid reused is not it. */

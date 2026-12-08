@@ -1502,7 +1502,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					(given): CountAnswer =>
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(uncounted, lostOtherwise) }),
-							onSome: ([, answer]) => answer
+							onSome: ([, counted]) => counted
 						})
 				),
 			list: (series, ahead) =>

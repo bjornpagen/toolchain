@@ -155,8 +155,8 @@ export const lockOf = (magic: ReadonlyArray<number>): Property =>
 		kills: []
 	})
 
-/** The runner's limits with a steered budget of `steered`: none, or unbounded, what a lock's climb is held to. */
-export const steeredBy = (steered: number): Limits => ({ ...runnerLimits, steered })
+/** The runner's limits with a steered budget of `budget`: none, or unbounded, what a lock's climb is held to. */
+export const steeredBy = (budget: number): Limits => ({ ...runnerLimits, steered: budget })
 
 /** The steered budget climbs holds a lock's search to: the climb's bound (progressionClimb). */
 export const climbLimits = steeredBy(progressionClimb)

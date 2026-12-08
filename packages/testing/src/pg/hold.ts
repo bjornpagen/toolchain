@@ -1,3 +1,4 @@
+import { regex } from "arkregex"
 import { Array as Arr, Brand, Effect, type Scope, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { type CheckoutFamily, memberNames, sliceOf, unitOf } from "#pg/family.ts"
@@ -133,6 +134,9 @@ const holderEnded = (holder: Holder): Effect.Effect<void> =>
 		child.stdin.end()
 	})
 
+/** The `.scope` ending a hold's unit name, which the name of its jobs unit has as `-jobs.service` (jobsEnded). */
+const SCOPE_SUFFIX = regex("\\.scope$")
+
 /**
  * Every job of `family`'s members that systemd holds once `holder`'s hold is made, run to its end: a transient unit of
  * the family's repository's slice, `<hold>-jobs.service`, ordered after every member's unit (After=) and running
@@ -142,7 +146,7 @@ const holderEnded = (holder: Holder): Effect.Effect<void> =>
  * data gone with it in memory, before the hold is handed out. No unit is ordered after it, so no job waits on it.
  */
 const jobsEnded = (family: CheckoutFamily, holder: Holder) => {
-	const unit = `${Str.replace(/\.scope$/, "")(holder.unit)}-jobs.service`
+	const unit = `${Str.replace(SCOPE_SUFFIX, "")(holder.unit)}-jobs.service`
 	return unitAwaited(
 		{
 			cluster: family.name,

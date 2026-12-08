@@ -10,11 +10,11 @@ import { isolate } from "#resources/isolate.ts"
 
 /** What the counting entry makes and counts: an instance of a class of this module's, in whichever isolate made it. */
 export class Probe {
-	readonly kind = "probe"
+	readonly probe = true
 }
 
 /** A subclass of Probe's: each of its instances is a Probe as well, by its prototype chain. */
-export class Second extends Probe {
+class Second extends Probe {
 	readonly second = true
 }
 
@@ -65,7 +65,7 @@ export const countsItsProbes = probes.entry({ value: number, answer: number }, (
 })
 
 /** How many probes, seconds and closures an entry makes, and what a census counts of each. */
-export type Held = Readonly<{ probe: number; second: number; closure: number }>
+type Held = Readonly<{ probe: number; second: number; closure: number }>
 
 /** A reader of a Held: three finite counts. */
 const heldCounts = readerOf(
@@ -120,7 +120,7 @@ export const censusOfHeld = probes.entry({ value: heldCounts, answer: heldCounts
 export const censusOverQuery = 2
 
 /** The CPU of a census of some classes and of one node:v8 query of one class, each its least of three, in ms. */
-export type Costs = Readonly<{ census: number; query: number }>
+type Costs = Readonly<{ census: number; query: number }>
 
 /** A reader of Costs: two finite numbers. */
 const costs = readerOf(
