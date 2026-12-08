@@ -1771,6 +1771,75 @@ export const siblingWorkIsNoCases = property.exhaust(finite(backendShapes), {
 	]
 })
 
+/**
+ * How long anOutsideSessionEndsWithItsScope's outside session works, in ms: a minute, long past the scope's close, so
+ * a session left to end only once its input closed is still in the clone when the property counts. A test's own
+ * time, no limit.
+ */
+const OUTSIDE_BUSY_MILLIS = 60_000
+
+export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(constant(undefined)), {
+	box: "an outside session in a case's clone (resources.fixtures.ts outsideSession), its statement working a minute, its scope closed mid-statement: the case draws nothing",
+	needs: { services },
+	situations: [],
+	check:
+		({ services: context }) =>
+		() =>
+			Effect.flatMap(context, (ctx) =>
+				Effect.provideContext(
+					Effect.scoped(
+						Effect.gen(function* () {
+							const cluster = yield* PgCluster
+							const opened = yield* marksTemplate.open
+							const clone = yield* opened.clone
+							const member = clone.member
+							const working = Effect.scoped(
+								Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
+									single(
+										superuser,
+										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = $1::name AND state = 'active' AND query LIKE 'DO %'",
+										[clone.name]
+									)
+								)
+							)
+							yield* Effect.scoped(
+								Effect.gen(function* () {
+									const sibling = yield* outsideSession(member, clone.name)
+									yield* sibling(busyFor(OUTSIDE_BUSY_MILLIS))
+									yield* awaitFact(
+										Effect.map(working, (count) =>
+											count === "1" ? Option.some(true) : Option.none()
+										)
+									)
+								})
+							)
+							const left = yield* superuserSessions(clone)
+							assert.deepEqual(
+								{ left },
+								{ left: 0 },
+								"no session of an outside session is left in its database once its scope has closed"
+							)
+						})
+					),
+					ctx
+				)
+			),
+	oracle: {
+		kind: "specification",
+		name: "an outside session's session ends as its scope closes, whatever statement it is running, so none outlives its case to hold its clone past the clone's drop and the run's collection, whose forced drop the owner may not end it by"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/resources/resources.fixtures.ts",
+			original:
+				"\t\tyield* Effect.addFinalizer(() => outsideEnded(cluster, member, backend, statements, handle))\n",
+			replacement: "",
+			why: "An outside session ends only once its input closes, as it did, so its psql runs the statement it was given to its end past its scope: siblingWorkIsNoCases's forty deadlines' work outlived its case, its clone's drop was refused and every resources.test.ts run's collection after it refused its forced drop, \"permission denied to terminate process\" (2026-12-08); the property fails, the session still in the clone."
+		}
+	]
+})
+
 export const pollLoopIsHung = property.exhaust(finite(deadlocks), {
 	box: "a case whose declared waits follow one another for good, each of them ending, under a deadline of 150 or 300 ms",
 	needs: {},

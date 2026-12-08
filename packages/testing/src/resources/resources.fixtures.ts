@@ -2,7 +2,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import {
 	Array as Arr,
 	Brand,
+	Cause,
 	Context,
+	Deferred,
 	Effect,
 	FileSystem,
 	Layer,
@@ -12,7 +14,7 @@ import {
 	Stream,
 	String as Str
 } from "effect"
-import { ChildProcess } from "effect/process"
+import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import pg from "pg"
 import { boolean, characterOf, type Gen, int, map, string } from "#gen.ts"
 import testingCluster from "#pg.config.ts"
@@ -38,6 +40,7 @@ import type { TemplateDatabase } from "#resources/database.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { defineRunner, noMutation, type RunnerConfig } from "#runner/config.ts"
+import { runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { ModuleClosure, NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
 
@@ -196,11 +199,17 @@ export const backendCpuOf = (pid: string) =>
  * so it is no descendant of this process and its backend no work's of this process (runner/backends.ts), whenever any
  * work began; a psql started as this process's child was the work's own when the work began within a clock tick of its
  * start (runner/work.ts descendantsOf), and its busy backend spent the case's budget (siblingWorkIsNoCases and
- * lockedByAnIdleHolderIsHung under the toolchain merge's gate, 2026-11-26: "spent" where they stalled). It runs each
- * statement it is handed, in order, without answering, and ends when this process closes the pipe.
+ * lockedByAnIdleHolderIsHung under the toolchain merge's gate, 2026-11-26: "spent" where they stalled). It is handed out
+ * once its backend has named itself (pg_backend_pid, the first line its psql prints), and runs each statement it is
+ * handed, in order, its answers read and dropped. Its session ends with the scope whatever it is running
+ * (outsideEnded), so it is its case's: a psql that ended only once its input closed ran its statement on past its
+ * case, siblingWorkIsNoCases's forty deadlines' work after the case was judged, and held its clone through the clone's
+ * drop and the run's collection, whose forced drop the owner may not end a superuser's session by ("permission denied
+ * to terminate process", 2026-12-08: every resources.test.ts run's collection after it refused).
  */
 export const outsideSession = (member: PgMember, database: string) =>
 	Effect.gen(function* () {
+		const cluster = yield* PgCluster
 		const bin = yield* Effect.mapError(
 			serverBin({ cluster: member.name, doing: "an outside session" }),
 			(failure) => NeedFailed.make({ need: "pg", message: failure.message })
@@ -216,6 +225,8 @@ export const outsideSession = (member: PgMember, database: string) =>
 				`${bin}/psql`,
 				"-X",
 				"-q",
+				"-A",
+				"-t",
 				"-h",
 				member.socket,
 				"-p",
@@ -225,14 +236,76 @@ export const outsideSession = (member: PgMember, database: string) =>
 				"-d",
 				database
 			],
-			{ stdin: "pipe", stdout: "ignore", stderr: "ignore" }
+			{ stdin: "pipe", stdout: "pipe", stderr: "ignore" }
 		)
-		const statements = yield* Queue.unbounded<string>()
+		const named = yield* Deferred.make<string, NeedFailed>()
+		yield* Effect.forkScoped(
+			Effect.andThen(
+				Effect.ignore(
+					Stream.runForEach(Stream.splitLines(Stream.decodeText(handle.stdout)), (line) =>
+						Deferred.succeed(named, line)
+					)
+				),
+				Deferred.fail(
+					named,
+					NeedFailed.make({
+						need: "pg",
+						message: `an outside session in ${database} on ${member.name} ended before its backend named itself`
+					})
+				)
+			)
+		)
+		const statements = yield* Queue.unbounded<string, Cause.Done>()
 		yield* Effect.forkScoped(
 			Effect.ignore(Stream.run(Stream.encodeText(Stream.fromQueue(statements)), handle.stdin))
 		)
+		yield* Queue.offer(statements, "SELECT pg_catalog.pg_backend_pid();\n")
+		const backend = yield* Deferred.await(named)
+		yield* Effect.addFinalizer(() => outsideEnded(cluster, member, backend, statements, handle))
 		return (sql: string) => Effect.asVoid(Queue.offer(statements, `${sql};\n`))
 	})
+
+/**
+ * How long an outside session's end waits for its backend to exit once terminated (pg_terminate_backend's timeout):
+ * the case deadline, as a drop waits for a terminated walsender (resources/cluster.ts walsenderExitWait).
+ *
+ * @limitKind derived
+ * @owner the testing library's resource fixtures (resources.fixtures.ts outsideEnded)
+ * @unit milliseconds
+ * @scope one outside session's backend's exit, waited for once as its scope closes
+ * @derivation the session's end is its case's teardown, which the case deadline bounds, so a backend that outlives a
+ *   whole deadline after its termination has hung
+ * @from {@link runnerLimits}
+ */
+const outsideExitWait = runnerLimits.deadline
+
+/**
+ * The end of an outside session (outsideSession) whose backend is `backend`, the pid it named itself by: that backend
+ * terminated and its exit waited for (pg_terminate_backend, outsideExitWait), from the bootstrap superuser's session in
+ * the cluster's maintenance database, so whatever statement it is running ends now; then its input ended and its
+ * psql's exit awaited (`systemd-run --pipe` waits for its unit's process), so no session of it is left once the scope
+ * has closed.
+ */
+const outsideEnded = (
+	cluster: Context.Service.Shape<typeof PgCluster>,
+	member: PgMember,
+	backend: string,
+	statements: Queue.Queue<string, Cause.Done>,
+	handle: ChildProcessSpawner.ChildProcessHandle
+) =>
+	Effect.andThen(
+		Effect.ignore(
+			Effect.scoped(
+				Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
+					run(superuser, "SELECT pg_catalog.pg_terminate_backend($1::int4, $2::int8)::text", [
+						backend,
+						`${outsideExitWait}`
+					])
+				)
+			)
+		),
+		Effect.andThen(Queue.end(statements), Effect.ignore(handle.exitCode))
+	)
 
 /**
  * Drops every claim of the templates under `prefix` on `member` (pg/settle.ts templateClaimsTable), as collection drops
