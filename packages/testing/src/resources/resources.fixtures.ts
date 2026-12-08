@@ -502,7 +502,7 @@ const runnerOf = (cluster: Layer.Layer<PgCluster>): RunnerConfig =>
 export const ownRunner = (prefix: string): RunnerConfig => runnerOf(ownCluster(prefix))
 
 /**
- * A runner config whose services are a case's own cluster `cluster` (pg/settle.fixtures.ts clusterOf), its sessions
+ * A runner config whose services are a case's own cluster `cluster` (pg/settle.fixtures.ts runClusterOf), its sessions
  * the fixture's (runnerOf): the family it reaches is the one the environment of the process that builds it names
  * (pg/family.ts checkoutHere, homesHere; pg/settle.fixtures.ts reaching).
  */

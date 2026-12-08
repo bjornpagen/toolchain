@@ -199,8 +199,8 @@ export const runEnded = (run: Run, ending: Ending, scratch: string) =>
 	})
 
 /**
- * A case's cluster of the hold properties: spread over two members (where its width gives two), over its socket, with
- * a room for its workers (settle.fixtures.ts clusterOf).
+ * A case's cluster of the hold properties: spread over two members, its family reached at the wide width, over its
+ * socket, with a room for its workers (settle.fixtures.ts clusterOf).
  */
 export const spreadShape: Shape = { tls: false, spread: true, room: true }
 

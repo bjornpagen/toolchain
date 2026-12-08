@@ -95,7 +95,7 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 			Effect.gen(function* () {
 				const cluster = yield* clusterOf(shape)
 				yield* removedAtEnd(cluster)
-				const family = yield* familyIn(cluster, testWorkers)
+				const family = yield* familyIn(cluster, widths.wide)
 				const members = yield* settledWhole(family)
 				const held = yield* familyHeld(family)
 				const read = yield* membersRunning(held)
@@ -220,9 +220,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 							network.kind === "tls" ? name : Arr.headNonEmpty(memberNames(family))
 						),
 						claimedFromItsFirst: true,
-						names: shape.spread ? 2 : 1,
+						names: shape.spread ? widths.wide : 1,
 						refusedAfterChange: true,
-						readAgain: shape.spread ? 2 : 1,
+						readAgain: shape.spread ? widths.wide : 1,
 						refusedAfterUnstated: true,
 						unstatedLeft: [],
 						lockStatusFits: "t",
@@ -427,7 +427,7 @@ export const aReadStartsNothingANeedItsOwnMember = property.exhaust(finite(shape
 				const fs = yield* FileSystem.FileSystem
 				const cluster = yield* clusterOf(shape)
 				yield* removedAtEnd(cluster)
-				const family = yield* familyIn(cluster, testWorkers)
+				const family = yield* familyIn(cluster, widths.wide)
 				const held = yield* familyHeld(family)
 				const names = memberNames(family)
 				const refused = yield* Effect.forEach(names, (_, index) =>
@@ -602,7 +602,7 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 			Effect.gen(function* () {
 				const cluster = yield* clusterOf({ tls: true, spread, room: true })
 				yield* removedAtEnd(cluster)
-				const family = yield* familyIn(cluster, testWorkers)
+				const family = yield* familyIn(cluster, widths.wide)
 				yield* settledWhole(family)
 				const names = memberNames(family)
 				const name = Arr.lastNonEmpty(names)

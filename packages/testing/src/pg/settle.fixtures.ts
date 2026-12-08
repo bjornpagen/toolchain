@@ -449,18 +449,43 @@ export const keptCases: Gen<KeptCase> = (source) => ({
 })
 
 /**
- * A case's cluster of `shape` (clusterSized): when `spread`, a family whose members serve half the run's workers each,
- * two members on a run of two workers or more; its predicate lock room a room of its workers' when `room` and
- * production's a backend otherwise.
+ * The widths the width properties settle a family at, a run's workers: a run of one worker, and one of two, so a family
+ * spread a member a worker (widthCluster) has one member at the first and two at the second; and the wide one the width
+ * a case's cluster's family is reached at (clusterOf), so its members' count is the case's own, whatever this run's
+ * width.
+ */
+export const widths = { narrow: 1, wide: 2 } as const
+
+/**
+ * A case's cluster of `shape` (clusterSized), its family reached at the wide width (widths.wide), whatever this run's:
+ * when `spread`, a member a worker, so two members; one member otherwise; its predicate lock room a room of its
+ * workers' when `room` and production's a backend otherwise.
  */
 export const clusterOf = (shape: Shape) =>
 	clusterSized(
 		{
 			tls: shape.tls,
-			family: shape.spread
+			family: shape.spread ? { kind: "spread", workersPerMember: 1 } : { kind: "one" },
+			room: shape.room ? { kind: "perWorker", targets: caseRoomTargets } : { kind: "perBackend" },
+			preload: []
+		},
+		widths.wide
+	)
+
+/**
+ * A case's cluster over its socket with a room for its workers, its family the one a run of this process's width
+ * (testWorkers) reaches, as a run's cluster layer reaches its own (resources/cluster.ts): when `spread`, members that
+ * serve half the run's workers each, so two on a run of two workers or more and one on a run of one; one member
+ * otherwise.
+ */
+export const runClusterOf = (spread: boolean) =>
+	clusterSized(
+		{
+			tls: false,
+			family: spread
 				? { kind: "spread", workersPerMember: Math.max(1, Math.ceil(testWorkers / 2)) }
 				: { kind: "one" },
-			room: shape.room ? { kind: "perWorker", targets: caseRoomTargets } : { kind: "perBackend" },
+			room: { kind: "perWorker", targets: caseRoomTargets },
 			preload: []
 		},
 		testWorkers
@@ -505,12 +530,6 @@ export const preloadCluster = (preload: ReadonlyArray<PreloadedLibrary>) =>
 	)
 
 /**
- * The widths the width properties settle a family at, a run's workers: a run of one worker, and one of two, so a family
- * spread a member a worker (widthCluster) has one member at the first and two at the second.
- */
-export const widths = { narrow: 1, wide: 2 } as const
-
-/**
  * How a family's width moves in a width case: a family settled for the narrow width reached by a run of the wide
  * (`wider`), or the other way (`narrower`); over a family spread a member a worker over TLS, whose members' count and
  * capacity follow the width, or of one member over its socket, whose every setting is the same at both widths.
@@ -540,21 +559,6 @@ export const widthCluster = (kind: WidthCase["family"]) =>
 			: { tls: false, family: { kind: "one" }, room: { kind: "perBackend" }, preload: [] },
 		widths.wide
 	)
-
-/**
- * A case's cluster spread a member a worker over its socket, a room for its workers, its family reached at the wide
- * width (widths.wide): two members whatever this run's width, where clusterOf's spread family has one on a run of one
- * worker, so a property of one member among others reads its first and its last apart.
- */
-export const pairCluster = clusterSized(
-	{
-		tls: false,
-		family: { kind: "spread", workersPerMember: 1 },
-		room: { kind: "perWorker", targets: caseRoomTargets },
-		preload: []
-	},
-	widths.wide
-)
 
 /**
  * A family's settles run in this process as a worker that finds its family's settle unit running runs them
@@ -747,7 +751,7 @@ export const leftCluster = (left: Left) =>
 			clusterOf({ tls: false, spread: left.spread, room: true })
 		)
 		yield* removedAtEnd(cluster)
-		const family = yield* familyIn(cluster, testWorkers)
+		const family = yield* familyIn(cluster, widths.wide)
 		yield* Scope.provide(holding)(settledWhole(family))
 		if (!left.alive) {
 			yield* Scope.close(holding, Exit.void)

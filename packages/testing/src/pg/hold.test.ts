@@ -39,7 +39,6 @@ import {
 	clusterOf,
 	failedOf,
 	familyIn,
-	pairCluster,
 	removedAtEnd,
 	settledWhole,
 	widths
@@ -48,7 +47,6 @@ import { familySettled, membersRunning } from "#pg/settle.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { exitOf } from "#runner/pool.fixtures.ts"
-import { testWorkers } from "#workers.ts"
 
 export const aRunsEndLeavesNoMemberRunning = property.exhaust(finite(endings), {
 	box: "a family spread over its members, held and brought up whole by one run, a program started as a transient unit, which is then killed by SIGKILL to its unit or stopped",
@@ -63,7 +61,7 @@ export const aRunsEndLeavesNoMemberRunning = property.exhaust(finite(endings), {
 					const scratch = yield* directory
 					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
-					const family = yield* familyIn(cluster, testWorkers)
+					const family = yield* familyIn(cluster, widths.wide)
 					const run = yield* runStarted(dir, family, 0)
 					const held = yield* membersHeld(family)
 					yield* runEnded(run, ending, scratch)
@@ -123,7 +121,7 @@ export const aMemberStopsWithItsLastHolder = property.exhaust(finite(endingPairs
 					const scratch = yield* directory
 					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
-					const family = yield* familyIn(cluster, testWorkers)
+					const family = yield* familyIn(cluster, widths.wide)
 					const before = yield* runStarted(dir, family, 0)
 					const after = yield* runStarted(dir, family, 1)
 					yield* runEnded(before, first, scratch)
@@ -175,7 +173,7 @@ export const aLeaseNoHoldWantsLeavesNoMember = property.exhaust(finite(whichMemb
 					const scratch = yield* directory
 					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
-					const family = yield* familyIn(cluster, testWorkers)
+					const family = yield* familyIn(cluster, widths.wide)
 					yield* familySettled(family)
 					const names = memberNames(family)
 					const name = which === "first" ? Arr.headNonEmpty(names) : Arr.lastNonEmpty(names)
@@ -222,7 +220,7 @@ export const aRestartUnderItsRunsEndEndsCleanly = property.exhaust(finite(ending
 					const scratch = yield* directory
 					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
-					const family = yield* familyIn(cluster, testWorkers)
+					const family = yield* familyIn(cluster, widths.wide)
 					const run = yield* runStarted(dir, family, 0)
 					const restarting = yield* Effect.forkChild(
 						Effect.result(
@@ -268,7 +266,7 @@ export const aLeasedRestartWaitsInNoStartJob = property.exhaust(finite(whichMemb
 					const scratch = yield* directory
 					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
-					const family = yield* familyIn(cluster, testWorkers)
+					const family = yield* familyIn(cluster, widths.wide)
 					yield* familySettled(family)
 					yield* familyHeld(family)
 					const names = memberNames(family)
@@ -320,7 +318,7 @@ export const aHoldMidStopWaitsForTheStop = property.exhaust(finite(whichMember),
 			Effect.scoped(
 				Effect.gen(function* () {
 					const scratch = yield* directory
-					const cluster = yield* pairCluster
+					const cluster = yield* clusterOf(spreadShape)
 					yield* removedAtEnd(cluster)
 					const family = yield* familyIn(cluster, widths.wide)
 					yield* settledWhole(family)

@@ -32,7 +32,13 @@ import { overrun, ownWorkNow } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { memberNames } from "#pg/family.ts"
 import { type Afterwards, leftOnceUnheld, membersHeld } from "#pg/hold.fixtures.ts"
-import { clusterOf, familyIn, reaching, removedAtEnd, settledWhole } from "#pg/settle.fixtures.ts"
+import {
+	familyIn,
+	reaching,
+	removedAtEnd,
+	runClusterOf,
+	settledWhole
+} from "#pg/settle.fixtures.ts"
 import { type Case, property } from "#property.ts"
 import { PgCluster, quoteIdent, required, run as runIn, single } from "#resources/cluster.ts"
 import {
@@ -497,7 +503,7 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 })
 
 export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boolean), {
-	box: "a case's family of one member or spread over two, over its socket, held and brought up whole by a run's one worker, whose hold ends before the run does, in a run between its two collections (runner/run.ts collectedAround)",
+	box: "a case's family of one member or spread over two (one on a run of one worker), over its socket, held and brought up whole by a run's one worker, whose hold ends before the run does, in a run between its two collections (runner/run.ts collectedAround)",
 	needs: { checkout: Checkout.dir, directory: Scratch.dir },
 	situations: [],
 	check:
@@ -507,7 +513,7 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 				Effect.gen(function* () {
 					const root = yield* checkout
 					const scratch = yield* directory
-					const cluster = yield* clusterOf({ tls: false, spread, room: true })
+					const cluster = yield* runClusterOf(spread)
 					yield* removedAtEnd(cluster)
 					const family = yield* familyIn(cluster, testWorkers)
 					const run = Effect.andThen(Effect.scoped(settledWhole(family)), membersHeld(family))
