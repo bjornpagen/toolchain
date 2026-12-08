@@ -636,7 +636,10 @@ export const unopenedResult = (need: string, message: string): CaseResult =>
  * candidates left in its budget. A round a result alone calls for (a rotating round past the opening, which runs only
  * when a case reached something new) is counted by no plan before it, so `ahead` is 0 at a search's last planned round.
  * The pool orders its queue by it (runner/schedule.ts Scheduled), so a long chain of rounds is never starved behind
- * independent units. It moves when work runs, never what it finds.
+ * independent units, and a worker that ran a round's last unit, with rounds ahead, keeps to its search until the next
+ * round is queued. It moves when work runs, never what it finds. `ended` says a property's search, replay or
+ * migration ran its last round (its id, the property its units name): with rounds still ahead in its plan (a shrink
+ * that reached its minimum, a search stopped by a failure), no worker keeps to it any longer.
  */
 export type Evaluator = Readonly<{
 	evaluate: (
@@ -652,6 +655,7 @@ export type Evaluator = Readonly<{
 	list: (series: SeriesOrder, ahead: number) => Effect.Effect<Listed>
 	width: Effect.Effect<number>
 	workers: number
+	ended: (property: string) => Effect.Effect<void>
 }>
 
 /**

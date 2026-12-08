@@ -16,18 +16,27 @@ import { widthOf } from "#workers.ts"
  * unit whose property's search has the longest remaining chain behind it (its unit and the dependent rounds its plan
  * still holds after it, each reckoned at the unit's work; Scheduled.ahead), the classic list-scheduling priority, so a
  * long sequential search is never starved behind short independent units that could run beside it at any time; units
- * of equal chains go oldest first. An idle worker takes queued units of a module it holds first; else of a module
- * no worker holds, which some worker must ready; else of a module whose queued work, past what its holders drain
- * within the time a further worker would spend readying it, covers that time, so a module spreads to another worker
- * only when the work that worker finds left once it is ready is at least what it spent getting ready. Stealing keeps the same order: half a busy worker's unstarted units of a module the thief
- * holds; else, of another module, the share that balances the victim's end against the thief's, its readying
- * included, when the thief would end before the victim alone. Every number a choice reads is a measurement or a count;
- * which worker runs a case never reaches its result.
+ * of equal chains go oldest first. A worker that ran the last unit of a search's round, with rounds ahead in its plan,
+ * keeps to that search while the search's chain outranks what it could take: it takes nothing until the search queues
+ * its next round, which it then takes first, or ends (Scheduler.ran, ended). A search reads its round only once the
+ * pool has settled what the round's last unit changed, the worker's choice among it (pool.ts answer), and queues its
+ * next round after that, so a worker given other work then would leave the round to wait for whichever worker frees
+ * first, every round of the chain. An idle worker takes queued units of a module it holds first; else of a module it
+ * would start sooner than every worker that holds it: one no worker holds, which some worker must ready, or one each of
+ * whose holders runs a search's chain that outlasts the idle worker's readying of the module (its holders run the
+ * chain's rounds first, and a property queued beside it that no worker ran yet has no measured work for the next rule
+ * to weigh); else of a module whose queued work, past what its holders drain within the time a further worker would
+ * spend readying it, covers that time, so a module spreads to another worker only when the work that worker finds left
+ * once it is ready is at least what it spent getting ready. Stealing keeps the same order: half a busy worker's
+ * unstarted units of a module the thief holds; else, of another module, the share that balances the victim's end
+ * against the thief's, its readying included, when the thief would end before the victim alone. Every number a choice
+ * reads is a measurement or a count; which worker runs a case never reaches its result.
  *
  * A choice reads the pool's workers on demand (View), and an event re-decides only what it can change: a finished
- * unit gives its own worker its next units, spreads its module to idle workers while the module outgrows its holders,
- * and lets the module's idle holders steal from the worker it fed; units queued or put back, a worker ready or a
- * revocation answered re-decide every idle worker (feedAll, afterFinished).
+ * unit gives its own worker its next units unless it keeps to its search, spreads its module to idle workers that
+ * would start it sooner than its holders or while it outgrows them, and lets the module's idle holders steal from the
+ * worker it fed; units queued or put back, a worker ready, a revocation answered or a search ended re-decide every idle
+ * worker (feedAll, afterFinished). An idle worker that keeps to its search is given nothing (Scheduler.takes).
  */
 
 /**
@@ -120,14 +129,26 @@ export type Scheduler<U extends Scheduled> = Readonly<{
 	 * steal names its victim, and the pool hands the worker the units it gets back (`hand`).
 	 */
 	choose: (worker: number, view: View<U>) => Choice<U>
+	/**
+	 * Whether worker `worker` takes work now: idle, and not keeping to a search it ran the last unit of a round of (ran),
+	 * whose next round it waits for.
+	 */
+	takes: (worker: number, view: View<U>) => boolean
+	/**
+	 * Whether idle worker `worker` takes queued work of `module` it does not hold: it would start the module's most
+	 * critical unit sooner than every holder (one held by no worker, or whose every holder runs a longer chain first),
+	 * or the module's queued work left undrained by its holders covers its readying (outgrows).
+	 */
+	spreads: (worker: number, module: string, view: View<U>) => boolean
 	/** Whether a module's queued work left undrained by its holders covers a further worker's readying, now. */
 	outgrows: (module: string, view: View<U>) => boolean
 	/**
-	 * How many workers that hold nothing the queue would give work to now: one for each queued module no worker holds,
-	 * and, for each module whose work left undrained by its holders within a new worker's start (`starting`, its
-	 * measured milliseconds and CPU; none before one started) and its readying covers that wait, and whose queued
-	 * cases' CPU covers that start's and readying's CPU, as many as the undrained work holds that wait whole, so each
-	 * further worker's share of it pays for its start and readying. A pool sized to its work forks no more.
+	 * How many workers that hold nothing the queue would give work to now: one for each queued module a new worker
+	 * (`starting`, its measured milliseconds and CPU; none before one started) would start sooner than every holder, its
+	 * start and readying included (every module no worker holds), and, for each module whose work left undrained by its
+	 * holders within that start and its readying covers that wait, and whose queued cases' CPU covers that start's and
+	 * readying's CPU, as many as the undrained work holds that wait whole, so each further worker's share of it pays for
+	 * its start and readying. A pool sized to its work forks no more.
 	 */
 	wanted: (view: View<U>, starting: Option.Option<Start>) => number
 	/**
@@ -141,8 +162,15 @@ export type Scheduler<U extends Scheduled> = Readonly<{
 	hand: (worker: number, units: ReadonlyArray<U>) => void
 	/** Whether worker `worker` holds `module`. */
 	holds: (worker: number, module: string) => boolean
-	/** Whether some worker holds `module`. */
-	holdsAny: (module: string) => boolean
+	/**
+	 * Worker `worker` ran `unit` (its answer read, the unit no longer among its sent): when no other unit of its property
+	 * is queued or sent, it ran its search's round to its end, and with rounds ahead in the search's plan (Scheduled.ahead)
+	 * the worker keeps to the search, taking nothing (takes), while those rounds' chain outranks every unit it could
+	 * take now, until a unit of the property is queued (the next round, which it then takes first) or the search ends.
+	 */
+	ran: (worker: number, unit: U, view: View<U>) => void
+	/** A property's search ended: it queues no further round, so no worker keeps to it. */
+	ended: (property: string) => void
 	/**
 	 * A property's cases finished: how many, their milliseconds, and the CPU their worker spent on them; a unit that ran
 	 * none (a count) measures nothing.
@@ -270,6 +298,8 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	const occupancies = new Map<string, Sum>()
 	const imports = new Map<string, number>()
 	const openings = new Map<string, number>()
+	/** Each search a worker keeps to (ran), by its property: the worker, and the unit it ran the search's round to its end with. */
+	const keeping = new Map<string, Readonly<{ worker: number; unit: U }>>()
 	let total = 0
 	let measuredCases = 0
 	let measuredMillis = 0
@@ -314,6 +344,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		queued.cases.set(unit.property, (queued.cases.get(unit.property) ?? 0) + unit.cases)
 		queued.units += 1
 		total += 1
+		keeping.delete(unit.property)
 	}
 
 	/** Takes a module's queue out of the scheduling once it holds no unit. */
@@ -587,6 +618,10 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		return Option.some(readying)
 	}
 
+	/** A module's most critical queued property and its rank (criticalIn), none when nothing of it is queued. */
+	const criticalOf = (module: string): Option.Option<readonly [property: string, rank: Rank]> =>
+		Option.flatMap(Option.fromUndefinedOr(queue.get(module)), criticalIn)
+
 	/**
 	 * The queued module among `candidates` whose most critical queued unit (criticalIn) is the most critical of those
 	 * `admits`, asked only of a module that would beat the best so far.
@@ -597,7 +632,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	): Option.Option<string> => {
 		let best: Option.Option<readonly [string, Rank]> = Option.none()
 		for (const module of candidates) {
-			const critical = Option.flatMap(Option.fromUndefinedOr(queue.get(module)), criticalIn)
+			const critical = criticalOf(module)
 			if (
 				Option.isSome(critical) &&
 				Option.match(best, {
@@ -611,6 +646,79 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		}
 		return Option.map(best, ([module]) => module)
 	}
+
+	/** The unit with which worker `worker` ran the round of a search it keeps to to its end, if it keeps to one. */
+	const keptBy = (worker: number): ReadonlyArray<U> =>
+		Arr.map(
+			Arr.filter(Arr.fromIterable(keeping.values()), (kept) => kept.worker === worker),
+			(kept) => kept.unit
+		)
+
+	/**
+	 * How long `holder` runs a search's chain before it would take a unit of rank `rank`: a unit it was sent and the
+	 * rounds ahead of it, or the rounds ahead of the search it keeps to (its round run), at that unit's measured work,
+	 * when those rounds' chain outranks the unit; the longest such, none of a chain whose work is unmeasured. A unit sent
+	 * counts whole however far it ran, so a lead never falls short of what is left of its chain.
+	 */
+	const leadOf = (holder: number, rank: Rank, view: View<U>): number =>
+		Arr.reduce(
+			[
+				...Arr.map(view.sentOf(holder), (unit) => [unit, 1 + unit.ahead] as const),
+				...Arr.map(keptBy(holder), (unit) => [unit, unit.ahead] as const)
+			],
+			0,
+			(lead, [unit, rounds]) => {
+				const work = workOfCases(unit.property, unit.cases)
+				return work > 0 && unit.ahead * chainWorkOf(unit) > rank.chain
+					? Math.max(lead, rounds * work)
+					: lead
+			}
+		)
+
+	/**
+	 * Whether a worker whose readying of `module` is `own` (of the given properties, past what it readied there) would
+	 * start the module's most critical queued unit sooner than every worker that holds the module: each holder runs the
+	 * chain it leads with first (leadOf), then readies what it lacks. The readying both sides weigh is the module's import
+	 * and the unit's property's opening once some worker measured it; an opening no worker measured is left out, since
+	 * every worker pays it alike. True of a module no worker holds; false of a holder while a readying is unmeasured.
+	 */
+	const soonerThanHolders = (
+		module: string,
+		view: View<U>,
+		own: (properties: ReadonlyArray<string>) => Option.Option<number>
+	): boolean =>
+		Option.exists(criticalOf(module), ([property, rank]) => {
+			const opened = Arr.filter([property], (one) => openings.has(one))
+			return Arr.every(Arr.fromIterable(holders.get(module) ?? []), (holder) =>
+				Option.exists(
+					Option.all([own(opened), readyingOf(module, opened, Option.some(holder))]),
+					([readying, theirs]) => readying < theirs + leadOf(holder, rank, view)
+				)
+			)
+		})
+
+	/**
+	 * The module idle worker `worker` takes its next units of: the most critical of a module it holds; else of a module it
+	 * starts sooner than every holder (soonerThanHolders); else of a module that outgrows its holders.
+	 */
+	const chosenFor = (worker: number, view: View<U>): Option.Option<string> =>
+		Option.orElse(
+			Option.orElse(
+				mostCriticalOf(holds[worker] ?? [], () => true),
+				() =>
+					mostCriticalOf(queue.keys(), (candidate) =>
+						soonerThanHolders(candidate, view, (opened) =>
+							readyingOf(candidate, opened, Option.some(worker))
+						)
+					)
+			),
+			() => {
+				const spans = spansOf(view)
+				return mostCriticalOf(queue.keys(), (candidate) =>
+					outgrowsAfter(candidate, view, { millis: 0, cpu: 0 }, spans)
+				)
+			}
+		)
 
 	/**
 	 * How many of a property's queued `units`, from its first (byRound), one message carries: as many as fill the work a message
@@ -778,44 +886,41 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			total = 0
 			return Arr.sort(drained, byId)
 		},
-		choose: (worker, view) => {
-			const held = holds[worker]
-			const module = Option.orElse(
-				Option.orElse(
-					mostCriticalOf(held ?? [], () => true),
-					() =>
-						mostCriticalOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)
-				),
-				() => {
-					const spans = spansOf(view)
-					return mostCriticalOf(queue.keys(), (candidate) =>
-						outgrowsAfter(candidate, view, { millis: 0, cpu: 0 }, spans)
-					)
-				}
-			)
-			return Option.match(
-				Option.flatMap(module, (chosen) => take(worker, chosen)),
+		choose: (worker, view) =>
+			Option.match(
+				Option.flatMap(chosenFor(worker, view), (chosen) => take(worker, chosen)),
 				{
 					onNone: () => stealFor(worker, view),
 					onSome: (units) => ({ kind: "take", units })
 				}
-			)
-		},
+			),
+		takes: (worker, view) => view.idle(worker) && keptBy(worker).length === 0,
+		spreads: (worker, module, view) =>
+			soonerThanHolders(module, view, (opened) =>
+				readyingOf(module, opened, Option.some(worker))
+			) || outgrowsAfter(module, view, { millis: 0, cpu: 0 }, spansOf(view)),
 		outgrows: (module, view) => outgrowsAfter(module, view, { millis: 0, cpu: 0 }, spansOf(view)),
 		wanted: (view, starting) => {
 			let wanted = 0
 			const spans = spansOf(view)
 			for (const module of queue.keys()) {
-				if ((holders.get(module)?.size ?? 0) === 0) {
-					wanted += 1
-					continue
-				}
-				wanted += Option.match(
-					Option.flatMap(starting, (start) => shortfallOf(module, view, start, spans)),
-					{
-						onNone: () => 0,
-						onSome: paidFor
-					}
+				const sooner = soonerThanHolders(module, view, (opened) =>
+					Option.flatMap(starting, (start) =>
+						Option.map(
+							readyingOf(module, opened, Option.none()),
+							(readying) => start.millis + readying
+						)
+					)
+				)
+				wanted += Math.max(
+					sooner ? 1 : 0,
+					Option.match(
+						Option.flatMap(starting, (start) => shortfallOf(module, view, start, spans)),
+						{
+							onNone: () => 0,
+							onSome: paidFor
+						}
+					)
 				)
 			}
 			return wanted
@@ -837,7 +942,24 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			}
 		},
 		holds: (worker, module) => holds[worker]?.has(module) ?? false,
-		holdsAny: (module) => (holders.get(module)?.size ?? 0) > 0,
+		ran: (worker, unit, view) => {
+			const rivals = Option.match(Option.flatMap(chosenFor(worker, view), criticalOf), {
+				onNone: () => 0,
+				onSome: ([, rank]) => rank.chain
+			})
+			if (
+				unit.ahead * chainWorkOf(unit) > rivals &&
+				!(queue.get(unit.module)?.byProperty.has(unit.property) ?? false) &&
+				!Arr.some(Arr.makeBy(view.workers, view.sentOf), (sent) =>
+					Arr.some(sent, (other) => other.property === unit.property)
+				)
+			) {
+				keeping.set(unit.property, { worker, unit })
+			}
+		},
+		ended: (property) => {
+			keeping.delete(property)
+		},
 		finished: (property, count, millis, cpu) => {
 			if (count === 0) {
 				return
@@ -883,6 +1005,9 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			for (const module of holds[worker] ?? []) {
 				holders.get(module)?.delete(worker)
 			}
+			for (const unit of keptBy(worker)) {
+				keeping.delete(unit.property)
+			}
 			holds[worker] = new Set()
 			importedOn[worker] = new Set()
 			openedOn[worker] = new Set()
@@ -895,32 +1020,43 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 
 /**
  * How many workers to fork now, for a pool sized to its work: the workers the queue wants (Scheduler.wanted) that no
- * worker idle or starting will take, never past `most` (testWorkers) in all; a pool already that wide asks the queue
- * nothing, since reckoning what it wants reads every queued module and runs after every unit a worker answers.
+ * worker that takes work (Scheduler.takes) or is starting will take, never past `most` (testWorkers) in all; a pool
+ * already that wide asks the queue nothing, since reckoning what it wants reads every queued module and runs after
+ * every unit a worker answers.
  */
 export const forksOf = <U extends Scheduled>(
 	scheduler: Scheduler<U>,
 	view: View<U>,
-	pool: Readonly<{ idling: number; starting: number; most: number; started: Option.Option<Start> }>
+	pool: Readonly<{ starting: number; most: number; started: Option.Option<Start> }>
 ): number => {
 	const room = pool.most - view.workers
 	return room > 0
 		? Math.max(
 				0,
-				Math.min(room, scheduler.wanted(view, pool.started) - pool.idling - pool.starting)
+				Math.min(
+					room,
+					scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting
+				)
 			)
 		: 0
 }
 
-/** Gives every idle worker, in index order, what the scheduling chooses for it: after units queued or put back, a
- * worker ready, or a revocation answered, any worker's choice may have changed. */
+/** How many of the pool's workers take work now (Scheduler.takes). */
+const takingOf = <U extends Scheduled>(scheduler: Scheduler<U>, view: View<U>): number =>
+	Arr.filter(
+		Arr.makeBy(view.workers, (worker) => worker),
+		(worker) => scheduler.takes(worker, view)
+	).length
+
+/** Gives every worker that takes work, in index order, what the scheduling chooses for it: after units queued or put
+ * back, a worker ready, a revocation answered or a search ended, any worker's choice may have changed. */
 export const feedAll = <U extends Scheduled>(
 	scheduler: Scheduler<U>,
 	view: View<U>,
 	apply: Apply<U>
 ) => {
 	for (let worker = 0; worker < view.workers; worker += 1) {
-		if (view.idle(worker)) {
+		if (scheduler.takes(worker, view)) {
 			const choice = scheduler.choose(worker, view)
 			if (choice.kind !== "wait") {
 				apply(worker, choice)
@@ -930,9 +1066,10 @@ export const feedAll = <U extends Scheduled>(
 }
 
 /**
- * What a finished unit of `module` on `worker` changes, and only that: the worker, idle now, is given its next units;
- * the module, its measured case time moved, spreads to idle workers, one message each, while its queued work outgrows
- * its holders; and the module's idle holders may steal from the worker it fed.
+ * What a finished unit of `module` on `worker` changes, and only that: the worker, idle now, is given its next units
+ * unless it keeps to its search (Scheduler.ran, called first); the module, its measured case time moved, spreads to
+ * idle workers, one message each, that would start it sooner than its holders or while its queued work outgrows them;
+ * and the module's idle holders may steal from the worker it fed.
  */
 export const afterFinished = <U extends Scheduled>(
 	scheduler: Scheduler<U>,
@@ -942,23 +1079,15 @@ export const afterFinished = <U extends Scheduled>(
 	module: string
 ) => {
 	const fed = fedBy(apply)
-	if (view.idle(worker)) {
+	if (scheduler.takes(worker, view)) {
 		const choice = scheduler.choose(worker, view)
 		if (choice.kind !== "wait") {
 			fed.give(worker, choice)
 		}
 	}
+	spreadOf(scheduler, view, fed, module)
 	for (let other = 0; other < view.workers; other += 1) {
-		if (!view.idle(other)) {
-			continue
-		}
-		if (!scheduler.outgrows(module, view)) {
-			break
-		}
-		Option.map(scheduler.take(other, module), (units) => fed.give(other, { kind: "take", units }))
-	}
-	for (let other = 0; other < view.workers; other += 1) {
-		if (other !== worker && view.idle(other) && scheduler.holds(other, module)) {
+		if (other !== worker && scheduler.takes(other, view) && scheduler.holds(other, module)) {
 			const choice = scheduler.choose(other, view)
 			if (choice.kind !== "wait") {
 				fed.give(other, choice)
@@ -970,9 +1099,10 @@ export const afterFinished = <U extends Scheduled>(
 
 /**
  * What units newly queued for `module` change, and only that: the module's idle holders are given work, their own
- * modules first; a module no worker holds goes to an idle worker; and idle workers take it while its work outgrows its
- * holders. A queue changes no steal (a steal takes units already sent), so no other idle worker is re-decided: every
- * idle worker was given what it could take when it last became idle or work was last queued.
+ * modules first (a worker keeping to the search the units continue among them); and idle workers that would start the
+ * module sooner than its holders (any, of a module no worker holds) take it, or while its work outgrows its holders. A
+ * queue changes no steal (a steal takes units already sent), so no other idle worker is re-decided: every idle worker
+ * was given what it could take when it last became idle or work was last queued.
  */
 export const afterQueued = <U extends Scheduled>(
 	scheduler: Scheduler<U>,
@@ -982,31 +1112,40 @@ export const afterQueued = <U extends Scheduled>(
 ) => {
 	const fed = fedBy(apply)
 	for (let worker = 0; worker < view.workers; worker += 1) {
-		if (view.idle(worker) && scheduler.holds(worker, module)) {
+		if (scheduler.takes(worker, view) && scheduler.holds(worker, module)) {
 			const choice = scheduler.choose(worker, view)
 			if (choice.kind !== "wait") {
 				fed.give(worker, choice)
 			}
 		}
 	}
-	for (let worker = 0; worker < view.workers; worker += 1) {
-		if (!view.idle(worker)) {
-			continue
-		}
-		if (scheduler.holdsAny(module) && !scheduler.outgrows(module, view)) {
-			break
-		}
-		const taken = scheduler.take(worker, module)
-		if (Option.isNone(taken)) {
-			break
-		}
-		fed.give(worker, { kind: "take", units: taken.value })
-	}
+	spreadOf(scheduler, view, fed, module)
 	offerSteals(scheduler, view, apply, fed.taken)
 }
 
-/** `apply`, keeping the workers it gave queued units to: the workers whose tails a steal may now take from. */
-const fedBy = <U extends Scheduled>(apply: Apply<U>) => {
+/** Gives one message of `module` to each worker that takes work and that it spreads to (Scheduler.spreads), in turn. */
+const spreadOf = <U extends Scheduled>(
+	scheduler: Scheduler<U>,
+	view: View<U>,
+	fed: Fed<U>,
+	module: string
+) => {
+	for (let worker = 0; worker < view.workers; worker += 1) {
+		if (scheduler.takes(worker, view) && scheduler.spreads(worker, module, view)) {
+			Option.map(scheduler.take(worker, module), (units) =>
+				fed.give(worker, { kind: "take", units })
+			)
+		}
+	}
+}
+
+/** `apply`, keeping the workers it gave queued units to (`taken`): the workers whose tails a steal may now take from. */
+type Fed<U> = Readonly<{
+	taken: ReadonlySet<number>
+	give: (worker: number, choice: Choice<U>) => void
+}>
+
+const fedBy = <U extends Scheduled>(apply: Apply<U>): Fed<U> => {
 	const taken = new Set<number>()
 	return {
 		taken,
@@ -1031,7 +1170,7 @@ const offerSteals = <U extends Scheduled>(
 ) => {
 	for (const victim of victims) {
 		for (let thief = 0; thief < view.workers; thief += 1) {
-			if (!view.idle(thief)) {
+			if (!scheduler.takes(thief, view)) {
 				continue
 			}
 			const choice = scheduler.stealFrom(thief, victim, view)

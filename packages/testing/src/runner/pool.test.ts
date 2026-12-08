@@ -18,7 +18,9 @@ import { sharedStore } from "#runner/compile-cache.ts"
  * between units) is reported lost too, watched from the moment it was sent; and a worker whose runner config's load never
  * ends is ended within a load's bound and the grace, its units lost, not waited for; and a worker whose parent is killed
  * ends with it, with every process it started in its group (its launch binds the group to the parent, intercept.ts
- * workerLaunchOf), even with its main thread held. Oracle: stated per property.
+ * workerLaunchOf), even with its main thread held; and a worker that kept to a search whose shrink ran its last round
+ * with rounds ahead in its budget is freed as the search ends, and runs the next search's units. Oracle: stated per
+ * property.
  */
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { placesLeased } from "#runner/lease.ts"
@@ -42,6 +44,8 @@ import {
 	helperRuns,
 	leavings,
 	loopingProperty,
+	passesAtOnce,
+	pastZeroOf,
 	plantedCase,
 	RUNAWAY,
 	runHelperStarted,
@@ -63,6 +67,7 @@ import {
 	unreadyRoot
 } from "#runner/pool.fixtures.ts"
 import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
+import { unwritten } from "#runner/protocol.ts"
 import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { widthOf } from "#workers.ts"
 
@@ -766,6 +771,83 @@ export const countedOnAWorker = property.exhaust(finite(countsEvery), {
 			replacement:
 				"\t\t\tcountWithin(drawing.spaceUnder(Option.none()), order.cpu, order.every + 1),",
 			why: "A worker's count gives the branch of every case but the one its order asks for, so an exhaustion's series start where no window does and its sketches overlap or skip cases; this property fails."
+		}
+	]
+})
+
+export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boolean), {
+	box: "a planted search that fails and shrinks its failure, exploring or exhausting, then one that passes, in turn on a pool of one worker",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(exploring) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const verdicts = yield* Effect.scoped(
+					Effect.flatMap(
+						poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							coverage: "none",
+							runs: [],
+							stall: needStallMillis,
+							bounding: "summed"
+						}),
+						(pool) =>
+							Effect.forEach(
+								[
+									pastZeroOf(exploring),
+									{ id: "src/runner/pool.fixtures.ts#passesAtOnce", planted: passesAtOnce }
+								],
+								({ id, planted }) =>
+									planted.search({
+										id,
+										seed: 1,
+										limits: runnerLimits,
+										evaluator: pool.evaluator,
+										reach: "full",
+										bestSoFar: unwritten
+									})
+							)
+					)
+				)
+				assert.deepEqual(
+					Arr.map(verdicts, (verdict) => verdict.kind),
+					["failed", "exhausted"]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a search that ends frees the worker that kept to it (runner/schedule.ts Scheduler.ended), whatever its plan held ahead: the next search's units run on it"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\t\t\t\tscheduler.ended(property)\n",
+			replacement: "",
+			why: "The pool hears a search end but its scheduler does not: the one worker ran the shrink's last round with its budget's rounds ahead, keeps to the search past its end and takes no unit of the next, which waits for good; the property fails."
+		},
+		{
+			file: "packages/testing/src/property.ts",
+			original: "\t\tEffect.ensuring(ran, run.evaluator.ended(run.id))\n",
+			replacement: "\t\tran\n",
+			why: "A search ends without telling its evaluator, so the worker that ran its shrink's last round keeps to it for good and the next search's units wait; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original:
+				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, received.done)\n",
+			replacement:
+				"\t\t\t\t\t\t\t\t\tanswer(unit.value, received.done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
+			why: "The pool answers a finished unit's search before it settles what the unit changed, as it did before: the search reads its shrink's last round and ends within the answer, and the keep the pool records after it, on the one worker, outlives the search; the next search's units wait; the property fails."
 		}
 	]
 })

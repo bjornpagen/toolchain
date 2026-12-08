@@ -600,6 +600,40 @@ export const passesAtOnce = property.exhaust(finite(int(0, 1)), {
 	kills: []
 })
 
+/** A planted case that fails on every value but 0. */
+const failsPastZero = (value: number): Effect.Effect<void> =>
+	value > 0 ? Effect.die("planted to fail past 0") : Effect.void
+
+/**
+ * A property planted to fail on every value but 0, exploring: its search finds a failure and shrinks it to 1, the
+ * shrink's last round leaving rounds ahead in its budget that no round follows.
+ */
+export const exploresPastZero = property.explore(int(0, 1000), {
+	needs: {},
+	situations: [],
+	check: () => failsPastZero,
+	oracle: { kind: "specification", name: "a property planted to fail on every value but 0" },
+	kept: [],
+	kills: []
+})
+
+/** exploresPastZero's failure, exhausting: its every value but 0 fails. */
+export const exhaustsPastZero = property.exhaust(finite(int(0, 63)), {
+	box: "64 values",
+	needs: {},
+	situations: [],
+	check: () => failsPastZero,
+	oracle: { kind: "specification", name: "a property planted to fail on every value but 0" },
+	kept: [],
+	kills: []
+})
+
+/** A planted property that fails past 0, and shrinks its failure: exploring or exhausting, by its identity. */
+export const pastZeroOf = (exploring: boolean) =>
+	exploring
+		? { id: "src/runner/pool.fixtures.ts#exploresPastZero", planted: exploresPastZero }
+		: { id: "src/runner/pool.fixtures.ts#exhaustsPastZero", planted: exhaustsPastZero }
+
 /** A property planted to pass at once, with a need: the next unit a silenced worker is sent. */
 export const passesWithANeed = property.exhaust(finite(int(0, 1)), {
 	box: "two values",

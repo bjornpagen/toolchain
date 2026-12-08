@@ -20,6 +20,11 @@
  *   (Hu's highest-level-first, optimal on chains of unit rounds), and chains of rounds of any length end within
  *   Graham's bound work / workers + (1 − 1 / workers) · longest chain, so a long sequential search starts early and is
  *   never starved behind independent units.
+ * - A chain keeps its pace beside a property of its module on two workers, its next round queued only once the worker
+ *   that ran the last has chosen, as the pool's are: the run ends within the best two workers could do (each starts and
+ *   imports the module; the chain's rounds run in turn; the work splits over two at best) plus one further worker's
+ *   start and import, the chain's two rounds that measure it and one message, whenever the chain's rounds outlast a
+ *   further worker's start and import.
  *
  * Oracles are stated per property.
  */
@@ -27,8 +32,9 @@ import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
 import { boolean, element, int } from "#gen.ts"
 import { assertThat, setOf } from "#matcher.ts"
-import { property } from "#property.ts"
+import { property, ReplayToken } from "#property.ts"
 import {
+	chainsBeside,
 	cheap,
 	coldCheap,
 	FORKINGS,
@@ -43,6 +49,7 @@ import {
 	steppedChains,
 	tripBound,
 	unitChains,
+	workloadOfChain,
 	workloads
 } from "#runner/schedule.fixtures.ts"
 import { messageWorkMillis } from "#runner/schedule.ts"
@@ -55,6 +62,7 @@ export const everyCaseOnce = property.explore(
 			"one worker",
 			"more workers than modules",
 			"more modules than workers",
+			"a plan holding rounds its search never runs",
 			"lazily",
 			"whole"
 		],
@@ -71,6 +79,13 @@ export const everyCaseOnce = property.explore(
 					}
 					if (workload.modules.length > workload.workers) {
 						c.note("more modules than workers")
+					}
+					if (
+						Arr.some(workload.modules, (module) =>
+							Arr.some(module.properties, (drawn) => drawn.unrun > 0)
+						)
+					) {
+						c.note("a plan holding rounds its search never runs")
 					}
 					const ran = simulate(workload, forking)
 					assert.deepEqual(
@@ -96,6 +111,12 @@ export const everyCaseOnce = property.explore(
 				replacement:
 					"\t\t\treturn Arr.isReadonlyArrayNonEmpty(taken) ? Option.some(Arr.of(Arr.headNonEmpty(taken))) : Option.none()",
 				why: "A take gives the worker only the first unit of the message it took out of the queue, so the rest are neither queued nor run and their window never completes; the run stalls and this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original: "\t\tended: (property) => {\n\t\t\tkeeping.delete(property)\n\t\t},\n",
+				replacement: "\t\tended: () => {},\n",
+				why: "A search that ends with rounds its plan still held (a shrink that reached its minimum within its budget) keeps its worker to it for good: the worker that ran its last round waits for a round that never comes, and on one worker the run stalls with work queued; this property fails."
 			}
 		]
 	}
@@ -118,8 +139,8 @@ export const cheapReadiedOnce = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"\t\t\t\t\t\tmostCriticalOf(queue.keys(), (candidate) => (holders.get(candidate)?.size ?? 0) === 0)",
-			replacement: "\t\t\t\t\t\tmostCriticalOf(queue.keys(), () => true)",
+				"(candidate) =>\n\t\t\t\t\t\tsoonerThanHolders(candidate, view, (opened) =>\n\t\t\t\t\t\t\treadyingOf(candidate, opened, Option.some(worker))\n\t\t\t\t\t\t)\n",
+			replacement: "() =>\n\t\t\t\t\t\ttrue\n",
 			why: "An idle worker takes the most critical queued unit whoever holds its module, as the pool did before it kept to its modules: every idle worker imports and readies a module whose work it cannot pay for (GZ-UNIT-A's runner at about twice Vitest's CPU); a cheap module is readied by more than one worker, and this property fails."
 		},
 		{
@@ -412,7 +433,7 @@ export const sizedToWork = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"\t\t\t\tMath.min(room, scheduler.wanted(view, pool.started) - pool.idling - pool.starting)",
+				"\t\t\t\tMath.min(\n\t\t\t\t\troom,\n\t\t\t\t\tscheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting\n\t\t\t\t)",
 			replacement: "\t\t\t\tMath.min(room, pool.most)",
 			why: "The pool forks every worker it may have as soon as it can, whatever its queue wants, so a run of one small module starts one worker a core (PERF: a one-kill run spent 139 of its 180 CPU-s booting workers); this property fails."
 		}
@@ -498,6 +519,73 @@ export const longestChainFirst = property.explore(
 					"\tconst chainOf = (unit: Scheduled): number => (1 + unit.ahead) * chainWorkOf(unit)",
 				replacement: "\tconst chainOf = (unit: Scheduled): number => -unit.id",
 				why: "The queue goes oldest first, as it did before it read a unit's chain: a long sequential search's next round queues behind every independent unit queued before it (grizzle's census 9: chains of rounds waiting on their module's one worker straggled to the run's end), so two workers given a chain of three unit rounds and three single rounds take four steps where three suffice; this property fails."
+			}
+		]
+	}
+)
+
+export const chainKeepsPace = property.explore(
+	(source) => ({ chain: source.draw(chainsBeside), forking: source.draw(element(FORKINGS)) }),
+	{
+		needs: {},
+		situations: [
+			"lazily",
+			"whole",
+			"the chain outlasts the property beside it",
+			"the property beside it outlasts the chain"
+		],
+		check:
+			(_resources, c) =>
+			({ chain, forking }) =>
+				Effect.sync(() => {
+					c.note(forking)
+					const chained = chain.rounds * chain.roundMillis
+					const beside = chain.cases * chain.caseMillis
+					c.note(
+						beside <= chained
+							? "the chain outlasts the property beside it"
+							: "the property beside it outlasts the chain"
+					)
+					const started = forking === "lazily" ? chain.starting : 0
+					const best =
+						started + chain.importing + Math.max(chained, Math.ceil((chained + beside) / 2))
+					const slack =
+						started +
+						chain.importing +
+						2 * chain.roundMillis +
+						Math.max(chain.roundMillis, chain.caseMillis, messageWorkMillis)
+					const ran = simulate(workloadOfChain(chain), forking)
+					assert.ok(ran.finished, "every round of the chain and every case beside it ran")
+					assert.ok(
+						ran.end <= best + slack,
+						`the run ended at ${ran.end}, past the best two workers could do (${best}) and a further worker's start and import, the chain's two measuring rounds and one message (${slack}) more`
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "on two workers, a search's chain whose rounds outlast a further worker's start and import, beside a property of its module, ends with it within start + import + max(chain, ⌈(chain + beside) / 2⌉), plus a further worker's start and import, the chain's two measuring rounds and one message"
+		},
+		kept: [
+			{
+				token: ReplayToken("src/runner/schedule.test.ts#chainKeepsPace:-:9.7.n.j.h.j.1"),
+				reason:
+					"a chain of 26 rounds of 10 ms beside 18 cases of 20 ms, the module imported in 8 ms, whole: with the worker that ran a round free to take the next message beside it, the run ends at 428 ms against the bound's 366 (at 336 as the worker keeps to the search), which the floor and steered cases of 2026-12-08 never drew, leaving that kill surviving",
+				since: "2026-12-08"
+			}
+		],
+		kills: [
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original: "\t\t\t\tkeeping.set(unit.property, { worker, unit })\n",
+				replacement: "",
+				why: "A worker that ran a chain's round to its end takes other work before the chain's next round is queued (a search reads its round only once the pool has settled the worker's choice, pool.ts answer): every round of the chain waits for whichever worker frees first, behind a message of the property beside it; the run ends past the bound and this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original:
+					"\t\t\t\t\t([readying, theirs]) => readying < theirs + leadOf(holder, rank, view)\n",
+				replacement: "\t\t\t\t\t() => false\n",
+				why: "An idle worker readies a module only when no worker holds it, or its measured queued work outgrows its holders, as before: a property beside the chain that no worker ran has no measured work, so it waits for the chain's worker to end the chain, as gatej's seventeen properties waited on two busy workers with three idle; the run ends past the bound and this property fails."
 			}
 		]
 	}

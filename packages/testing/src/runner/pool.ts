@@ -87,14 +87,18 @@ import {
 import { type Width, widthOf, workerPoolFlag } from "#workers.ts"
 
 /**
- * The pool: worker processes, at most one a core and forked as the queue wants them (one for each module no worker
- * holds, more as a module outgrows its holders within a new worker's start), that evaluate the cases of every property
+ * The pool: worker processes, at most one a core and forked as the queue wants them (one for each module a new worker
+ * would start sooner than its holders, every module no worker holds among them, more as a module outgrows its holders
+ * within a new worker's start), that evaluate the cases of every property
  * of a run, and the parent's side of them. Every search's evaluator puts its batches (units) on one queue, and the pool's scheduling (runner/schedule.ts)
  * gives each idle worker what it should run next: queued units of one property of a module it holds (it readied a
- * property there), else of a module no worker holds, else of a module whose queued work outgrows what its holders drain
+ * property there), else of a module it would start sooner than every worker that holds it (one no worker holds, or
+ * one whose holders run a longer search's chain first), else of a module whose queued work outgrows what its holders drain
  * within the module's measured readying, each message as many units as fill messageWorkMillis (runner/schedule.ts) at
  * the property's measured mean case time, never more than its fair share of what is queued; or, when it may take
  * nothing queued, a busy worker's unstarted tail, revoked from it and handed to this worker, by the same preference. A
+ * worker that ran a search's round to its end keeps to the search while its chain outranks what it could take, until
+ * the search queues its next round or ends (its evaluator's `ended`). A
  * worker reports how long it spent readying each property, which is what the scheduling measures a module's readying
  * by. Which worker runs a case never reaches its result. A worker runs a unit in
  * phases it tells the parent of: readying the unit's property, the first unit of it the worker took (its module
@@ -838,8 +842,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		const starts = { count: 0, millis: 0, cpu: 0 }
 
 		/**
-		 * Forks the workers the queue wants and no worker idle or starting will take: one for each queued module no worker
-		 * holds, and one for each module outgrowing its holders within a new worker's measured start and its readying, so a
+		 * Forks the workers the queue wants and no worker that takes work or is starting will take: one for each queued
+		 * module a new worker would start sooner than every worker that holds it (every module no worker holds), and one
+		 * for each module outgrowing its holders within a new worker's measured start and its readying, so a
 		 * pool is as wide as its work (a module's cases on one worker, a run of one small module on one process) and never
 		 * wider than one worker a core. A worker that could not start stops the forking.
 		 */
@@ -848,7 +853,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				return
 			}
 			const forks = forksOf(scheduler, view, {
-				idling: Arr.filter(workers, idle).length,
 				starting: Arr.filter(workers, (worker) => !worker.ready).length,
 				most,
 				started:
@@ -894,6 +898,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			}
 		}
 
+		/** Takes `unit` off its worker and measures what it ran, before its search is answered (answer). */
 		const finish = (worker: Worker, unit: Unit, done: Done) => {
 			worker.sent = Arr.filter(worker.sent, (sent) => sent.id !== unit.id)
 			const ran = ranOf(done)
@@ -903,6 +908,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			if (!worker.ran.has(unit.property)) {
 				Option.map(firstEvaluationOf(unit.work), (again) => worker.ran.set(unit.property, again))
 			}
+		}
+
+		/**
+		 * Gives `unit`'s search its answer. The search reads it at once, before this returns (Deferred.doneUnsafe resumes
+		 * it): its next round is queued, or its end told, within the call. So a unit that finished is answered only once
+		 * the pool has settled what it changed (its worker's keep, Scheduler.ran; the worker's next units and its module's
+		 * spread, afterFinished; the forks), and a keep always comes before the round or the end that releases it.
+		 */
+		const answer = (unit: Unit, done: Done) => {
 			Deferred.doneUnsafe(unit.done, Effect.succeed(done))
 		}
 
@@ -1123,7 +1137,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						Option.map(lost, ({ unit, phase }) => {
 							spent(unit.property, { casesWall: heldBy(worker) })
 							const report = `${lostIn(phase, spec.stall)} ended (${how}) ${endedBy(worker.ended)}; ${heardText(worker.heard, now)}; what it last wrote:\n${worker.output}`
-							finish(worker, unit, doneWith(unit.work, lostResult(report, lostByOf(worker.ended))))
+							const done = doneWith(unit.work, lostResult(report, lostByOf(worker.ended)))
+							finish(worker, unit, done)
+							answer(unit, done)
 						})
 						handBack(worker, [])
 						scheduler.requeue(requeued)
@@ -1229,8 +1245,10 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 										casesBackends: received.backends
 									})
 									finish(worker, unit.value, received.done)
+									scheduler.ran(worker.index, unit.value, view)
 									afterFinished(scheduler, view, apply, worker.index, unit.value.module)
 									grow()
+									answer(unit.value, received.done)
 								}
 								return
 							}
@@ -1480,7 +1498,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						})
 				),
 			width: Effect.sync(() => widthOf(Arr.filter(workers, idle).length - scheduler.queued())),
-			workers: most
+			workers: most,
+			ended: (property) =>
+				Effect.flatMap(clock.elapsed, (elapsed) =>
+					Effect.sync(() => {
+						now = elapsed
+						scheduler.ended(property)
+						feedAll()
+					})
+				)
 		}
 		return {
 			evaluator,

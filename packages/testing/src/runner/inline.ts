@@ -139,7 +139,8 @@ export const inlineEvaluator = (
 			list: (series) =>
 				Effect.map(done({ kind: "list", list: series }), listedOf).pipe(turn.withPermits(1)),
 			width: Effect.succeed(1),
-			workers: 1
+			workers: 1,
+			ended: () => Effect.void
 		}
 		return evaluator
 	})

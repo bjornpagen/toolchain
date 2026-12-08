@@ -154,7 +154,8 @@ const widthEvaluator = (
 					onSome: (lane) => lane.list(series, 0)
 				}),
 			width: Effect.succeed(width),
-			workers: width
+			workers: width,
+			ended: () => Effect.void
 		}
 		return evaluator
 	})

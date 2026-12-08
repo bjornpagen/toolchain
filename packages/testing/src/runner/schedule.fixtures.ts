@@ -19,14 +19,17 @@ import {
  */
 
 /**
- * A property of a drawn workload: its case time, its search's windows, each its count of cases, run in turn, and what a
- * worker spends opening its needs, once, before its first case there.
+ * A property of a drawn workload: its case time, its search's windows, each its count of cases, run in turn, what a
+ * worker spends opening its needs, once, before its first case there, and the rounds its search's plan holds past its
+ * last window that it never runs (`unrun`: a shrink that reaches its minimum within its budget, a search a failure
+ * stops), which every window's `ahead` counts, so the search ends (Scheduler.ended) with them still ahead.
  */
 export type DrawnProperty = Readonly<{
 	caseMillis: number
 	windows: ReadonlyArray<number>
 	opening: number
 	coldMillis: number
+	unrun: number
 }>
 
 /** A module of a drawn workload: what a worker spends importing it, once, and its properties. */
@@ -47,7 +50,8 @@ const properties: Gen<DrawnProperty> = (source) => ({
 	caseMillis: source.draw(int(1, 20)),
 	windows: source.draw(array(int(1, 16), { min: 1, max: 6 })),
 	opening: source.draw(int(0, 30)),
-	coldMillis: source.draw(int(0, 30))
+	coldMillis: source.draw(int(0, 30)),
+	unrun: source.draw(int(0, 2))
 })
 
 const modules: Gen<DrawnModule> = (source) => ({
@@ -105,7 +109,8 @@ export const coldCheap: Gen<Workload> = (source) => {
 						caseMillis: 1,
 						windows: [source.draw(int(within + 2, 2 * within - 4))],
 						opening: 0,
-						coldMillis: source.draw(int(50, 200))
+						coldMillis: source.draw(int(50, 200)),
+						unrun: 0
 					}
 				]
 			}
@@ -132,7 +137,8 @@ export const outgrowing: Gen<Workload> = (source) => {
 						caseMillis: source.draw(int(readying, 3 * readying)),
 						windows: [source.draw(int(4 * workers, 8 * workers))],
 						opening: 0,
-						coldMillis: 0
+						coldMillis: 0,
+						unrun: 0
 					}
 				]
 			}
@@ -161,13 +167,74 @@ export const tripBound: Gen<Workload> = (source) => {
 						caseMillis: 1,
 						windows: [source.draw(int(readying + 2, 2 * readying - 4))],
 						opening: 0,
-						coldMillis: 0
+						coldMillis: 0,
+						unrun: 0
 					}
 				]
 			}
 		]
 	}
 }
+
+/**
+ * A search's chain beside a property of its module, on two workers (grizzle's gatej run: a shrink of inductive.test.ts
+ * 409 rounds long beside seventeen properties of its modules, unreported after 25 minutes, two workers busy and three
+ * idle; README and types tests queued about 98 s for 0.7 s on the workers): the chain's `rounds` rounds of one case of
+ * `roundMillis` each, and the property's one window of `cases` cases of `caseMillis` each, its module imported in
+ * `importing`, a forked worker started in `starting`. The chain's rounds left once two of them have run, the first of
+ * a property on a worker cold and measuring nothing, outlast a further worker's start and import: a property no worker
+ * ran has no measured work, so a chain that outlasts a worker's readying is what tells an idle worker to ready it.
+ */
+export type ChainBeside = Readonly<{
+	rounds: number
+	roundMillis: number
+	cases: number
+	caseMillis: number
+	importing: number
+	starting: number
+}>
+
+export const chainsBeside: Gen<ChainBeside> = (source) => {
+	const roundMillis = source.draw(int(1, 20))
+	const importing = source.draw(int(1, 30))
+	const starting = source.draw(int(1, 30))
+	return {
+		rounds: 3 + Math.ceil((starting + importing) / roundMillis) + source.draw(int(0, 20)),
+		roundMillis,
+		cases: source.draw(int(1, 60)),
+		caseMillis: source.draw(int(1, 20)),
+		importing,
+		starting
+	}
+}
+
+/** A chain beside a property of its module as a workload of two workers. */
+export const workloadOfChain = (chain: ChainBeside): Workload => ({
+	workers: 2,
+	starting: chain.starting,
+	trip: 0,
+	modules: [
+		{
+			importing: chain.importing,
+			properties: [
+				{
+					caseMillis: chain.roundMillis,
+					windows: Arr.makeBy(chain.rounds, () => 1),
+					opening: 0,
+					coldMillis: 0,
+					unrun: 0
+				},
+				{
+					caseMillis: chain.caseMillis,
+					windows: [chain.cases],
+					opening: 0,
+					coldMillis: 0,
+					unrun: 0
+				}
+			]
+		}
+	]
+})
 
 /** A unit of the simulated pool: one case of a property of a module. */
 type SimUnit = Scheduled &
@@ -190,28 +257,19 @@ type SimWorker = {
 
 /**
  * What a simulated run did: each module's workers that imported it and each property's that opened it, each case's runs
- * by unit id, and its end.
+ * by unit id, when each property's last case ended, and its end.
  */
 export type Ran = Readonly<{
 	readiedBy: ReadonlyMap<string, ReadonlySet<number>>
 	openedBy: ReadonlyMap<string, ReadonlySet<number>>
 	runs: ReadonlyMap<number, number>
+	ended: ReadonlyMap<string, number>
 	units: number
 	forked: number
 	finished: boolean
 	end: number
 }>
 
-/**
- * Runs a workload on a simulated pool in virtual time, as runner/pool.ts drives the scheduler: the pool starts with one
- * worker and forks more as the queue wants them (forksOf), each starting for the workload's start time; every
- * property's search queues its first window at once and each next window when the last's every case has finished; an
- * idle worker is given what the scheduler chooses (a steal's tail handed to it at once), as the pool's events decide
- * (feedAll, afterQueued, afterFinished); a worker runs its units in order, its first unit of a property cold by the
- * property's cold time, every unit's time told as the pool tells it, readying a module the first time it runs a unit of it
- * (the module's readying, reported to the scheduler), then the case. The run ends when every window has run, or, with
- * work left and no worker running, stalled.
- */
 /**
  * How a simulated pool gets its workers: lazily, as runner/pool.ts forks them (one to start, more as the queue wants
  * them), or whole, every worker ready at the start, which isolates the scheduler's choices from the forking.
@@ -220,6 +278,19 @@ export const FORKINGS = ["lazily", "whole"] as const
 
 export type Forking = (typeof FORKINGS)[number]
 
+/**
+ * Runs a workload on a simulated pool in virtual time, as runner/pool.ts drives the scheduler: the pool starts with one
+ * worker and forks more as the queue wants them (forksOf), each starting for the workload's start time; every
+ * property's search queues its first window at once and each next window when the last's every case has finished,
+ * and ends once its last window has (Scheduler.ended, every idle worker fed again, as the pool's evaluator does); an
+ * idle worker is given what the scheduler chooses (a steal's tail handed to it at once), as the pool's events decide
+ * (feedAll, afterQueued, afterFinished), a finished unit read (Scheduler.ran) and its worker given its next units
+ * before its search queues the next window, as the pool's are (a search reads its round's results after the pool has
+ * answered them); a worker runs its units in order, its first unit of a property cold by the property's cold time, every
+ * unit's time told as the pool tells it, readying a module the first time it runs a unit of it (the module's readying,
+ * reported to the scheduler), then the case. The run ends when every window has run, or, with work left and no worker
+ * running, stalled.
+ */
 export const simulate = (workload: Workload, forking: Forking): Ran => {
 	const scheduler = schedulerOf<SimUnit>(workload.workers)
 	const workers: Array<SimWorker> = []
@@ -227,6 +298,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 	const readiedBy = new Map<string, Set<number>>()
 	const openedBy = new Map<string, Set<number>>()
 	const runs = new Map<number, number>()
+	const ended = new Map<string, number>()
 	const searches = Arr.flatMap(workload.modules, (module, moduleAt) =>
 		Arr.map(module.properties, (drawn, propertyAt) => ({
 			module: `m${moduleAt}`,
@@ -236,6 +308,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			coldMillis: drawn.coldMillis,
 			caseMillis: drawn.caseMillis,
 			windows: drawn.windows,
+			unrun: drawn.unrun,
 			next: 0,
 			outstanding: 0
 		}))
@@ -256,7 +329,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					property: search.property,
 					module: search.module,
 					cases: 1,
-					ahead: search.windows.length - search.next,
+					ahead: search.windows.length - search.next + search.unrun,
 					caseMillis: search.caseMillis,
 					importing: search.importing,
 					opening: search.opening,
@@ -331,7 +404,6 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 	/** Forks the workers the queue wants, as the pool does: each starts, busy, for the workload's start time. */
 	const grow = () => {
 		const forks = forksOf(scheduler, view, {
-			idling: Arr.filter(workers, (worker) => worker.ready && worker.sent.length === 0).length,
 			starting: Arr.filter(workers, (worker) => !worker.ready).length,
 			most: workload.workers,
 			started: started
@@ -410,7 +482,11 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 				unit.caseMillis + (worker.cold ? unit.coldMillis : 0) + workload.trip
 			)
 			worker.warm.add(unit.property)
+			ended.set(unit.property, now)
+			scheduler.ran(worker.index, unit, view)
 			start(worker)
+			afterFinished(scheduler, view, apply, worker.index, unit.module)
+			grow()
 			Option.map(
 				Arr.findFirst(searches, (search) => search.property === unit.property),
 				(search) => {
@@ -418,19 +494,23 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					if (search.outstanding > 0) {
 						return
 					}
+					if (search.next === search.windows.length) {
+						scheduler.ended(search.property)
+						feedEvery()
+						return
+					}
 					queueNext(search)
 					afterQueued(scheduler, view, apply, search.module)
 					grow()
 				}
 			)
-			afterFinished(scheduler, view, apply, worker.index, unit.module)
-			grow()
 		})
 	}
 	return {
 		readiedBy,
 		openedBy,
 		runs,
+		ended,
 		units,
 		forked: workers.length,
 		finished: Arr.every(

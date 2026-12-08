@@ -150,6 +150,7 @@ export const foreignPool = (
 					)
 				),
 			width: Effect.succeed(1),
-			workers: 1
+			workers: 1,
+			ended: () => Effect.void
 		})
 })

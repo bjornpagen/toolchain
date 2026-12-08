@@ -690,17 +690,22 @@ const citedIn =
 		}
 	})
 
-/** A property's search, replay and kept tokens' migration, each run under the limits it cites. */
+/**
+ * A property's search, replay and kept tokens' migration, each run under the limits it cites, and each telling its
+ * evaluator it ended however it ends (protocol.ts Evaluator `ended`), so no worker keeps to a search with no round left.
+ */
 const boundedBy = (
 	cited: Cited,
 	search: Made["search"],
 	searched: Searched
 ): Pick<Made, "search" | "replay" | "translate"> => {
 	const under = citedIn(cited)
+	const ending = <A, E, R>(run: SearchRun, ran: Effect.Effect<A, E, R>) =>
+		Effect.ensuring(ran, run.evaluator.ended(run.id))
 	return {
-		search: (run) => search(under(run)),
-		replay: (run, token) => replay(searched)(under(run), token),
-		translate: (run, token) => translate(searched)(under(run), token)
+		search: (run) => ending(run, search(under(run))),
+		replay: (run, token) => ending(run, replay(searched)(under(run), token)),
+		translate: (run, token) => ending(run, translate(searched)(under(run), token))
 	}
 }
 
