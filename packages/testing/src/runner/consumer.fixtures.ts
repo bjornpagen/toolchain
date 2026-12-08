@@ -1,9 +1,11 @@
+import { createRequire } from "node:module"
 import {
 	Array as Arr,
 	Effect,
 	FileSystem,
 	Option,
 	type PlatformError,
+	Record as Rec,
 	Schema,
 	Stream,
 	String as Str
@@ -260,13 +262,58 @@ export const runnerFilesOf = (layout: Layout): ConsumerFiles => {
 	]
 }
 
+/** A library package's manifest as a consumer's install reads it: the packages it names as dependencies and as peers. */
+const Manifest = Schema.fromJsonString(
+	Schema.Struct({
+		dependencies: Schema.Record(Schema.String, Schema.String),
+		peerDependencies: Schema.Record(Schema.String, Schema.String)
+	})
+)
+
+const decodeManifest = Schema.decodeUnknownEffect(Manifest)
+
+/**
+ * Each package the library's packages name as a dependency or a peer, with the directory Node loads it from for the
+ * package that names it: the first of the directories Node's resolution looks in from that package's manifest
+ * (createRequire's resolve.paths: the package's own node_modules, then each one above it) that holds it by its name,
+ * where an import of it from the library lands whatever layout installed the checkout, its own install or vendored in
+ * another workspace's, whose root holds that workspace's packages and none of the toolchain root's. Its name, not its
+ * package.json, which a package's exports need not export (arkregex's does not). A name no directory holds is left out,
+ * as Node finds it nowhere; a name two packages name is the first's.
+ */
+const libraryResolved = (checkout: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const found = yield* Effect.forEach(LIBRARY, (name) =>
+			Effect.gen(function* () {
+				const manifest = `${checkout}/packages/${name}/package.json`
+				const named = yield* Effect.orDie(
+					Effect.flatMap(fs.readFileString(manifest), decodeManifest)
+				)
+				const { resolve } = createRequire(manifest)
+				return yield* Effect.forEach(
+					Arr.dedupe([...Rec.keys(named.dependencies), ...Rec.keys(named.peerDependencies)]),
+					(dependency) =>
+						Effect.map(
+							Effect.findFirst(
+								Arr.map(resolve.paths(dependency) ?? [], (at) => `${at}/${dependency}`),
+								(at) => fs.exists(at)
+							),
+							Option.map((at) => [dependency, at] as const)
+						)
+				)
+			})
+		)
+		return Arr.dedupeWith(Arr.getSomes(Arr.flatten(found)), ([one], [other]) => one === other)
+	})
+
 /**
  * Writes a consumer of `layout` into `directory` from the checkout whose testing package is at `packageDirectory`
  * (Checkout.dir, so a mutant the mutator writes into a worker tree is in the library the consumer holds): its `files`;
  * the library's packages (their manifests, sources and scripts: a member's settle runs toolchain-pg.sh), linked from
- * vendor/ or installed as files under node_modules/@bjornpagen; every other package
- * of the checkout's node_modules linked in, TypeScript's only when it has TypeScript; its lockfile when it has one; and
- * a git repository when it lies in one.
+ * vendor/ or installed as files under node_modules/@bjornpagen; each package they depend on or name as a peer linked
+ * into its node_modules from where Node finds it for them (libraryResolved), as a consumer's install brings them,
+ * TypeScript only when it has TypeScript; its lockfile when it has one; and a git repository when it lies in one.
  */
 export const consumerIn = Effect.fn("consumerIn")(function* (
 	directory: string,
@@ -296,13 +343,13 @@ export const consumerIn = Effect.fn("consumerIn")(function* (
 			yield* fs.symlink(`../../vendor/${name}`, `${directory}/node_modules/@bjornpagen/${name}`)
 		}
 	}
-	for (const name of yield* fs.readDirectory(`${checkout}/node_modules`)) {
-		if (
-			name !== "@bjornpagen" &&
-			!Str.startsWith(".")(name) &&
-			(layout.typescript || (name !== "typescript" && name !== "@typescript"))
-		) {
-			yield* fs.symlink(`${checkout}/node_modules/${name}`, `${directory}/node_modules/${name}`)
+	for (const [name, at] of yield* libraryResolved(checkout)) {
+		if (layout.typescript || name !== "typescript") {
+			const link = `${directory}/node_modules/${name}`
+			yield* fs.makeDirectory(Arr.join(Arr.initNonEmpty(Str.split("/")(link)), "/"), {
+				recursive: true
+			})
+			yield* fs.symlink(at, link)
 		}
 	}
 	if (layout.lockfile) {
