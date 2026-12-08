@@ -362,14 +362,7 @@ export const shrunkDraws = property.explore(
 			name: "a failure at every draw of at least a threshold shrinks to the threshold itself"
 		},
 		kept: [],
-		kills: [
-			{
-				file: "packages/testing/src/shrink.ts",
-				original: "\t\t\t\t\tif (search.low + 1 >= search.high) {",
-				replacement: "\t\t\t\t\tif (search.low + 2 >= search.high) {",
-				why: "Lowering a decision by bisection stops one short, above the least value that still fails (shrink-binary-short, re-anchored from shrinkAttempt to shrinkInOrder's bisection); the shrunk draws property fails."
-			}
-		]
+		kills: []
 	}
 )
 

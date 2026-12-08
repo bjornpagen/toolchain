@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option } from "effect"
+import { Array as Arr, Effect, Function as Fn, Option, Order } from "effect"
 import type { Gen } from "#gen.ts"
 import { type Generated, forcedChooser, generate, recorder } from "#source.ts"
 import { digestOf, shortlex, type Tape } from "#tape.ts"
@@ -78,7 +78,7 @@ const nextItemOf = (tape: Tape, element: number): Option.Option<number> => {
  * items, item `i` the decisions `[bounds[i], bounds[i + 1])`. Its items are `element` spans at one depth, each starting
  * where the one before it ends with no shallower span between them. The `array` span that holds them counts them by its
  * decisions before its first item: its length, or none when its size admits one length; a run of items no `array` span
- * holds has no count. Its bounds never decrease and end within the decisions it carries, so deleting or exchanging its
+ * holds has no count. Its bounds never decrease and end within the decisions it carries, so deleting or reordering its
  * items is an edit of those decisions alone.
  */
 type Collection = Readonly<{ values: Float64Array; start: number; bounds: ReadonlyArray<number> }>
@@ -149,223 +149,65 @@ const withoutItem = ({ collection, at }: Item) => {
 	return shorter
 }
 
+/** Decisions `[start, end)` of a tape: one item of a collection. */
+type Run = Readonly<{ start: number; end: number }>
+
 /**
- * An item's collection's decisions with the item and the one `later` items after it exchanged, the items between them
- * kept, while that later item is one of its collection's.
+ * The order that puts a run of items at the least of its orders: an item goes before another when its decisions then
+ * the other's read below the other's then its own, the least-concatenation order by which words are ordered to join
+ * into the least word. The two joins are as long, so they compare as words do, and the order is a total preorder (its
+ * comparisons are transitive), so a sort by it is sound; two items tie exactly when their joins are equal, as when both
+ * repeat one word (x and xx), and then either may go first with the run reading the same. A run sorted by it reads no
+ * larger than in any other order of its items, and the same exactly when no two neighbours in it are out of this order.
  */
-const exchanged = ({ collection, at }: Item, later: number): Option.Option<Float64Array> =>
-	Option.map(Arr.get(collection.bounds, at + later + 1), (end) => {
-		const { values, bounds } = collection
-		const start = bounds[at] ?? 0
-		const firstEnd = bounds[at + 1] ?? 0
-		const second = bounds[at + later] ?? 0
-		const copy = values.slice()
-		copy.set(values.subarray(second, end), start)
-		copy.set(values.subarray(firstEnd, second), start + end - second)
-		copy.set(values.subarray(start, firstEnd), end - (firstEnd - start))
-		return copy
+const arrangementOf = (values: Float64Array): Order.Order<Run> =>
+	Order.make((left, right) => {
+		const length = left.end - left.start + right.end - right.start
+		const joined = (first: Run, second: Run) => {
+			const both = new Float64Array(length)
+			both.set(values.subarray(first.start, first.end))
+			both.set(values.subarray(second.start, second.end), first.end - first.start)
+			return both
+		}
+		return shortlex(joined(left, right), length, joined(right, left), length)
 	})
 
 /**
- * A failing case with its tape's items, parsed when it becomes the best, so a pass reads the items of the tape it
- * edits.
+ * A collection's decisions with its `run` items from its item `at` in their least order (arrangementOf), every other
+ * decision kept.
  */
-type Parsed<X> = Failing<X> & Readonly<{ items: ReadonlyArray<Item> }>
-
-const parsedOf = <X>(failing: Failing<X>): Parsed<X> => ({
-	...failing,
-	items: itemsOf(failing.tape)
-})
+const sortedRun = ({ values, bounds }: Collection, at: number, run: number): Float64Array => {
+	const items = Arr.map(Arr.range(at, at + run - 1), (item) => ({
+		start: bounds[item] ?? 0,
+		end: bounds[item + 1] ?? 0
+	}))
+	const copy = values.slice()
+	let to = bounds[at] ?? 0
+	for (const item of Arr.sort(items, arrangementOf(values))) {
+		copy.set(values.subarray(item.start, item.end), to)
+		to += item.end - item.start
+	}
+	return copy
+}
 
 /**
- * Shrinks a failing attempt by editing its tape. Every pass proposes smaller values; `attempt` runs them and reports
- * the tape it really drew, which counts only when it is strictly smaller in shortlex order and still fails, so
- * shrinking always ends and only ever moves toward simpler cases. The best case carries its tape's items, parsed when it becomes the best, and every
- * candidate of an item is built from its own collection's decisions. The passes, in order of how much each removes:
- * - delete one item of a collection (its decisions, and one off each decision that counts the collection);
- * - delete any span outright;
- * - set every decision of a span to its simplest;
- * - swap two items of a collection, so a sequence whose failure needs its items in some order reaches the simplest
- *   order, which deleting and lowering alone cannot reorder into;
- * - lower each decision by binary search toward its simplest.
- * Once its budget is spent, no pass builds another candidate. The candidates already tried
- * are remembered for this shrink alone, and forgotten when it ends: a digest finds them, and their values are compared
- * before one is skipped, so a collision never passes over a distinct candidate. Every candidate is smaller than the
- * best, so each accepted shrink forgets those it is not smaller than: none of them could be proposed again.
+ * A failing case with its tape's items and collections, parsed when it becomes the best, so a pass reads the items of
+ * the tape it edits. Its collections are in the order their first items open.
  */
-export const shrinkAttempt = <X, R>(
-	failing: Failing<X>,
-	attempt: (values: Float64Array) => Effect.Effect<Attempt<X>, never, R>,
-	budget: ShrinkBudget
-): Effect.Effect<Shrunk<X>, never, R> =>
-	Effect.gen(function* () {
-		let best = parsedOf(failing)
-		let candidates = 0
-		const tried = new Map<number, Array<Float64Array>>()
-		const triedBefore = (digest: number, values: Float64Array) =>
-			Arr.some(
-				tried.get(digest) ?? [],
-				(seen) => shortlex(seen, seen.length, values, values.length) === 0
-			)
-		const budgetSpent = () => budget.kind === "bounded" && candidates >= budget.candidates
-		const endOf = (): ShrinkEnd => (budgetSpent() ? "budget" : "minimal")
-		const belowBest = (values: Float64Array) =>
-			shortlex(values, values.length, best.tape.values, best.tape.length) === -1
-		const forgetAboveBest = () => {
-			for (const [digest, seen] of tried) {
-				const below = Arr.filter(seen, belowBest)
-				if (Arr.isReadonlyArrayNonEmpty(below)) {
-					tried.set(digest, below)
-				} else {
-					tried.delete(digest)
-				}
-			}
-		}
+type Parsed<X> = Failing<X> &
+	Readonly<{ items: ReadonlyArray<Item>; collections: ReadonlyArray<Collection> }>
 
-		const propose = Effect.fnUntraced(function* (values: Float64Array) {
-			if (budgetSpent()) {
-				return false
-			}
-			const digest = digestOf(values, values.length)
-			if (triedBefore(digest, values) || !belowBest(values)) {
-				return false
-			}
-			tried.set(digest, [...(tried.get(digest) ?? []), values])
-			const result = yield* attempt(values)
-			candidates += 1
-			switch (result.kind) {
-				case "holds":
-					return false
-				case "fails":
-					if (
-						shortlex(result.tape.values, result.tape.length, best.tape.values, best.tape.length) !==
-						-1
-					) {
-						return false
-					}
-					best = parsedOf({ tape: result.tape, failure: result.failure })
-					forgetAboveBest()
-					return true
-			}
-		})
-
-		const deleteItems = Effect.fnUntraced(function* () {
-			let progressed = false
-			for (
-				let cursor = best.items.length - 1;
-				cursor >= 0 && !budgetSpent();
-				cursor = Math.min(cursor, best.items.length) - 1
-			) {
-				progressed = (yield* propose(withoutItem(Arr.getUnsafe(best.items, cursor)))) || progressed
-			}
-			return progressed
-		})
-
-		const deleteSpans = Effect.fnUntraced(function* () {
-			let progressed = false
-			for (let span = best.tape.spanLabel.length - 1; span >= 0 && !budgetSpent(); span -= 1) {
-				const start = best.tape.spanStart[span] ?? 0
-				const end = best.tape.spanEnd[span] ?? 0
-				if (end > start) {
-					progressed = (yield* propose(without(best.tape.values, start, end))) || progressed
-				}
-			}
-			return progressed
-		})
-
-		const simplifySpans = Effect.fnUntraced(function* () {
-			let progressed = false
-			for (let span = best.tape.spanLabel.length - 1; span >= 0 && !budgetSpent(); span -= 1) {
-				const start = best.tape.spanStart[span] ?? 0
-				const end = best.tape.spanEnd[span] ?? 0
-				if (end > start) {
-					progressed = (yield* propose(simplified(best.tape, start, end))) || progressed
-				}
-			}
-			return progressed
-		})
-
-		const exchangeAt = (cursor: number, later: number) =>
-			Option.flatMap(Arr.get(best.items, cursor), (item) => exchanged(item, later))
-
-		const reorderItems = Effect.fnUntraced(function* () {
-			let progressed = false
-			for (let cursor = 0; cursor < best.items.length && !budgetSpent(); cursor += 1) {
-				let later = 1
-				let exchange = exchangeAt(cursor, later)
-				while (Option.isSome(exchange) && !budgetSpent()) {
-					progressed = (yield* propose(exchange.value)) || progressed
-					later += 1
-					exchange = exchangeAt(cursor, later)
-				}
-			}
-			return progressed
-		})
-
-		const lowerChoices = Effect.fnUntraced(function* () {
-			let progressed = false
-			for (let at = 0; at < best.tape.length && !budgetSpent(); at += 1) {
-				const lo = best.tape.lo[at] ?? 0
-				const value = best.tape.values[at] ?? 0
-				if (value === lo) {
-					continue
-				}
-				if (yield* propose(replaced(best.tape.values, at, lo))) {
-					progressed = true
-					continue
-				}
-				let low = lo
-				let high = value
-				while (low + 1 < high && !budgetSpent()) {
-					const middle = low + Math.floor((high - low) / 2)
-					if (yield* propose(replaced(best.tape.values, at, middle))) {
-						high = middle
-						progressed = true
-					} else {
-						low = middle
-					}
-				}
-			}
-			return progressed
-		})
-
-		let progressed = true
-		while (progressed && !budgetSpent()) {
-			const deleted = yield* deleteItems()
-			const dropped = yield* deleteSpans()
-			const simplifiedAny = yield* simplifySpans()
-			const reordered = yield* reorderItems()
-			const lowered = yield* lowerChoices()
-			progressed = deleted || dropped || simplifiedAny || reordered || lowered
-		}
-		return { best: { tape: best.tape, failure: best.failure }, candidates, ended: endOf() }
-	})
-
-/**
- * Shrinks a failing case of a plain generator against a predicate that says whether a value still fails, every
- * candidate generated on one recorder's buffers.
- */
-export const shrink = <A, R>(
-	generator: Gen<A>,
-	failing: Generated<A>,
-	stillFails: (value: A) => Effect.Effect<boolean, never, R>,
-	budget: ShrinkBudget
-): Effect.Effect<Shrunk<A>, never, R> =>
-	Effect.suspend(() => {
-		const recorded = recorder()
-		return shrinkAttempt(
-			{ tape: failing.tape, failure: failing.value },
-			(values): Effect.Effect<Attempt<A>, never, R> => {
-				const candidate = generate(recorded, generator, forcedChooser(values, values.length))
-				return Effect.map(stillFails(candidate.value), (fails): Attempt<A> =>
-					fails
-						? { kind: "fails", tape: candidate.tape, failure: candidate.value }
-						: { kind: "holds", tape: candidate.tape }
-				)
-			},
-			budget
+const parsedOf = <X>(failing: Failing<X>): Parsed<X> => {
+	const items = itemsOf(failing.tape)
+	return {
+		...failing,
+		items,
+		collections: Arr.map(
+			Arr.filter(items, (item) => item.at === 0),
+			(item) => item.collection
 		)
-	})
+	}
+}
 
 /**
  * A candidate's verdict as a shrink in candidate order reads it: it still fails, with the tape it drew; it holds; or it
@@ -391,20 +233,45 @@ export type Ordered<X, U> =
 	| Readonly<{ best: Failing<X>; candidates: number; ended: "unjudged"; why: U }>
 
 /**
- * Where a shrink is among its passes (shrinkAttempt's, in its order): deleting the item at `cursor`, deleting or
- * simplifying the span at `span`, exchanging the item at `cursor` with the one `later` after it, or lowering the
- * decision at `at` to its simplest (`lowest`) or by bisection between `low` and `high`.
+ * Where a shrink is among its passes. A round runs them in this order, each candidate built from the best case so far
+ * and every candidate of an item from its own collection's decisions:
+ * - delete one item of a collection (its decisions, and one off each decision that counts the collection), from the
+ *   last item of the tape (`cursor`);
+ * - delete any span outright, from the last span (`span`);
+ * - set every decision of a span to its simplest, from the last span (`span`);
+ * - sort runs of a collection's items into their least order (arrangementOf), collection by collection in the order
+ *   their first items open (`collection`), each run from its item `at` as Sorting says, so a sequence whose failure
+ *   needs its items in some order reaches the simplest order, which deleting and lowering alone cannot reorder into;
+ * - lower each decision toward its simplest, from the first (`at`), as Lowering says.
+ * So a round from a best case of I items, S spans and D decisions proposes at most I candidates deleting items, 2S
+ * deleting and simplifying spans, 3I sorting (⌈log2 n⌉ for a collection of n items that sorts whole from its first),
+ * and 2D lowering, with a bisection's ⌈log2 r⌉ for each decision lowered below one under its value, r its range left.
  */
 type Cursor =
 	| Readonly<{ pass: "delete-items"; cursor: number }>
 	| Readonly<{ pass: "delete-spans"; span: number }>
 	| Readonly<{ pass: "simplify-spans"; span: number }>
-	| Readonly<{ pass: "reorder-items"; cursor: number; later: number }>
+	| Readonly<{ pass: "sort-items"; collection: number; at: number; search: Sorting }>
 	| Readonly<{ pass: "lower-choices"; at: number; search: Lowering }>
 
-/** How a decision is being lowered: straight to its simplest, then by bisection. */
+/**
+ * How long a run of a collection's items, from one of them, is being sorted: growing, the run doubled past the longest
+ * known to sort (`sorted`), then narrowed by bisection between the longest known to sort (`low`) and the shortest
+ * known not to (`high`). A run sorts when its candidate is accepted or it is already in its least order, which costs no
+ * candidate; once the longest is found, the next run starts at its last item, so every two neighbours out of order are
+ * tried as a run of two, and a collection costs at most three candidates an item.
+ */
+type Sorting =
+	| Readonly<{ kind: "grow"; sorted: number }>
+	| Readonly<{ kind: "narrow"; low: number; high: number }>
+
+/**
+ * How a decision is being lowered: straight to its simplest, then to one below its value, then, once that is
+ * accepted, by bisection between them; a decision no lower value fails costs two candidates.
+ */
 type Lowering =
 	| Readonly<{ kind: "lowest" }>
+	| Readonly<{ kind: "below" }>
 	| Readonly<{ kind: "bisect"; low: number; high: number }>
 
 /** Where a shrink is, and whether its round has accepted a candidate yet. */
@@ -413,7 +280,7 @@ type Walk = Readonly<{ cursor: Cursor; progressed: boolean }>
 /**
  * The next thing a walk does from where it is, against the best case so far: propose a candidate, whose verdict
  * (`after`, given whether it was accepted and the best case then) says where the walk goes next; move on without one
- * (a span with no decisions, a decision already at its simplest); or end its round.
+ * (a span with no decisions, a run already in its least order, a decision already at its simplest); or end its round.
  */
 type Step =
 	| Readonly<{
@@ -436,7 +303,77 @@ const walkTo = (walk: Walk, cursor: Cursor, accepted: boolean): Walk => ({
 	progressed: walk.progressed || accepted
 })
 
-/** What a walk does next from where it is (Step), exactly as shrinkAttempt's passes would. */
+/** Sorting the first run of a collection: from its first item. */
+const sortingFrom = (collection: number): Cursor => ({
+	pass: "sort-items",
+	collection,
+	at: 0,
+	search: { kind: "grow", sorted: 1 }
+})
+
+/**
+ * What a walk sorting a run of `collection`'s items does next (Sorting): try the run its search reaches, or, once it
+ * has found the longest that sorts, start the next run at that run's last item, and the next collection once fewer
+ * than two items are left.
+ */
+const sortingStep = (
+	walk: Walk,
+	cursor: Extract<Cursor, { pass: "sort-items" }>,
+	collection: Collection,
+	best: Parsed<unknown>
+): Step => {
+	const move = (next: Cursor): Step => ({ kind: "move", walk: walkTo(walk, next, false) })
+	const left = collection.bounds.length - 1 - cursor.at
+	const searching = (search: Sorting): Cursor => ({ ...cursor, search })
+	const found = (sorted: number): Step =>
+		move({
+			...cursor,
+			at: cursor.at + Math.max(1, sorted - 1),
+			search: { kind: "grow", sorted: 1 }
+		})
+	const tried = (run: number, sorts: Sorting, unsorted: Sorting): Step => {
+		const values = sortedRun(collection, cursor.at, run)
+		if (shortlex(values, values.length, best.tape.values, best.tape.length) === 0) {
+			return move(searching(sorts))
+		}
+		return {
+			kind: "propose",
+			values,
+			after: (accepted) => walkTo(walk, searching(accepted ? sorts : unsorted), accepted)
+		}
+	}
+	if (left < 2) {
+		return move(sortingFrom(cursor.collection + 1))
+	}
+	const search = cursor.search
+	switch (search.kind) {
+		case "grow": {
+			if (search.sorted >= left) {
+				return found(left)
+			}
+			const run = Math.min(2 * search.sorted, left)
+			return tried(
+				run,
+				{ kind: "grow", sorted: run },
+				{ kind: "narrow", low: search.sorted, high: run }
+			)
+		}
+		case "narrow": {
+			const high = Math.min(search.high, left + 1)
+			if (search.low + 1 >= high) {
+				return found(search.low)
+			}
+			const middle = search.low + Math.floor((high - search.low) / 2)
+			return tried(
+				middle,
+				{ kind: "narrow", low: middle, high },
+				{ kind: "narrow", low: search.low, high: middle }
+			)
+		}
+	}
+}
+
+/** What a walk does next from where it is (Step), as its passes say (Cursor). */
 const stepOf = (walk: Walk, best: Parsed<unknown>): Step => {
 	const cursor = walk.cursor
 	const move = (next: Cursor): Step => ({ kind: "move", walk: walkTo(walk, next, false) })
@@ -464,7 +401,7 @@ const stepOf = (walk: Walk, best: Parsed<unknown>): Step => {
 				return move(
 					cursor.pass === "delete-spans"
 						? { pass: "simplify-spans", span: best.tape.spanLabel.length - 1 }
-						: { pass: "reorder-items", cursor: 0, later: 1 }
+						: sortingFrom(0)
 				)
 			}
 			const [start, end] = spanBounds(cursor.span)
@@ -481,38 +418,22 @@ const stepOf = (walk: Walk, best: Parsed<unknown>): Step => {
 				after: (accepted) => walkTo(walk, next, accepted)
 			}
 		}
-		case "reorder-items": {
-			if (cursor.cursor >= best.items.length) {
-				return move({ pass: "lower-choices", at: 0, search: { kind: "lowest" } })
-			}
-			return Option.match(
-				Option.flatMap(Arr.get(best.items, cursor.cursor), (item) => exchanged(item, cursor.later)),
-				{
-					onNone: () => move({ pass: "reorder-items", cursor: cursor.cursor + 1, later: 1 }),
-					onSome: (values): Step => ({
-						kind: "propose",
-						values,
-						after: (accepted) =>
-							walkTo(
-								walk,
-								{ pass: "reorder-items", cursor: cursor.cursor, later: cursor.later + 1 },
-								accepted
-							)
-					})
-				}
-			)
-		}
+		case "sort-items":
+			return Option.match(Arr.get(best.collections, cursor.collection), {
+				onNone: () => move({ pass: "lower-choices", at: 0, search: { kind: "lowest" } }),
+				onSome: (collection) => sortingStep(walk, cursor, collection, best)
+			})
 		case "lower-choices": {
 			const at = cursor.at
 			const nextDecision: Cursor = { pass: "lower-choices", at: at + 1, search: { kind: "lowest" } }
 			if (at >= best.tape.length) {
 				return { kind: "round-end", progressed: walk.progressed }
 			}
+			const lo = best.tape.lo[at] ?? 0
+			const value = best.tape.values[at] ?? 0
 			const search = cursor.search
 			switch (search.kind) {
 				case "lowest": {
-					const lo = best.tape.lo[at] ?? 0
-					const value = best.tape.values[at] ?? 0
 					if (value === lo) {
 						return move(nextDecision)
 					}
@@ -522,9 +443,28 @@ const stepOf = (walk: Walk, best: Parsed<unknown>): Step => {
 						after: (accepted) =>
 							walkTo(
 								walk,
+								accepted ? nextDecision : { pass: "lower-choices", at, search: { kind: "below" } },
 								accepted
-									? nextDecision
-									: { pass: "lower-choices", at, search: { kind: "bisect", low: lo, high: value } },
+							)
+					}
+				}
+				case "below": {
+					if (value - 1 <= lo) {
+						return move(nextDecision)
+					}
+					return {
+						kind: "propose",
+						values: replaced(best.tape.values, at, value - 1),
+						after: (accepted) =>
+							walkTo(
+								walk,
+								accepted
+									? {
+											pass: "lower-choices",
+											at,
+											search: { kind: "bisect", low: lo, high: value - 1 }
+										}
+									: nextDecision,
 								accepted
 							)
 					}
@@ -612,16 +552,19 @@ const speculated = (
 }
 
 /**
- * Shrinks a failing case by editing its tape, proposing exactly the candidates shrinkAttempt's passes propose, in their
- * order, and accepting exactly the ones it accepts, while judging many at once: from where it is, it proposes the
- * candidates its walk would propose were none of them accepted, up to `width` of them (read before each round of
- * judging), and `judge` judges them together, in parallel, giving back their verdicts in candidate order up to one
- * that fails (it may stop there). The first candidate in candidate order that fails with a tape smaller than the best
- * is accepted once every candidate before it has been judged, and the walk goes on from it; the candidates judged after
+ * Shrinks a failing case by editing its tape, pass by pass (Cursor), while judging many candidates at once: from where
+ * it is, it proposes the candidates its walk would propose were none of them accepted, up to `width` of them (read
+ * before each round of judging), and `judge` judges them together, in parallel, giving back their verdicts in
+ * candidate order up to one that fails (it may stop there). The first candidate in candidate order that fails with a
+ * tape smaller than the best (in shortlex order, so shrinking always ends and only ever moves toward simpler cases) is
+ * accepted once every candidate before it has been judged, and the walk goes on from it; the candidates judged after
  * it are let go. So the case it reaches, and how many candidates it counts, depend on the failing case alone, never on
  * the width. A candidate already judged in this shrink, or not smaller than the best, is passed over unjudged and
- * uncounted. It ends when a round of every pass accepts nothing (`minimal`) or `budget` candidates have been judged, or
- * at the first candidate in candidate order that `judge` could not judge (`unjudged`), uncounted, with the best so far.
+ * uncounted: the candidates judged are remembered for this shrink alone, a digest finds them and their values are
+ * compared before one is passed over, so a collision never passes over a distinct candidate, and each accepted case
+ * forgets those it is not smaller than, none of which could be proposed again. It ends when a round of every pass
+ * accepts nothing (`minimal`) or `budget` candidates have been judged, or at the first candidate in candidate order
+ * that `judge` could not judge (`unjudged`), uncounted, with the best so far.
  * Each round is judged with how many rounds the budget leaves after it at most (`ahead`: the candidates left past this
  * round's, each round judging one at least; a complete shrink's unbounded), the chain an evaluator orders its queue by
  * (runner/protocol.ts Evaluator). Each case it holds as its best, `failing` first and then each it accepts, it gives
@@ -717,4 +660,56 @@ export const shrinkInOrder = <X, U, R>(
 				walk = candidate.after(false, best)
 			}
 		}
+	})
+
+/**
+ * Shrinks a failing attempt by editing its tape, one candidate at a time: shrinkInOrder at width one, `attempt`
+ * running each candidate and reporting the tape it really drew, which counts only when it is strictly smaller and
+ * still fails. Its passes are shrinkInOrder's one walk, so it proposes the candidates a search's shrink proposes, in
+ * their order, and reaches the case it reaches.
+ */
+export const shrinkAttempt = <X, R>(
+	failing: Failing<X>,
+	attempt: (values: Float64Array) => Effect.Effect<Attempt<X>, never, R>,
+	budget: ShrinkBudget
+): Effect.Effect<Shrunk<X>, never, R> =>
+	Effect.map(
+		shrinkInOrder<X, never, R>(
+			failing,
+			(candidates) => Effect.forEach(candidates, attempt),
+			Effect.succeed(1),
+			budget,
+			() => Effect.void
+		),
+		(shrunk): Shrunk<X> => ({
+			best: shrunk.best,
+			candidates: shrunk.candidates,
+			ended: shrunk.ended === "unjudged" ? Fn.absurd<ShrinkEnd>(shrunk.why) : shrunk.ended
+		})
+	)
+
+/**
+ * Shrinks a failing case of a plain generator against a predicate that says whether a value still fails, every
+ * candidate generated on one recorder's buffers.
+ */
+export const shrink = <A, R>(
+	generator: Gen<A>,
+	failing: Generated<A>,
+	stillFails: (value: A) => Effect.Effect<boolean, never, R>,
+	budget: ShrinkBudget
+): Effect.Effect<Shrunk<A>, never, R> =>
+	Effect.suspend(() => {
+		const recorded = recorder()
+		return shrinkAttempt(
+			{ tape: failing.tape, failure: failing.value },
+			(values): Effect.Effect<Attempt<A>, never, R> => {
+				const candidate = generate(recorded, generator, forcedChooser(values, values.length))
+				return Effect.map(stillFails(candidate.value), (fails): Attempt<A> =>
+					fails
+						? { kind: "fails", tape: candidate.tape, failure: candidate.value }
+						: { kind: "holds", tape: candidate.tape }
+				)
+			},
+			budget
+		)
 	})

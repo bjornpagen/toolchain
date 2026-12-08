@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option } from "effect"
+import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { everyCase } from "#chance.fixtures.ts"
 import { array, boolean, element, type Gen, int, map, oneOf, span, weighted } from "#gen.ts"
@@ -103,7 +103,7 @@ export const leastOf = (
 
 /**
  * The problems whose least failing case every failing case of the space reaches by the shrinker's moves alone:
- * deleting an item or a span, lowering a decision, setting a span simplest and swapping two items. Those moves never
+ * deleting an item or a span, lowering a decision, setting a span simplest and sorting a run of items. Those moves never
  * raise a decision, so they cannot merge two items into one larger item (a sum, or a length across nested lists),
  * move a value from one item to another, or switch a weighted choice or a branch to an arm that draws fewer decisions
  * with larger values; from such a case the shrunk case is a local least, no larger than where it began.
@@ -736,34 +736,91 @@ const cut = (values: ReadonlyArray<number>, run: Run): ReadonlyArray<number> => 
 	...values.slice(run.end)
 ]
 
-/**
- * Every candidate the shrinker's passes may build from a tape, as its documentation states them, by a second
- * implementation over the tape's spans: a span deleted or set to its simplest, an item of a collection deleted with each
- * decision that counts the collection one lower, and two items of a collection exchanged. Lowering one decision is
- * judged by `lowered`.
- */
-const movesOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
+/** Every order of a list's members. */
+const ordersOf = <A>(members: ReadonlyArray<A>): ReadonlyArray<ReadonlyArray<A>> =>
+	members.length <= 1
+		? [members]
+		: Arr.flatMap(members, (member, at) =>
+				Arr.map(ordersOf([...members.slice(0, at), ...members.slice(at + 1)]), (rest) => [
+					member,
+					...rest
+				])
+			)
+
+/** Values with the items of a run of them, `items`, joined back in `order`. */
+const joinedIn = (
+	values: ReadonlyArray<number>,
+	items: Arr.NonEmptyReadonlyArray<Run>,
+	order: ReadonlyArray<Run>
+): ReadonlyArray<number> => [
+	...values.slice(0, Arr.headNonEmpty(items).start),
+	...Arr.flatMap(order, (item) => values.slice(item.start, item.end)),
+	...values.slice(Arr.lastNonEmpty(items).end)
+]
+
+/** Whether some values come before others in shortlex order, the order shrinking descends. */
+const below = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean => {
+	const leftValues = Float64Array.from(left)
+	const rightValues = Float64Array.from(right)
+	return shortlex(leftValues, leftValues.length, rightValues, rightValues.length) === -1
+}
+
+/** Values with a run of items in the least of their orders, found by joining every order of them and keeping the least. */
+const leastOrderOf = (
+	values: ReadonlyArray<number>,
+	items: Arr.NonEmptyReadonlyArray<Run>
+): ReadonlyArray<number> =>
+	Arr.reduce(ordersOf(items), values, (least, order) => {
+		const joined = joinedIn(values, items, order)
+		return below(joined, least) ? joined : least
+	})
+
+/** Every run of two items or more of a list of items, in order. */
+const runsOf = (items: ReadonlyArray<Run>): ReadonlyArray<Arr.NonEmptyReadonlyArray<Run>> =>
+	Arr.flatMap(Arr.fromIterable(items.keys()), (first) =>
+		Arr.flatMap(Arr.fromIterable(items.keys()), (last) => {
+			const run = items.slice(first, last + 1)
+			return last > first && Arr.isReadonlyArrayNonEmpty(run) ? [run] : []
+		})
+	)
+
+/** A tape's spans each deleted and each set to its simplest. */
+const spanMovesOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
 	const values = valuesOf(tape)
 	const lows = Arr.fromIterable(tape.lo)
-	const spans = Arr.flatMap(spanRunsOf(tape), (run) => [
+	return Arr.flatMap(spanRunsOf(tape), (run) => [
 		cut(values, run),
 		[...values.slice(0, run.start), ...lows.slice(run.start, run.end), ...values.slice(run.end)]
 	])
-	const items = Arr.flatMap(arraysOf(tape), ({ count, items: runs }) =>
-		Arr.flatMap(runs, (item, at) => [
+}
+
+/** A tape's items each deleted, with each decision that counts its collection one lower. */
+const deletionsOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
+	const values = valuesOf(tape)
+	return Arr.flatMap(arraysOf(tape), ({ count, items }) =>
+		Arr.map(items, (item) =>
 			Arr.map(cut(values, item), (value, position) =>
 				position >= count.start && position < count.end ? value - 1 : value
-			),
-			...Arr.map(Arr.drop(runs, at + 1), (later) => [
-				...values.slice(0, item.start),
-				...values.slice(later.start, later.end),
-				...values.slice(item.end, later.start),
-				...values.slice(item.start, item.end),
-				...values.slice(later.end)
-			])
-		])
+			)
+		)
 	)
-	return [...spans, ...items]
+}
+
+/**
+ * Every candidate the shrinker's passes may build from a tape, as its documentation states them, by a second
+ * implementation over the tape's spans: a span deleted or set to its simplest, an item of a collection deleted with each
+ * decision that counts the collection one lower, and a run of two items of a collection or more in the least of its
+ * orders. Lowering one decision is judged by `lowered`.
+ */
+const movesOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
+	const values = valuesOf(tape)
+	return [
+		...spanMovesOf(tape),
+		...deletionsOf(tape),
+		...Arr.flatMap(arraysOf(tape), ({ items }) =>
+			Arr.map(runsOf(items), (run) => leastOrderOf(values, run))
+		)
+	]
 }
 
 /** Whether a candidate is a tape with one decision lowered toward its simplest. */
@@ -802,8 +859,8 @@ export const straysOf = (rounds: ReadonlyArray<Round>): ReadonlyArray<ReadonlyAr
 	})
 
 /**
- * Each decision of a tape lowered alone, as the lowering pass ends with it once nothing it tries is accepted: to its
- * simplest, and to one below its value, the last value its bisection tries.
+ * Each decision of a tape lowered alone, as the lowering pass tries it once nothing lower is accepted: to its simplest,
+ * and to one below its value.
  */
 const loweringsOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
 	const values = valuesOf(tape)
@@ -818,22 +875,41 @@ const loweringsOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
 	})
 }
 
+/** Each two neighbouring items of a tape's collections exchanged. */
+const neighboursExchangedOf = (tape: Tape): ReadonlyArray<ReadonlyArray<number>> => {
+	const values = valuesOf(tape)
+	return Arr.flatMap(arraysOf(tape), ({ items }) =>
+		Arr.flatMap(Arr.fromIterable(items.keys()), (at) =>
+			Option.match(Option.all([Arr.get(items, at), Arr.get(items, at + 1)]), {
+				onNone: () => [],
+				onSome: ([first, second]) => [joinedIn(values, [first, second], [second, first])]
+			})
+		)
+	)
+}
+
 /**
- * The documented moves of a shrink's best case that the acceptance rule would accept: each move smaller than the case
- * (a span deleted or set simplest, an item deleted with its count lowered, two items exchanged, a decision at its
- * simplest or one below its value) whose run fails with a tape smaller than the case's. A shrink that ended minimal
- * judged every one of them in its last round and accepted none, so none is left: its best case is a local least of its
- * moves.
+ * The documented moves of a shrink's best case that the acceptance rule would accept, of those its last round judges
+ * whatever it reached: each move smaller than the case (a span deleted or set simplest, an item deleted with its count
+ * lowered, two neighbouring items exchanged, which the sorting pass tries as a run of two wherever they are out of
+ * order, a decision at its simplest or one below its value) whose run fails with a tape smaller than the case's. A
+ * shrink that ended minimal judged every one of them in its last round and accepted none, so none is left: its best
+ * case is a local least of its moves.
  */
 export const acceptedMovesOf = <X, U>(
 	best: Tape,
 	run: (values: Float64Array) => Effect.Effect<Judged<X, U>>
 ): Effect.Effect<ReadonlyArray<ReadonlyArray<number>>> =>
 	Effect.filter(
-		Arr.filter([...movesOf(best), ...loweringsOf(best)], (move) => {
-			const values = Float64Array.from(move)
-			return shortlex(values, values.length, best.values, best.length) === -1
-		}),
+		Arr.filter(
+			[
+				...spanMovesOf(best),
+				...deletionsOf(best),
+				...neighboursExchangedOf(best),
+				...loweringsOf(best)
+			],
+			(move) => below(move, valuesOf(best))
+		),
 		(move) =>
 			Effect.map(
 				run(Float64Array.from(move)),
@@ -853,3 +929,102 @@ export const formedProblems: Gen<Formed> = (source) => ({
 	found: source.draw(element(FOUND)),
 	judging: source.draw(judgings)
 })
+
+/** The lists a shrink sorts: up to twelve items, each at most fifteen, so lowering one bisects up to four times. */
+const SORTABLE: Gen<ReadonlyArray<number>> = array(int(0, 15), { min: 0, max: 12 })
+
+/**
+ * A shrink of a list whose failure is its items whatever their order: the list, drawn through the case's own source so
+ * it replays and shrinks with it, and how its shrink is judged.
+ */
+export const sortableProblems: Gen<
+	Readonly<{ start: Generated<ReadonlyArray<number>>; judging: Judging }>
+> = (source) => ({
+	start: generate(recorder(), SORTABLE, through(source)),
+	judging: source.draw(judgings)
+})
+
+/** A decision lowered alone: one whole number from 0 up to a thousand, so its bisection halves up to ten times. */
+const LOWERED: Gen<ReadonlyArray<number>> = (source) => [source.draw(int(0, 1000))]
+
+/**
+ * A shrink of one decision whose failure is every value of at least a threshold: its start, drawn through the case's
+ * own source so it replays and shrinks with it, a threshold at most its start, so the start fails, and its judging.
+ */
+export const loweredProblems: Gen<
+	Readonly<{ start: Generated<ReadonlyArray<number>>; threshold: number; judging: Judging }>
+> = (source) => {
+	const start = generate(recorder(), LOWERED, through(source))
+	return {
+		start,
+		threshold: source.draw(int(0, start.value[0] ?? 0)),
+		judging: source.draw(judgings)
+	}
+}
+
+/** A judge of LOWERED's candidates that finds one failing when its value is at least `threshold`. */
+export const loweredJudge = (
+	threshold: number
+): ((values: Float64Array) => Effect.Effect<Judged<ReadonlyArray<number>, never>>) =>
+	judgedBy(LOWERED, (candidate) => (candidate[0] ?? 0) >= threshold)
+
+/**
+ * What lowering LOWERED's decision from `start` costs, as shrink.ts Lowering states it: its simplest, then one below
+ * its start, and once that fails a bisection between them, ⌈log2 r⌉ more for its range r of start - 1 above 0.
+ */
+export const loweringCostOf = (start: number, threshold: number): number =>
+	2 + (start > threshold ? Math.ceil(Math.log2(Math.max(1, start - 1))) : 0)
+
+/** A list's items in order. */
+const inOrderOf = (items: ReadonlyArray<number>): ReadonlyArray<number> =>
+	Arr.sort(items, Order.Number)
+
+/** A judge of SORTABLE's candidates that finds one failing when it holds `items`, in any order. */
+export const sortableJudge = (
+	items: ReadonlyArray<number>
+): ((values: Float64Array) => Effect.Effect<Judged<ReadonlyArray<number>, never>>) =>
+	judgedBy(SORTABLE, (candidate) => sameValues(inOrderOf(candidate), inOrderOf(items)))
+
+/**
+ * A judge of SORTABLE's candidates that finds one failing when it holds `items` in any order with a descent: any but
+ * their order.
+ */
+export const outOfOrderJudge = (
+	items: ReadonlyArray<number>
+): ((values: Float64Array) => Effect.Effect<Judged<ReadonlyArray<number>, never>>) =>
+	judgedBy(SORTABLE, (candidate) => {
+		const inOrder = inOrderOf(candidate)
+		return sameValues(inOrder, inOrderOf(items)) && !sameValues(candidate, inOrder)
+	})
+
+/** The candidates a shrink counted, each with the best case it was proposed from. */
+const countedOf = (
+	rounds: ReadonlyArray<Round>
+): ReadonlyArray<Readonly<{ best: Tape; candidate: ReadonlyArray<number> }>> =>
+	Arr.flatMap(rounds, (round) =>
+		Arr.map(Arr.take(round.proposed, round.counted), (values) => ({
+			best: round.best,
+			candidate: Arr.fromIterable(values)
+		}))
+	)
+
+/** How many candidates a shrink counted that hold its best case's decisions in another order. */
+export const reorderingsOf = (rounds: ReadonlyArray<Round>): number =>
+	Arr.filter(countedOf(rounds), ({ best, candidate }) => {
+		const values = valuesOf(best)
+		return !sameValues(candidate, values) && sameValues(inOrderOf(candidate), inOrderOf(values))
+	}).length
+
+/** The most candidates a shrink counted lowering one decision of one best case. */
+export const mostLoweringsOf = (rounds: ReadonlyArray<Round>): number => {
+	const lowerings = new Map<string, number>()
+	for (const { best, candidate } of countedOf(rounds)) {
+		if (lowered(best, candidate)) {
+			const values = valuesOf(best)
+			const position = Arr.findFirstIndex(values, (value, at) => value !== candidate[at])
+			const key = `${Arr.join(Arr.map(values, String), ",")}@${Option.getOrElse(position, () => -1)}`
+			lowerings.set(key, (lowerings.get(key) ?? 0) + 1)
+		}
+	}
+	return Arr.reduce(Arr.fromIterable(lowerings.values()), 0, (most, count) => Math.max(most, count))
+}

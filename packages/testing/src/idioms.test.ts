@@ -1019,8 +1019,8 @@ export const lswShrink = property.explore(seeds, {
 	kills: [
 		{
 			file: "packages/testing/src/shrink.ts",
-			original: "\t\t\tconst deleted = yield* deleteItems()",
-			replacement: "\t\t\tconst deleted = false",
+			original: "\t\t\tif (cursor.cursor < 0) {",
+			replacement: "\t\t\tif (true) {",
 			why: "The shrinker never deletes an item, so a list failing for its wild value keeps the live value before it; the lsw shrink property fails."
 		}
 	]
