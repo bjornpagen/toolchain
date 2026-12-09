@@ -5,7 +5,7 @@ import { waitingOn } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
 import { ran } from "#runner/consumer.fixtures.ts"
-import { traceHeldBytes, traceReadPeriodMillis } from "#runner/limits.ts"
+import { traceHeldBytes, traceReadChunkBytes } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { PUNCH_BYTES } from "#runner/trace-reading.ts"
 import {
@@ -186,7 +186,8 @@ const preambleOf = (checkout: CheckoutDir): ReadonlyArray<string> => {
  * The volume program: a traced perl that, as fast as strace lets it, makes two calls no reading reads (chmod, utime)
  * and stats a long path that is not there, as a sandboxed server's statx loop did; the program samples what the
  * child's record directory holds on the disk every 100 ms until its trace's apparent bytes pass VOLUME_BYTES (or five
- * minutes pass), drains once while the child runs, ends it, drains again, and prints what it saw.
+ * minutes pass), drains once while the child runs, what the directory holds sampled just before and just after that
+ * drain, ends it, drains again, and prints what it saw.
  */
 const volumeProgramOf = (checkout: CheckoutDir, probe: string): string =>
 	Arr.join(
@@ -202,14 +203,17 @@ const volumeProgramOf = (checkout: CheckoutDir, probe: string): string =>
 			"const began = Date.now()",
 			"const until = began + 300_000",
 			`while (apparent < ${String(VOLUME_BYTES)} && !isExited() && failure === null && Date.now() < until) { await sleep(100); dir = dir ?? own(kid); if (dir === undefined) continue; const now = filesOf(root + '/' + dir); held = Math.max(held, now.held); apparent = now.apparent }`,
+			"const around = () => (dir === undefined ? { held: 0, apparent: 0 } : filesOf(root + '/' + dir))",
+			"const before = around()",
 			"const reads = []",
 			"try { reads.push(...guardDrain().reads) } catch (error) { failure = failure ?? String(error.message) }",
+			"const after = around()",
 			"if (!isExited()) { kid.kill(); while (!isExited()) await sleep(50) }",
 			"await sleep(10)",
 			"try { reads.push(...guardDrain().reads) } catch (error) { failure = failure ?? String(error.message) }",
 			"guardWindow({ kind: 'closed' })",
 			"const probed = [...new Set(reads.filter((read) => read.path === probe).map((read) => read.kind + ' ' + read.outcome))]",
-			"console.log(JSON.stringify({ held, apparent, elapsed: Date.now() - began, probed, directory: dir === undefined ? '' : root + '/' + dir, gone: dir !== undefined && !fs.existsSync(root + '/' + dir), failure }))",
+			"console.log(JSON.stringify({ held, apparent, before, after, probed, directory: dir === undefined ? '' : root + '/' + dir, gone: dir !== undefined && !fs.existsSync(root + '/' + dir), failure }))",
 			"process.exit(0)",
 			""
 		],
@@ -351,12 +355,16 @@ export const stormOf = (directory: string, checkout: CheckoutDir, tracees: Storm
 		}
 	}).pipe(Effect.orDie)
 
+/** What a record directory held on the disk, and its files' apparent bytes, at one sample. */
+const Held = Schema.Struct({ held: Schema.Finite, apparent: Schema.Finite })
+
 /** What the volume program printed (volumeProgramOf). */
 const Volume = Schema.fromJsonString(
 	Schema.Struct({
 		held: Schema.Finite,
-		elapsed: Schema.Finite,
 		apparent: Schema.Finite,
+		before: Held,
+		after: Held,
 		probed: Schema.Array(Schema.String),
 		directory: Schema.String,
 		gone: Schema.Boolean,
@@ -404,11 +412,16 @@ const printedOf = (directory: string, name: string, program: string, on: string)
 	})
 
 /**
- * What the volume program (volumeProgramOf) saw with the checkout's guard, against what it must see: the most its
- * child's record directory held on the disk within what a reader that keeps up holds (PUNCH_BYTES read and not yet
- * punched, and two periods of the child's own writes, its trace's bytes over the run's time), its trace's apparent
- * bytes past VOLUME_BYTES, the long path's absence read, the directory under toolchain-test's cache and not the
- * temporary directory, gone once the child ended, and no failure.
+ * What the volume program (volumeProgramOf) saw with the checkout's guard, against what it must see, counted in the
+ * trace's own bytes and never in its child's pace: what strace writes between two of the reader's passes swings with
+ * the machine's load (1 to 60 MB a second within one run at load 235, 2026-12-09), so a bound of PUNCH_BYTES and two
+ * periods of the run's average writes failed a reader that kept up. The most its child's record directory held on the
+ * disk within traceHeldBytes; after the drain, whose reading reads every line the trace held as it began, what the
+ * directory held past what the child wrote during it (what the reader read and kept unpunched) within PUNCH_BYTES and a
+ * chunk (a line the reading's end cut, the blocks a punch keeps); at least PUNCH_BYTES, less that chunk, punched out
+ * before that drain, so a period read the trace while the child ran; its trace's apparent bytes past VOLUME_BYTES, the
+ * long path's absence read, the directory under toolchain-test's cache and not the temporary directory, gone once the
+ * child ended, and no failure.
  */
 export const volumeOf = (directory: string, checkout: CheckoutDir, standing: Standing) =>
 	Effect.gen(function* () {
@@ -429,12 +442,14 @@ export const volumeOf = (directory: string, checkout: CheckoutDir, standing: Sta
 				`the program printed no report (${error.message}): ${printed.stdout} ${printed.stderr}`
 		)
 		const cache = yield* toolchainTestCache
-		const keptUp =
-			PUNCH_BYTES + (2 * volume.apparent * traceReadPeriodMillis) / Math.max(volume.elapsed, 1)
+		const kept = volume.after.held - (volume.after.apparent - volume.before.apparent)
+		const punched = volume.before.apparent - volume.before.held
 		const temporary = process.getBuiltinModule("node:os").tmpdir()
 		return {
 			saw: {
-				heldWithin: volume.held <= keptUp,
+				heldWithin: volume.held <= traceHeldBytes,
+				keptByReading: kept <= PUNCH_BYTES + traceReadChunkBytes,
+				readWhileRunning: punched >= PUNCH_BYTES - traceReadChunkBytes,
 				pastVolume: volume.apparent >= VOLUME_BYTES,
 				probed: volume.probed,
 				underCache:
@@ -443,9 +458,11 @@ export const volumeOf = (directory: string, checkout: CheckoutDir, standing: Sta
 				gone: volume.gone,
 				failure: volume.failure
 			},
-			detail: `held ${String(volume.held)} of ${String(Math.round(keptUp))}, apparent ${String(volume.apparent)}, in ${volume.directory}`,
+			detail: `held ${String(volume.held)} at most, ${String(kept)} after the drain past what was written during it, ${String(punched)} punched before it, apparent ${String(volume.apparent)}, in ${volume.directory}`,
 			expected: {
 				heldWithin: true,
+				keptByReading: true,
+				readWhileRunning: true,
 				pastVolume: true,
 				probed: [`presence ${standing}`],
 				underCache: true,

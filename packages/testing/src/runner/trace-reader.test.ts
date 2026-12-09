@@ -68,7 +68,7 @@ export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(st
 			}),
 	oracle: {
 		kind: "specification",
-		name: "the trace held within traceHeldBytes on the disk, under toolchain-test's cache, read on (never whole) at its end, its read kept, its directory gone"
+		name: "the trace held within traceHeldBytes on the disk, read and punched while its child runs, a reading keeping at most PUNCH_BYTES of what it read, under toolchain-test's cache, read on (never whole) at its end, its read kept, its directory gone"
 	},
 	kept: [],
 	kills: [
@@ -84,14 +84,14 @@ export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(st
 			original: "\t\t\t\tif (file.read - file.punched >= PUNCH_BYTES && !punched(at, file)) {\n",
 			replacement:
 				"\t\t\t\tif (file.read - file.punched >= Number.POSITIVE_INFINITY && !punched(at, file)) {\n",
-			why: "What the reader read stays in the file: the trace holds every byte its child wrote, until the bound fails the child (or, as on /tmp, the disk fills); the property fails, its held bytes past the bound and its reading thrown."
+			why: "What the reader read stays in the file: the trace holds every byte its child wrote, until the bound fails the child (or, as on /tmp, the disk fills); the property fails, nothing punched before its first drain and every byte that drain read kept."
 		},
 		{
 			file: "packages/testing/src/runner/trace-reader-thread.ts",
 			original:
 				"\t\tconst waited = Atomics.waitAsync(signal, SIGNAL.clock, 0, traceReadPeriodMillis)\n\t\tvoid (waited.async ? waited.value : Promise.resolve()).then(period)\n",
 			replacement: "",
-			why: "A trace is read only at a drain or at its child's exit, so a unit that runs long (a sandboxed server's statx loop) holds every byte its child wrote until then; the property fails, past its bound before its first drain."
+			why: "A trace is read only at a drain or at its child's exit, so a unit that runs long (a sandboxed server's statx loop) holds every byte its child wrote until then; the property fails, nothing read or punched before its first drain."
 		},
 		{
 			file: "packages/testing/src/runner/trace-reading.ts",
