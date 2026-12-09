@@ -2,6 +2,56 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: the catalog states ranges, with @effect/tsgo 0.76.0, fallow 3.54.0 and pnpm 12.28.0 (2026-12-09)
+
+The toolchain's catalog states each entry as `>=` its latest release a day old (the workspace's minimumReleaseAge),
+so the lockfile alone says which version is installed, and holds four exact, each with its reason beside it in
+pnpm-workspace.yaml: drizzle-orm at 1.0.0-rc.6 (its tagged dev builds, `1.0.0-rc.5-<hash>`, sort above rc.6 under
+SemVer, so a range takes one), effect at 4.1.4 with @effect/platform-node and @effect/vitest (at 4.2.1, a minor past,
+those two peer effect ^4.2.1), oxlint at 1.96.0 (1.97.0 crashes in its range-index traverse on an offset inside a
+namespace or `declare` block) and tsrs at 7.1.0-beta.tsrs9 (@effect/tsgo 0.76.0 ships tsrs2, tsrs4, tsrs7 and tsrs9
+alone, and a range takes 7.1.0-rc.1 or rc.2). The lockfile moves @effect/tsgo 0.73.2 to 0.76.0, typescript 7.1.0-beta
+to 7.1.1-rc, tsrs 7.1.0-beta.tsrs3 to 7.1.0-beta.tsrs9, fallow 3.44.0 to 3.54.0, oxfmt 0.79.0 to 0.82.0, oxlint 1.94.0
+to 1.96.0, arkregex 0.0.15 to 0.0.21, drizzle-orm 1.0.0-rc.5 to 1.0.0-rc.6, @types/node 26.6.6 to 26.6.11,
+@types/react 19.3.0 to 19.3.3, turbo 2.11.13 to 2.11.14, vite 8.3.8 to 8.4.1 and vitest 5.1.1 to 5.1.2; @types/pg, pg,
+jsonc-parser, tailwindcss and eslint-plugin-better-tailwindcss (its 4.12.0 is younger than a day) stay. The testing
+package's peers are ranges from the same floors: oxlint `>=1.96.0`, pg `>=8.23.1`, typescript `>=7.1.1-rc` (which no
+7.1.0 nightly satisfies, as `^7.1.0-beta` did), vite `>=8.4.1` and vitest `>=5.1.2`. The root's `packageManager` is
+pnpm@12.28.0.
+
+What the new tools ask:
+
+- **@effect/tsgo 0.76.0.** The shared base (`@bjornpagen/devtools/tsconfig.base.json`) lists every diagnostic the
+  installed @effect/tsgo ships, so its two new ones are on at error: preferEffectNumber, hand-written numeric code
+  effect/Number states (an array's sum by reduce, a step of one, a range check, nested `Math.max` and `Math.min`, a
+  guarded division), and sqlTaggedRowTypeToSqlSchema, an explicit row type argument on Effect's sql tagged template,
+  which SqlSchema states. Neither has a fix applied for you: write each by hand, as the toolchain's 45 were (d5f3f46).
+  missedPipeableOpportunity, at error already, now reports nested data-first calls 0.73.2 did not:
+  `node vendor/toolchain/packages/testing/scripts/codemod/pipe-style.ts --tsc node_modules/.bin/tsc --project <dir>`,
+  from each package's directory, rewrites each in the pipe form with the language server's own fix and lists, for a
+  person, any whose fix would drop a comment; format the modules it wrote and check again, since a pipe may infer less
+  than the nested calls did.
+- **fallow 3.54.0.** Its unused-type finding, at error, reads an exported type no other module imports as unused, even
+  where its own module uses it: drop the `export` (the toolchain's 418, 1cca849). A type a package entry exports is
+  no finding.
+- **oxlint 1.96.0 and oxfmt 0.82.0.** oxlint's type-aware typescript/dot-notation reads a match's named groups by dot
+  rather than by bracket (qti-pie had 28), and oxfmt rewraps negated conditions: run `toolchain-oxfmt .` and commit.
+- **arkregex 0.0.21.** Its `regex.validate` breaks grizzle's typed str.regex sources (the engine's RegexValidate)
+  before grizzle's own move: take grizzle at a commit that pins this toolchain or later.
+- **pnpm 12.28.0.** An install asks approval for a workspace package's agent skills, and `@bjornpagen/devtools` ships
+  one (indefensible-numbers), which a repository links by hand (`.agents/skills/indefensible-numbers`): deny it as the
+  toolchain does, `pnpm approve '!@bjornpagen/devtools'`, which writes `"@bjornpagen/devtools": { skills: false }` to
+  the workspace's `permissions`.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Catalog**: state each entry your catalog shares with the toolchain's at the toolchain's string (the catalog
+   agreement reads the versions as stated: `">=0.76.0"`, not `0.76.0`), the four holds exact, and set `packageManager`
+   to pnpm@12.28.0; then `pnpm install` and `pnpm dedupe`.
+2. **Code**: run the pipe-style script over each package, write the preferEffectNumber and
+   sqlTaggedRowTypeToSqlSchema reports by hand, drop the `export` of each type fallow names, fix the dot-notation
+   findings and format; `pnpm check` passes.
+
 ## Consumer migration: a property's conduct note is one file (2026-12-09)
 
 What a property's own windows did past its key, which places its next run's cases on workers of its kind, is noted in

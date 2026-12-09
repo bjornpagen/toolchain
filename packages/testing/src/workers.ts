@@ -125,14 +125,14 @@ const variable = (name: string): Option.Option<string> =>
  * The tasks turbo executes at once when its configuration names no concurrency: turbo's default.
  *
  * @limitKind published
- * @owner turbo 2.11.13 (the catalog's)
+ * @owner turbo 2.11.14 (the lockfile's)
  * @unit tasks at once
  * @scope a turbo run whose turbo.json, environment and command line name no concurrency, as `turbo config` reports it
  *   (`"concurrency": null`)
  * @constraint configurable default
- * @source https://github.com/vercel/turborepo/blob/v2.11.13/docs/site/content/docs/reference/configuration.mdx#concurrency
+ * @source https://github.com/vercel/turborepo/blob/v2.11.14/apps/docs/content/docs/reference/configuration.mdx#concurrency
  * @quote Default: `"10"`
- * @verified 2026-11-20
+ * @verified 2026-12-09
  */
 const TURBO_DEFAULT_CONCURRENCY = 10
 

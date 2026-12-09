@@ -2,7 +2,8 @@ packages:
   - packages/*
 nodeLinker: hoisted
 verifyDepsBeforeRun: error
-# A dependency is written at the exact version installed, and an engine a package refuses fails the install.
+# `pnpm add` writes the exact version it installs, for the catalog to state as its floor or a hold, and an engine a
+# package refuses fails the install.
 saveExact: true
 engineStrict: true
 # Node 26 is the one runtime, so its types are the only Node types, even for packages that ask for another.
@@ -17,29 +18,38 @@ minimumReleaseAgeExclude:
   - effect
   - "@effect/*"
 # Every external dependency's one version: packages name it with catalog:, and strict mode refuses a version stated anywhere else.
+# Each entry is `>=` its latest release a day old, the lockfile the version installed, but a hold, exact, says why.
 catalogMode: strict
 catalog:
   "@effect/platform-node": 4.1.4
-  "@effect/tsgo": 0.73.2
+  "@effect/tsgo": ">=0.76.0"
   "@effect/vitest": 4.1.4
-  "@types/node": 26.6.6
-  "@types/pg": 8.23.1
-  "@types/react": 19.3.0
-  arkregex: 0.0.15
-  drizzle-orm: 1.0.0-rc.5
+  "@types/node": ">=26.6.11"
+  "@types/pg": ">=8.23.1"
+  "@types/react": ">=19.3.3"
+  arkregex: ">=0.0.21"
+  # Held: drizzle's tagged dev builds (1.0.0-rc.5-ab785fc) sort above 1.0.0-rc.6 under SemVer, so a range takes one.
+  drizzle-orm: 1.0.0-rc.6
+  # Held, @effect/platform-node and @effect/vitest with it: at 4.2.1, a minor past, those two peer effect ^4.2.1.
   effect: 4.1.4
-  eslint-plugin-better-tailwindcss: 4.11.0
-  fallow: 3.44.0
-  jsonc-parser: 3.3.1
-  oxfmt: 0.79.0
-  oxlint: 1.94.0
-  pg: 8.23.1
-  tailwindcss: 4.3.5
-  tsrs: 7.1.0-beta.tsrs3
-  turbo: 2.11.13
-  typescript: 7.1.0-beta
-  vite: 8.3.8
-  vitest: 5.1.1
+  eslint-plugin-better-tailwindcss: ">=4.11.0"
+  fallow: ">=3.54.0"
+  jsonc-parser: ">=3.3.1"
+  oxfmt: ">=0.82.0"
+  # Held: 1.97.0 crashes in its range-index traverse on an offset inside a namespace or `declare` block.
+  oxlint: 1.96.0
+  pg: ">=8.23.1"
+  tailwindcss: ">=4.3.5"
+  # Held: @effect/tsgo 0.76.0 ships tsrs2, tsrs4, tsrs7 and tsrs9 alone, and a range takes 7.1.0-rc.1 or rc.2.
+  tsrs: 7.1.0-beta.tsrs9
+  turbo: ">=2.11.14"
+  typescript: ">=7.1.1-rc"
+  vite: ">=8.4.1"
+  vitest: ">=5.1.2"
+# No package's agent skills are installed: a repository links the dev tools' own by hand
+# (.agents/skills/indefensible-numbers, docs/migrations.md).
 permissions:
+  "@bjornpagen/devtools":
+    skills: false
   fallow:
     skills: false

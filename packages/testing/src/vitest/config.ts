@@ -18,8 +18,8 @@ const COMPILE_CACHE_SETUP = `${import.meta.dirname}/compile-cache.ts`
 const workersText = regex("^[1-9][0-9]*$")
 
 /**
- * The variable Vitest reads its maxWorkers from past any config (Number.parseInt of its text, Vitest 5.1.1's
- * resolveConfig), refused unless it holds a whole number of workers, one at least: a 0 starts no worker, so a run
+ * The variable Vitest reads its maxWorkers from past any config (Number.parseInt of its text, Vitest 5.1.2's
+ * resolveTestConfig), refused unless it holds a whole number of workers, one at least: a 0 starts no worker, so a run
  * executes no test and Node exits 0 as its event loop drains (edullm's gate, 2026-11-24: a unit pinned to 8 CPUs derived
  * nproc/16 = 0), and parseInt reads "50%" as 50 and "1.5" as 1. Refused as the config loads, so Vitest never starts.
  */
