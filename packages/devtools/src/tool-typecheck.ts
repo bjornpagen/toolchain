@@ -5,6 +5,7 @@ import { Array as Arr, Console, Effect, FileSystem, Option, Stdio, String as Str
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { runDevtool } from "#shared/run.ts"
 import { TOOLS, toolOutput } from "#shared/threads.ts"
+import { CHECK_FLAGS as TYPECHECK_FLAGS } from "#shared/typecheck-flags.ts"
 
 /**
  * The arguments that name a project to check, each followed by its tsconfig (TypeScript's `-p`), as tsrs reads them:
@@ -13,12 +14,11 @@ import { TOOLS, toolOutput } from "#shared/threads.ts"
 const PROJECT_FLAGS: ReadonlySet<string> = new Set(["-p", "--project"])
 
 /**
- * The flags toolchain-typecheck hands each check beside its project, every one leaving the check whole: `--noEmit`,
- * which a package that emits nothing states, and `--extendedDiagnostics`, which prints the check's counts after it.
- * Each is keyed by its lowercase spelling, as tsrs reads a flag case-insensitively, and handed on as written here.
+ * The check flags (shared/typecheck-flags.ts), each keyed by its lowercase spelling, as tsrs reads a flag
+ * case-insensitively, and handed on as written there.
  */
 const CHECK_FLAGS: ReadonlyMap<string, string> = new Map(
-	Arr.map(["--noEmit", "--extendedDiagnostics"], (flag) => [Str.toLowerCase(flag), flag] as const)
+	Arr.map(TYPECHECK_FLAGS, (flag) => [Str.toLowerCase(flag), flag] as const)
 )
 
 /** The project a run checks where no `-p` names one: the tsconfig.json of the directory it runs in, named as `-p`

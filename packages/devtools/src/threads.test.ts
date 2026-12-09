@@ -23,7 +23,7 @@
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"
-import { property } from "@bjornpagen/testing/property"
+import { property, ReplayToken } from "@bjornpagen/testing/property"
 import { Scratch } from "@bjornpagen/testing/resources"
 import { Effect, Option } from "effect"
 import { allowanceOfRun, handedTo, tasksOf, threadings } from "#threads.fixtures.ts"
@@ -79,7 +79,14 @@ export const threadsShared = property.exhaust(threadings, {
 		kind: "specification",
 		name: "a tool of the gate is handed the machine's logical CPUs over the tasks its run executes at once, the fewer of its concurrency and its tasks, one at least, so a narrow run's tools use the machine and a wide run's hold it at most, and the typecheck one checker; a load takes half the run's allowance, so a run holds one and a half times its allowance at most"
 	},
-	kept: [],
+	kept: [
+		{
+			token: ReplayToken("src/threads.test.ts#threadsShared:-:3.0.0"),
+			reason:
+				"toolchain-typecheck as a task, handed an argument its stub turbo wrote as `--an-argument`: since dcc1967 the wrapper refuses every argument but a project and a check flag, so it exited 2 before its tool started; the fixture hands each wrapper an argument it takes (shared/typecheck-flags.ts for the typecheck)",
+			since: "2026-12-09"
+		}
+	],
 	kills: [
 		{
 			file: "packages/testing/src/workers.ts",

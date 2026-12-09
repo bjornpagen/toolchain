@@ -2,6 +2,7 @@ import { element, finite } from "@bjornpagen/testing/gen"
 import { allowanceOf, allowanceVariable, cpuFactsAt } from "@bjornpagen/testing/workers"
 import { Array as Arr, Effect, FileSystem, Option, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { CHECK_FLAGS } from "#shared/typecheck-flags.ts"
 
 /**
  * What the threads property (threads.test.ts) draws and runs: each wrapper of the gate's tools as a task of a turbo run
@@ -15,7 +16,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
  * it reads its count by (`--threads=N`, `--threads N`, tsrs's `--checkers N`) and the count that flag states for a
  * task's share: the share itself for a pool's threads, and one for tsrs's checkers, a program checked by one checker
  * (shared/threads.ts ONE_CHECKER); or a test task, a process that sizes its test pool and its V8 pool from the testing
- * library's workers.ts, as toolchain-test and Vitest do.
+ * library's workers.ts, as toolchain-test and Vitest do. Each is handed an argument it takes, which its tool must be
+ * handed in turn: any word for a wrapper that hands its tool every argument, a check flag for toolchain-typecheck,
+ * which refuses every other (shared/typecheck-flags.ts).
  */
 type Wrapped =
 	| Readonly<{
@@ -24,8 +27,12 @@ type Wrapped =
 			program: string
 			flag: "equals" | "apart" | "checkers"
 			flagged: (share: number) => number
+			argument: string
 	  }>
-	| Readonly<{ kind: "test" }>
+	| Readonly<{ kind: "test"; argument: string }>
+
+/** A word a wrapper that hands its tool every argument passes on as any other. */
+const ANY_ARGUMENT = "--an-argument"
 
 /** A pool's threads: the task's share. */
 const theShare = (share: number): number => share
@@ -35,17 +42,39 @@ const oneChecker = (): number => 1
 
 /** Each wrapper, by how its tool takes its count and what the count is, and a test task. */
 const WRAPPED: Arr.NonEmptyReadonlyArray<Wrapped> = [
-	{ kind: "tool", entry: "tool-oxlint.ts", program: "oxlint", flag: "equals", flagged: theShare },
-	{ kind: "tool", entry: "tool-oxfmt.ts", program: "oxfmt", flag: "equals", flagged: theShare },
-	{ kind: "tool", entry: "tool-fallow.ts", program: "fallow", flag: "apart", flagged: theShare },
+	{
+		kind: "tool",
+		entry: "tool-oxlint.ts",
+		program: "oxlint",
+		flag: "equals",
+		flagged: theShare,
+		argument: ANY_ARGUMENT
+	},
+	{
+		kind: "tool",
+		entry: "tool-oxfmt.ts",
+		program: "oxfmt",
+		flag: "equals",
+		flagged: theShare,
+		argument: ANY_ARGUMENT
+	},
+	{
+		kind: "tool",
+		entry: "tool-fallow.ts",
+		program: "fallow",
+		flag: "apart",
+		flagged: theShare,
+		argument: ANY_ARGUMENT
+	},
 	{
 		kind: "tool",
 		entry: "tool-typecheck.ts",
 		program: "effect-tsgo",
 		flag: "checkers",
-		flagged: oneChecker
+		flagged: oneChecker,
+		argument: Arr.headNonEmpty(CHECK_FLAGS)
 	},
-	{ kind: "test" }
+	{ kind: "test", argument: ANY_ARGUMENT }
 ]
 
 /**
@@ -123,10 +152,10 @@ const testTask = (workers: string): string =>
 
 /**
  * A stub turbo of `shape`: its configuration names the shape's concurrency, its dry run plans its tasks and its
- * scriptless ones, and a run runs `wrapper` with the caller's environment but its CPU allowance, as turbo runs a task
+ * scriptless ones, and a run runs `wrapper`, handed `argument`, with the caller's environment but its CPU allowance, as turbo runs a task
  * in its strict environment mode, which passes every TURBO_ variable and strips every other.
  */
-const stubTurbo = (shape: Shape, wrapper: string): string => {
+const stubTurbo = (shape: Shape, wrapper: string, argument: string): string => {
 	const planned = Arr.join(
 		Arr.map(
 			[
@@ -143,7 +172,7 @@ const stubTurbo = (shape: Shape, wrapper: string): string => {
 			'case " $* " in',
 			`*" --dry=json "*) printf '%s\\n' '{"tasks":[${planned}]}' ;;`,
 			`" config ") printf '%s\\n' '{"concurrency":"${shape.concurrency}"}' ;;`,
-			`*) exec env -u ${allowanceVariable} '${process.execPath}' '${wrapper}' --an-argument ;;`,
+			`*) exec env -u ${allowanceVariable} '${process.execPath}' '${wrapper}' '${argument}' ;;`,
 			"esac",
 			""
 		],
@@ -202,7 +231,7 @@ export const handedTo = (packageRoot: string, directory: string, threaded: Threa
 			...(threaded.wrapped.kind === "tool"
 				? [[threaded.wrapped.program, STUB_TOOL] as const]
 				: [["test-task.ts", testTask(`${packageRoot}/../testing/src/workers.ts`)] as const]),
-			["turbo", stubTurbo(threaded.shape, task)]
+			["turbo", stubTurbo(threaded.shape, task, threaded.wrapped.argument)]
 		]
 		yield* Effect.forEach(
 			stubs,
@@ -251,6 +280,6 @@ export const handedTo = (packageRoot: string, directory: string, threaded: Threa
 		return {
 			status: Number(status),
 			handed,
-			passed: Arr.contains(lines, "--an-argument")
+			passed: Arr.contains(lines, threaded.wrapped.argument)
 		}
 	})
