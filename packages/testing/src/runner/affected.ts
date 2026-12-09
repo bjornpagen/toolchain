@@ -964,6 +964,9 @@ const conductSeen = (seen: ReadonlyArray<Observed>): Conduct => {
 	return by === "children" ? "spawning" : by === "process" ? "reading" : "clean"
 }
 
+/** The refusal of the verdict cache's directory or file at `path`, by how the file system failed there. */
+const unusable = (path: string) => (cause: unknown) => VerdictCacheUnusable.make({ path, cause })
+
 /**
  * The notes under `home` (Notes): a property's under the directory of its conduct (`observing/`, `spawning/`,
  * `reading/`), an observer's holding its observation's text, each created as it is written.
@@ -977,8 +980,6 @@ const notesAt = (home: string) =>
 				digest.digestHex(Digest.sha256, new TextEncoder().encode(id)),
 				(hash) => `${home}/${conduct}/${hash}`
 			)
-		const unusable = (path: string) => (cause: unknown) =>
-			VerdictCacheUnusable.make({ path, cause })
 		const noted = (conduct: Noted, id: PropertyId) =>
 			Effect.flatMap(fileOf(conduct, id), (file) =>
 				Effect.mapError(fs.exists(file), unusable(file))
@@ -1121,24 +1122,40 @@ const recorded = (
 	})
 
 /**
- * When a run began, as the file system's clock reads it: the modification time of a file the run makes in the cache's
- * directory `verdicts` for its scope, the clock every read's own modification time is on (traces.ts traceWritten),
- * which the kernel ticks coarser than the wall clock, so a file changed after the mark is never stamped before it.
+ * When a run began, as the file system's clock reads it: the modification time of a mark made in the cache's directory
+ * `verdicts` and removed once read, the clock every read's own modification time is on (traces.ts traceWritten), which
+ * the kernel ticks coarser than the wall clock, so a file changed after the mark is never stamped before it. A directory
+ * the run cannot write, or a mark whose status holds no modification time, is the cache's refusal (VerdictCacheUnusable).
  */
-const runBegan = (verdicts: string) =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		yield* fs.makeDirectory(verdicts, { recursive: true })
-		const mark = yield* fs.makeTempFileScoped({ directory: verdicts, prefix: ".run-" })
-		const info = yield* fs.stat(mark)
-		return info.mtime.pipe(
-			Option.map((at) => at.getTime()),
-			Option.getOrElse(() => 0)
-		)
-	}).pipe(Effect.orDie)
+export const runBegan = (verdicts: string) =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
+			yield* Effect.mapError(fs.makeDirectory(verdicts, { recursive: true }), unusable(verdicts))
+			const mark = yield* Effect.mapError(
+				fs.makeTempFileScoped({ directory: verdicts, prefix: ".run-" }),
+				unusable(verdicts)
+			)
+			const info = yield* Effect.mapError(fs.stat(mark), unusable(mark))
+			return yield* info.mtime.pipe(
+				Option.map((at) => at.getTime()),
+				Effect.fromOption,
+				Effect.mapError(unusable(mark))
+			)
+		})
+	)
 
 /** A property `run` answers from the cache: its identity and its key, which holds a pass. */
 type Cached = Readonly<{ id: PropertyId; key: VerdictKey }>
+
+/** How a keyed run keeps the verdicts of what it ran (RunKeying's record). */
+type Recording = (
+	outcome: RunOutcome
+) => Effect.Effect<
+	void,
+	VerdictCacheUnusable,
+	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+>
 
 /**
  * How `toolchain-test run` reads and keeps the verdict cache (runner/cli.ts run). Keyed: each property loaded whose key
@@ -1153,20 +1170,15 @@ export type RunKeying =
 			cached: ReadonlyArray<Cached>
 			seedOf: (id: PropertyId) => Seed
 			conductOf: (id: PropertyId) => Conduct
-			record: (
-				outcome: RunOutcome
-			) => Effect.Effect<
-				void,
-				VerdictCacheUnusable,
-				FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-			>
+			record: Recording
 	  }>
 	| Readonly<{ kind: "unkeyed"; why: string }>
 
 /**
  * The run keying of the properties `selected` names in the package at `root` (RunKeying), its seeds `seeding`'s: each
  * property weighed (its joint closure, the run's grounds and its seed), its key read; a record the cache refuses as
- * corrupt is said and its property runs.
+ * corrupt is said and its property runs. When the run began (runBegan) is read once what is due is known, before any of
+ * it runs, and only when something is: a run answered wholly from the cache writes nothing.
  */
 export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seeding: Seeding) =>
 	Effect.gen(function* () {
@@ -1193,7 +1205,6 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 		}
 		const { weighed, searched } = weighing.success
 		const notes = yield* notesAt(weighed.home).pipe(Effect.provide(weighed.hashing))
-		const began = yield* runBegan(weighed.verdicts)
 		const lookup = traceLookupOf(weighed.repository, weighed.verdicts)
 		const answered = yield* Effect.forEach(searched, (one) =>
 			Effect.map(standsAt(weighed, lookup, one), (passed) => ({ one, passed }))
@@ -1206,6 +1217,14 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			Effect.map(notes.conductOf(one.found.id), (conduct) => [one.found.id, conduct] as const)
 		)
 		const conducts = new Map(conducted)
+		const record = Arr.isReadonlyArrayNonEmpty(due)
+			? Effect.map(
+					runBegan(weighed.verdicts),
+					(began): Recording =>
+						(outcome) =>
+							recorded(weighed, notes, due, outcome, began)
+				)
+			: Effect.succeed<Recording>(() => Effect.void)
 
 		return {
 			kind: "keyed",
@@ -1218,7 +1237,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 					() => new Error(`${id} runs with no key weighed for it`)
 				),
 			conductOf: (id) => conducts.get(id) ?? "clean",
-			record: (outcome) => recorded(weighed, notes, due, outcome, began)
+			record: yield* record
 		} satisfies RunKeying
 	})
 

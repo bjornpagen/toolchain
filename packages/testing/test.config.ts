@@ -66,6 +66,7 @@ export default defineRunner({
 		"src/runner/closure.test.ts",
 		"src/runner/closure-requests.test.ts",
 		"src/runner/keep.test.ts",
+		"src/runner/began.test.ts",
 		"src/runner/cache.test.ts",
 		"src/runner/keys.test.ts",
 		"src/runner/compile-cache.test.ts",
