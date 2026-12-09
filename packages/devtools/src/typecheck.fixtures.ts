@@ -255,14 +255,9 @@ const typesMade = (packageRoot: string, directory: string, read: SharedRead, rea
 			([name, text]) => fs.writeFileString(`${directory}/${name}`, text),
 			{ discard: true }
 		)
-		const checked = yield* typechecked(
-			packageRoot,
-			directory,
-			["--extendedDiagnostics", "--pretty", "false"],
-			{
-				[allowanceVariable]: `${CASE_SHARE}`
-			}
-		)
+		const checked = yield* typechecked(packageRoot, directory, ["--extendedDiagnostics"], {
+			[allowanceVariable]: `${CASE_SHARE}`
+		})
 		assert.equal(
 			checked.status,
 			0,
@@ -298,10 +293,17 @@ export const sharedChecked = (packageRoot: string, directory: string, read: Shar
  */
 type ProjectOrder = "the failing project first" | "the failing project last"
 
-/** Both orders, one case each. */
-export const projectOrders = finite((source): ProjectOrder =>
-	source.draw(element(["the failing project first", "the failing project last"] as const))
-)
+/** The spellings of a project's flag tsrs reads alike, each case-insensitive: `-p`, `--project`, `-P` and `--Project`. */
+const PROJECT_SPELLINGS = ["-p", "--project", "-P", "--Project"] as const
+
+/** How a case names its two projects: in which order, by which spelling of the project flag. */
+type ProjectsNamed = Readonly<{ order: ProjectOrder; spelling: (typeof PROJECT_SPELLINGS)[number] }>
+
+/** Both orders by every spelling, one case each. */
+export const projectOrders = finite((source): ProjectsNamed => ({
+	order: source.draw(element(["the failing project first", "the failing project last"] as const)),
+	spelling: source.draw(element(PROJECT_SPELLINGS))
+}))
 
 /** The project that checks clean: its tsconfig, and the one file it includes. */
 const PASSING = {
@@ -322,7 +324,7 @@ const FAILING = {
  * file, checked by one run of toolchain-typecheck from the checkout `packageRoot` that names both, in `order`: what it
  * answered.
  */
-export const projectsChecked = (packageRoot: string, directory: string, order: ProjectOrder) =>
+export const projectsChecked = (packageRoot: string, directory: string, named: ProjectsNamed) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const tsconfigs = yield* Effect.forEach([PASSING, FAILING], (project) =>
@@ -345,11 +347,12 @@ export const projectsChecked = (packageRoot: string, directory: string, order: P
 			([name, text]) => fs.writeFileString(`${directory}/${name}`, text),
 			{ discard: true }
 		)
-		const named = order === "the failing project first" ? [FAILING, PASSING] : [PASSING, FAILING]
+		const ordered =
+			named.order === "the failing project first" ? [FAILING, PASSING] : [PASSING, FAILING]
 		return yield* typechecked(
 			packageRoot,
 			directory,
-			Arr.flatMap(named, (project) => ["-p", project.tsconfig]),
+			Arr.flatMap(ordered, (project) => [named.spelling, project.tsconfig]),
 			{}
 		)
 	})
@@ -360,3 +363,80 @@ export const PROJECT_VERDICTS = {
 	failing: `toolchain-typecheck: ${FAILING.tsconfig} failed`,
 	refusal: "TS2322"
 } as const
+
+/**
+ * What the whole-check property (typecheck.test.ts onlyWholeChecksPass) draws and runs: a run that could answer a pass
+ * over a project that refuses its file. Beside `-p` of the failing project, an argument tsrs reads but that would change
+ * what the check reads or whether it checks at all: build mode in two spellings and a case-variant of a third, a count
+ * of checkers, `--noCheck`, the flags that answer without a check, an option toolchain-typecheck decides (incremental),
+ * and the failing file named alone; or no argument at all, in a directory that holds no tsconfig.json under one whose
+ * tsconfig.json checks clean, where tsrs would walk up to the clean one.
+ */
+type WholeCheck =
+	| Readonly<{ kind: "beside the failing project"; args: Arr.NonEmptyReadonlyArray<string> }>
+	| Readonly<{ kind: "no tsconfig.json in the directory" }>
+
+/** Every whole-check case, one each. */
+export const wholeChecks = finite((source): WholeCheck =>
+	source.draw(
+		element([
+			...Arr.map(
+				[
+					["-b"],
+					["--build"],
+					["--Build"],
+					["--checkers", "4"],
+					["--noCheck"],
+					["--listFilesOnly"],
+					["--version"],
+					["--help"],
+					["--incremental", "false"],
+					[FAILING.file]
+				] as const,
+				(args): WholeCheck => ({ kind: "beside the failing project", args })
+			),
+			{ kind: "no tsconfig.json in the directory" }
+		])
+	)
+)
+
+/**
+ * `check` run by toolchain-typecheck from the checkout `packageRoot`: the failing project written into `directory` and
+ * named by `-p` after the case's arguments, or the passing project written there as its tsconfig.json and the run
+ * started in a directory below it that holds none. What it answered, and the argument it must refuse, where it is one.
+ */
+export const wholeChecked = (packageRoot: string, directory: string, check: WholeCheck) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const project = check.kind === "beside the failing project" ? FAILING : PASSING
+		const tsconfig = yield* tsconfigText({
+			extends: `${packageRoot}/tsconfig.base.json`,
+			compilerOptions: { types: [], plugins: [] },
+			include: [project.file]
+		})
+		const below = `${directory}/below`
+		yield* fs.makeDirectory(below, { recursive: true })
+		yield* Effect.forEach(
+			[
+				["pnpm-workspace.yaml", "packages: []\n"],
+				[
+					check.kind === "beside the failing project" ? project.tsconfig : "tsconfig.json",
+					`${tsconfig}\n`
+				],
+				[project.file, project.text]
+			] as const,
+			([name, text]) => fs.writeFileString(`${directory}/${name}`, text),
+			{ discard: true }
+		)
+		return check.kind === "beside the failing project"
+			? {
+					checked: yield* typechecked(
+						packageRoot,
+						directory,
+						[...check.args, "-p", project.tsconfig],
+						{}
+					),
+					refused: Option.some(Arr.headNonEmpty(check.args))
+				}
+			: { checked: yield* typechecked(packageRoot, below, [], {}), refused: Option.none<string>() }
+	})

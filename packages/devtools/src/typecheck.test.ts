@@ -23,17 +23,28 @@
  * by two `-p` in one run in either order, fails, and prints each project's verdict, the refusal before the failing
  * one's, where tsrs alone takes the last `-p` and checks that project only (qti-pie's processing, plate and specimen
  * started one check in the background and joined the exit statuses by hand). Oracle: the specification, the tool's
- * stated contract: every project checked, the run answering the first status that is no pass.
+ * stated contract: every project checked, the run answering the first status that is no pass. The project flag is read
+ * in each spelling tsrs reads it, case-insensitively (`-P`, `--Project`), where the wrapper matched `-p` and `--project`
+ * alone and handed tsrs the rest, which took the last.
+ *
+ * And a run passes only where its projects check clean (tool-typecheck.ts Invocation): beside a project that refuses
+ * its file, every argument tsrs reads that would skip, narrow or replace the check (build mode in any case, a count of
+ * checkers, `--noCheck`, `--listFilesOnly`, `--version`, `--help`, `--incremental`, a file named alone) is refused by
+ * name, where the open passthrough answered 0 for `--noCheck` and the flags that answer without a check; and a run of
+ * no `-p` in a directory of no tsconfig.json fails, where tsrs walked up and passed the clean project above it under
+ * the name "tsconfig.json" (neon-r2 gate-model#8, #4). Oracle: the specification, the same contract.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"
 import { property } from "@bjornpagen/testing/property"
 import { Scratch } from "@bjornpagen/testing/resources"
-import { Effect, String as Str } from "effect"
+import { Effect, Option, String as Str } from "effect"
 import {
 	checkedTwice,
 	PROJECT_VERDICTS,
 	projectOrders,
+	wholeChecked,
+	wholeChecks,
 	projects,
 	projectsChecked,
 	refusedWith,
@@ -56,7 +67,7 @@ export const typecheckStateless = property.exhaust(projects, {
 					{
 						first: runs.first.status,
 						second: refusedWith(runs.second, "TS6196"),
-						built: refusedWith(runs.built, "refuses build mode")
+						built: refusedWith(runs.built, "refuses -b")
 					},
 					{ first: 0, second: true, built: true }
 				)
@@ -75,8 +86,8 @@ export const typecheckStateless = property.exhaust(projects, {
 		},
 		{
 			file: "packages/devtools/src/tool-typecheck.ts",
-			original: '\t["-b", buildMode],\n\t["--build", buildMode],\n',
-			replacement: "",
+			original: "\t\treturn Effect.fail(refusal(arg))\n",
+			replacement: "\t\treturn invocationOf(rest, { ...read, flags: [...read.flags, arg] })\n",
 			why: "Build mode passes through to tsrs, which refuses the run's own build info file with TS5094 and says nothing of why a build is no check from scratch; the property fails on the build."
 		}
 	]
@@ -122,24 +133,24 @@ export const aSharedTypeIsBuiltOnce = property.exhaust(sharedReads, {
 		},
 		{
 			file: "packages/devtools/src/tool-typecheck.ts",
-			original: '\t[\n\t\t"--checkers",\n',
-			replacement: '\t[\n\t\t"--no-such-argument",\n',
-			why: "A caller's --checkers passes through after the wrapper's one checker, and tsrs takes the last, so a script could hand a program four checkers again; the property fails both ways of reading."
+			original: "\t\treturn Effect.fail(refusal(arg))\n",
+			replacement: "\t\treturn invocationOf(rest, { ...read, flags: [...read.flags, arg] })\n",
+			why: "An argument no Invocation holds passes through to each check, as every argument but a project's did: a caller's --checkers passes through after the wrapper's one checker, and tsrs takes the last, so a script could hand a program four checkers again; the property fails both ways of reading."
 		}
 	]
 })
 
 export const severalProjectsAreEachChecked = property.exhaust(projectOrders, {
-	box: "a package of a passing and a failing program, both named by -p in one run, the failing one first and last",
+	box: "a package of a passing and a failing program, both named in one run, the failing one first and last, by -p, --project, -P and --Project",
 	needs: { dir: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
 		({ dir, checkout }) =>
-		(order) =>
+		(named) =>
 			Effect.gen(function* () {
 				const directory = yield* dir
 				const root = yield* checkout
-				const checked = yield* projectsChecked(root, directory, order)
+				const checked = yield* projectsChecked(root, directory, named)
 				assert.deepEqual(
 					{
 						failed: checked.status !== 0,
@@ -168,6 +179,56 @@ export const severalProjectsAreEachChecked = property.exhaust(projectOrders, {
 			original: "\t\t\tinvocation.projects,\n\t\t\t(project, index) =>\n",
 			replacement: "\t\t\tArr.take(invocation.projects, 1),\n\t\t\t(project, index) =>\n",
 			why: "Only the first project named is checked: the other's verdict is never printed, and with the passing project first the run passes; the property fails both cases."
+		},
+		{
+			file: "packages/devtools/src/tool-typecheck.ts",
+			original: "\tconst key = Str.toLowerCase(arg)\n",
+			replacement: "\tconst key = arg\n",
+			why: "A project flag is matched as written, as PROJECT_FLAGS.has(arg) matched it: -P and --Project, which tsrs reads as -p, are no project to the wrapper, so tsrs alone would take the last of them; here they are refused and no verdict is printed, and the property fails both orders by those spellings."
+		}
+	]
+})
+
+export const onlyWholeChecksPass = property.exhaust(wholeChecks, {
+	box: "a project that refuses its file named by -p beside each argument that would change what a check reads or whether it checks (-b, --build, --Build, --checkers 4, --noCheck, --listFilesOnly, --version, --help, --incremental false, the file alone), and a run of no argument in a directory of no tsconfig.json under one whose project checks clean",
+	needs: { dir: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ dir, checkout }) =>
+		(check) =>
+			Effect.gen(function* () {
+				const directory = yield* dir
+				const root = yield* checkout
+				const { checked, refused } = yield* wholeChecked(root, directory, check)
+				assert.deepEqual(
+					{
+						failed: checked.status !== 0,
+						named: Option.match(refused, {
+							onNone: () => true,
+							onSome: (arg) => Str.includes(`toolchain-typecheck refuses ${arg}`)(checked.printed)
+						})
+					},
+					{ failed: true, named: true },
+					checked.printed
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the tool's stated contract: a run passes only where every project it names checks clean from scratch, so no argument may skip, narrow or replace a check, and an argument that would is refused by name"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/tool-typecheck.ts",
+			original: "\t\treturn Effect.fail(refusal(arg))\n",
+			replacement: "\t\treturn invocationOf(rest, { ...read, flags: [...read.flags, arg] })\n",
+			why: "Every argument but a project's passes through to each check, as the open passthrough did: --noCheck, --listFilesOnly, --version and --help answer 0 over the failing project, so the run passes; the property fails those cases, and every other argument's for want of its refusal."
+		},
+		{
+			file: "packages/devtools/src/tool-typecheck.ts",
+			original: '\t\t\t\t\t\t\t"-p",\n\t\t\t\t\t\t\tproject,\n',
+			replacement: '\t\t\t\t\t\t\t...(project === DIRECTORY_PROJECT ? [] : ["-p", project]),\n',
+			why: "The directory's project is handed to tsrs as no -p, as DIRECTORY_PROJECT's empty arguments were: in a directory of no tsconfig.json tsrs walks up and checks the clean project above it, and the run passes; the property fails that case."
 		}
 	]
 })

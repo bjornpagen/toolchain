@@ -2,6 +2,21 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: toolchain-typecheck takes projects and two check flags alone (2026-12-09)
+
+toolchain-typecheck parses its arguments once, before anything runs, into the projects it checks and the flags each
+check takes, case-insensitively as tsrs reads them: `-p <tsconfig>` (or `--project`, `-P`, `--Project`) names a
+project, `--noEmit` and `--extendedDiagnostics` go to each check, and every other argument is refused by name. Before,
+it matched `-p`, `--project`, `-b`, `--build` and `--checkers` as written and handed tsrs every other word, so `-P a -P
+b` checked b alone and `--noCheck`, `--listFilesOnly`, `--version` or `--help` answered "passed" over a type error. A run
+that names no project checks the directory's `tsconfig.json` as `-p tsconfig.json`, so a directory that holds none fails
+its check, where tsrs walked up and checked the project above it.
+
+Before you move `vendor/toolchain` past this section: nothing to do in grizzle, metis or qti-pie, whose typecheck scripts
+pass `-p` and `--noEmit` alone. edullm's three typecheck scripts that pass `--incremental false` drop it (toolchain-typecheck
+reads no build info already), and its four `toolchain-typecheck -b` scripts, refused before as now, check each project
+with `-p`.
+
 ## Consumer migration: every test module a runner config's include or a Vitest run reaches (2026-12-09)
 
 no-orphan-test-modules now counts the Vitest runs a repository's package scripts start, and holds every repository: a

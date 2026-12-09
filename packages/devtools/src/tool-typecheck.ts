@@ -6,57 +6,63 @@ import { DevtoolFailure } from "#shared/devtool.ts"
 import { runDevtool } from "#shared/run.ts"
 import { TOOLS, toolOutput } from "#shared/threads.ts"
 
-/** Build mode's refusal: a build reads each project's build info to skip the projects it judges up to date. */
-const buildMode =
-	"toolchain-typecheck checks a project from scratch and reads no build info, so it refuses build mode (-b): check each project with -p, a composite one too"
-
 /**
- * The arguments toolchain-typecheck refuses, each with why: build mode (`-b`, `--build`), which reads build info and
- * takes no build info file of a run's own (TS5094); and `--checkers`, since a program is checked by one checker
- * (shared/threads.ts ONE_CHECKER), each type it needs built once, and tsrs takes the last `--checkers` it is given.
+ * The arguments that name a project to check, each followed by its tsconfig (TypeScript's `-p`), as tsrs reads them:
+ * case-insensitively, so `-P` and `--Project` name a project as `-p` does.
  */
-const REFUSED: ReadonlyMap<string, string> = new Map([
-	["-b", buildMode],
-	["--build", buildMode],
-	[
-		"--checkers",
-		"toolchain-typecheck checks a program with one checker, so each type it needs is built once, and refuses --checkers: a checker is no thread, and every other checker builds again each type its files read across a module boundary"
-	]
-])
-
-/** The arguments that name a project to check, each followed by its tsconfig (TypeScript's `-p`). */
 const PROJECT_FLAGS: ReadonlySet<string> = new Set(["-p", "--project"])
 
 /**
- * A project a run checks: how its verdict names it, and the arguments that hand it to tsrs, none for the tsconfig.json
- * tsrs finds from the directory it runs in.
+ * The flags toolchain-typecheck hands each check beside its project, every one leaving the check whole: `--noEmit`,
+ * which a package that emits nothing states, and `--extendedDiagnostics`, which prints the check's counts after it.
+ * Each is keyed by its lowercase spelling, as tsrs reads a flag case-insensitively, and handed on as written here.
  */
-type Project = Readonly<{ name: string; args: ReadonlyArray<string> }>
+const CHECK_FLAGS: ReadonlyMap<string, string> = new Map(
+	Arr.map(["--noEmit", "--extendedDiagnostics"], (flag) => [Str.toLowerCase(flag), flag] as const)
+)
 
-/** The project tsrs finds from the directory it runs in, checked where no `-p` names one. */
-const DIRECTORY_PROJECT: Project = { name: "tsconfig.json", args: [] }
+/** The project a run checks where no `-p` names one: the tsconfig.json of the directory it runs in, named as `-p`
+ * names a project, so a directory that holds none fails its check, where tsrs alone would walk up to another's. */
+const DIRECTORY_PROJECT = "tsconfig.json"
 
-/** What a run is handed: the projects it checks, in the order given, and every other argument, which each check takes. */
+/** What a run is handed: the tsconfigs it checks, in the order given, and the flags each check takes. */
 type Invocation = Readonly<{
-	projects: Arr.NonEmptyReadonlyArray<Project>
-	shared: ReadonlyArray<string>
+	projects: Arr.NonEmptyReadonlyArray<string>
+	flags: ReadonlyArray<string>
 }>
 
-/** The projects and the other arguments of `args`, after those of `read`; a project flag with no tsconfig after it is
- * refused. */
+/**
+ * The refusal of an argument no Invocation holds: anything but a project and a check flag would change what a check
+ * reads or whether it checks at all, as build mode (`-b`, `--build`) reads build info to skip what it judges up to date,
+ * `--noCheck` passes a type error, `--listFilesOnly`, `--version` and `--help` answer without a check, a file named
+ * alone replaces the tsconfig's own, and `--checkers` builds each type a program reads across a module boundary once in
+ * every checker (shared/threads.ts ONE_CHECKER).
+ */
+const refusal = (arg: string): DevtoolFailure =>
+	DevtoolFailure.make({
+		detail: `toolchain-typecheck refuses ${arg}: it checks each project named by -p <tsconfig> from scratch, with one checker, and hands each check only ${Arr.join([...CHECK_FLAGS.values()], " and ")} beside it, which leave the check whole. Build mode, a count of checkers, a file named alone, --noCheck and the flags that answer without a check (--listFilesOnly, --version, --help) are each refused: check each project with -p, a composite one too`
+	})
+
+/** The Invocation `args` state, after what `read` holds: a project flag takes the tsconfig after it, a check flag is
+ * itself, and any other argument is refused (refusal). */
 const invocationOf = (
 	args: ReadonlyArray<string>,
-	read: Readonly<{ projects: ReadonlyArray<Project>; shared: ReadonlyArray<string> }>
+	read: Readonly<{ projects: ReadonlyArray<string>; flags: ReadonlyArray<string> }>
 ): Effect.Effect<Invocation, DevtoolFailure> => {
 	if (!Arr.isReadonlyArrayNonEmpty(args)) {
 		return Effect.succeed({
 			projects: Arr.isReadonlyArrayNonEmpty(read.projects) ? read.projects : [DIRECTORY_PROJECT],
-			shared: read.shared
+			flags: read.flags
 		})
 	}
 	const [arg, ...rest] = args
-	if (!PROJECT_FLAGS.has(arg)) {
-		return invocationOf(rest, { ...read, shared: [...read.shared, arg] })
+	const key = Str.toLowerCase(arg)
+	const flag = Option.fromUndefinedOr(CHECK_FLAGS.get(key))
+	if (Option.isSome(flag)) {
+		return invocationOf(rest, { ...read, flags: [...read.flags, flag.value] })
+	}
+	if (!PROJECT_FLAGS.has(key)) {
+		return Effect.fail(refusal(arg))
 	}
 	if (!Arr.isReadonlyArrayNonEmpty(rest)) {
 		return Effect.fail(
@@ -66,21 +72,19 @@ const invocationOf = (
 		)
 	}
 	const [tsconfig, ...after] = rest
-	return invocationOf(after, {
-		...read,
-		projects: [...read.projects, { name: tsconfig, args: ["-p", tsconfig] }]
-	})
+	return invocationOf(after, { ...read, projects: [...read.projects, tsconfig] })
 }
 
 /** A project's verdict, the line printed after its output. */
-const verdictOf = (project: Project, status: number): string =>
+const verdictOf = (project: string, status: number): string =>
 	status === 0
-		? `toolchain-typecheck: ${project.name} passed`
-		: `toolchain-typecheck: ${project.name} failed with exit status ${status}`
+		? `toolchain-typecheck: ${project} passed`
+		: `toolchain-typecheck: ${project} failed with exit status ${status}`
 
 /**
  * toolchain-typecheck: a package's typecheck, tsrs, Effect-patched by @effect/tsgo, over each project `-p` names, or
- * the tsconfig.json of the directory it runs in where none is named, each checked from scratch: it reads no build info,
+ * the tsconfig.json of the directory it runs in where none is named (named by `-p` itself, so tsrs never walks up to a
+ * directory above's), each checked from scratch: it reads no build info,
  * so its verdict is a function of the files it checks, never of what a directory checked before. TypeScript
  * 7.1.0-beta's incremental check, tsgo's and tsrs's alike, passes code a check from scratch refuses: once build info
  * holds a file that uses an imported type, the file's next version, whose last use of the type moved into the inferred
@@ -89,25 +93,23 @@ const verdictOf = (project: Project, status: number): string =>
  * gates). So whatever a project's tsconfig says, a composite project's included (TypeScript keeps one incremental
  * whatever it is told, TS6379), its build info is a file in a directory of this run's own (`--tsBuildInfoFile` after
  * every argument it is given, the last of which tsrs takes), removed when the run ends: no run reads another's. Build
- * mode is refused, a composite project checked with `-p` as any other, and so is a count of checkers (REFUSED).
+ * mode is refused, a composite project checked with `-p` as any other, and so is every argument but a project and the
+ * few flags that leave a check whole (Invocation, refusal): its arguments are parsed once, before anything runs, into
+ * the projects and those flags, case-insensitively as tsrs reads them.
  *
  * A package of several programs (a browser program, an effect-free one and its tests, as qti-pie's packages hold)
  * names each by its own `-p`: tsrs takes only the last `-p` it is given, and TypeScript's own form of several projects,
  * `references`, checks a project against the declarations its references' builds wrote, which a check from scratch
  * reads none of. So each project is checked by a tsrs of its own, all at once, each with its own build info and its part
  * of the task's threads (the share over the projects, one at least), each project's output printed whole, in the order
- * the projects were named, then its verdict. Every other argument goes to each check. Every check runs to its end, and
+ * the projects were named, then its verdict. Each check takes the check flags it was handed. Every check runs to its end, and
  * the run answers the first project's status that is no pass, 0 when all pass.
  */
 const main = Effect.scoped(
 	Effect.gen(function* () {
 		const stdio = yield* Stdio.Stdio
 		const args = yield* stdio.args
-		const refused = Arr.findFirst(args, (arg) => Option.fromUndefinedOr(REFUSED.get(arg)))
-		if (Option.isSome(refused)) {
-			return yield* DevtoolFailure.make({ detail: refused.value })
-		}
-		const invocation = yield* invocationOf(args, { projects: [], shared: [] })
+		const invocation = yield* invocationOf(args, { projects: [], flags: [] })
 		const fs = yield* FileSystem.FileSystem
 		const directory = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-typecheck-" })
 		const threads = widthOf(processors / invocation.projects.length)
@@ -118,8 +120,9 @@ const main = Effect.scoped(
 					toolOutput(
 						TOOLS.tsrs,
 						[
-							...invocation.shared,
-							...project.args,
+							...invocation.flags,
+							"-p",
+							project,
 							"--tsBuildInfoFile",
 							`${directory}/${index}.tsbuildinfo`
 						],
