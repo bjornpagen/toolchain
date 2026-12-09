@@ -12,7 +12,7 @@ import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
  * A repository's mutation module as a case writes it: the operators of each of its families, the ids of the mutants
  * it judges equivalent, and whether its top level throws once it has recorded its import.
  */
-export type Written = Readonly<{
+type Written = Readonly<{
 	families: ReadonlyArray<Arr.NonEmptyReadonlyArray<string>>
 	equivalent: ReadonlyArray<string>
 	throws: boolean

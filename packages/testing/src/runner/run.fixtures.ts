@@ -16,7 +16,7 @@ export const REPLAYED = [
 ] as const
 
 /** A token a replay is given (REPLAYED). */
-export type Replayed = (typeof REPLAYED)[number]
+type Replayed = (typeof REPLAYED)[number]
 
 /** Every token a replay is given, the one naming its property the simplest. */
 export const replayedTokens: FiniteSpace<Replayed> = finite((source) =>
@@ -174,7 +174,7 @@ export const SEED_TEXTS = [
 ] as const
 
 /** A TEST_SEED a run is given (SEED_TEXTS). */
-export type SeedText = (typeof SEED_TEXTS)[number]
+type SeedText = (typeof SEED_TEXTS)[number]
 
 /** Every TEST_SEED a run is given, none the simplest. */
 export const seedTexts: FiniteSpace<SeedText> = finite((source) => source.draw(element(SEED_TEXTS)))

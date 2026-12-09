@@ -25,7 +25,7 @@ const TARGETS = ["data.txt", "dir", "link", "dangling", "missing", "root", "outs
 type Target = (typeof TARGETS)[number]
 
 /** One case: a read's kind and the path it reads. */
-export type Read = Readonly<{ kind: KeyedRead["kind"]; target: Target }>
+type Read = Readonly<{ kind: KeyedRead["kind"]; target: Target }>
 
 /** Every case: each read of the specification's (expectedOf) that a cache makes. */
 const READS: ReadonlyArray<Read> & Readonly<{ 0: Read }> = [
@@ -173,7 +173,7 @@ export const KEPT_KINDS = [
 ] as const satisfies ReadonlyArray<KeyedRead["kind"]>
 
 /** One keep case: a read's kind, and what it found and what happened since (KEPT_SINCE). */
-export type KeptCase = Readonly<{
+type KeptCase = Readonly<{
 	kind: (typeof KEPT_KINDS)[number]
 	change: (typeof KEPT_SINCE)[number]
 }>

@@ -17,7 +17,7 @@ import {
  */
 
 /** What a task name is in a repository, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "an unregistered root script"
 	| "a registered root script"
 	| "a root script that runs turbo"
@@ -76,7 +76,7 @@ type Task = Readonly<{
 
 /** A repository: one Task per name, whether it has a turbo.json, and whether that writes the root's and the packages'
  * tasks first. With no turbo.json, no Task defines a task of turbo's. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	tasks: ReadonlyArray<Task>
 	turbo: boolean
 	rootFirst: boolean
@@ -149,7 +149,7 @@ const turboOf = (repository: Repository): string =>
 
 /** What the gate gives a repository: the line of each finding, and whether every one is at turbo.json (each is
  * root-tasks' by its type, WorkspaceFinding<"root-tasks">). */
-export type Outcome = Readonly<{ lines: ReadonlyArray<number>; placed: boolean }>
+type Outcome = Readonly<{ lines: ReadonlyArray<number>; placed: boolean }>
 
 const sortedLines = (lines: ReadonlyArray<number>): ReadonlyArray<number> =>
 	Arr.sort(lines, Order.Number)

@@ -181,7 +181,7 @@ const sectionOf = (text: string, section: string): string => {
 /** What the law reads: the repository's root, its banned packages, each workspace package's manifest by its
  * repository-relative path (the root's `package.json` among them), and pnpm-workspace.yaml's and the lockfile's texts,
  * which a repository may lack. */
-export type StatedEdges = Readonly<{
+type StatedEdges = Readonly<{
 	root: string
 	banned: BannedPackages
 	manifests: ReadonlyArray<Readonly<{ path: string; text: string }>>

@@ -10,7 +10,7 @@ import { compileCacheIn, FANOUT } from "#runner/compile-cache.ts"
  */
 
 /** A root and how many modules its processes load. */
-export type Rooted = Readonly<{ root: string; modules: number }>
+type Rooted = Readonly<{ root: string; modules: number }>
 
 /** The most modules a drawn root loads: within a shard level's fan-out, so a root's own directory never exceeds it. */
 export const MOST_MODULES = 32

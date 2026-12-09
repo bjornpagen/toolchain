@@ -254,7 +254,7 @@ const lineageOf = (pid: string, since: number): Lineage => {
 }
 
 /** A helper a need's open left running: its pid and its start (ms since the machine booted), so a pid reused is not it. */
-export type Helper = Readonly<{ pid: string; started: number }>
+type Helper = Readonly<{ pid: string; started: number }>
 
 declare global {
 	var bjornpagenTestingHelpers: ReadonlyArray<Helper> | undefined
@@ -326,7 +326,7 @@ const noStir: Stir = { queued: 0, written: 0 }
  * its tree's, and for any process it counts, work over the window that no reading read, before its first count or after
  * its last.
  */
-export type Effort = Readonly<{
+type Effort = Readonly<{
 	cpu: number
 	stir: Stir
 	carried: number
@@ -860,7 +860,7 @@ export const waitedBy = (waits: Waits, wall: number): number =>
  * first declared wait on work opened (`waiting`), its last one closed (`waited`), and the CPU (ms, both ways: cpu.ts Cpu)
  * its observers have spent so far (`observing`, observersCpu), which the pool leaves out of the process's work as its own guards do.
  */
-export type Told =
+type Told =
 	| Readonly<{ kind: "waiting" }>
 	| Readonly<{ kind: "waited" }>
 	| Readonly<{ kind: "observing"; cpu: Cpu }>

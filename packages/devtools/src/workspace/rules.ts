@@ -52,7 +52,7 @@ const EXEMPTABLE_WORKSPACE_RULES = [
 	...TEST_SYSTEM_RULES
 ] as const
 
-export type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
+type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
 
 /**
  * The workspace gate rules no exception excuses: the core lint set (workspace/core-lint.ts), the banned-packages law
@@ -68,10 +68,10 @@ const MANDATORY_WORKSPACE_RULES = [
 	"vendoring"
 ] as const
 
-export type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]
+type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]
 
 /** Every rule the workspace gate runs, each on one of the two rosters. */
-export type WorkspaceRule = ExemptableWorkspaceRule | MandatoryWorkspaceRule
+type WorkspaceRule = ExemptableWorkspaceRule | MandatoryWorkspaceRule
 
 /** A finding of the workspace gate: its rule is one of the rosters', so a check that names a rule by an id neither
  * roster holds fails the typecheck where it names it. */

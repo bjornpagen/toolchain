@@ -10,7 +10,7 @@ import { TRACED_CALLS } from "#runner/traced-calls.ts"
 import type { Outcome } from "#traces.ts"
 
 /** A callable, as a wrapper wraps one. */
-export type Callable = (...args: Array<unknown>) => unknown
+type Callable = (...args: Array<unknown>) => unknown
 
 /** Whether a value is callable. */
 export const isCallable = (value: unknown): value is Callable => typeof value === "function"
@@ -406,7 +406,7 @@ export const recordLaunchOf = (
  * they state none; fork, its parent's own streams or, `silent`, pipes, and its IPC channel after them where it states no
  * list (child_process stdioStringToArray).
  */
-export type Streams = "spawn" | "fork"
+type Streams = "spawn" | "fork"
 
 /**
  * `options` giving the child `fd` as one more standard stream, after every one they give it, and its number in the
@@ -450,10 +450,10 @@ export const recorded = (): boolean => Reflect.has(globalThis, RECORDER_KEY)
  * What stands at a place a command is looked for: an executable regular file, which runs (`runs`); nothing (`absent`);
  * or something that does not run (`present`).
  */
-export type Found = "runs" | Outcome
+type Found = "runs" | Outcome
 
 /** One place a command was looked for on its search path, and what stood there (Found). */
-export type Looked = Readonly<{ path: string; found: Found }>
+type Looked = Readonly<{ path: string; found: Found }>
 
 /**
  * Where execvp(3), as libuv runs it, looks for `command` started from `cwd` with the search path `searchPath` (the

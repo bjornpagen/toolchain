@@ -4,10 +4,10 @@ import { array, element, type Gen } from "#gen.ts"
 /** Where a file lies against the checkout: the checkout itself, inside it, beside it with its name as a prefix, or apart. */
 export const PLACES = ["the checkout", "inside", "a sibling sharing its prefix", "apart"] as const
 
-export type Place = (typeof PLACES)[number]
+type Place = (typeof PLACES)[number]
 
 /** A case: the checkout's path, a tree's root, and a file placed against the checkout, each a list of segments. */
-export type Rebasing = Readonly<{
+type Rebasing = Readonly<{
 	checkout: Arr.NonEmptyReadonlyArray<string>
 	root: Arr.NonEmptyReadonlyArray<string>
 	place: Place

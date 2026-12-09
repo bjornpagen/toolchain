@@ -39,7 +39,7 @@ export type Place = Result.Result<
 >
 
 /** A converted module's text, and its fixtures module's when it has one. */
-export type Output = Readonly<{
+type Output = Readonly<{
 	test: string
 	fixtures: Option.Option<Readonly<{ file: string; text: string }>>
 	kept: ReadonlyArray<Readonly<{ file: string; text: string }>>

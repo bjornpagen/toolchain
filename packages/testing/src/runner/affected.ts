@@ -252,7 +252,7 @@ export const touchedBy = (changed: ReadonlySet<string>, one: Footprint): boolean
 	(one.packages && changed.has("pnpm-lock.yaml"))
 
 /** What a landing does to a package's properties: those it touches, and of those, those it carries unverified. */
-export type Landing<A extends Footprint> = Readonly<{
+type Landing<A extends Footprint> = Readonly<{
 	touched: ReadonlyArray<A>
 	unverified: ReadonlyArray<A>
 }>
@@ -388,7 +388,7 @@ const identityOf = (repository: string) =>
  * roots (its own entry modules, runnerRootsIn, and the package's test.config.ts), its test modules, and the files an
  * edit a verdict is judged under may touch (a kill's file, an operator mutant's).
  */
-export type ClosuresInput = Readonly<{
+type ClosuresInput = Readonly<{
 	tree: Files
 	conditions: ReadonlyArray<string>
 	runtime: string
@@ -1138,7 +1138,7 @@ const runBegan = (verdicts: string) =>
 	}).pipe(Effect.orDie)
 
 /** A property `run` answers from the cache: its identity and its key, which holds a pass. */
-export type Cached = Readonly<{ id: PropertyId; key: VerdictKey }>
+type Cached = Readonly<{ id: PropertyId; key: VerdictKey }>
 
 /**
  * How `toolchain-test run` reads and keeps the verdict cache (runner/cli.ts run). Keyed: each property loaded whose key

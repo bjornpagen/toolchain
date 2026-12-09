@@ -74,7 +74,7 @@ export type Loading = "shared" | "session"
  * SQL interface is an extension, which settle makes in the owner's own database (settle.ts owned), so no clone a test
  * works in carries an object of it.
  */
-export type PreloadedLibraryFacts = Readonly<{
+type PreloadedLibraryFacts = Readonly<{
 	loading: Loading
 	inert: ReadonlyArray<readonly [name: string, value: string]>
 	extension: boolean

@@ -14,7 +14,7 @@ import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
  */
 
 /** What a file, an entry or a script is in a repository, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a root file the include names"
 	| "a root file it does not name"
 	| "a package's file"
@@ -73,7 +73,7 @@ type Named = Readonly<{ path: string; naming: Naming }>
 
 /** A repository: its packages, its files, how the include names each root file, its idle entries and globs, and its
  * oxlint script. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	packages: ReadonlyArray<string>
 	roots: ReadonlyArray<Named>
 	others: ReadonlyArray<File>

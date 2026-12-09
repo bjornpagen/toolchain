@@ -34,7 +34,7 @@ import { toolchainTestCache } from "#runner/cache-home.ts"
  * run's own, in the trees' directory, removed with them, since a tree's path is new each run and no later run could
  * reuse what its processes compiled.
  */
-export type Tree = Readonly<{ checkout: RealPath; base: RealPath; root: RealPath; compile: string }>
+type Tree = Readonly<{ checkout: RealPath; base: RealPath; root: RealPath; compile: string }>
 
 /** A worker tree could not be made or written. */
 export class TreeFailed extends Schema.TaggedError<TreeFailed, { readonly brand: unique symbol }>()(

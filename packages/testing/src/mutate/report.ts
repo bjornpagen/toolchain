@@ -48,7 +48,7 @@ export const namedFiles = (
 }
 
 /** A kind of judged mutant a run lists one by one: those that survived every property that ran them, and those none ran. */
-export type Listed = "survived" | "uncovered"
+type Listed = "survived" | "uncovered"
 
 /** A listed mutant's lines: its id, place, function and edit, and for a survivor the properties it faced. */
 const listedLines = ({ mutant, verdict }: MutantJudged<string>): ReadonlyArray<string> => {

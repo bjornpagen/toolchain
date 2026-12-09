@@ -13,7 +13,7 @@ import {
 import type { Tape } from "#tape.ts"
 
 /** A case of an enumeration: its value, the tape that determines it, and how a random search spreads each decision. */
-export type Charted<A> = Generated<A> & Readonly<{ spreads: ReadonlyArray<Spread> }>
+type Charted<A> = Generated<A> & Readonly<{ spreads: ReadonlyArray<Spread> }>
 
 /**
  * Every case of a bounded generator, in enumeration order (enumerate.ts: each branch's case, every decision past it at

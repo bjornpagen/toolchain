@@ -75,7 +75,7 @@ export type Shape = Readonly<{ tls: boolean; spread: boolean; room: boolean }>
  * What a TLS client offers a member's server: its key exchange groups and its TLS 1.3 ciphersuites, each as OpenSSL
  * spells a list.
  */
-export type TlsOffer = Readonly<{ groups: string; ciphers: string }>
+type TlsOffer = Readonly<{ groups: string; ciphers: string }>
 
 /**
  * The offers a member's TLS handshake is judged by: grizzle's one policy (packages/grizzle/src/adapter/connection/
@@ -441,7 +441,7 @@ export const keptLocks = { few: 10_000, many: 20_000 } as const
  * How a kept case moves its cluster's spec: its lock table grown (`more`) or shrunk (`fewer`), over TLS or over its
  * socket.
  */
-export type KeptCase = Readonly<{ move: "more" | "fewer"; tls: boolean }>
+type KeptCase = Readonly<{ move: "more" | "fewer"; tls: boolean }>
 
 /** Every kept case, one each. */
 export const keptCases: Gen<KeptCase> = (source) => ({
@@ -535,7 +535,7 @@ export const preloadCluster = (preload: ReadonlyArray<PreloadedLibrary>) =>
  * (`wider`), or the other way (`narrower`); over a family spread a member a worker over TLS, whose members' count and
  * capacity follow the width, or of one member over its socket, whose every setting is the same at both widths.
  */
-export type WidthCase = Readonly<{ move: "wider" | "narrower"; family: "spread" | "one" }>
+type WidthCase = Readonly<{ move: "wider" | "narrower"; family: "spread" | "one" }>
 
 /** Every width case, one each. */
 export const widthCases: Gen<WidthCase> = (source) => ({
@@ -725,7 +725,7 @@ export const portHeldHere = (port: number) =>
 	})
 
 /** A left cluster's case: one member or two, over its socket, and whether the process that drew it is still alive. */
-export type Left = Readonly<{ spread: boolean; alive: boolean }>
+type Left = Readonly<{ spread: boolean; alive: boolean }>
 
 /** Every left cluster's case, one each. */
 export const lefts: Gen<Left> = (source) => ({

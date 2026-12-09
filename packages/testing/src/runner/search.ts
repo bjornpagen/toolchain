@@ -60,7 +60,7 @@ import type { Tape } from "#tape.ts"
  */
 
 /** A kept regression as a search reads it: its replay token, and why it is kept. */
-export type KeptToken = Readonly<{ token: string; reason: string }>
+type KeptToken = Readonly<{ token: string; reason: string }>
 
 /**
  * What every kind of search reads of its property: its required situations (by key, in declared order), its kept

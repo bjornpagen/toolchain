@@ -35,7 +35,7 @@ import {
  * How a module can fail to load, or none; or how it loads with a handle left open, which holds no process of the load,
  * since its parent ends each process once it reported.
  */
-export type Fault =
+type Fault =
 	| "none"
 	| "a temporal dead zone"
 	| "a throwing initializer"
@@ -45,7 +45,7 @@ export type Fault =
 	| "a sample of a space an exhaustion states"
 
 /** A case: the module that fails to load, if any, and whether the fixture is changed to throw before the second run. */
-export type Package = Readonly<{ fault: Fault; fixtureThrows: boolean }>
+type Package = Readonly<{ fault: Fault; fixtureThrows: boolean }>
 
 /** Every case: each fault and none, the fixture changed or not. */
 export const packages = finite((source): Package => ({
@@ -167,7 +167,7 @@ const filesOf = (drawn: Package): ConsumerFiles => [
 ]
 
 /** What one `toolchain-test load` run said: its exit code, the modules it failed with their messages, and its counts. */
-export type LoadRun = Readonly<{
+type LoadRun = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, message: string]>
 	summary: string
@@ -221,7 +221,7 @@ export const loadedTwice = (directory: string, library: string, drawn: Package) 
 	})
 
 /** A run as the check compares it: its exit code, each failed module and whether it said what it threw, its count. */
-export type Compared = Readonly<{
+type Compared = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, said: boolean]>
 	summary: string
@@ -275,10 +275,10 @@ export const comparedOf = (drawn: Package, run: LoadRun): Compared => ({
  */
 
 /** A fixture a test module of the apart load may import. */
-export type Fixture = "shared" | "pair"
+type Fixture = "shared" | "pair"
 
 /** A case: whether the module reading the cycle's const in its temporal dead zone sorts first, and c.test.ts's fixtures. */
-export type Apart = Readonly<{ readingFirst: boolean; third: ReadonlyArray<Fixture> }>
+type Apart = Readonly<{ readingFirst: boolean; third: ReadonlyArray<Fixture> }>
 
 /** Every case: either side of the cycle first, and c.test.ts importing no fixture, either one, or both. */
 export const aparts = finite((source): Apart => ({
@@ -495,7 +495,7 @@ const Observed = Schema.Union([
 const decodeObserved = Schema.decodeUnknownEffect(Schema.fromJsonString(Observed))
 
 /** What the apart load came to: its exit code, its failures, its summary, each event the observer saw, in order. */
-export type ApartRun = Readonly<{
+type ApartRun = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, message: string]>
 	summary: string
@@ -594,7 +594,7 @@ export const loadedApartOnce = (directory: string, library: string, drawn: Apart
 	})
 
 /** The apart load as compared: each failure and whether it says what its module threw, its summary, and its processes. */
-export type ApartCompared = Readonly<{
+type ApartCompared = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, said: boolean]>
 	summary: string

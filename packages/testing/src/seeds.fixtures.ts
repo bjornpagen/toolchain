@@ -8,7 +8,7 @@ import type { Tape } from "#tape.ts"
 const NOTES = ["a", "b", "c", "d"] as const
 
 /** One passing case as the seed corpus is handed it: the notes it noted, and the class it perceived at each range. */
-export type Perceived = Readonly<{ notes: ReadonlyArray<string>; trace: ReadonlyArray<number> }>
+type Perceived = Readonly<{ notes: ReadonlyArray<string>; trace: ReadonlyArray<number> }>
 
 /** A passing case's notes and trace. */
 export const perceived: Gen<Perceived> = (source) => ({

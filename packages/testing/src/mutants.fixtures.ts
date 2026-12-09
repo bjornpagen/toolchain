@@ -333,7 +333,7 @@ const JOINS = [", ", ",\n\t\t"] as const
  * An array literal of two to six elements: each element's text, what joins each to the one before, whether a space
  * follows the bracket, and whether a comma trails the last element.
  */
-export type Literal = Readonly<{
+type Literal = Readonly<{
 	items: ReadonlyArray<string>
 	joins: ReadonlyArray<string>
 	padded: boolean
@@ -367,7 +367,7 @@ export const literalProgram = (literal: Literal) => {
 }
 
 /** An element mutant as the oracle states it: where it begins, the text it replaces and what it writes there. */
-export type ElementEdit = Readonly<{ start: number; original: string; replacement: string }>
+type ElementEdit = Readonly<{ start: number; original: string; replacement: string }>
 
 /**
  * Each element's mutant, by the rule's contract: the first from the bracket to the next element, the bracket written

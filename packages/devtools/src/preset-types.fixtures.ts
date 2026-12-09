@@ -15,9 +15,9 @@ import { nativeSession, openProject } from "#shared/native-api.ts"
  */
 
 /** What a case is: a block's rules naming a rule, or a toolchain rejecting one. */
-export type Site = "block" | "toolchain"
+type Site = "block" | "toolchain"
 
-export type Feature =
+type Feature =
 	| "a listed rule a block names"
 	| "a rejected rule a block names"
 	| "a respelled rule a block names"
@@ -28,7 +28,7 @@ export type Feature =
 	| "a rule a toolchain may reject"
 
 /** One cell: where a name is written, the name, and what it is. */
-export type Cell = Readonly<{ site: Site; rule: string; feature: Feature }>
+type Cell = Readonly<{ site: Site; rule: string; feature: Feature }>
 
 /** The rules the program's toolchain rejects, which a block names under every spelling oxlint reads as each. */
 const REJECTED = ["eslint/no-unused-vars", "import/no-self-import"] as const

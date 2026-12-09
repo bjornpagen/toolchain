@@ -10,10 +10,10 @@ const FILES = ["src/a.ts", "src/b.ts", "vendor/lib/x.ts"] as const
 const CHANGES = ["src/a.ts", "src/b.ts", "pnpm-lock.yaml", "vendor/lib"] as const
 
 /** A property as the gate weighs it (Footprint), and whether a pass stands for it at its key. */
-export type Drawn = Footprint & Readonly<{ passed: boolean }>
+type Drawn = Footprint & Readonly<{ passed: boolean }>
 
 /** A landing: what it changed, and its properties as the gate weighs them. */
-export type DrawnLanding = Readonly<{
+type DrawnLanding = Readonly<{
 	changed: ReadonlyArray<string>
 	properties: ReadonlyArray<Drawn>
 }>
@@ -57,7 +57,7 @@ export const refusedOf = (landing: DrawnLanding): ReadonlyArray<PropertyId> =>
 	)
 
 /** What a landing reaches. */
-export type LandingSituation =
+type LandingSituation =
 	| "a touched property refused"
 	| "a touched property carrying its verdict"
 	| "touched through the lockfile alone"

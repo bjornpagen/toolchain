@@ -4,7 +4,7 @@ import { type Equivalence, exact, set } from "#oracle.ts"
 /** The items a set comparison's sides draw from. */
 export const ITEMS = ["a", "b", "c", "d"] as const
 
-export type Item = (typeof ITEMS)[number]
+type Item = (typeof ITEMS)[number]
 
 /**
  * How the second answer differs from the first, a permutation of it: not at all; one item of either side repeated,
@@ -20,7 +20,7 @@ export const CHANGES = [
 	"add"
 ] as const
 
-export type Change = (typeof CHANGES)[number]
+type Change = (typeof CHANGES)[number]
 
 /** The two answers a case compares: the first, and its permutation under `change` at `at`. */
 export const answersOf = (

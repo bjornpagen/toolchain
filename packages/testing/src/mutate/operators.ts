@@ -71,7 +71,7 @@ export type Choice =
  * `operators`, as `choice` chooses among them, against `subjects`, but for the mutants `equivalent` judges.
  * `pkg` is the package whose tsconfig types a mutant.
  */
-export type MutationRun<O extends string> = Readonly<{
+type MutationRun<O extends string> = Readonly<{
 	witnesses: WitnessRun
 	checkout: RealPath
 	pkg: RealPath

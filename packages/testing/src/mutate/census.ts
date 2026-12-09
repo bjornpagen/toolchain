@@ -78,7 +78,7 @@ export type Counted = Readonly<{
  * library's, the mutants judged `equivalent`, and the verdicts the cache holds and keeps, of kills and of edits.
  * `settled` hears of each property as its standing is settled.
  */
-export type CensusRun<O extends string> = Readonly<{
+type CensusRun<O extends string> = Readonly<{
 	witnesses: WitnessRun
 	checkout: RealPath
 	pkg: RealPath

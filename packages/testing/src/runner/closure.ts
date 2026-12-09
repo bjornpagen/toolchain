@@ -62,7 +62,7 @@ const ContentHash = Brand.nominal<ContentHash>()
 const closureHash = Brand.nominal<ClosureHash>()
 
 /** A package as the lockfile names it, `name@version` with its peers' versions in parentheses after. */
-export type PackageKey = string & Brand.Brand<"PackageKey">
+type PackageKey = string & Brand.Brand<"PackageKey">
 
 const PackageKey = Brand.nominal<PackageKey>()
 
@@ -719,7 +719,7 @@ export type Closure = Readonly<{
 }>
 
 /** What a closure is computed from. */
-export type ClosureInput = Readonly<{
+type ClosureInput = Readonly<{
 	tree: Files
 	/** The conditions the runner config adds to Node's own (node, import, module-sync, default). */
 	conditions: ReadonlyArray<string>

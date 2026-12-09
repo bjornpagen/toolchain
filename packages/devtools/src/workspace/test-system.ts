@@ -43,7 +43,7 @@ type Command = Readonly<{ line: number; command: string }>
  * first mark that makes it Vitest's, none where nothing does; a runner config (test.config.ts), as the globs of its
  * include.
  */
-export type ReadFile =
+type ReadFile =
 	| Readonly<{ kind: "manifest"; path: string; scripts: ReadonlyArray<Script> }>
 	| Readonly<{ kind: "commands"; path: string; commands: ReadonlyArray<Command> }>
 	| Readonly<{ kind: "vite-config"; path: string; vitest: Option.Option<number> }>

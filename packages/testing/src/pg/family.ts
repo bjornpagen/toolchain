@@ -469,7 +469,7 @@ export const portsClaimed = (family: CheckoutFamily, count: number, from: number
 export const portsHeld = (family: CheckoutFamily) => claimsOf(family.homes, family.name)
 
 /** A listener at a port that no process of a member's unit holds: its socket's inode and its owner's uid. */
-export type ForeignListener = Readonly<{ inode: string; uid: string }>
+type ForeignListener = Readonly<{ inode: string; uid: string }>
 
 /** A foreign listener as a refusal names it, outside `unit`. */
 export const foreignListenerText =

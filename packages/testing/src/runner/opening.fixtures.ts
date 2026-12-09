@@ -133,7 +133,7 @@ const SPENDERS = [
 type Spender = (typeof SPENDERS)[number]
 
 /** A readying under load or not: whether the kernel works beside its open, and in which process of its tree. */
-export type Loaded = Readonly<{ kernel: boolean; spender: Spender }>
+type Loaded = Readonly<{ kernel: boolean; spender: Spender }>
 
 /** Every loaded readying: with the kernel's work or without it, in each process of the tree. */
 export const loadeds = finite((source): Loaded => ({

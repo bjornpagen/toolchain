@@ -16,7 +16,7 @@ import type { RealPath } from "#mutate/mutated.ts"
 /** Where a drawn file stands in the checkout. */
 export const STATES = ["tracked", "untracked", "ignored", "deleted"] as const
 
-export type State = (typeof STATES)[number]
+type State = (typeof STATES)[number]
 
 /** The paths a checkout's files take. */
 const PATHS = ["a.ts", "src/b.ts", "src/deep/c.ts", "docs/d.txt", "e.json"] as const
@@ -48,7 +48,7 @@ export const INSTALLS = ["installed in the checkout", "installed beside the chec
  * node_modules links its workspace package and reaches its bin and where its installed package lives, and whether the
  * file a mutant replaces (the workspace package's index.ts) is executable.
  */
-export type Checkout = Readonly<{
+type Checkout = Readonly<{
 	files: ReadonlyArray<Readonly<{ path: string; state: State }>>
 	link: boolean
 	submodule: (typeof SUBMODULES)[number]

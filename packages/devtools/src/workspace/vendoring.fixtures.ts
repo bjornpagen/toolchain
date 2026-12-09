@@ -93,7 +93,7 @@ const HAZARDS: ReadonlyArray<Hazard> = [
 ]
 
 /** A repository as the findings property lays it out: its manifest's layout, each entry's tree and its hazards. */
-export type Layout = Readonly<{
+type Layout = Readonly<{
 	layout: LayoutName
 	trees: ReadonlyArray<TreeState>
 	hazards: ReadonlyArray<Hazard>
@@ -270,7 +270,7 @@ export const sortedLocated = (findings: ReadonlyArray<Located>): ReadonlyArray<L
 	Arr.sort(findings, LOCATED_ORDER)
 
 /** What a layout holds, as the findings property names its situations. */
-export type Feature =
+type Feature =
 	| Hazard
 	| "no entries"
 	| "two trees side by side"
@@ -301,7 +301,7 @@ export const featuresOf = (layout: Layout): ReadonlyArray<Feature> => {
 }
 
 /** The edits a working tree may hold over the vendored tree its index records. */
-export type Edit =
+type Edit =
 	| "a file changed"
 	| "a file made executable"
 	| "a file deleted"
@@ -321,7 +321,7 @@ const EDITS: ReadonlyArray<Edit> = [
 ]
 
 /** A checkout of the tree property: the edits its working tree holds over its index. */
-export type Checkout = Readonly<{ edits: ReadonlyArray<Edit> }>
+type Checkout = Readonly<{ edits: ReadonlyArray<Edit> }>
 
 export const checkouts = finite((source): Checkout => ({
 	edits: source.draw(subset(EDITS, { min: 0, max: EDITS.length }))

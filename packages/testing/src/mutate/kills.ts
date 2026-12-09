@@ -39,7 +39,7 @@ import { findingLines, headlineOf } from "#runner/report.ts"
  * going red with the kill applied says nothing about the kill, which fails the gate. Killed and unjudged are a red
  * trial's verdicts (mutate/verdict.ts RedVerdict), as every runner of kill trials states them.
  */
-export type KillVerdict =
+type KillVerdict =
 	| RedVerdict<Red>
 	| Readonly<{ kind: "survived"; loaded: boolean }>
 	| Readonly<{ kind: "stale"; stale: KillStale }>

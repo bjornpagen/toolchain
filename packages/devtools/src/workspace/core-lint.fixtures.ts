@@ -16,7 +16,7 @@ import type { CoreFaults, LintConfiguration, SilentRule } from "#workspace/core-
  * on at its top a rule whose plugin an override alone loads; a JSON one that extends by its path a JSON one in another
  * directory, which loads the plugin and turns on a rule of a plugin neither loads; a JSON one with comments and a
  * trailing comma, which turns on such a rule; and one the preset's standard builds. */
-export type CoreConfiguration =
+type CoreConfiguration =
 	| "bare"
 	| "partial"
 	| "aliased"

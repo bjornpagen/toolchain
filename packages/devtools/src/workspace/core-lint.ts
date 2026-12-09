@@ -85,7 +85,7 @@ const PluginEntries = PluginEntry.pipe(Schema.Array, Schema.NullOr, Schema.optio
 const Level = Schema.Literals(["allow", "warn", "deny"])
 
 /** A rule's level as oxlint's resolution prints it (Level). */
-export type Level = typeof Level.Type
+type Level = typeof Level.Type
 
 /** A rule's entry as oxlint's resolution prints it: its level, alone or before the rule's options. */
 const Entry = Schema.Union([Level, Schema.TupleWithRest(Schema.Tuple([Level]), [Schema.Unknown])])
@@ -117,7 +117,7 @@ const JsonPlugins = Schema.Struct({
 })
 
 /** A scope's rules, each by the name oxlint gives it, at its level. */
-export type ScopeRules = Readonly<Record<string, Level>>
+type ScopeRules = Readonly<Record<string, Level>>
 
 /** A scope's rules as oxlint prints them, each at its level alone (ScopeRules). */
 const scopeRulesOf = (rules: typeof Rules.Type): ScopeRules =>
@@ -128,14 +128,14 @@ const scopeRulesOf = (rules: typeof Rules.Type): ScopeRules =>
  * among them) and as the configuration states them (every rule the scope names, at the level it names it, whatever
  * plugin runs it).
  */
-export type Scope = Readonly<{ resolved: ScopeRules; stated: ScopeRules }>
+type Scope = Readonly<{ resolved: ScopeRules; stated: ScopeRules }>
 
 /**
  * A configuration of the repository as the gate judges it: its path, whether its top loads the dev tools' plugin, and
  * its scopes, as oxlint resolves them and as the configuration states them: its top, which every file reads, and each
  * of its overrides, in the order oxlint's resolution lists them, with the files it holds.
  */
-export type JudgedConfiguration = Readonly<{
+type JudgedConfiguration = Readonly<{
 	file: string
 	loadsPlugin: boolean
 	top: Scope
@@ -144,7 +144,7 @@ export type JudgedConfiguration = Readonly<{
 
 /** Where a configuration names a rule: at its top, or in one of its overrides, by the override's index in oxlint's
  * resolution and the files it holds. */
-export type Place =
+type Place =
 	| Readonly<{ kind: "top" }>
 	| Readonly<{ kind: "override"; index: number; files: ReadonlyArray<string> }>
 

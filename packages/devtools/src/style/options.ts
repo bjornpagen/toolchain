@@ -221,7 +221,7 @@ export type ScopedSheetOption = (typeof ScopedSheet)["Type"]
 
 export type LibraryThemeOption = (typeof LibraryTheme)["Type"]
 
-export type RouteSheetOption = (typeof RouteSheet)["Type"]
+type RouteSheetOption = (typeof RouteSheet)["Type"]
 
 export type MarkupOption = (typeof MarkupOptions)["Type"]
 

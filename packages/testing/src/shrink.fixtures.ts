@@ -35,7 +35,7 @@ type Shape = Readonly<{ generator: Gen<ReadonlyArray<number>>; top: number; item
 export const SHAPE_NAMES = ["list", "nested", "weighted", "branchy"] as const
 
 /** A shape's name. */
-export type ShapeName = (typeof SHAPE_NAMES)[number]
+type ShapeName = (typeof SHAPE_NAMES)[number]
 
 /** Each shape, by its name. */
 const SHAPES: Readonly<Record<ShapeName, Shape>> = {
@@ -72,7 +72,7 @@ export const PREDICATES = [
 ] as const
 
 /** A predicate family. */
-export type Predicate = (typeof PREDICATES)[number]
+type Predicate = (typeof PREDICATES)[number]
 
 /** Whether items fail by a predicate at threshold `k`. */
 export const failsBy = (predicate: Predicate, k: number) => (items: ReadonlyArray<number>) => {
@@ -122,7 +122,7 @@ export const reachesLeast = (shape: ShapeName, predicate: Predicate): boolean =>
 }
 
 /** A shrink problem: a shape, and a predicate with its threshold drawn where some case of the shape can reach it. */
-export type Problem = Readonly<{ shape: ShapeName; predicate: Predicate; k: number }>
+type Problem = Readonly<{ shape: ShapeName; predicate: Predicate; k: number }>
 
 /**
  * The problems of a shape whose space holds a failing case: every predicate, with each k from 1 to the most its shape
@@ -194,7 +194,7 @@ type Giving = (typeof GIVINGS)[number]
  * How a shrink is judged: the widths it reads, one each time it reads its width and over again from the first, as a
  * pool's free width moves between rounds; and how its judge gives verdicts back.
  */
-export type Judging = Readonly<{ widths: Arr.NonEmptyReadonlyArray<number>; giving: Giving }>
+type Judging = Readonly<{ widths: Arr.NonEmptyReadonlyArray<number>; giving: Giving }>
 
 /** The sequential shrink every other judging must agree with: one candidate a round, every verdict given. */
 export const sequential: Judging = { widths: [1], giving: "every verdict" }
@@ -228,7 +228,7 @@ export const budgetedProblems: Gen<
  * from, as the acceptance rule restated here tracks it, the candidates, how many verdicts were given back, how many of
  * them the shrink counted, and whether it accepted one.
  */
-export type Round = Readonly<{
+type Round = Readonly<{
 	width: number
 	best: Tape
 	proposed: Arr.NonEmptyReadonlyArray<Float64Array>
@@ -241,7 +241,7 @@ export type Round = Readonly<{
  * What a shrink reached: its best case's values, the candidates it counted, and the values of each case it held as its
  * best, in order, its failing case first.
  */
-export type Reached = Readonly<{
+type Reached = Readonly<{
 	values: ReadonlyArray<number>
 	candidates: number
 	held: ReadonlyArray<ReadonlyArray<number>>
@@ -252,7 +252,7 @@ export type Reached = Readonly<{
  * values), and what the judge saw it reach: the best case the acceptance rule restated here tracked, each it took in
  * turn, and the verdicts it counted, round by round.
  */
-export type Watched<X, U> = Readonly<{
+type Watched<X, U> = Readonly<{
 	shrunk: Ordered<X, U>
 	rounds: ReadonlyArray<Round>
 	held: ReadonlyArray<ReadonlyArray<number>>
@@ -433,7 +433,7 @@ export const heldBy =
 		unjudged(values) ? Effect.succeed({ kind: "holds" }) : run(values)
 
 /** Where a shrink ended: why, its best case's values, the candidates it counted, and the candidate that stopped it. */
-export type Stop = Readonly<{
+type Stop = Readonly<{
 	ended: OrderedEnd | "unjudged"
 	values: ReadonlyArray<number>
 	candidates: number
@@ -586,7 +586,7 @@ const generatorOf = (
 export const FOUND = ["at its end", "inside a draw"] as const
 
 /** Where a case's failure is found. */
-export type Found = (typeof FOUND)[number]
+type Found = (typeof FOUND)[number]
 
 /**
  * Draws a case of a form on `recorded` against `chooser`, its leaves onto `leaves`, as a search's case runner draws a
@@ -604,7 +604,7 @@ const drawOn = (
 }
 
 /** A case of a form as a shrink candidate runs: it fails by its leaves, with the tape it drew, or it holds. */
-export type Ran =
+type Ran =
 	| Readonly<{ kind: "fails"; tape: Tape; failure: ReadonlyArray<number> }>
 	| Readonly<{ kind: "holds"; tape: Tape }>
 
@@ -921,7 +921,7 @@ export const acceptedMovesOf = <X, U>(
 	)
 
 /** A shrink of a drawn form: its form, the predicate its case fails by, where the failure is found, and its judging. */
-export type Formed = Readonly<{ form: Form; predicate: Predicate; found: Found; judging: Judging }>
+type Formed = Readonly<{ form: Form; predicate: Predicate; found: Found; judging: Judging }>
 
 /** A form up to three levels deep, a predicate, where its failure is found, and its judging. */
 export const formedProblems: Gen<Formed> = (source) => ({

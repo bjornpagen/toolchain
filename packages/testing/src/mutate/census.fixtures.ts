@@ -19,7 +19,7 @@ const HARNESS_TEXT = "export const h = (x: number): number => x * 2\n"
 /** The kills a check draws from, by what each is. */
 const KILL_NAMES = ["a product bug", "a product edit of nothing", "a harness bug"] as const
 
-export type KillName = (typeof KILL_NAMES)[number]
+type KillName = (typeof KILL_NAMES)[number]
 
 /** Each kill a check draws from. */
 export const KILLS: Readonly<Record<KillName, Kill>> = {
@@ -38,7 +38,7 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
  * harness (`h(1) === 2`), whether it runs its calls in a child process, whether it goes red with no mutant at all, its
  * kills and how many kept cases it states.
  */
-export type Check = Readonly<{
+type Check = Readonly<{
 	product: "strict" | "loose" | "none"
 	harness: boolean
 	child: boolean
@@ -88,7 +88,7 @@ const checkFiles = (check: Check, index: number): ReadonlyArray<readonly [string
 		: [[`check${String(index)}.ts`, callsOf(check)]]
 
 /** What the census may say of a check: its standing, and for a catch, what showed it. */
-export type Report = "catches by kill" | "catches by mutant" | "never-caught" | "unjudged"
+type Report = "catches by kill" | "catches by mutant" | "never-caught" | "unjudged"
 
 /** A counted property as the census reports it: its standing, and what showed a catch. */
 export const reportOf = (counted: Counted): Report => {

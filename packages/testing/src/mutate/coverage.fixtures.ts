@@ -5,10 +5,10 @@ import { startedMark } from "#mutate/image.ts"
 import { unwatched } from "#runner/observe.ts"
 
 /** A range as V8 reports one: half-open, with the times it ran. */
-export type Ranged = Readonly<{ startOffset: number; endOffset: number; count: number }>
+type Ranged = Readonly<{ startOffset: number; endOffset: number; count: number }>
 
 /** A range and the ranges it holds, laid out by gaps and lengths, as a function holds its blocks. */
-export type Node = Readonly<{
+type Node = Readonly<{
 	lead: number
 	length: number
 	count: number
@@ -105,13 +105,13 @@ export const mainText = (called: ReadonlyArray<boolean>) =>
 /** How a process under a coverage pass ends: it exits on its own, writing its dump, or is killed before it can. */
 const ENDINGS = ["exits", "killed"] as const
 
-export type Ending = (typeof ENDINGS)[number]
+type Ending = (typeof ENDINGS)[number]
 
 /**
  * A lost-coverage case: how the pass's process ends, and whether it first forks a child, a check's process, and how that
  * child ends.
  */
-export type Lost = Readonly<{ main: Ending; child: Ending | "none" }>
+type Lost = Readonly<{ main: Ending; child: Ending | "none" }>
 
 export const lostGen: Gen<Lost> = (source) => ({
 	main: source.draw(element(ENDINGS)),

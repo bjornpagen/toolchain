@@ -92,8 +92,7 @@ export type Case<F extends string> = Readonly<{
  * also draws more from the case's own tape, as the run goes, so a schedule or a step replays and shrinks with its case.
  * No property's check is handed one: its check takes a Case. A draw made after the case ended is a misuse.
  */
-export type DrawingCase<F extends string> = Case<F> &
-	Readonly<{ draw: <A>(generator: Gen<A>) => A }>
+type DrawingCase<F extends string> = Case<F> & Readonly<{ draw: <A>(generator: Gen<A>) => A }>
 
 /** A need's resource as one case takes it, in the case's scope. */
 type Taker<A> = Effect.Effect<A, NeedFailed, Scope.Scope>
@@ -311,7 +310,7 @@ export const needCacheOf = (
  * longer used and is released, so a worker holds a held need (a pool's clones, a lease's permit) only while
  * a property that needs it may still run there.
  */
-export type Holdings = Readonly<{
+type Holdings = Readonly<{
 	/** A property readied here uses these need keys. */
 	readied: (property: string, keys: ReadonlyArray<string>) => void
 	/** A property retired: the keys no property readied here and not retired uses any more, to release. */
@@ -353,7 +352,7 @@ export const needKeysOf = (needs: Needs): ReadonlyArray<string> =>
  * What an evaluating process provides every case of a property it readied: its opened needs, its perception, its call
  * counter (calls.ts), the platform, and where it reports a late use and holds a stopped case.
  */
-export type CaseEnv = NeedCache | Perception | CallCounter | LateUses | Stopped | NodeServices
+type CaseEnv = NeedCache | Perception | CallCounter | LateUses | Stopped | NodeServices
 
 /**
  * A property's needs opened on this process, all at once, as one group under their budgets summed (NeedCache.opened),
@@ -418,7 +417,7 @@ const resourcesOf = <N extends Needs>(
  * run's sample stopping before its next case once `sampling` says no; and the count of its unsteered space, every case
  * of which an exhaustion runs.
  */
-export type Evaluation = Readonly<{
+type Evaluation = Readonly<{
 	cases: (
 		batch: Arr.NonEmptyReadonlyArray<CaseOrder>
 	) => Effect.Effect<ReadonlyArray<CaseResult>, never, CaseEnv>

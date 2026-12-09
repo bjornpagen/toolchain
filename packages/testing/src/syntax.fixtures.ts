@@ -7,7 +7,7 @@ import { array, element } from "#gen.ts"
  */
 
 /** A statement and whether it parses as a .ts file's. */
-export type Statement = Readonly<{ text: string; parses: boolean }>
+type Statement = Readonly<{ text: string; parses: boolean }>
 
 /** Every statement the property draws from. */
 const statements: Arr.NonEmptyReadonlyArray<Statement> = [
@@ -48,7 +48,7 @@ export const firstRefusedOf = (
 	)
 
 /** What a drawn module reaches, each a note of the property's. */
-export type Situation =
+type Situation =
 	| "a module that parses"
 	| "a type error, which is no syntax error"
 	| "a type assertion, which a .tsx file refuses"

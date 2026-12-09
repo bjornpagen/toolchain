@@ -63,7 +63,7 @@ const CHANGES = [
 	"nothing, its child reads its member's socket directory"
 ] as const
 
-export type Change = (typeof CHANGES)[number]
+type Change = (typeof CHANGES)[number]
 
 /** Every case: each change. */
 export const changes = finite((source): Change => source.draw(element(CHANGES)))
@@ -438,7 +438,7 @@ const filesOf = (property: ConsumerProperty) =>
  * (none, since every settle of a family keeps its state in the family's own states home, the case's), and the exit code
  * of `toolchain-test verified` against the empty tree just before it ran (verifiedIn).
  */
-export type Reused = Readonly<{
+type Reused = Readonly<{
 	passed: boolean
 	cached: number
 	ran: number

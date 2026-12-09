@@ -21,7 +21,7 @@ const SPELLINGS = ["equals", "apart"] as const
  * A case: what turbo's own arguments hold beside `run`; a flag among them that states what toolchain-turbo decides,
  * spelled either way, or none; and whether the tasks are passed arguments after `--`, both owned flags among them.
  */
-export type Given = Readonly<{
+type Given = Readonly<{
 	beside: (typeof BESIDES)[number]
 	owned: Option.Option<
 		Readonly<{ flag: (typeof OWNED)[number]; spelling: (typeof SPELLINGS)[number] }>

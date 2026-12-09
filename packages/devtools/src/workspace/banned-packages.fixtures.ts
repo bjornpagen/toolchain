@@ -14,7 +14,7 @@ import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/
  */
 
 /** What an edge is, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a manifest's dependency on zod"
 	| "a manifest's devDependency on zod"
 	| "a manifest's peerDependency on zod"
@@ -80,7 +80,7 @@ const PACKAGES = [".", "packages/a", "packages/b"] as const
 
 /** A repository: each package's manifest fields and lockfile importer fields, its catalogs, whether its lockfile holds
  * a third party whose own peer is zod, and whether it bans a package of its own. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	manifests: ReadonlyArray<Fields<(typeof MANIFEST_FIELDS)[number]>>
 	catalog: ReadonlyArray<Edge>
 	named: Option.Option<ReadonlyArray<Edge>>
@@ -229,7 +229,7 @@ const ROOT = "/repository"
 
 /** What the law gives a repository: each finding's file and line. Each finding is its rule's by its type
  * (WorkspaceFinding<"banned-packages">). */
-export type Outcome = Readonly<{ found: ReadonlyArray<string> }>
+type Outcome = Readonly<{ found: ReadonlyArray<string> }>
 
 const sorted = (found: ReadonlyArray<string>): ReadonlyArray<string> =>
 	Arr.sort(found, Order.String)

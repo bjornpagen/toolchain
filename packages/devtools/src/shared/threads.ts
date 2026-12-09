@@ -106,7 +106,7 @@ type Environment = Effect.Effect<
  * thread pool reads when no flag sizes it (tsrs's, which reads no flag; oxlint's `tsrs-lint`, the child its type-aware
  * rules run in; the pools of fallow's that its flag leaves to Rayon).
  */
-export type Tool = Readonly<{
+type Tool = Readonly<{
 	program: string
 	leading: ReadonlyArray<string>
 	environment: Environment

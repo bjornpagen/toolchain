@@ -94,7 +94,7 @@ export type VerdictKey = Readonly<{
 }>
 
 /** A verdict as the cache takes it: any outcome but a pass is a failure. */
-export type Verdict = "passed" | "failed"
+type Verdict = "passed" | "failed"
 
 /** The cache's files could not be read or written. */
 export class VerdictCacheUnusable extends Schema.TaggedError<
@@ -109,7 +109,7 @@ class VerdictCorrupt extends Schema.TaggedError<
 >()("VerdictCorrupt", { path: Schema.String }) {}
 
 /** A cache of passes keyed by `K`, one repository's. */
-export type PassCache<K> = Readonly<{
+type PassCache<K> = Readonly<{
 	/** Whether the key holds a pass. */
 	passed: (key: K) => Effect.Effect<boolean, VerdictCacheUnusable | VerdictCorrupt>
 	/** Stores a pass under the key, or removes the pass a failure's key held. */

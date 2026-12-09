@@ -66,13 +66,13 @@ const NOTES = {
 		"cases kept by value wait in a value file beside the module: the command prints their replay tokens for kept"
 } as const
 
-export type Note = keyof typeof NOTES
+type Note = keyof typeof NOTES
 
 /** One line of a module's report: why it was left (a reason) or what its conversion changed (a note), and where. */
 export type Finding = Readonly<{ code: Reason | Note; line: number; detail: string }>
 
 /** A module's outcome: converted, left to a person with its reasons, or not a search module at all. */
-export type Status = "converted" | "hand" | "not-a-search"
+type Status = "converted" | "hand" | "not-a-search"
 
 /** A module's report: its outcome and its findings. */
 export type Reported = Readonly<{ file: string; status: Status; findings: ReadonlyArray<Finding> }>

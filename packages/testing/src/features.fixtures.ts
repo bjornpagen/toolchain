@@ -113,7 +113,7 @@ const ARRIVING = ["a", "b", "c", "d"] as const
  * 3,000, so a stream reaches something new in its opening round, after it, or past where it stops, and notes nothing
  * when none arrives; and the case its property fails at, if any.
  */
-export type LabelStream = Readonly<{
+type LabelStream = Readonly<{
 	arrivals: ReadonlyArray<number>
 	failsAt: Option.Option<number>
 }>
@@ -177,7 +177,7 @@ export const rotatingLengthOf = (notesOf: (index: number) => ReadonlySet<string>
  * independently with chance `chance`, so a case can reach several at once, and a discovery can leave the chance of
  * reaching something new barely lower than it was, the case the bound's union over discoveries pays for.
  */
-export type Group = Readonly<{ count: number; chance: number }>
+type Group = Readonly<{ count: number; chance: number }>
 
 /** The counts of situations a stopping-bound group holds. */
 const GROUP_COUNTS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48] as const

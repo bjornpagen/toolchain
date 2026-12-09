@@ -304,7 +304,7 @@ type Memoized = Readonly<{ line: Buffer; acts: KeyedActs }>
  * hash and compare, never its parse; and the bytes it keeps, held under its `bound` (it lets every call go past it),
  * with a scratch buffer each line is made canonical in.
  */
-export type Memo = {
+type Memo = {
 	readonly calls: Map<number, Array<Memoized>>
 	kept: number
 	readonly bound: number
@@ -633,7 +633,7 @@ export const straceBytesRead = (
 }
 
 /** What a live child's trace holds from where its last reading stopped, as text (straceBytesRead of its bytes). */
-export type TraceSoFar = Readonly<{ acts: ChildActs; taken: number }>
+type TraceSoFar = Readonly<{ acts: ChildActs; taken: number }>
 
 /** A live child's trace from where its last reading stopped, `text`, read with `memo` (TraceSoFar). */
 export const straceSoFarOf = (text: string, carried: Carried, memo: Memo): TraceSoFar => {

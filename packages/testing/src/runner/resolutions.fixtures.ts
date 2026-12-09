@@ -24,7 +24,7 @@ import {
  * (to a module that names another in turn), the package's own imports map, a dependency's main export and a subpath of
  * its exports (the dependency reached through a symlink, as pnpm links one), and a builtin.
  */
-export type Kind = "relative" | "imports" | "main" | "subpath" | "builtin"
+type Kind = "relative" | "imports" | "main" | "subpath" | "builtin"
 
 const KINDS: ReadonlyArray<Kind> = ["relative", "imports", "main", "subpath", "builtin"]
 
@@ -101,7 +101,7 @@ const Ran = Schema.Struct({
  * The program's role: a run's parent, handed nothing; a pool's worker, handed what the parent run resolved; or a load's
  * parent, which takes what two of its processes started together hand back, each the parent run's payload whole.
  */
-export type Role = "parent" | "worker" | "merger"
+type Role = "parent" | "worker" | "merger"
 
 /**
  * What a load's parent took of two processes' chunks, each the same resolutions (the merger's run): the resolutions the

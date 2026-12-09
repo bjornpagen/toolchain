@@ -36,7 +36,7 @@ const STARTS = ["root", "package"] as const
  * A case: whether the run's caller names a compile cache of its own (a NODE_COMPILE_CACHE under its TMPDIR), and the
  * directory of the repository the run starts in.
  */
-export type Cached = Readonly<{ inherited: boolean; start: (typeof STARTS)[number] }>
+type Cached = Readonly<{ inherited: boolean; start: (typeof STARTS)[number] }>
 
 /** Every case: a caller naming a compile cache and one naming none, each from the root and from a package. */
 export const cachings = finite((source): Cached => ({

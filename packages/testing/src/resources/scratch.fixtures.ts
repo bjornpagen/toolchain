@@ -27,15 +27,15 @@ const processRuns = (pid: number): boolean =>
 /** How the process that made a scratch directory ends: its scope closed, exited with its scope open, or SIGKILLed. */
 export const ENDINGS = ["its scope closed", "it exited", "it was killed"] as const
 
-export type Ending = (typeof ENDINGS)[number]
+type Ending = (typeof ENDINGS)[number]
 
 /** Where the maker makes its scratch directory: the run's temporary directory (processScratch) or the cache's. */
 export const PLACES = ["in the run's temporary directory", "in toolchain-test's cache"] as const
 
-export type Place = (typeof PLACES)[number]
+type Place = (typeof PLACES)[number]
 
 /** One case: how the maker ends, where it makes its directory, and how many files it writes in it. */
-export type Made = Readonly<{ ending: Ending; place: Place; files: number }>
+type Made = Readonly<{ ending: Ending; place: Place; files: number }>
 
 export const madeGen: Gen<Made> = (source) => ({
 	ending: source.draw(element(ENDINGS)),

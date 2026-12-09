@@ -27,7 +27,7 @@ import { unwatched } from "#runner/observe.ts"
  */
 const BODIES = ["loop", "backtrack", "waits", "returns", "pauses", "sleeps", "blocks"] as const
 
-export type Body = (typeof BODIES)[number]
+type Body = (typeof BODIES)[number]
 
 /** Whether a body holds the main thread without ever yielding: a runaway, which only the watchdog ends. */
 export const runsAway = (body: Body): boolean => {
@@ -54,7 +54,7 @@ export const inProgram = (body: Body): boolean => runsAway(body) || body === "bl
  * A planted search, as its program takes it: the body, the least value it acts on, its cases' deadline, and how long a
  * pause holds the thread.
  */
-export type Planted = Readonly<{
+type Planted = Readonly<{
 	body: Body
 	threshold: number
 	deadlineMillis: number
@@ -524,7 +524,7 @@ if (import.meta.main) {
 }
 
 /** A planted search's case and the run seed its program searches under. */
-export type PlantedRun = Readonly<{ planted: Planted; seed: number }>
+type PlantedRun = Readonly<{ planted: Planted; seed: number }>
 
 /** A planted search of `body`, under a drawn run seed. */
 const runOf =
@@ -539,7 +539,7 @@ const settling: Gen<Body> = (source) =>
 export const settlingRuns: Gen<PlantedRun> = (source) => source.draw(runOf(source.draw(settling)))
 
 /** The situation of each body. */
-export type BodySituation = `a body that ${Body}`
+type BodySituation = `a body that ${Body}`
 
 /** Each body's situation, aimed at by a planted search of that body. */
 export const bodyAims: Aims<PlantedRun, BodySituation> = {
@@ -557,7 +557,7 @@ export const bodyAims: Aims<PlantedRun, BodySituation> = {
  * first judge it, and by how far, either way, in milliseconds; and whether its work is over its deadline (spent, or
  * stalled over a whole window) or still within it, as the machine slows it.
  */
-export type InFlight = Readonly<{ past: boolean; by: number; over: boolean }>
+type InFlight = Readonly<{ past: boolean; by: number; over: boolean }>
 
 /** The cases a main thread holds in flight when the watchdog asks it: none to four, each past its moment or not, its
  * work over its deadline or not. */

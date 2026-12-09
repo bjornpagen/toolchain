@@ -20,7 +20,7 @@ import { allowanceVariable } from "#workers.ts"
 const BUDGETS = ["its measured budget", "a run budget of none", "an import budget of none"] as const
 
 /** A budget of BUDGETS. */
-export type Budgeted = (typeof BUDGETS)[number]
+type Budgeted = (typeof BUDGETS)[number]
 
 /** Every case: each budget. */
 export const budgets = finite((source): Budgeted => source.draw(element(BUDGETS)))
@@ -47,7 +47,7 @@ const Recorded = Schema.fromJsonString(
 )
 
 /** What a run's record says it spent. */
-export type Spent = (typeof Recorded.Type)["report"]
+type Spent = (typeof Recorded.Type)["report"]
 
 /** The budget `budgeted` names. */
 const budgetOf = (budgeted: Budgeted): RunBudget => {
@@ -101,7 +101,7 @@ export const budgetLinesOf = (printed: string): ReadonlyArray<string> =>
 	)
 
 /** How a run ended: its exit status, and the lines it printed that say it went past a part of its budget. */
-export type Ended = Readonly<{ exitCode: number; budgetLines: ReadonlyArray<string> }>
+type Ended = Readonly<{ exitCode: number; budgetLines: ReadonlyArray<string> }>
 
 /**
  * What a run under `budgeted` must end with, by the specification, given what its own record says it spent: within both
@@ -325,7 +325,7 @@ export const startsRun = (directory: string, library: string, workers: number) =
 export const WIDTH_PARTITION_SHARE = 1 / 2
 
 /** A width a run is made at beside one worker, and the shape of the cases each of its properties runs. */
-export type WidthRun = Readonly<{ workers: number; shape: "many short cases" | "few long cases" }>
+type WidthRun = Readonly<{ workers: number; shape: "many short cases" | "few long cases" }>
 
 /** The most workers a width case runs on: four, one for each of the consumer's properties. */
 const WIDEST = 4

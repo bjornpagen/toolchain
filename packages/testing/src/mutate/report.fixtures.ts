@@ -40,7 +40,7 @@ const PATHS = [
 ] as const
 
 /** A drawn repository and run: the files it holds (one at least) and the paths the run names (one at least). */
-export type Naming = Readonly<{
+type Naming = Readonly<{
 	tracked: ReadonlySet<string>
 	paths: Arr.NonEmptyReadonlyArray<string>
 }>
@@ -134,7 +134,7 @@ export const runs: Gen<ReadonlyArray<MutantJudged<string>>> = (source) =>
 	)
 
 /** A report's section: the file its header line names (`  <file>: <count>`), its count, and the ids listed under it. */
-export type Section = Readonly<{ file: string; count: string; ids: ReadonlyArray<string> }>
+type Section = Readonly<{ file: string; count: string; ids: ReadonlyArray<string> }>
 
 /** A report's sections, in its order, read back from its lines. */
 export const sectionsOf = (lines: ReadonlyArray<string>): ReadonlyArray<Section> => {

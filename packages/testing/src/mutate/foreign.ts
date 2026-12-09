@@ -18,7 +18,7 @@ import { testWorkers } from "#workers.ts"
  */
 
 /** A foreign test command: its argument vector, run from `directory` (a path from the checkout's root). */
-export type Foreign = Readonly<{ argv: Arr.NonEmptyReadonlyArray<string>; directory: string }>
+type Foreign = Readonly<{ argv: Arr.NonEmptyReadonlyArray<string>; directory: string }>
 
 /** A case that passed or was lost, as a worker would answer it. */
 const answered = (green: boolean, report: string): CaseResult => ({

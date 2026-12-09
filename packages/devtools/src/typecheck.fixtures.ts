@@ -26,7 +26,7 @@ import { ChildProcess } from "effect/process"
  * A project the property checks: one that is no composite project, which the shared base makes incremental no more,
  * and a composite one, whose declarations go to types/ and whose build info TypeScript keeps whatever it is told.
  */
-export type Project = "a project" | "a composite project"
+type Project = "a project" | "a composite project"
 
 /** Both projects, one case each. */
 export const projects = finite((source): Project =>
@@ -86,7 +86,7 @@ const tsconfigOf = (packageRoot: string, project: Project) =>
 	})
 
 /** What a run of toolchain-typecheck answered: its exit status and everything it printed. */
-export type Checked = Readonly<{ status: number; printed: string }>
+type Checked = Readonly<{ status: number; printed: string }>
 
 /**
  * Runs toolchain-typecheck from the checkout `packageRoot` (Checkout.dir, so a mutant of the dev tools in a worker
@@ -168,9 +168,7 @@ export const refusedWith = (checked: Checked, needle: string): boolean =>
  * as qti-pie's ledger reads its Delivery level (`ReturnType<typeof deliveryOf>`), or through the inferred type of the
  * value it is, as a module reads a level built at its top (pantry's QtiLom).
  */
-export type SharedRead =
-	| "through an alias of its function's return type"
-	| "through the value it types"
+type SharedRead = "through an alias of its function's return type" | "through the value it types"
 
 /** Both reads, one case each. */
 export const sharedReads = finite((source): SharedRead =>

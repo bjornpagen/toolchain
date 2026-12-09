@@ -15,17 +15,17 @@ import { nativeSession, openProject } from "#shared/native-api.ts"
 /** Where a property is handed its case: a constructor's check, or a harness's callback on the case's resources. */
 const SITES = ["explore", "exhaust", "batched", "exhaustBatched", "stateful"] as const
 
-export type Site = (typeof SITES)[number]
+type Site = (typeof SITES)[number]
 
 /** How a callback uses its case: a draw, which no property's case has, or a measure, which every one has. */
 const USES = ["a draw", "a measure"] as const
 
-export type Use = (typeof USES)[number]
+type Use = (typeof USES)[number]
 
 /** One cell: where the case is handed, and how the callback uses it. */
-export type Cell = Readonly<{ site: Site; use: Use }>
+type Cell = Readonly<{ site: Site; use: Use }>
 
-export type Feature = "a draw refused" | "a measure admitted"
+type Feature = "a draw refused" | "a measure admitted"
 
 /** The box: every site, each by every use. */
 export const cells: Gen<Cell> = (source) => ({

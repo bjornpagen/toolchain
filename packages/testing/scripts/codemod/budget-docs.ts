@@ -10,10 +10,10 @@ import { Array as Arr, Option, String as Str } from "effect"
  */
 
 /** A comment line left naming a `runs` count: its 1-based line and its text. */
-export type LeftLine = Readonly<{ line: number; text: string }>
+type LeftLine = Readonly<{ line: number; text: string }>
 
 /** A module's text with its `@derivation runs` paragraphs restated, how many it restated, and the lines left. */
-export type DocsRewritten = Readonly<{
+type DocsRewritten = Readonly<{
 	text: string
 	restated: number
 	left: ReadonlyArray<LeftLine>

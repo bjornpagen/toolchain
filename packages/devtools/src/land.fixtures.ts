@@ -43,7 +43,7 @@ const IDENTITY: Readonly<Record<string, string>> = Object.freeze({
 /** A case's sandbox, in its scratch directory: the directory its repositories and lanes are made in, its cache
  * (XDG_CACHE_HOME, so pnpm's metadata cache is the case's), the landing it runs (the checkout's bin/land.sh, so a mutant
  * of it in a worker tree is the landing the case runs), and the lockfile its repositories commit. */
-export type Sandbox = Readonly<{ dir: string; cache: string; land: string; lockfile: string }>
+type Sandbox = Readonly<{ dir: string; cache: string; land: string; lockfile: string }>
 
 /** The sandbox in a case's scratch directory, running the landing of the dev tools' directory in the checkout. */
 export const sandboxOf = (dir: string, checkout: CheckoutDir, lockfile: string): Sandbox => ({
@@ -538,7 +538,7 @@ const gatedTrees = Effect.fn("gatedTrees")(function* (sandbox: Sandbox) {
  * gated (another lane lands while the first's gate is held), so the first's push is refused and it lands again, the
  * other lane a clone of its own or another jj workspace of the first's repository, whose bookmarks the two share.
  */
-export type Landing =
+type Landing =
 	| "one lane"
 	| "two lanes at once"
 	| "three lanes at once"
@@ -563,7 +563,7 @@ const LANDINGS = [
 export const landings: Gen<Landing> = (source) => source.draw(element(LANDINGS))
 
 /** The situations a landing scenario is in. */
-export type LandingFeature =
+type LandingFeature =
 	| "a lane lands alone"
 	| "two lanes land at once"
 	| "three lanes land at once"
@@ -588,7 +588,7 @@ const LANDING_FEATURES: Readonly<Record<Landing, LandingFeature>> = {
 }
 
 /** The trunk a hub states (git config trunk.branch): main, staging (edullm's), or none. */
-export type Trunk = "main" | "staging" | "none"
+type Trunk = "main" | "staging" | "none"
 
 /** The trunk a scenario's hub states. */
 export const trunkOf = (landing: Landing): Trunk => {

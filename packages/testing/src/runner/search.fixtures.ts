@@ -384,7 +384,7 @@ const notesOfValue = (value: number): ReadonlySet<StreamedFeature> =>
 const STREAMED_MOST = 4000
 
 /** A drawn streamed inner search: its window, width and run seed, and the values its property fails on. */
-export type StreamedShape = Readonly<{
+type StreamedShape = Readonly<{
 	window: number
 	width: number
 	seed: number
@@ -498,7 +498,7 @@ export const STALE_KINDS = [
 	"draws run out"
 ] as const
 
-export type StaleKind = (typeof STALE_KINDS)[number]
+type StaleKind = (typeof STALE_KINDS)[number]
 
 /**
  * A stale token's case for `drawsOnce`, whose cases take two values: steered by an undeclared requirement, one value
@@ -563,7 +563,7 @@ export const rareByDraw = (magic: number, kept: ReadonlyArray<Kept>): Property =
  * A batched inner search's shape: its window, its batches, whether it requires the residues, its kept values, its floor
  * and steered budget.
  */
-export type BatchedShape = Readonly<{
+type BatchedShape = Readonly<{
 	window: number
 	batches: number
 	required: boolean
@@ -847,7 +847,7 @@ export const endless = (): Readonly<{ ran: () => number; property: Property }> =
  * What the width oracle draws: a space of `values` values, each beside one of `draws` more; "rare" noted by the
  * value `rareAt`; failing on the values `failing` at a draw of at least `from`; and the width it runs at beside one.
  */
-export type WidthSketch = Readonly<{
+type WidthSketch = Readonly<{
 	values: number
 	draws: number
 	rareAt: number
@@ -909,7 +909,7 @@ const labels: Gen<string> = (source) => source.draw(element(LABELS))
 /** How the coverage oracle's inner property reaches "rare": never, in one value of fifty, of five, or always. */
 const RARE_REACHES = ["never", "one in fifty", "one in five", "always"] as const
 
-export type RareReach = (typeof RARE_REACHES)[number]
+type RareReach = (typeof RARE_REACHES)[number]
 
 const reachesRare = (rare: RareReach, value: number): boolean => {
 	switch (rare) {
@@ -925,7 +925,7 @@ const reachesRare = (rare: RareReach, value: number): boolean => {
 }
 
 /** One run of an inner search: its seed and its width. */
-export type SeedAndWidth = Readonly<{ seed: number; width: number }>
+type SeedAndWidth = Readonly<{ seed: number; width: number }>
 
 const seedsAndWidths: Gen<SeedAndWidth> = (source) => ({
 	seed: source.draw(seeds),
@@ -933,7 +933,7 @@ const seedsAndWidths: Gen<SeedAndWidth> = (source) => ({
 })
 
 /** What the coverage oracle draws: an inner property's identity, how it reaches "rare", its steered budget, two runs. */
-export type VerdictSketch = Readonly<{
+type VerdictSketch = Readonly<{
 	label: string
 	rare: RareReach
 	budget: number
@@ -996,7 +996,7 @@ export const witnessRun = (sketch: VerdictSketch, at: SeedAndWidth) =>
 	})
 
 /** What the floor stream alone decides of a coverage verdict: met, unreachable, or left to the steered phase. */
-export type FloorDecides = "met" | "unreachable" | "steered"
+type FloorDecides = "met" | "unreachable" | "steered"
 
 /** What a sketch's floor stream decides, from the floor's own cases, drawn as the search draws them. */
 export const floorDecides = (sketch: VerdictSketch): FloorDecides => {
@@ -1011,7 +1011,7 @@ export const floorDecides = (sketch: VerdictSketch): FloorDecides => {
  * What the aimed-case oracle draws: an inner search's identity, the value a case aimed at its pending "rare" draws,
  * which no plain draw of 0..9 reaches, and the width it runs at.
  */
-export type AimedSketch = Readonly<{ label: string; aimedAt: number; width: number }>
+type AimedSketch = Readonly<{ label: string; aimedAt: number; width: number }>
 
 export const aimedSketches: Gen<AimedSketch> = (source) => ({
 	label: source.draw(labels),
@@ -1043,7 +1043,7 @@ export const aimedSearch = (sketch: AimedSketch, kept: ReadonlyArray<Kept>): Pro
  * What the steered-case oracle draws: an inner search's identity, how many situations it requires past its first (one
  * to four), its run seed and the width it runs at.
  */
-export type SteeredSketch = Readonly<{
+type SteeredSketch = Readonly<{
 	label: string
 	situations: number
 	seed: number
@@ -1142,7 +1142,7 @@ export const aimedOneSearch = (situations: Arr.NonEmptyReadonlyArray<SteeredSitu
  * What the derived-budget oracle draws: an inner search's identity, the runner's floor, steered budget and steering
  * window it runs under (the steered budget anywhere from none to many past its aims), and the width it runs at.
  */
-export type AimedBudgetSketch = Readonly<{
+type AimedBudgetSketch = Readonly<{
 	label: string
 	floor: number
 	steered: number
@@ -1194,11 +1194,11 @@ export const EVERY_AIMED = STEERED_SITUATIONS.length
  * or on a high draw from a case that reached "rare". */
 const FAILINGS = ["often", "aimed", "rarely"] as const
 
-export type Failing = (typeof FAILINGS)[number]
+type Failing = (typeof FAILINGS)[number]
 
 /** What the replay oracle draws: an inner search of either kind, its identity, how it fails, its steered budget, and
  * two runs: the first's seed runs at both widths, and a witness's failure is also sought on the second's seed. */
-export type FidelitySketch = Readonly<{
+type FidelitySketch = Readonly<{
 	search: "explore" | "exhaust"
 	label: string
 	failing: Failing
@@ -1312,7 +1312,7 @@ export const caseOf = (
 	)
 
 /** A falsifying finding, as properties compare one: where its case was drawn, how it printed, and its token. */
-export type Falsified = Readonly<{ phase: CasePhase; printed: Printed; token: string }>
+type Falsified = Readonly<{ phase: CasePhase; printed: Printed; token: string }>
 
 /** A verdict's falsifying finding, when it failed on a case. */
 export const falsifiedOf = (verdict: Verdict): Option.Option<Falsified> =>
@@ -1401,7 +1401,7 @@ const unopenedWhereLosing = (result: CaseResult): CaseResult =>
  * alone, passes, as a loss that the case alone does not make (another case's leftovers, the machine's) does, or cannot
  * have a need's resource, as a case alone whose need no longer opens (its database gone with the lost worker) cannot.
  */
-export type Losing = "every unit" | "a series alone" | "a series alone, its need unopened alone"
+type Losing = "every unit" | "a series alone" | "a series alone, its need unopened alone"
 
 /** How a case run alone ends where `units` lose their worker. */
 const aloneUnder = (units: Losing): ((result: CaseResult) => CaseResult) => {
@@ -1433,10 +1433,10 @@ export const lossNamedUnder = (
 }
 
 /** Where a planted loss is searched for: the floor stream's cases, sent alone; the rotating stream's series; an exhaustion's. */
-export type LossAt = "the floor" | "the rotating stream" | "an exhaustion"
+type LossAt = "the floor" | "the rotating stream" | "an exhaustion"
 
 /** A loss to search for: where, and which units lose. The floor's cases are never a series'. */
-export type LossShape = Readonly<{ at: LossAt; losing: Losing }>
+type LossShape = Readonly<{ at: LossAt; losing: Losing }>
 
 /** Every loss: the floor's lost case, and the rotating stream's and an exhaustion's, lost again alone or not. */
 export const lossShapes: Gen<LossShape> = (source) => {
@@ -1559,10 +1559,10 @@ const unitLost = (results: ReadonlyArray<CaseResult>): ReadonlyArray<CaseResult>
  * Where a planted loss among a batch's cases is searched for: among two kept cases, the passing one kept before the
  * losing one; or on the floor stream, its windows the batched property's.
  */
-export type BatchLossAt = "the kept cases" | "the floor"
+type BatchLossAt = "the kept cases" | "the floor"
 
 /** A planted loss among a batch's cases: where, and how many evaluations a window of its property's is checked in. */
-export type BatchLossShape = Readonly<{ at: BatchLossAt; batches: number }>
+type BatchLossShape = Readonly<{ at: BatchLossAt; batches: number }>
 
 /** How many cases a window of the planted batched loss holds: the runner's steering window, so one to a batch is 16. */
 export const LOSS_WINDOW = 16
@@ -1648,7 +1648,7 @@ const lostWhereHeld = (order: CaseOrder, result: CaseResult): CaseResult =>
 		: result
 
 /** One evaluation of a shrink's candidates: how many it sent, how many came back, and whether one of them failed. */
-export type CandidateEvaluation = Readonly<{ sent: number; back: number; failed: boolean }>
+type CandidateEvaluation = Readonly<{ sent: number; back: number; failed: boolean }>
 
 /**
  * An inner search's verdict on an evaluator of the run's width on which every shrink candidate (a case of forced

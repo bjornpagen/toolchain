@@ -182,7 +182,7 @@ const childrenAt = (root: string, pid: string): ReadonlyArray<string> =>
 	)
 
 /** A TCP socket of this process's network: its inode, its state, its two ends and its owner's uid. */
-export type TcpSocket = Readonly<{
+type TcpSocket = Readonly<{
 	inode: string
 	state: string
 	local: string
@@ -227,7 +227,7 @@ const tcpSocketsAt = (root: string): ReadonlyArray<TcpSocket> =>
  * A Unix socket of the kernel's table: whether it is connected, its own address and its peer's inode (FORMAT.noPeer for
  * none, or for a peer no process accepted yet).
  */
-export type UnixSocket = Readonly<{ connected: boolean; address: string; peer: string }>
+type UnixSocket = Readonly<{ connected: boolean; address: string; peer: string }>
 
 /**
  * The Unix sockets of the kernel's table a reading answers: each by inode, none for an inode it does not hold; and
@@ -235,7 +235,7 @@ export type UnixSocket = Readonly<{ connected: boolean; address: string; peer: s
  * the length of its accept queue, past none), the one way a connected socket's peer is stated as none and is still to
  * come (clientOf).
  */
-export type UnixLookup = Readonly<{
+type UnixLookup = Readonly<{
 	get: (inode: string) => UnixSocket | undefined
 	accepting: boolean
 }>
@@ -321,7 +321,7 @@ const unixLookupOf = (table: string): UnixLookup => ({
  * What a socket the tree holds is, for its life: a client of a server, whose `peer` socket a backend holds once the
  * postmaster forks it, or foreign, no server's.
  */
-export type Client = Readonly<{ kind: "server"; peer: string }> | Readonly<{ kind: "foreign" }>
+type Client = Readonly<{ kind: "server"; peer: string }> | Readonly<{ kind: "foreign" }>
 
 /** The kernel's socket tables as one reading read them. */
 export type SocketTables = Readonly<{
@@ -437,7 +437,7 @@ const observed = <A>(ledger: BackendLedger, read: () => A): A => {
 export const observedCpu = (): Cpu => ledgerOf().observed
 
 /** A backend: its pid, its start (so a pid used again is another), and its postmaster. */
-export type Backend = Readonly<{ pid: string; started: string; postmaster: string }>
+type Backend = Readonly<{ pid: string; started: string; postmaster: string }>
 
 /** What a backend's server says its wait is carried by: the pids whose CPU moves it. */
 export type Carriers = (
@@ -755,7 +755,7 @@ export const carriersIn = (ledger: BackendLedger, pid: string): ReadonlyArray<st
  * 2026-11-28: test/unit/lower/shapes, 30 properties on 15 workers, 1,193 asks, 1,103 of them waiting at the summary, the
  * process ending 240 s after it; REDS4's tests21, 241 properties, stopped by hand 8 minutes past its summary).
  */
-export type TableReader<A> = Readonly<{
+type TableReader<A> = Readonly<{
 	/** Waits `asker` on the first reading requested after now, or the next once one is out; gives its withdrawal. */
 	enter: (asker: (table: A) => void) => () => void
 	/** The reading out answered, its table read by `read` only where some ask waits on it. */
@@ -768,7 +768,7 @@ export type TableReader<A> = Readonly<{
  * What a TableReader drives, the helper's side: `request` asks it for one reading (a line on its standard input), and
  * `hold` keeps this process open while an ask waits (its standard output referenced) or lets it go.
  */
-export type TablePort = Readonly<{ request: () => void; hold: (held: boolean) => void }>
+type TablePort = Readonly<{ request: () => void; hold: (held: boolean) => void }>
 
 /** The readings over `port` (TableReader), `none` the table an ask is answered with once the helper has ended. */
 export const tableReaderOver = <A>(port: TablePort, none: A): TableReader<A> => {

@@ -17,7 +17,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
  * (shared/threads.ts ONE_CHECKER); or a test task, a process that sizes its test pool and its V8 pool from the testing
  * library's workers.ts, as toolchain-test and Vitest do.
  */
-export type Wrapped =
+type Wrapped =
 	| Readonly<{
 			kind: "tool"
 			entry: string
@@ -59,7 +59,7 @@ const allowance = allowanceOf(cpuFactsAt(""))
  * A turbo run: turbo's configured concurrency, the tasks its dry run plans that run a script, and those it plans for
  * packages without the script, which run nothing.
  */
-export type Shape = Readonly<{ concurrency: string; tasks: number; scriptless: number }>
+type Shape = Readonly<{ concurrency: string; tasks: number; scriptless: number }>
 
 /**
  * A narrow run, six tasks at a concurrency of every processor, two more planned for packages without the script; a wide
@@ -75,7 +75,7 @@ const SHAPES: Arr.NonEmptyReadonlyArray<Shape> = [
  * A case: a task, the turbo run it is a task of, and the CPU allowance the run's starter holds: the kernel's, or 4 given
  * it (TOOLCHAIN_CPU_ALLOWANCE), as a gate unit gives its run, which real turbo strips from its tasks' environment.
  */
-export type Threaded = Readonly<{ wrapped: Wrapped; shape: Shape; given: Option.Option<number> }>
+type Threaded = Readonly<{ wrapped: Wrapped; shape: Shape; given: Option.Option<number> }>
 
 /** Every task in every shape of run, under the kernel's allowance and under 4 given. */
 export const threadings = finite((source): Threaded => ({

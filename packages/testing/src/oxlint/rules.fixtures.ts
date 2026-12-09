@@ -110,7 +110,7 @@ const site = (code: string, reports: number): Site => ({ code, reports, fixed: c
 const fixedSite = (code: string, reports: number, fixed: string): Site => ({ code, reports, fixed })
 
 /** A drawn program: its sites, its text, its text once fixed and the reports the contract gives it in all. */
-export type Program = Readonly<{
+type Program = Readonly<{
 	code: string
 	fixed: string
 	reports: number
@@ -184,7 +184,7 @@ const asserted = (
 const LANGUAGE = { sourceType: "module", parserOptions: { lang: "ts" } } as const
 
 /** One of the testing plugin's rules, by its name. */
-export type RuleName = keyof typeof plugin.rules
+type RuleName = keyof typeof plugin.rules
 
 /** The one message a rule reports under. */
 const messageIdOf = (name: RuleName): string =>
@@ -1867,7 +1867,7 @@ export const concurrencySites: Gen<Site> = weighted([
 ])
 
 /** One case of a rule's property: the imports a program starts from, and the program. */
-export type RuleCase = Readonly<{
+type RuleCase = Readonly<{
 	header: string
 	program: Program
 	filename: Option.Option<string>
@@ -2016,7 +2016,7 @@ export type CaseKill = Readonly<{ held: boolean; original: string }>
  * (mutants.fixtures.ts killCase's), and the kills a test module of the checkout states, each over that file or over one
  * the checkout does not hold.
  */
-export type StaleKillCase = Readonly<{
+type StaleKillCase = Readonly<{
 	parts: ReadonlyArray<string>
 	kills: ReadonlyArray<CaseKill>
 }>

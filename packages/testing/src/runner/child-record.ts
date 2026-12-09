@@ -139,7 +139,7 @@ export const childOutcomeOf = (record: ChildRecord): ChildOutcome => {
  * ended, their acts and first observation, and how many bytes of the text, encoded as the record holds it (UTF-8), they
  * take, where the next reading goes on (runner/trace-reading.ts).
  */
-export type RecordSoFar = Readonly<{
+type RecordSoFar = Readonly<{
 	lines: ReadonlyArray<RecordedLine>
 	acts: ChildActs
 	observation: Observation | undefined

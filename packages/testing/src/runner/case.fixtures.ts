@@ -74,7 +74,7 @@ export const hangingInAStep: Property = property.explore(int(0, 9), {
 /** How a property uses its case after the case ended: by a note, an observation or a measure. */
 export const LATE_USES = ["a note", "an observation", "a measure"] as const
 
-export type LateUse = (typeof LATE_USES)[number]
+type LateUse = (typeof LATE_USES)[number]
 
 export const lateUses: Gen<LateUse> = (source) => source.draw(element(LATE_USES))
 
@@ -115,7 +115,7 @@ export const usingLate = (use: LateUse): Property => {
 /** The kinds of synchronous property the inline gate runs: none of them ever yields to the event loop. */
 export const SYNC_PROPERTIES = ["void", "sync", "steps"] as const
 
-export type SyncProperty = (typeof SYNC_PROPERTIES)[number]
+type SyncProperty = (typeof SYNC_PROPERTIES)[number]
 
 export const syncProperties: Gen<SyncProperty> = (source) => source.draw(element(SYNC_PROPERTIES))
 
@@ -181,7 +181,7 @@ export const shortReleases: Gen<number> = int(0, 200)
 export const pastTheGrace: Gen<number> = map(int(500, 1500), (past) => graceMillis + past)
 
 /** A drawn inner search whose cases hold a resource: how many it runs, which one blocks, its cleanup, its deadline. */
-export type Lifetimes = Readonly<{
+type Lifetimes = Readonly<{
 	cases: number
 	blocksAt: number
 	releaseMillis: number
@@ -204,7 +204,7 @@ export const lifetimes =
 	}
 
 /** What a lifetimes search did: the cases it started, the resources they acquired, and the ones released. */
-export type Counts = { started: number; acquired: number; released: number }
+type Counts = { started: number; acquired: number; released: number }
 
 /**
  * An inner search whose every case acquires a resource whose release takes `releaseMillis` on the live clock, and whose
@@ -253,12 +253,12 @@ export const lifetimesOf = (shape: Lifetimes): Readonly<{ counts: Counts; proper
 /** How a drawn need's open ends: it opens, its open fails, or it stalls past the stall window, spending no CPU. */
 const OPEN_ENDINGS = ["opens", "fails", "stalls past the stall window"] as const
 
-export type OpenEnding = (typeof OPEN_ENDINGS)[number]
+type OpenEnding = (typeof OPEN_ENDINGS)[number]
 
 /** The ways a need may fail to open. */
 export const UNOPENED_ENDINGS = ["fails", "stalls past the stall window"] as const
 
-export type UnopenedEnding = (typeof UNOPENED_ENDINGS)[number]
+type UnopenedEnding = (typeof UNOPENED_ENDINGS)[number]
 
 export const unopenedEndings: Gen<UnopenedEnding> = (source) =>
 	source.draw(element(UNOPENED_ENDINGS))
@@ -267,7 +267,7 @@ export const unopenedEndings: Gen<UnopenedEnding> = (source) =>
 export const FAILED_OPEN = "the drawn need's open failed"
 
 /** What a needing search counted: the opens its needs started, and the checks its cases started. */
-export type OpenCounts = { opens: number; checks: number }
+type OpenCounts = { opens: number; checks: number }
 
 /**
  * A need of key `key` whose open counts itself in `counts`, takes `millis` on the live clock (none at once), then ends
@@ -340,7 +340,7 @@ export const needing = (
  */
 export const CASE_NEED_FAILURES = ["its take", "a need its check opens"] as const
 
-export type CaseNeedFailure = (typeof CASE_NEED_FAILURES)[number]
+type CaseNeedFailure = (typeof CASE_NEED_FAILURES)[number]
 
 export const caseNeedFailures: Gen<CaseNeedFailure> = (source) =>
 	source.draw(element(CASE_NEED_FAILURES))
@@ -348,7 +348,7 @@ export const caseNeedFailures: Gen<CaseNeedFailure> = (source) =>
 /** How a property checks its cases: one at a time, or a batch at a time in one check. */
 export const CHECKINGS = ["one at a time", "a batch at a time"] as const
 
-export type Checking = (typeof CHECKINGS)[number]
+type Checking = (typeof CHECKINGS)[number]
 
 export const checkings: Gen<Checking> = (source) => source.draw(element(CHECKINGS))
 
@@ -359,7 +359,7 @@ export const FAILING_NEED = "failing"
 export const FAILED_CASE = "the drawn need failed the case"
 
 /** How many times an inner search's cases reached the failing need. */
-export type Reaches = { reached: number }
+type Reaches = { reached: number }
 
 /** The failing need's failure, met by a case: counted in `counts`. */
 const failingIn = (counts: Reaches): Effect.Effect<never, NeedFailed> =>
@@ -480,7 +480,7 @@ export const failingMidShrink = (
 }
 
 /** A need slower to open than the case deadline: the deadline, and the open, three to eight deadlines long. */
-export type SlowOpen = Readonly<{ deadline: number; openMillis: number }>
+type SlowOpen = Readonly<{ deadline: number; openMillis: number }>
 
 export const slowOpens: Gen<SlowOpen> = (source) => {
 	const deadline = source.draw(int(10, 50))
@@ -491,7 +491,7 @@ export const slowOpens: Gen<SlowOpen> = (source) => {
 const HELD_KEYS = ["k0", "k1", "k2", "k3"] as const
 
 /** One step of a holdings history: a property readied with its needs' keys, or a property retired. */
-export type HoldingStep =
+type HoldingStep =
 	| Readonly<{ kind: "readied"; property: string; keys: ReadonlyArray<string> }>
 	| Readonly<{ kind: "retired"; property: string }>
 
@@ -633,7 +633,7 @@ const OPEN_ENDS = [
 	"failed inside its open"
 ] as const
 
-export type OpenEnd = (typeof OPEN_ENDS)[number]
+type OpenEnd = (typeof OPEN_ENDS)[number]
 
 /** Every way a need's open ends before it opens (OpenEnd). */
 export const openEnds: Gen<OpenEnd> = element(OPEN_ENDS)
@@ -907,7 +907,7 @@ export const holdingThroughCleanup = (
 /** The members of the choice an inner search of `choosing` needs. */
 export const CHOICE_MEMBERS = ["first", "second", "third"] as const
 
-export type ChoiceMember = (typeof CHOICE_MEMBERS)[number]
+type ChoiceMember = (typeof CHOICE_MEMBERS)[number]
 
 /** The members every case of a `choosing` search takes: any of them, none among them, all three. */
 export const takenMembers: Gen<ReadonlyArray<ChoiceMember>> = subarray(CHOICE_MEMBERS)
@@ -968,7 +968,7 @@ export const choosing = (
  * How a planted case's check ends (endingProperty): at once, its effect running to its end synchronously, or once it
  * has yielded to the scheduler, so its guard makes its work.
  */
-export type CaseEnd = "synchronously" | "after a yield"
+type CaseEnd = "synchronously" | "after a yield"
 
 /** Every way a planted case ends (CaseEnd). */
 export const caseEnds: Gen<CaseEnd> = element(["synchronously", "after a yield"] as const)

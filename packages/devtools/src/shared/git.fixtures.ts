@@ -29,7 +29,7 @@ const PLACES: ReadonlyArray<Place> = [
 ]
 
 /** A repository: the submodules .gitmodules names, the places it holds a file at, and the paths its options name. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	submodules: ReadonlyArray<string>
 	held: ReadonlyArray<string>
 	named: ReadonlyArray<string>
@@ -57,7 +57,7 @@ export const repositories = finite((source): Repository => ({
 }))
 
 /** What a repository's named paths are, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a submodule's file named"
 	| "a submodule's missing file named"
 	| "a submodule's directory named"
@@ -179,7 +179,7 @@ const WORKSPACE_PACKAGES = [
 
 /** A workspace: the submodules .gitmodules names, the trees vendor/VENDORED.json lists (none: no manifest) and the
  * packages pnpm-workspace.yaml selects. */
-export type Workspace = Readonly<{
+type Workspace = Readonly<{
 	submodules: ReadonlyArray<string>
 	snapshots: ReadonlyArray<string>
 	packages: ReadonlyArray<string>
@@ -192,7 +192,7 @@ export const workspaces = finite((source): Workspace => ({
 }))
 
 /** What a workspace's packages are, as the own-packages property names its situations. */
-export type PackageFeature =
+type PackageFeature =
 	| "a submodule's own package"
 	| "a package under a submodule"
 	| "a nested repository's package"
@@ -312,7 +312,7 @@ export const ownPackagesOf = (workspace: Workspace) =>
  * vendors grizzle in turn (cloned, left uninitialized, or not vendored); every repository holds a workspace manifest at
  * its root, one under node_modules, which .gitignore ignores, and a file whose name only ends like one.
  */
-export type Tree = Readonly<{
+type Tree = Readonly<{
 	ownNested: boolean
 	toolchain: "absent" | "cloned" | "uninitialized" | "removed" | "snapshot"
 	qtiPie: "absent" | "alone" | "with grizzle" | "with grizzle uninitialized"
@@ -329,7 +329,7 @@ export const trees = finite((source): Tree => ({
 }))
 
 /** What a tree holds, as the files-named property names its situations. */
-export type TreeFeature =
+type TreeFeature =
 	| "an own workspace deeper in the tree"
 	| "a cloned submodule's workspace"
 	| "an uninitialized submodule"

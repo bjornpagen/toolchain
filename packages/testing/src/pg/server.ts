@@ -19,7 +19,7 @@ export class ClusterFailed extends Schema.TaggedError<
 >()("ClusterFailed", { cluster: Schema.String, message: Schema.String }) {}
 
 /** A program's run: its exit code and what it wrote to stdout and stderr. */
-export type Ran = Readonly<{ code: number; stdout: string; stderr: string }>
+type Ran = Readonly<{ code: number; stdout: string; stderr: string }>
 
 /** What a cluster's step needs to name its failure: the cluster's unit name and the step. */
 export type Step = Readonly<{ cluster: string; doing: string }>

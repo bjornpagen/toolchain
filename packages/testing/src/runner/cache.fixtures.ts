@@ -52,13 +52,13 @@ import {
  */
 
 /** One edit of a key, by which of three mutants it is and which of two contents its file has. */
-export type EditModel = Readonly<{ mutant: Mutant; content: number }>
+type EditModel = Readonly<{ mutant: Mutant; content: number }>
 
 /** Which of three mutants an edit is. */
 type Mutant = 0 | 1 | 2
 
 /** A key, by which of two values each field takes, and its edit, none for a search of the program as it stands. */
-export type KeyModel = Readonly<{
+type KeyModel = Readonly<{
 	property: number
 	closure: number
 	toolchain: number
@@ -70,13 +70,13 @@ export type KeyModel = Readonly<{
 /** What an operation does to its key: records a pass or a failure, reads it, or overwrites its record with another's. */
 const ACTIONS = ["read", "pass", "fail", "corrupt"] as const
 
-export type Action = (typeof ACTIONS)[number]
+type Action = (typeof ACTIONS)[number]
 
 /** One operation on one key. */
-export type Operation = Readonly<{ key: KeyModel; action: Action }>
+type Operation = Readonly<{ key: KeyModel; action: Action }>
 
 /** A program: rounds of operations, each round on distinct keys and run at once. */
-export type Program = ReadonlyArray<ReadonlyArray<Operation>>
+type Program = ReadonlyArray<ReadonlyArray<Operation>>
 
 const edits: Gen<EditModel> = (source) => ({
 	mutant: source.draw(element([0, 1, 2] as const)),
@@ -125,7 +125,7 @@ const programs: Gen<Program> = array(
  * The two closure hashes and two content hashes a model key's fields choose between: its closure, its edit's file's
  * contents and mutants, and its toolchain's and environment's digests.
  */
-export type Hashes = Readonly<{
+type Hashes = Readonly<{
 	closures: readonly [ClosureHash, ClosureHash]
 	contents: readonly [ContentHash, ContentHash]
 	mutated: Readonly<Record<Mutant, ContentHash>>
@@ -195,13 +195,13 @@ const keyOf = (hashes: Hashes, key: KeyModel): VerdictKey => ({
  * What one key's record holds in the model: nothing (never passed, or cleared by a failure under its own key), a pass,
  * or a foreign text.
  */
-export type Held =
+type Held =
 	| Readonly<{ kind: "absent"; why: "never" | "cleared" }>
 	| Readonly<{ kind: "passed" }>
 	| Readonly<{ kind: "corrupt" }>
 
 /** What a read of a key answers: a pass, none, or a refusal of a record that is not its key's. */
-export type Answer = "passed" | "none" | "corrupt"
+type Answer = "passed" | "none" | "corrupt"
 
 /** Writes a record at a key's file whose text is not its key: another key's record, as a stray writer would. */
 const corrupted = Effect.fn("corrupted")(function* (directory: string, key: VerdictKey) {
@@ -276,7 +276,7 @@ export const gitBlobHashOf = Effect.fn("gitBlobHashOf")(function* (text: string)
 })
 
 /** What a repository identity exercises. */
-export type IdentitySituation =
+type IdentitySituation =
 	| "an empty identity"
 	| "an identity beyond ASCII"
 	| "an identity of several lines"
@@ -293,7 +293,7 @@ export const identitySituationsOf = (identity: string): ReadonlyArray<IdentitySi
 ]
 
 /** What a program exercises. */
-export type CacheSituation =
+type CacheSituation =
 	| "a pass read back"
 	| "a key never passed read as none"
 	| "a key read as none after a failure cleared its pass"

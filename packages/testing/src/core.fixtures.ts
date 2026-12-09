@@ -74,7 +74,7 @@ export const seededLengths: Gen<Readonly<{ seed: number; length: number }>> = (s
 })
 
 /** What a tape's length is, as the token property notes it. */
-export type TapeLength = "an empty tape" | "one value" | "several values"
+type TapeLength = "an empty tape" | "one value" | "several values"
 
 /** The length a tape of `values` has, as the token property notes it. */
 export const tapeLengthOf = (values: ReadonlyArray<number>): TapeLength =>
@@ -129,7 +129,7 @@ export const replayTokens: Gen<readonly [string, ReplayCase]> = (source) => {
 }
 
 /** What a replay token's suite, steering and values hold that its reading must survive. */
-export type TokenFeature =
+type TokenFeature =
 	| "unsteered"
 	| "steered, nothing pending"
 	| "steered, past the first digit"
@@ -187,13 +187,13 @@ const valueFeaturesOf = (replayed: ReplayCase): ReadonlyArray<TokenFeature> => {
 }
 
 /** A generator's shape, small enough to enumerate by hand: a range of whole numbers, a collection of a shape, or a pair. */
-export type Shape =
+type Shape =
 	| Readonly<{ kind: "int"; lo: number; hi: number }>
 	| Readonly<{ kind: "array"; item: Shape; min: number; max: number }>
 	| Readonly<{ kind: "pair"; first: Shape; second: Shape }>
 
 /** A value of a shape. */
-export type Shaped = number | ReadonlyArray<Shaped>
+type Shaped = number | ReadonlyArray<Shaped>
 
 /** A range of whole numbers within -3..3. */
 const rangeShape: Gen<Readonly<{ kind: "int"; lo: number; hi: number }>> = (source) => {
@@ -284,7 +284,7 @@ export const enumerationOf = (shape: Shape): ReadonlyArray<Shaped> => {
 }
 
 /** What a shape holds that its enumeration must order right. */
-export type EnumerationFeature =
+type EnumerationFeature =
 	| "a range across zero"
 	| "a range below zero"
 	| "a collection that may be empty"
@@ -327,7 +327,7 @@ export const COUNT_BUDGET_MILLIS = 40
  * A count beside a busy fiber: how many cases its space holds, past the 2,048 a count runs between two yields so the
  * busy fiber runs while it yields, and how much CPU the busy fiber then spends at once, past the count's whole budget.
  */
-export type BusyCount = Readonly<{ cases: number; busyMillis: number }>
+type BusyCount = Readonly<{ cases: number; busyMillis: number }>
 
 /** Counts of 2,049 to 20,000 cases beside a fiber that spends 41 to 80 ms of CPU at once. */
 export const busyCounts: Gen<BusyCount> = (source) => ({

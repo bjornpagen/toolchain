@@ -24,7 +24,7 @@ const SPECIFIERS = ["node:os", "os"] as const
  * namespace, which hold every value of the module. */
 const FORMS = ["named", "re-export", "type", "default", "namespace"] as const
 
-export type OsImport = Readonly<{
+type OsImport = Readonly<{
 	specifier: (typeof SPECIFIERS)[number]
 	form: (typeof FORMS)[number]
 	names: ReadonlyArray<Name>

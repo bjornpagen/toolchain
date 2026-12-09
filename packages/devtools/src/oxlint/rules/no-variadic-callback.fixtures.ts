@@ -8,7 +8,7 @@ import { RuleTester } from "oxlint/plugins-dev"
 import { noVariadicCallback } from "#oxlint/rules/no-variadic-callback.ts"
 
 /** A callee a case hands its builtin to, by whether it passes its callback more than the element. */
-export type Callee =
+type Callee =
 	| "an array's reduce"
 	| "an array's map"
 	| "Effect's Arr.reduce"
@@ -18,15 +18,10 @@ export type Callee =
 	| "a method named map on another receiver"
 
 /** A builtin a case hands its callee: three that read past their first argument, one that does not. */
-export type Builtin =
-	| "Math.max"
-	| "Number.parseInt"
-	| "parseInt"
-	| "String.fromCharCode"
-	| "Math.abs"
+type Builtin = "Math.max" | "Number.parseInt" | "parseInt" | "String.fromCharCode" | "Math.abs"
 
 /** A case: a callee, the builtin handed to it, and whether a binding of the builtin's holder shadows the global. */
-export interface CallCase {
+interface CallCase {
 	readonly callee: Callee
 	readonly builtin: Builtin
 	readonly shadowed: boolean
@@ -156,7 +151,7 @@ export const judged = (c: CallCase): Option.Option<string> => {
 }
 
 /** The situations a case reaches. */
-export type CallFeature =
+type CallFeature =
 	| "a passing callee handed a reading builtin"
 	| "a callee passing exactly its arguments"
 	| "a builtin of one argument"

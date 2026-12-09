@@ -120,7 +120,7 @@ export type Choice<U> =
 export type Apply<U> = (worker: number, choice: Choice<U>) => void
 
 /** The pool's scheduling state and its choices, for a pool of `workers` workers. */
-export type Scheduler<U extends Scheduled> = Readonly<{
+type Scheduler<U extends Scheduled> = Readonly<{
 	/** Queues a new unit, at its place in its property's queue (its round, then its id). */
 	enqueue: (unit: U) => void
 	/** Puts units back in the queue, each at its place in its property's queue (its round, then its id). */

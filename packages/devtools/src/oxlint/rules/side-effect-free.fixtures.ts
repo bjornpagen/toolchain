@@ -144,7 +144,7 @@ const ANYWHERE = [
 
 type Anywhere = (typeof ANYWHERE)[number]
 
-export type Refusal = (typeof INSIDE)[number] | Anywhere
+type Refusal = (typeof INSIDE)[number] | Anywhere
 
 const REFUSALS: Arr.NonEmptyReadonlyArray<Refusal> = [...INSIDE, ...ANYWHERE]
 
@@ -381,7 +381,7 @@ const REASSIGNED = `/* ${FIRST_MARK} */\nfunction again(value: number): number {
  * A program: its functions, whether it closes with the marks on no function (STRAYS) and with a marked function
  * assigned again, and its text and reports.
  */
-export type Program = Readonly<{
+type Program = Readonly<{
 	functions: Arr.NonEmptyReadonlyArray<Drawn>
 	stray: boolean
 	reassigned: boolean
@@ -441,7 +441,7 @@ const programOf =
 	}
 
 /** What a program holds, as the marked-function property names its situations. */
-export type Feature =
+type Feature =
 	| `${Refusal} in a marked function`
 	| `${Anywhere} outside a marked function`
 	| "a proven site in a marked function"
@@ -559,7 +559,7 @@ export const programs = aimed(anyProgram, {
 } satisfies Aims<Program, Feature>)
 
 /** A proof's own module: one form of each of its parts, and how many of them break the claim the options make. */
-export type Home = Readonly<{ code: string; reports: number; broken: boolean }>
+type Home = Readonly<{ code: string; reports: number; broken: boolean }>
 
 /** A part of the proof's module: the forms that keep the options' claim of it, then the forms that break it. */
 type Part = Readonly<{

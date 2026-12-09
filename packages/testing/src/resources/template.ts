@@ -175,7 +175,7 @@ export class DatabaseTemplate implements Template<Database> {
  * and the budget its open may spend (Template), which is no part of its identity: a budget restated is the same
  * template.
  */
-export type DatabaseTemplateSpec = Readonly<{
+type DatabaseTemplateSpec = Readonly<{
 	declaredIn: ImportMeta
 	name: string
 	content: Content

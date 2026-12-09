@@ -53,7 +53,7 @@ type Change = (typeof CHANGES)[number]
 export const KEY_SITUATIONS = [...PLACES, ...CHANGES] as const
 
 /** One case: where the kill's file lies, and what changes. */
-export type KeyCase = Readonly<{ place: Place; change: Change }>
+type KeyCase = Readonly<{ place: Place; change: Change }>
 
 /** Every place with every change. */
 export const keyCases: FiniteSpace<KeyCase> = finite((source) => ({

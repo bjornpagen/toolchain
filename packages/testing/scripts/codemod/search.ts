@@ -870,7 +870,7 @@ const keptOf = (
  * A case kept by value: its sketch, which `toolchain-test keep` finds in the property's space and turns into a replay
  * token, and why it is kept.
  */
-export type KeptCase = Readonly<{ value: ts.Expression; reason: ts.Expression }>
+type KeptCase = Readonly<{ value: ts.Expression; reason: ts.Expression }>
 
 /** Whether a space is a case list: element over a list, which no property's space may be. */
 const caseListOf = (module: Module, generator: ts.Expression): Step<void> => {

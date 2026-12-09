@@ -19,7 +19,7 @@ const REQUIRED = [
 ] as const
 
 /** A repository's turbo.json as the rule reads it: none, or one with or without a globalPassThroughEnv of names. */
-export type Turbo = Option.Option<Readonly<{ passThrough: Option.Option<ReadonlyArray<string>> }>>
+type Turbo = Option.Option<Readonly<{ passThrough: Option.Option<ReadonlyArray<string>> }>>
 
 /** Every turbo.json shape: none, no pass-through, and a pass-through of every subset of the roster. */
 export const turbos = finite((source): Turbo =>

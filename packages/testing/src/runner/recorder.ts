@@ -259,7 +259,7 @@ const recordingOf = (args: ReadonlyArray<string>, own: ReadonlySet<string>): Rec
 }
 
 /** What a read reads (runner/strace.ts KeyedRead's file-system kinds but `resolution`, which strace never reads). */
-export type RecordedKind = "file" | "directory" | "presence" | "link"
+type RecordedKind = "file" | "directory" | "presence" | "link"
 
 /**
  * A line of the record, its fields NUL-separated and NUL-ended (no path holds a NUL): the recorder installed in a

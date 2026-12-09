@@ -43,13 +43,13 @@ import { exitOf } from "#runner/pool.fixtures.ts"
 const runProgram = (checkout: CheckoutDir): string => `${checkout}/src/pg/hold.fixtures.ts`
 
 /** How a run ends: killed by SIGKILL to its unit, as a run's kill does, or stopped, as a run that ends does. */
-export type Ending = "killed" | "stopped"
+type Ending = "killed" | "stopped"
 
 /** Every ending, one each. */
 export const endings: Gen<Ending> = (source) => source.draw(element(["killed", "stopped"]))
 
 /** How two runs of one family end, one after the other: the first to end, and the last. */
-export type Endings = Readonly<{ first: Ending; last: Ending }>
+type Endings = Readonly<{ first: Ending; last: Ending }>
 
 /** Every pair of endings, one each. */
 export const endingPairs: Gen<Endings> = (source) => ({
@@ -94,7 +94,7 @@ const heldAsProgram = (checkout: string, states: string, width: number) =>
 	)
 
 /** A run as a property reads it: its unit, its program's process id and the processes of its holds. */
-export type Run = Readonly<{ unit: string; program: number; holds: ReadonlyArray<number> }>
+type Run = Readonly<{ unit: string; program: number; holds: ReadonlyArray<number> }>
 
 /** What the program's line says before its process's id once its family is held and every member brought up. */
 const readyLine = "ready "

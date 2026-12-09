@@ -24,7 +24,7 @@ import {
  * last window that it never runs (`unrun`: a shrink that reaches its minimum within its budget, a search a failure
  * stops), which every window's `ahead` counts, so the search ends (Scheduler.ended) with them still ahead.
  */
-export type DrawnProperty = Readonly<{
+type DrawnProperty = Readonly<{
 	caseMillis: number
 	windows: ReadonlyArray<number>
 	opening: number
@@ -33,13 +33,13 @@ export type DrawnProperty = Readonly<{
 }>
 
 /** A module of a drawn workload: what a worker spends importing it, once, and its properties. */
-export type DrawnModule = Readonly<{ importing: number; properties: ReadonlyArray<DrawnProperty> }>
+type DrawnModule = Readonly<{ importing: number; properties: ReadonlyArray<DrawnProperty> }>
 
 /**
  * A drawn workload: the pool's width at most, how long a worker takes to start, how long each unit holds its worker
  * beyond its case (its round trip), and its modules.
  */
-export type Workload = Readonly<{
+type Workload = Readonly<{
 	workers: number
 	starting: number
 	trip: number
@@ -184,7 +184,7 @@ export const tripBound: Gen<Workload> = (source) => {
  * a property on a worker cold and measuring nothing, outlast a further worker's start and import: a property no worker
  * ran has no measured work, so a chain that outlasts a worker's readying is what tells an idle worker to ready it.
  */
-export type ChainBeside = Readonly<{
+type ChainBeside = Readonly<{
 	rounds: number
 	roundMillis: number
 	cases: number
@@ -259,7 +259,7 @@ type SimWorker = {
  * What a simulated run did: each module's workers that imported it and each property's that opened it, each case's runs
  * by unit id, when each property's last case ended, and its end.
  */
-export type Ran = Readonly<{
+type Ran = Readonly<{
 	readiedBy: ReadonlyMap<string, ReadonlySet<number>>
 	openedBy: ReadonlyMap<string, ReadonlySet<number>>
 	runs: ReadonlyMap<number, number>
@@ -276,7 +276,7 @@ export type Ran = Readonly<{
  */
 export const FORKINGS = ["lazily", "whole"] as const
 
-export type Forking = (typeof FORKINGS)[number]
+type Forking = (typeof FORKINGS)[number]
 
 /**
  * Runs a workload on a simulated pool in virtual time, as runner/pool.ts drives the scheduler: the pool starts with one
@@ -658,7 +658,7 @@ export const spreadIn = (
  * window of `cases` cases of `caseMillis`, imported in `importing`, on up to `workers` workers that start in
  * `starting`.
  */
-export type LikeModules = Readonly<{
+type LikeModules = Readonly<{
 	modules: number
 	workers: number
 	cases: number
@@ -694,7 +694,7 @@ export const workloadOfLike = (like: LikeModules): Workload => ({
  * A queue as one message reads it: a property's measured mean case time, the pool's width, and the cases of each of
  * its queued units, oldest first (one, a case alone; more, a series' or a batch's).
  */
-export type MessageState = Readonly<{
+type MessageState = Readonly<{
 	meanMillis: number
 	workers: number
 	units: ReadonlyArray<number>
@@ -724,7 +724,7 @@ export const messageTaken = (state: MessageState): number => {
  * scheduler chooses (feedAll), each busy worker runs one step of its unit, and a chain's next unit is queued the step
  * its last ends, before any worker chooses again.
  */
-export type Chains = Readonly<{ workers: number; chains: ReadonlyArray<ReadonlyArray<number>> }>
+type Chains = Readonly<{ workers: number; chains: ReadonlyArray<ReadonlyArray<number>> }>
 
 /** Chains of unit steps: one to six workers, one to twelve chains of one to eight units of one step each. */
 export const unitChains: Gen<Chains> = (source) => ({
@@ -744,7 +744,7 @@ export const steppedChains: Gen<Chains> = (source) => ({
  * What a run of chains in counted steps came to: its makespan in steps, its work (every unit's steps), its longest
  * chain (its units' steps), and how many units ran.
  */
-export type Stepped = Readonly<{ makespan: number; work: number; longest: number; ran: number }>
+type Stepped = Readonly<{ makespan: number; work: number; longest: number; ran: number }>
 
 /** Runs `chains` on a pool in counted steps (Chains), every module held by every worker from the first step. */
 export const stepped = ({ workers, chains }: Chains): Stepped => {

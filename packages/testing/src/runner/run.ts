@@ -76,7 +76,7 @@ import { runWorkers, widthOf } from "#workers.ts"
  * as its pools saw it (runner/pool.ts Observed): whether its verdict depends on something its key does not hold, and
  * what the property itself does.
  */
-export type PropertyRun = Readonly<{
+type PropertyRun = Readonly<{
 	id: PropertyId
 	stack: Stack
 	label: string
@@ -135,7 +135,7 @@ export type Conduct = "clean" | "reading" | "spawning" | "observing"
  * each a module path or a directory of them (a prefix of a module's path), or a property identity
  * (`<module>#<export>`, which names a family's every member too).
  */
-export type RunRequest = Readonly<{
+type RunRequest = Readonly<{
 	root: string
 	seedOf: (id: PropertyId) => Seed
 	conductOf: (id: PropertyId) => Conduct

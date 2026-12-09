@@ -8,14 +8,14 @@ import { RuleTester } from "oxlint/plugins-dev"
 import { grizzleStarImports, messageOf } from "#oxlint/rules/grizzle-star-imports.ts"
 
 /** A module a case reaches: grizzle's root and two of its entries, and a module of another package beside them. */
-export type Module =
+type Module =
 	| "@bjornpagen/grizzle"
 	| "@bjornpagen/grizzle/runtime"
 	| "@bjornpagen/grizzle/http"
 	| "@bjornpagen/grizzle-text/base/result"
 
 /** The shape a case reaches its module in. */
-export type Shape =
+type Shape =
 	| "a namespace under the entry's name"
 	| "a type-only namespace under the entry's name"
 	| "a namespace under another name"
@@ -39,7 +39,7 @@ export type Shape =
 	| "a name read as JSX"
 
 /** A case: the module and the shape it is reached in. */
-export interface ImportCase {
+interface ImportCase {
 	readonly module: Module
 	readonly shape: Shape
 }
@@ -222,7 +222,7 @@ const expectedOf = (c: ImportCase): Written => {
 }
 
 /** The situations a case reaches. */
-export type ImportFeature =
+type ImportFeature =
 	| "the entry's one form"
 	| "a refused import, fixed"
 	| "a refused import, reported alone"

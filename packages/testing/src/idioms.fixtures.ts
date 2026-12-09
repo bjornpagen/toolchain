@@ -148,7 +148,7 @@ type Reaching = Readonly<{
 /** The kinds of generator the reach search draws. */
 export const REACHING_KINDS = ["int", "bigint", "double", "double or special"] as const
 
-export type ReachingKind = (typeof REACHING_KINDS)[number]
+type ReachingKind = (typeof REACHING_KINDS)[number]
 
 /**
  * The least chance a random search draws one of a wide decision's ends, or the value one step in from its high end: a
@@ -249,7 +249,7 @@ export const arrangementsModel = <A>(
 }
 
 /** A unique array's case: how many keys its key generator holds, whether each item carries a tail, its size, its seed. */
-export type UniqueCase = Readonly<{ keys: number; projected: boolean; size: Size; seed: number }>
+type UniqueCase = Readonly<{ keys: number; projected: boolean; size: Size; seed: number }>
 
 export const uniqueCase: Gen<UniqueCase> = (source) => {
 	const keys = source.draw(int(1, 6))
@@ -486,7 +486,7 @@ export const compositionBox: Gen<Readonly<{ total: number; parts: number }>> = (
 })
 
 /** A boundary value's feature: live, stale from a closed scope, or wild of a kind. */
-export type BoundaryFeature = DrawnFeature<"closed scope">
+type BoundaryFeature = DrawnFeature<"closed scope">
 
 /** A boundary value: live, stale from a closed scope, or wild. */
 type Boundary = Drawn<number, "closed scope">
@@ -642,7 +642,7 @@ export const corruptionCase: Gen<
 
 /** A class as written: whether it is negated, and its items, each a character or a range from its low end to its high,
  * drawn from one window of letters or one of astral characters, so no item writes `]`, `\`, `^` or `-`. */
-export type WrittenClass = Readonly<{
+type WrittenClass = Readonly<{
 	negated: boolean
 	items: ReadonlyArray<readonly [low: number, high: number]>
 }>
@@ -699,7 +699,7 @@ export const writtenOut = (written: WrittenClass): ReadonlyArray<string> => {
 const UNHONOURED = ["a+", "a*", "a{2,}", "(a)\\1", "\\bx", "\\p{L}"] as const
 
 /** One piece of a drawn pattern: a class repeated within bounds, a letter, an optional letter, or a construct refused. */
-export type PatternPiece =
+type PatternPiece =
 	| Readonly<{ kind: "class"; written: WrittenClass; min: number; max: number }>
 	| Readonly<{ kind: "literal"; letter: string }>
 	| Readonly<{ kind: "option"; letter: string }>

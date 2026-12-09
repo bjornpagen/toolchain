@@ -25,7 +25,7 @@ const os = process.getBuiltinModule("node:os")
 const path = process.getBuiltinModule("node:path")
 
 /** A process of the synthetic /proc: its pid, command, parent, start, title, the sockets it holds and its children. */
-export type SyntheticProcess = Readonly<{
+type SyntheticProcess = Readonly<{
 	pid: string
 	command: string
 	parent: string
@@ -190,7 +190,7 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
  * sock_diag states as a peer of inode 0 (runner/backends.ts FORMAT), its server's accept queue holding it; or one whose
  * connected dump met it before its accept and whose listening dump after, no accept queue holding it.
  */
-export type FirstReading =
+type FirstReading =
 	| "no reading"
 	| "its peer not accepted yet"
 	| "its peer accepted between the table's two dumps"
@@ -296,7 +296,7 @@ export const treesGen: Gen<ReadonlyArray<boolean>> = array(boolean, { min: 1, ma
  * oldest or the newest guard still waiting is interrupted, its ask withdrawn; or the helper answers the reading out, a
  * step that does nothing when none is out.
  */
-export type ReadingStep = "ask" | "answer" | "withdraw the oldest" | "withdraw the newest"
+type ReadingStep = "ask" | "answer" | "withdraw the oldest" | "withdraw the newest"
 
 /** A script of one to five steps, every step any of the four (ReadingStep). */
 export const scriptsGen: Gen<ReadonlyArray<ReadingStep>> = array(
@@ -335,7 +335,7 @@ export const neverAnsweringSs = (
 }
 
 /** How a program ended: its exit code, the signal that ended it, and what it reported (endsWithItsWork). */
-export type Ended = Readonly<{ code: number | null; signal: string | null; said: string }>
+type Ended = Readonly<{ code: number | null; signal: string | null; said: string }>
 
 /**
  * The program `args` run by Node with the hardened flags, in `env`, with `report` as its last argument, the file it
@@ -471,7 +471,7 @@ if (import.meta.main) {
  * registrant registers it, or the oldest or the newest registrant still holding it lets it go, a step that does nothing
  * when none holds it.
  */
-export type Registration = "register" | "let the oldest go" | "let the newest go"
+type Registration = "register" | "let the oldest go" | "let the newest go"
 
 /** A script of one to five steps, every step any of the three (Registration). */
 export const registrationsGen: Gen<ReadonlyArray<Registration>> = array(

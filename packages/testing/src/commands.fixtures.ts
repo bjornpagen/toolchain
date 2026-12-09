@@ -21,7 +21,7 @@ import type { Verdict as SearchVerdict } from "#runner/protocol.ts"
 import { generate, recorder } from "#source.ts"
 import { fullSwarm, type Presence, type Swarm, swarm } from "#swarm.ts"
 
-export type Queue = ReadonlyArray<number>
+type Queue = ReadonlyArray<number>
 
 export type QueueParameters = Readonly<{
 	push: number
@@ -89,7 +89,7 @@ export const QUEUE = queueOf(EVEN, int(0, 9))
  * How a ring buffer is built: where its reads wrap (its capacity when right, short of it when wrong) and whether it
  * overwrites its oldest value when full rather than refusing the push.
  */
-export type Build = Readonly<{ wrap: number; overwrites: boolean }>
+type Build = Readonly<{ wrap: number; overwrites: boolean }>
 
 /** A ring buffer built right. */
 export const rightly: Build = { wrap: CAPACITY, overwrites: false }
@@ -192,7 +192,7 @@ export const foldOf = (
 	)
 
 /** A program's final state and its steps' verdicts, by the fold. */
-export type Folded = Readonly<{
+type Folded = Readonly<{
 	model: Queue
 	verdicts: ReadonlyArray<Verdict<Queue, QueueRefusal>>
 }>

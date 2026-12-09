@@ -25,7 +25,7 @@ import {
 type PackFeature = "a repository with the properties pack" | "a repository without it"
 
 /** What a file or a repository of the gates' grammar is, as repositoryFindings names its situations. */
-export type Feature =
+type Feature =
 	| "a plant"
 	| "a shard"
 	| "a Vitest configuration by its name"
@@ -43,7 +43,7 @@ export type Feature =
 	| PackFeature
 
 /** What a file or a repository of the runner grammar is, as orphanFindings names its situations. */
-export type RunnerFeature =
+type RunnerFeature =
 	| "a test module its runner includes"
 	| "a test module its runner's include misses"
 	| "a test module under a nested runner"
@@ -454,7 +454,7 @@ const OVERRIDES = [
 ] as const satisfies ReadonlyArray<readonly [Override, boolean]>
 
 /** A repository: its files, its oxlint overrides, and whether it runs the properties pack. */
-export type Repository<F extends string = Feature> = Readonly<{
+type Repository<F extends string = Feature> = Readonly<{
 	files: ReadonlyArray<File<F>>
 	overrides: ReadonlyArray<readonly [override: Override, below: boolean]>
 	properties: boolean
@@ -803,7 +803,7 @@ const ROOT = import.meta.dirname
 const LINT_CONFIG = "oxlint.config.ts"
 
 /** What the gate makes of a repository: the findings, each its path, line and rule, in order; or the file it fails on. */
-export type Outcome = Result.Result<ReadonlyArray<string>, string>
+type Outcome = Result.Result<ReadonlyArray<string>, string>
 
 const located = (path: string, line: number, rule: string): string =>
 	`${path}:${String(line)} ${rule}`

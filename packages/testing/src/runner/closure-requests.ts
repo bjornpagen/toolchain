@@ -20,7 +20,7 @@ import { ModuleClosure, NeedFailed } from "#runner/services.ts"
 export const walkOf = (module: string): string => `the run's closure walk of ${module}`
 
 /** A worker's ModuleClosure, and where the worker's message loop hands it the parent's answers. */
-export type AskedClosures = Readonly<{
+type AskedClosures = Readonly<{
 	service: Context.Service.Shape<typeof ModuleClosure>
 	answered: (module: string, answer: ClosureAnswer) => Effect.Effect<void>
 }>

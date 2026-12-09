@@ -732,7 +732,7 @@ export type Shrinking =
 
 /** The witnesses a coverage verdict was judged on: an exploration's floor and steered cases, or an exhaustion's every
  * case. */
-export type Witnessed =
+type Witnessed =
 	| Readonly<{ kind: "streams"; floor: number; steered: number }>
 	| Readonly<{ kind: "space"; cases: number }>
 

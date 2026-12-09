@@ -135,7 +135,7 @@ const isVitest = (
  * its services, outermost first; whether it.effect there runs under the test services (TestClock, TestConsole); and the
  * name the registering `it` is bound to there.
  */
-export type Frame = Readonly<{
+type Frame = Readonly<{
 	names: ReadonlyArray<string>
 	layers: ReadonlyArray<ts.Expression>
 	testServices: boolean

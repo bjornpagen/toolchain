@@ -32,7 +32,7 @@ const ACTS = [
 	"a traced child that reads a file and outlives its unit"
 ] as const
 
-export type Act = (typeof ACTS)[number]
+type Act = (typeof ACTS)[number]
 
 /** Every case: each act. */
 export const acts = finite((source): Act => source.draw(element(ACTS)))

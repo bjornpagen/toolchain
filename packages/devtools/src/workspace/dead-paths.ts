@@ -121,7 +121,7 @@ const lineOf = (text: string, needle: string): number =>
 /** What the dead-paths gate reads: the repository's root and files (by their path from the root), the globs of its
  * oxlint configuration's overrides beside the preset's own, the paths its side-effect-free options list modules at, its
  * exceptions, and the two configuration files' texts and paths, which a finding points into. */
-export type Stated = Readonly<{
+type Stated = Readonly<{
 	root: string
 	files: ReadonlyArray<string>
 	lint: Readonly<{

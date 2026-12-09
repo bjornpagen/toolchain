@@ -319,7 +319,7 @@ export type PoolSpec = Readonly<{
  * holder idle in a transaction, which the mutated guard never ended (trunk@toolchain, 2026-11-22); a kill of pool.ts
  * that forked workers undetached held one 25 minutes and more (lane SLOP-FIXER-2, the same day).
  */
-export type Bounding = "summed" | "per case"
+type Bounding = "summed" | "per case"
 
 /**
  * The pool as a run uses it: the evaluator every search shares; `retire`, which tells every worker a property's search
@@ -336,7 +336,7 @@ export type Bounding = "summed" | "per case"
  * unsampled), its property not readied for it; nothing else stops, so every finished case's verdict and any failure
  * stand, and a search's next round reads the cut (Evaluator `sampling`).
  */
-export type Pool = Readonly<{
+type Pool = Readonly<{
 	evaluator: Evaluator
 	cut: Effect.Effect<void>
 	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>

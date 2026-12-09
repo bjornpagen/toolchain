@@ -8,7 +8,7 @@ import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
  */
 
 /** How a drawn package states its runner config. */
-export type Stated = "none" | "conditions" | "broken"
+type Stated = "none" | "conditions" | "broken"
 
 /** Every way a package states its config, each drawn once. */
 export const statings = finite((source) =>

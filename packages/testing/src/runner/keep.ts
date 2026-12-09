@@ -285,7 +285,7 @@ const drawOn = (space: Gen<unknown>, fixed: ReadonlyArray<number>): Drawn => {
 }
 
 /** What the search found: the tape the space draws the target from, or why it found none. */
-export type Kept =
+type Kept =
 	| Readonly<{ kind: "found"; values: Float64Array }>
 	| Readonly<{ kind: "unfound"; why: string }>
 

@@ -72,7 +72,7 @@ const fixtureCluster: PgClusterSpec = {
 export const fixtureServices = PgCluster.layer(fixtureCluster)
 
 /** The services a property about the resources themselves runs their internals under, from its worker's need context. */
-export type Services = Context.Context<PgCluster | ModuleClosure | WorkerIndex | RunValues>
+type Services = Context.Context<PgCluster | ModuleClosure | WorkerIndex | RunValues>
 
 /** A need giving each case its worker's services, so a check can open templates and pools itself. */
 export const services: Need<Services> = {
@@ -500,7 +500,7 @@ export const derivedTemplate = (origin: DatabaseTemplate, token: string) =>
  * collations of a UTF-8 codeset) or a name no system has (`zz` letters, a territory and a UTF-8 codeset), and two texts
  * of letters in both cases, a hyphen, a space and an accented letter, which a locale may order unlike their code points.
  */
-export type LocaleCase = Readonly<{
+type LocaleCase = Readonly<{
 	known: boolean
 	pick: number
 	unknown: string

@@ -11,10 +11,10 @@ const VALUES = [0, 1, 2] as const
 
 const KINDS = ["eq", "atMost", "atLeast"] as const
 
-export type Kind = (typeof KINDS)[number]
+type Kind = (typeof KINDS)[number]
 
 /** A matcher of the box, as data: its kind and its bound. */
-export type Spec = Readonly<{ kind: Kind; k: number }>
+type Spec = Readonly<{ kind: Kind; k: number }>
 
 /** The matcher a spec names. */
 export const specMatcher = (s: Spec): Matcher<number> =>
@@ -143,7 +143,7 @@ export const ASSERTIONS = ["a passing assertion", "a failing assertion"] as cons
 const LEAVES = [0, -0, 1n, "a"] as const
 
 /** A container of the box, as data: its kind and its members, built into two values that differ only in order. */
-export type Shape =
+type Shape =
 	| Readonly<{ kind: "leaf"; value: (typeof LEAVES)[number] }>
 	| Readonly<{ kind: "list" | "object" | "map" | "set"; members: ReadonlyArray<Shape> }>
 

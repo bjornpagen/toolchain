@@ -2,7 +2,7 @@ import { Array as Arr, String as Str } from "effect"
 import { element, finite } from "#gen.ts"
 
 /** A stale derivation paragraph and what stands around it in its comment, as data. */
-export type DocCase = Readonly<{
+type DocCase = Readonly<{
 	count: (typeof COUNTS)[number]
 	clause: (typeof CLAUSES)[number]
 	rest: (typeof RESTS)[number]

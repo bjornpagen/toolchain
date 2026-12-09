@@ -27,7 +27,7 @@ export type Coverage = ReadonlyArray<Profiler.ScriptCoverage>
  * answered in the turn that asks it: a session connected on the process's own thread answers each post before it
  * returns (node:inspector Session.connect).
  */
-export type Counting = Readonly<{
+type Counting = Readonly<{
 	mode: "calls" | "blocks"
 	restart: () => void
 	take: () => Coverage

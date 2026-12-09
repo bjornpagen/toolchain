@@ -42,17 +42,17 @@ import {
 /** A condition a conditional map is keyed by: the runner config's own, one Node sets on every import, one it never sets. */
 const CONDITIONS = ["custom", "import", "require"] as const
 
-export type Condition = (typeof CONDITIONS)[number]
+type Condition = (typeof CONDITIONS)[number]
 
 /** The external packages, each with a lockfile entry; `ext-a` may depend on `ext-b`. */
 const EXTERNALS = ["ext-a", "ext-b"] as const
 
-export type External = (typeof EXTERNALS)[number]
+type External = (typeof EXTERNALS)[number]
 
 /** Built-ins by specifier, each with a value it exports, `fs` named bare. */
 const BUILTINS = ["node:path", "fs", "node:url"] as const
 
-export type Builtin = (typeof BUILTINS)[number]
+type Builtin = (typeof BUILTINS)[number]
 
 /** The forms an import or re-export takes: the runtime ones load their module, the type-only ones Node erases. */
 const RUNTIME_FORMS = [
@@ -67,10 +67,10 @@ const RUNTIME_FORMS = [
 
 const TYPE_FORMS = ["type", "type-reexport", "type-star"] as const
 
-export type Form = (typeof RUNTIME_FORMS)[number] | (typeof TYPE_FORMS)[number]
+type Form = (typeof RUNTIME_FORMS)[number] | (typeof TYPE_FORMS)[number]
 
 /** How an import names its target. A conditional route carries the modules its map chooses between. */
-export type Route =
+type Route =
 	| Readonly<{ kind: "relative" | "own" | "export" | "alias"; module: number }>
 	| Readonly<{
 			kind: "pick" | "choose"
@@ -82,15 +82,15 @@ export type Route =
 	| Readonly<{ kind: "builtin"; builtin: Builtin }>
 
 /** One import statement: code by a route in a form, or the package's JSON module, by a relative path or `#own/*`. */
-export type Import =
+type Import =
 	| Readonly<{ kind: "code"; route: Route; form: Form }>
 	| Readonly<{ kind: "data"; via: "relative" | "own" }>
 
 /** A module: in the library package or the root's, and its imports in order. */
-export type Module = Readonly<{ library: boolean; imports: ReadonlyArray<Import> }>
+type Module = Readonly<{ library: boolean; imports: ReadonlyArray<Import> }>
 
 /** A generated workspace: its modules, whether the runner config sets `custom`, and whether ext-a depends on ext-b. */
-export type Workspace = Readonly<{
+type Workspace = Readonly<{
 	modules: Arr.NonEmptyReadonlyArray<Module>
 	configured: boolean
 	chain: boolean
@@ -294,14 +294,14 @@ export const workspaces: Gen<Workspace> = (source) => {
 }
 
 /** What a closure test touches between two hashings: nothing, one module, one data file, or one lockfile entry. */
-export type Touch =
+type Touch =
 	| Readonly<{ kind: "nothing" }>
 	| Readonly<{ kind: "module"; module: number }>
 	| Readonly<{ kind: "data"; library: boolean }>
 	| Readonly<{ kind: "lock"; external: External }>
 
 /** A workspace and one touch of it. */
-export type TouchedWorkspace = Readonly<{ workspace: Workspace; touch: Touch }>
+type TouchedWorkspace = Readonly<{ workspace: Workspace; touch: Touch }>
 
 /** A workspace and a touch drawn for it. */
 export const touchedWorkspaces: Gen<TouchedWorkspace> = (source) => {
@@ -324,10 +324,10 @@ export const touchedWorkspaces: Gen<TouchedWorkspace> = (source) => {
  * What changes between two hashings of a workspace's module closures as a pool reads them (runner/module-closure.ts): a
  * touch (`Touch`), whose module edit keeps the module's imports, or a module whose imports are drawn again.
  */
-export type Change = Touch | Readonly<{ kind: "imports"; module: number; workspace: Workspace }>
+type Change = Touch | Readonly<{ kind: "imports"; module: number; workspace: Workspace }>
 
 /** A workspace and one change of it. */
-export type Changed = Readonly<{ workspace: Workspace; change: Change }>
+type Changed = Readonly<{ workspace: Workspace; change: Change }>
 
 /** A workspace and a change drawn for it: a touch, or one module's imports drawn again. */
 export const changedWorkspaces: Gen<Changed> = (source) => {
@@ -385,7 +385,7 @@ export const changedModuleOf = (
 }
 
 /** What a change is, as a situation of the module closures a pool reads. */
-export type ChangeSituation =
+type ChangeSituation =
 	| "nothing changed"
 	| "a module's text, its imports kept"
 	| "a module's imports"
@@ -713,7 +713,7 @@ const conditionsOf = (workspace: Workspace): ReadonlyArray<string> =>
 const RUNTIME = "node test"
 
 /** What hashing a closure runs on: the native parser and SHA-256 from Node's crypto. */
-export type Hashing = Readonly<{
+type Hashing = Readonly<{
 	syntax: Context.Service.Shape<typeof ModuleSyntax>
 	digest: Context.Service.Shape<typeof Digest.Digest>
 }>
@@ -807,7 +807,7 @@ export const moduleUrlOf = (directory: string, workspace: Workspace, index: numb
 	pathToFileURL(`${directory}/${modulePathOf(workspace, index)}`).href
 
 /** What a workspace exercises of the module closures a need reads. */
-export type ModuleSituation = "a module of the library package" | "a module in an import cycle"
+type ModuleSituation = "a module of the library package" | "a module in an import cycle"
 
 /** The situations a workspace's modules reach, by the model. */
 export const moduleSituationsOf = (workspace: Workspace): ReadonlyArray<ModuleSituation> => [
@@ -829,7 +829,7 @@ export const moduleSituationsOf = (workspace: Workspace): ReadonlyArray<ModuleSi
 ]
 
 /** What Node loaded from the repository's own files when it ran one entry: files, external packages, built-ins. */
-export type Loads = Readonly<{
+type Loads = Readonly<{
 	files: ReadonlyArray<string>
 	packages: ReadonlyArray<string>
 	builtins: ReadonlyArray<string>
@@ -1014,7 +1014,7 @@ export const aimedWorkspaces = aimed<Workspace, LoadSituation>(workspaces, {
 })
 
 /** What a workspace exercises of what Node loads from its module 0, by the model. */
-export type LoadSituation =
+type LoadSituation =
 	| "a type-only import Node never loads"
 	| "an inline type import that loads its module"
 	| "an import cycle"
@@ -1089,7 +1089,7 @@ export const loadSituationsOf = (workspace: Workspace): ReadonlyArray<LoadSituat
 }
 
 /** What a touch does to one root's closure, by the model. */
-export type HashSituation =
+type HashSituation =
 	| "nothing touched"
 	| "a module's own edit"
 	| "an edit reached through another module"

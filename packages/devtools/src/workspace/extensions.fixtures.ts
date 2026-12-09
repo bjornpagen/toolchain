@@ -12,7 +12,7 @@ import { tsOnlyExtensionFindings } from "#workspace/extensions.ts"
  */
 
 /** What a file or a JSON file's pieces are in a repository, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a TypeScript file"
 	| "a JavaScript file"
 	| "a loader that stands whole"
@@ -95,7 +95,7 @@ type Loaded = Readonly<{
 }>
 
 /** A repository: its files of every extension, and its JSON files with their pieces. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	files: ReadonlyArray<readonly [path: string, refused: boolean]>
 	loaded: ReadonlyArray<Loaded>
 }>

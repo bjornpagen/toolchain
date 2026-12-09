@@ -13,7 +13,7 @@ import type { CheckoutDir } from "#mutate/checkout.ts"
  * What one cgroup of a process's ancestry states in its cpu.max: nothing, the file absent (its parent enables no cpu
  * controller for it); no quota, `max <period>`; or a quota of `quota` microseconds a `period`.
  */
-export type Limit =
+type Limit =
 	| Readonly<{ kind: "none" }>
 	| Readonly<{ kind: "unbounded"; period: number }>
 	| Readonly<{ kind: "quota"; quota: number; period: number }>
@@ -23,7 +23,7 @@ export type Limit =
  * it holds); the cpu.max of each cgroup of its ancestry, its own first and the hierarchy's root last, so its cgroup lies
  * `levels.length - 1` deep; and whether its /proc/self/cgroup names a cgroup v1 hierarchy before the unified one.
  */
-export type Tree = Readonly<{
+type Tree = Readonly<{
 	runs: Arr.NonEmptyReadonlyArray<readonly [first: number, count: number]>
 	levels: Arr.NonEmptyReadonlyArray<Limit>
 	legacy: boolean
@@ -146,7 +146,7 @@ export const treeWritten = (tree: Tree) =>
  * A unit's own limits in a live case: its quota as systemd's CPUQuota states it, a percent of one CPU, and the CPUs of
  * its affinity (CPUAffinity, from CPU 0), each where it states one.
  */
-export type UnitLimits = Readonly<{ quota: Option.Option<number>; affinity: Option.Option<number> }>
+type UnitLimits = Readonly<{ quota: Option.Option<number>; affinity: Option.Option<number> }>
 
 /**
  * Every live case: a quota of half a CPU, one or two, or none, and an affinity of one or two CPUs or none, each a bound

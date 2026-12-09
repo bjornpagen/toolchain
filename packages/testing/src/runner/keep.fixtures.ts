@@ -7,7 +7,7 @@ import { array, codePoint, type Gen, int, map, oneOf } from "#gen.ts"
  * of the text pins), or a choice of two arms that print alike until a digit is drawn (`before` and a digit, or a
  * digit and `after`), whose simplest draws a target tells apart only by their completions.
  */
-export type Part =
+type Part =
 	| Readonly<{ kind: "spelled"; lo: number; hi: number }>
 	| Readonly<{ kind: "arm"; before: string; after: string }>
 

@@ -190,7 +190,7 @@ const requirementAt = (place: number): Requirement => Arr.getUnsafe(REQUIREMENTS
  * A drawn turns search: it requires the first `pending` requirements, steers every `window` cases, runs a floor of
  * `floor` cases and a steered budget of `budget`, and its cases reach the requirement they aim at sometimes or never.
  */
-export type TurnShape = Readonly<{
+type TurnShape = Readonly<{
 	pending: number
 	window: number
 	floor: number
@@ -210,7 +210,7 @@ export const turnShapes: Gen<TurnShape> = (source) => ({
 type Turned = Readonly<{ value: number; aim: Option.Option<number> }>
 
 /** What a turns search's case was aimed at, and whether it reached (noted) that requirement. */
-export type Seen = Readonly<{ aim: Option.Option<number>; noted: boolean }>
+type Seen = Readonly<{ aim: Option.Option<number>; noted: boolean }>
 
 const turnedBy =
 	(aim: Option.Option<number>): Gen<Turned> =>

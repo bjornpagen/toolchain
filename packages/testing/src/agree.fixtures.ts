@@ -21,7 +21,7 @@ export const COMPARISONS = [
 	"set of sets"
 ] as const
 
-export type Comparison = (typeof COMPARISONS)[number]
+type Comparison = (typeof COMPARISONS)[number]
 
 /** A side's answer: a few small whole numbers. */
 export type Answer = ReadonlyArray<number>

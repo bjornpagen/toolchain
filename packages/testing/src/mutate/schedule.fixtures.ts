@@ -20,14 +20,14 @@ const COVERAGES = ["none", "calls", "blocks"] as const
  * workers' coverage serves each in (property.ts Property coverage): blocks where it guides its search by blocks, calls
  * where its needs count calls, none otherwise.
  */
-export type DrawnStage = Readonly<{
+type DrawnStage = Readonly<{
 	properties: Arr.NonEmptyReadonlyArray<
 		Readonly<{ name: string; red: boolean; coverage: CoverageMode }>
 	>
 }>
 
 /** A case: the pool's width, the trials, each its stages, and how they share the pool. */
-export type Schedule = Readonly<{
+type Schedule = Readonly<{
 	width: Width
 	trials: ReadonlyArray<Arr.NonEmptyReadonlyArray<DrawnStage>>
 	sharing: Sharing

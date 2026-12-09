@@ -21,7 +21,7 @@ import { noPlant, PLANT_HEADERS, PLANT_TAG } from "#oxlint/rules/no-plant.ts"
  */
 
 /** What a comment is, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a tag cited"
 	| "a prose header cited"
 	| "a comment that cites none"
@@ -132,7 +132,7 @@ const written = (one: Said, at: number): string => {
 }
 
 /** A program: its text, the reports the contract gives it, and its comments. */
-export type Program = Readonly<{ code: string; reports: number; comments: ReadonlyArray<Said> }>
+type Program = Readonly<{ code: string; reports: number; comments: ReadonlyArray<Said> }>
 
 export const programs: Gen<Program> = (source) => {
 	const comments = source.draw(array(said, { min: 1, max: 3 }))

@@ -23,7 +23,7 @@ type IncludedId = (typeof included)[number]
  * An argument a command takes and what it names of the scratch package, by the specification: the included properties
  * it names, or why it names none.
  */
-export type Named = Readonly<
+type Named = Readonly<
 	| { text: string; kind: "names"; ids: Arr.NonEmptyReadonlyArray<IncludedId> }
 	| { text: string; kind: "unnamed"; why: string }
 >
@@ -77,7 +77,7 @@ const roster: Arr.NonEmptyReadonlyArray<Named> = [
 export const selections = subset(roster, { min: 0, max: 3 })
 
 /** What a load of the scratch package must give back: the properties named, in discovery order, or the refusal. */
-export type Loaded =
+type Loaded =
 	| Readonly<{ kind: "loaded"; ids: ReadonlyArray<string> }>
 	| Readonly<{ kind: "refused"; path: string; message: string }>
 
@@ -170,7 +170,7 @@ export const writtenPackage = (directory: string) =>
 	})
 
 /** What a drawn selection reaches, each a note of the property's. */
-export type Situation =
+type Situation =
 	| "no argument, every property"
 	| "every argument names a property"
 	| "an argument not in the include"

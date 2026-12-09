@@ -18,19 +18,19 @@ const SEARCHED = [
 ] as const
 
 /** How a judgedAlone case's search ended (SEARCHED). */
-export type Searched = (typeof SEARCHED)[number]
+type Searched = (typeof SEARCHED)[number]
 
 /** What a token does judged alone: passes, fails as its finding did, or fails otherwise (a finding of another kind). */
 const ALONE = ["passes", "fails so", "fails otherwise"] as const
 
 /** What a token does judged alone (ALONE). */
-export type Alone = (typeof ALONE)[number]
+type Alone = (typeof ALONE)[number]
 
 /**
  * A judgedAlone case: the tokens its shrink held, t0 to t<held - 1> in the order it held them; how its search ended,
  * naming the token at `at`, the last it held or one it never held; and what each of t0 to t<held> does judged alone.
  */
-export type AloneCase = Readonly<{
+type AloneCase = Readonly<{
 	held: number
 	searched: Searched
 	at: number
@@ -250,7 +250,7 @@ export const expectedOf = (
  * failed before it in its worker, so its shrink, run in that worker, reaches 0, which passes alone, and every case it
  * held at 500 or more fails alone; `alone` fails where its value is at least 500, whatever ran before it.
  */
-export type Planted = "carried" | "alone"
+type Planted = "carried" | "alone"
 
 /** Each planted property, `alone` the simpler. */
 export const plantedSpace: Space<Planted> = map(boolean, (carried): Planted =>

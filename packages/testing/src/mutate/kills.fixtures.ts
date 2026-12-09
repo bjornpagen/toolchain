@@ -23,7 +23,7 @@ export const KILL_NAMES = [
 	"a file not in the checkout"
 ] as const
 
-export type KillName = (typeof KILL_NAMES)[number]
+type KillName = (typeof KILL_NAMES)[number]
 
 /** Each kill a case draws from. */
 export const KILLS: Readonly<Record<KillName, Kill>> = {
@@ -50,7 +50,7 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
  */
 export const CHECKS = ["direct", "child", "broken"] as const
 
-export type CheckKind = (typeof CHECKS)[number]
+type CheckKind = (typeof CHECKS)[number]
 
 /** A case: the property's check, how its workers load the code, and its kills. */
 export type Gate = Readonly<{

@@ -66,7 +66,7 @@ const burn = (millis: number): Effect.Effect<void> =>
 	})
 
 /** A slow case's shape: how many bursts of CPU, each how long, with how long a stall on the live clock after each. */
-export type Slow = Readonly<{ bursts: number; burstMillis: number; stallMillis: number }>
+type Slow = Readonly<{ bursts: number; burstMillis: number; stallMillis: number }>
 
 /** The deadline the slow shapes run under, in milliseconds. */
 export const SLOW_DEADLINE = 3000
@@ -121,7 +121,7 @@ process.stdin.on("end", () => process.exit(0))`
 
 /** What a reading of this process's tree saw while its working child was alive: the child's CPU as the child stated it,
  * and the tree's CPU since the work began, both in milliseconds. */
-export type ChildSeen = Readonly<{ childCpu: number; treeCpu: number }>
+type ChildSeen = Readonly<{ childCpu: number; treeCpu: number }>
 
 /**
  * Begins a case's work, starts a working child that spends `burnMillis` of CPU, and once the child says how much it
@@ -194,7 +194,7 @@ child.stdout.on("data", (chunk) => {
  * What a work begun in a process whose Node began late saw of a child started before the work: how far the work's CPU
  * passed the process's own (ms; at most none where the child is no part of the work) and the child's CPU then (ms).
  */
-export type LateSeen = Readonly<{ excess: number; childCpu: number }>
+type LateSeen = Readonly<{ excess: number; childCpu: number }>
 
 /**
  * Starts a process whose Node begins `delaySeconds` after the kernel starts it (a shell that sleeps, then becomes Node,
@@ -242,7 +242,7 @@ export const lateSeen = (delaySeconds: number): Effect.Effect<LateSeen> =>
 export const STATED_CPU_SHORTFALL_MILLIS = 2 * 10
 
 /** A runaway's deadline and how many deadlines of CPU it spends, yielding between short bursts, before it passes. */
-export type Runaway = Readonly<{ deadline: number; deadlines: number }>
+type Runaway = Readonly<{ deadline: number; deadlines: number }>
 
 /** Runaways under a deadline of a second or one and a half, each spending four deadlines of CPU if nothing stops it:
  * windows long enough that a stall the machine imposes spans none, so the runaway moves in every one. */
@@ -305,7 +305,7 @@ export const runawayCase = (shape: Runaway): Property =>
 	})
 
 /** A deadlocked case's deadline and how many deadlines it waits, spending nothing, before it passes. */
-export type Deadlock = Readonly<{ deadline: number; deadlines: number }>
+type Deadlock = Readonly<{ deadline: number; deadlines: number }>
 
 export const deadlocks: Gen<Deadlock> = map(int(0, 1), (step) => ({
 	deadline: 150 + 150 * step,
@@ -445,7 +445,7 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
  * decides; a child moved progress, working; a child started or one ended, working; a process first named carrying its
  * backend's wait, whose CPU before its naming nothing read, working.
  */
-export type OtherMove =
+type OtherMove =
 	| "none"
 	| "a child woke and waited a little"
 	| "a thread waited to run for progress and slept the rest"
@@ -637,7 +637,7 @@ const MANY: ReadonlyArray<string> = Array.from({ length: 40 }, (_, at) => `${Str
  * delay the machine forces on its wake-ups, never more than leaves a whole deadline it could have run; or, `starved`,
  * runnable and kept from running for all its window outside its declared waits.
  */
-export type WaitingThread = Readonly<{
+type WaitingThread = Readonly<{
 	deadline: number
 	wall: number
 	waited: number
@@ -767,7 +767,7 @@ export const childStir = (directory: string, bytes: number): Effect.Effect<Stir>
  * A tree's processes over a few readings of it: each its own key, the reading it is first seen at (`start`), the reading
  * it is gone by (`end`, past the last for one alive at it), and what its stir gains at each reading it is alive for.
  */
-export type Lives = Readonly<{
+type Lives = Readonly<{
 	readings: number
 	processes: ReadonlyArray<Readonly<{ start: number; end: number; gains: ReadonlyArray<Stir> }>>
 }>
@@ -834,7 +834,7 @@ export const lastSeenAt = (lives: Lives, at: number): Stir =>
  * in CPU and as its stall window: a runaway (runawayWork) and a deadlocked wait (deadlockedWork), each of whose
  * deadlines the guard's own properties use; or work that spends a fifth of a runaway's least deadline and ends.
  */
-export type Outside =
+type Outside =
 	| Readonly<{ kind: "runaway"; runaway: Runaway }>
 	| Readonly<{ kind: "deadlock"; deadlock: Deadlock }>
 	| Readonly<{ kind: "ends"; burn: number; deadline: number }>
@@ -870,7 +870,7 @@ export const outsideWork = (
 export const OUTSIDE_STEP = "outside step"
 
 /** One step of a process's declared waits: a wait opened on its name, or the earliest open one closed. */
-export type WaitStep = Readonly<{ kind: "open"; on: string }> | Readonly<{ kind: "close" }>
+type WaitStep = Readonly<{ kind: "open"; on: string }> | Readonly<{ kind: "close" }>
 
 /** The steps the holding property takes: one to three, each opening a wait on `a` or `b`, or closing the earliest open. */
 export const waitSteps = finite((source): ReadonlyArray<WaitStep> =>
@@ -937,7 +937,7 @@ export const helperBurns: Gen<number> = element([
  * worker (`answered`), or the watch judged it stalled first (`hung`), and the CPU (ms) the watch counted against its
  * budget meanwhile.
  */
-export type HelperSeen = Readonly<{ verdict: "answered" | "hung"; spent: number }>
+type HelperSeen = Readonly<{ verdict: "answered" | "hung"; spent: number }>
 
 /**
  * A helper's program: it says it is ready, then burns `burnMillis` ms of its own CPU once a line comes on its stdin, and
@@ -1115,7 +1115,7 @@ export const idleTreeOf = (count: number): Effect.Effect<Readonly<{ end: Effect.
  * A tree of forty idle event loops as a guard judges it (manyLoopsJudged), beside them one busy child, or a short-lived
  * process that ends in the window, or nothing more.
  */
-export type ManyLoops =
+type ManyLoops =
 	| "forty idle loops"
 	| "forty idle loops and a busy child"
 	| "forty idle loops and a child that ends"
@@ -1268,7 +1268,7 @@ export const manyLoopsJudged = (
 	)
 
 /** Where the busy child whose CPU two works read starts: before the later work began, or after (reapedAcross). */
-export type ChildStart = "before the later work began" | "after the later work began"
+type ChildStart = "before the later work began" | "after the later work began"
 
 /** Every ChildStart, one case each. */
 export const childStarts: Gen<ChildStart> = (source) =>

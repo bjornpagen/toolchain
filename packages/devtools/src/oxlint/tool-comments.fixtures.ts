@@ -29,7 +29,7 @@ const TEXTS = [
 
 const FORMS = ["JSDoc", "block", "line"] as const
 
-export type ToolComment = Readonly<{
+type ToolComment = Readonly<{
 	text: (typeof TEXTS)[number]
 	form: (typeof FORMS)[number]
 }>

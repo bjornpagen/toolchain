@@ -43,7 +43,7 @@ export type Collected = Readonly<{ member: string; dropped: ReadonlyArray<string
  * held until the collection ends, so a key it found free stays free while it drops), the cluster's prefix, and whether a
  * checkout a claim names still exists on this machine.
  */
-export type Collector = Readonly<{
+type Collector = Readonly<{
 	admin: PgSession
 	prefix: DatabasePrefix
 	exists: (checkout: string) => Effect.Effect<boolean>

@@ -3,7 +3,7 @@ import { Array as Arr, String as Str } from "effect"
 /** The ways a process reaches the mutant's file. */
 export const WAYS = ["import", "require", "dynamic import", "through another module"] as const
 
-export type Way = (typeof WAYS)[number]
+type Way = (typeof WAYS)[number]
 
 /** A case: the target's own number and its mutant's, the ways main reaches it, its extension, and whether it is hooked. */
 export type Hooked = Readonly<{

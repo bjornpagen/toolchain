@@ -5,7 +5,7 @@ import { array, type Gen, int, recorded, type Space } from "#gen.ts"
  * A recorded space the properties of recorded.test.ts draw on: the whole numbers up to `top` its space draws, beside
  * `count` values a regression recorded; a run's words from `seed`.
  */
-export type RecordedCase = Readonly<{ top: number; count: number; seed: number }>
+type RecordedCase = Readonly<{ top: number; count: number; seed: number }>
 
 export const recordedCases: Gen<RecordedCase> = (source) => ({
 	top: source.draw(int(0, 6)),

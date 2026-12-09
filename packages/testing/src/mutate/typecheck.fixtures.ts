@@ -4,7 +4,7 @@ import { boolean, element, type Gen, int } from "#gen.ts"
 /** How a file reads its parent: through a value import, or through `import type` alone. */
 const EDGES = ["value", "type"] as const
 
-export type Edge = (typeof EDGES)[number]
+type Edge = (typeof EDGES)[number]
 
 /**
  * What the mutant of f0 changes:
@@ -18,7 +18,7 @@ export type Edge = (typeof EDGES)[number]
  */
 const MUTATIONS = ["declaration", "literal", "body", "value"] as const
 
-export type Mutation = (typeof MUTATIONS)[number]
+type Mutation = (typeof MUTATIONS)[number]
 
 /**
  * A package of files: f0 exports a number `n`, its type `N` and a function `k` whose return type is annotated; each
@@ -26,7 +26,7 @@ export type Mutation = (typeof MUTATIONS)[number]
  * reads nothing. One file (or the stranger) uses `N` as a number, and holds a type error of its own, unmutated, when it
  * is `broken`. The mutant of f0 changes what `mutation` says.
  */
-export type Package = Readonly<{
+type Package = Readonly<{
 	parents: ReadonlyArray<Readonly<{ parent: number; edge: Edge }>>
 	user: number
 	broken: boolean

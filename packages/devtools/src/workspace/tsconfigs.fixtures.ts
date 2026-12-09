@@ -67,14 +67,14 @@ type Package = Readonly<{ config: PackageConfig; variant: Option.Option<Config>;
  * A drawn workspace: the plugins its root tsconfig.json declares (none: no plugins key at all), its root's
  * `tsconfig.v.json` when it has one, and its packages, the i-th at `packages/p<i>`.
  */
-export type Workspace = Readonly<{
+type Workspace = Readonly<{
 	root: Option.Option<ReadonlyArray<Plugin>>
 	rootVariant: Option.Option<Config>
 	packages: ReadonlyArray<Package>
 }>
 
 /** What a tsconfig of a drawn workspace is, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a directory that holds the block as it should"
 	| "a package that declares plugins"
 	| "a package that declares an empty plugin list"
@@ -87,7 +87,7 @@ export type Feature =
 
 /** A directory of a workspace (relative to its root, "" for the root), the effect-plugin-block findings the rule's
  * contract gives it, and what its tsconfigs are. */
-export type Directory = Readonly<{
+type Directory = Readonly<{
 	directory: string
 	findings: number
 	kinds: ReadonlyArray<Feature>
@@ -417,7 +417,7 @@ type Place = (typeof PLACES)[number]
 
 /** A tsconfig of the standard property's workspace that restates the Effect plugin: where it lies, and whether it sets
  * a diagnostic the standard sets to error off. */
-export type Restatement = Readonly<{ place: Place; off: boolean }>
+type Restatement = Readonly<{ place: Place; off: boolean }>
 
 /** Every place a restatement lies at, setting the standard's severities or one diagnostic off. */
 export const restatements = finite((source): Restatement => ({
@@ -531,7 +531,7 @@ type Spelling = (typeof SPELLINGS)[number]
 
 /** A shared base's listing: every diagnostic of the roster by its exact name, but `diagnostic`, which it lists as
  * `spelling` says. */
-export type Listing = Readonly<{ diagnostic: Rostered; spelling: Spelling }>
+type Listing = Readonly<{ diagnostic: Rostered; spelling: Spelling }>
 
 /** Every listing: each diagnostic of the roster, spelled each way. */
 export const listings = finite((source): Listing => ({
@@ -561,7 +561,7 @@ const spelledAs = (diagnostic: Rostered, spelling: Spelling): ReadonlyArray<stri
 
 /** What the roster property reads of the gate's diagnostic-roster findings over a listing: how many there are, and
  * whether one names the exact name of the diagnostic the listing respells. */
-export type RosterReading = Readonly<{ findings: number; spelled: boolean }>
+type RosterReading = Readonly<{ findings: number; spelled: boolean }>
 
 /** The gate's diagnostic-roster findings over a listing, held to the roster, as the property reads them. */
 export const rosterReadingOf = (listing: Listing): RosterReading => {

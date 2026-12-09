@@ -136,7 +136,7 @@ const trialOn = <E, L>(
  * How a trial runs one of its stages: on fresh workers of the stage's image, a lease of the trial's own width for the
  * stage's scope, which no other stage's case ever runs on, to the first of its properties to go red, or green.
  */
-export type Staged<E, L> = (stage: Stage<E, L>) => Effect.Effect<TrialVerdict<L>, E>
+type Staged<E, L> = (stage: Stage<E, L>) => Effect.Effect<TrialVerdict<L>, E>
 
 /**
  * A trial that decides its own stages: given how it runs one (Staged), it runs the stages it decides, one after

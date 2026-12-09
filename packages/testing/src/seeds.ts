@@ -22,7 +22,7 @@ const WORD_SCALE = 0x1_0000_0000
  * with it: as AFL's virgin map marks each edge and bucket once, a run-wide table numbers each class of each range the
  * first time a case perceives it, and a kept seed is appended once to the holders of each thing it holds.
  */
-export type Seeds = Readonly<{
+type Seeds = Readonly<{
 	keep: (tape: Tape, notes: ReadonlySet<string>, trace: Uint8Array) => boolean
 	picker: (
 		tallies: ReadonlyArray<Tally<SteeringPhase>>

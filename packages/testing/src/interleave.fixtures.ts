@@ -32,20 +32,20 @@ import { type Chooser, type Recording, type Source } from "#source.ts"
 /** The resources the lock manager's sessions write. */
 const RESOURCES = ["x", "y", "z"] as const
 
-export type Resource = (typeof RESOURCES)[number]
+type Resource = (typeof RESOURCES)[number]
 
 /** A write of a resource, or a commit, which releases every lock its session holds. */
-export type Move =
+type Move =
 	| Readonly<{ kind: "write"; resource: Resource; value: number }>
 	| Readonly<{ kind: "commit" }>
 
-export type Outcome = "ok" | "deadlock"
+type Outcome = "ok" | "deadlock"
 
 /** The lock manager's committed values, by resource. */
-export type Snapshot = ReadonlyArray<readonly [Resource, number]>
+type Snapshot = ReadonlyArray<readonly [Resource, number]>
 
 /** A run on the lock manager, as a judge reads it. */
-export type LockRun<S extends string> = Interleaving<S, Move, Outcome, "state", Snapshot, Resource>
+type LockRun<S extends string> = Interleaving<S, Move, Outcome, "state", Snapshot, Resource>
 
 /** The three sessions most properties here name. */
 export type Named = "a" | "b" | "c"
@@ -346,7 +346,7 @@ export const multinomialOf = (lengths: ReadonlyArray<number>): number => {
 }
 
 /** Each session's after: none, or one of the sessions, itself included. */
-export type Afters = Readonly<Record<Named, Option.Option<Named>>>
+type Afters = Readonly<Record<Named, Option.Option<Named>>>
 
 /** A session's after: none, or one of the sessions, itself included. */
 const afterGen: Gen<Option.Option<Named>> = element([
@@ -398,7 +398,7 @@ export const afterSessions = (afters: Afters): Sessions<Named, Move> => ({
 })
 
 /** A script's case: two sessions that write one resource and commit, and the decisions the script lists. */
-export type Scripted = Readonly<{
+type Scripted = Readonly<{
 	sessions: Sessions<"a" | "b", Move>
 	script: ReadonlyArray<Choice<"a" | "b", "state">>
 }>
@@ -433,7 +433,7 @@ export const scriptedCases: Gen<Scripted> = (source) => ({
 })
 
 /** What a script makes of a run, as the hand walk predicts it and as a run shows it. */
-export type Followed = Readonly<{
+type Followed = Readonly<{
 	made: ReadonlyArray<Choice<"a" | "b", "state">>
 	ending:
 		| Readonly<{ kind: "finished" }>
@@ -459,14 +459,14 @@ const endingOf = (ending: Ending<"a" | "b", "state">): Followed["ending"] => {
 }
 
 /** Where a script's run ends: each must be reached. */
-export type ScriptSituation =
+type ScriptSituation =
 	| "the script ran out"
 	| "stopped at a move of a done session"
 	| "stopped at a move of a session in flight"
 	| "stopped at a join of a move in flight"
 
 /** A script's run as the hand walk predicts it, and the situation it ends in. */
-export type Walked = Readonly<{ followed: Followed; situation: ScriptSituation }>
+type Walked = Readonly<{ followed: Followed; situation: ScriptSituation }>
 
 /**
  * A script walked by hand over one lock, the second implementation the engine's script strategy is checked against:
@@ -615,10 +615,10 @@ const ENDINGS = [
 	"drawn decisions"
 ] as const
 
-export type ReleaseEnding = (typeof ENDINGS)[number]
+type ReleaseEnding = (typeof ENDINGS)[number]
 
 /** A release case: a session set, the script a scripted run follows, and how the case ends its runs. */
-export type ReleaseCase = Readonly<{
+type ReleaseCase = Readonly<{
 	sessions: Sessions<Named, Move>
 	script: ReadonlyArray<Named>
 	ending: ReleaseEnding
@@ -650,7 +650,7 @@ export const drawnScheduling: Gen<Scheduling<Named, "state">> = element([
 ])
 
 /** A move of the turn-taking driver: how many turns of the scheduler it takes before it ends. */
-export type Turns = Readonly<{ turns: number }>
+type Turns = Readonly<{ turns: number }>
 
 /**
  * Sessions of moves that each take two to five turns of the scheduler, never waiting on anything: the moves a watch must

@@ -13,7 +13,7 @@ import { noCaseList } from "#oxlint/rules/no-case-list.ts"
  */
 
 /** What a property's space is, and the module it is drawn in, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a written list"
 	| "an imported list"
 	| "one value"
@@ -399,7 +399,7 @@ const SEARCHES: readonly [Search, ...Array<Search>] = [
 type Stated = Readonly<{ space: Drawn; search: Search }>
 
 /** A program: its text, the reports the contract gives it, whether its module is of test scope, and its properties. */
-export type Program = Readonly<{
+type Program = Readonly<{
 	code: string
 	reports: ReadonlyArray<Said>
 	inScope: boolean

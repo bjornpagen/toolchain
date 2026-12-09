@@ -50,7 +50,7 @@ const PROGRAMS = [
 	"a pool's worker"
 ] as const
 
-export type Program = (typeof PROGRAMS)[number]
+type Program = (typeof PROGRAMS)[number]
 
 /**
  * How many programs other than Node a program's body starts, each of which the guard traces with strace(1), since no
@@ -68,7 +68,7 @@ export const programs = finite((source): Program => source.draw(element(PROGRAMS
  * option of Node's, or under Node's permission model, granted every read and no write (`--permission
  * --allow-fs-read=*`), as packages/cli-generator's validate starts its command (census 3, 2026-11-29).
  */
-export type Launch = Readonly<{ call: "spawnSync" | "execFile"; node: ReadonlyArray<string> }>
+type Launch = Readonly<{ call: "spawnSync" | "execFile"; node: ReadonlyArray<string> }>
 
 /** Node's options of a child of its permission model granted every read and no write. */
 const PERMITTED: ReadonlyArray<string> = ["--permission", "--allow-fs-read=*"]
@@ -431,7 +431,7 @@ const Report = Schema.fromJsonString(
 )
 
 /** What a program's process spent (Report): its CPU in milliseconds. */
-export type Spent = (typeof Report.Type)["spent"]
+type Spent = (typeof Report.Type)["spent"]
 
 /** What a run said: its exit and its report (Report), the report none where it printed none. */
 type Reported = Readonly<{ code: string; report: typeof Report.Type }>

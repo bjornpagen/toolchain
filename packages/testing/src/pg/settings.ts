@@ -296,7 +296,7 @@ const maxAllocBytes = 0x3fffffff
  * libraries'), whose value one literal holding a comma would make one item named by the whole text, so ALTER SYSTEM
  * takes each item as a literal of its own.
  */
-export type SettingValue = string | { readonly list: Arr.NonEmptyReadonlyArray<string> }
+type SettingValue = string | { readonly list: Arr.NonEmptyReadonlyArray<string> }
 
 /** A setting as postgresql.conf and ALTER SYSTEM write it and pg_settings spells it: its name and its value. */
 export type Setting = readonly [name: string, value: SettingValue]

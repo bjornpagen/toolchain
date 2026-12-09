@@ -32,7 +32,7 @@ const RUNS = [
 	"a toolchain-test run of an include holding no property"
 ] as const
 
-export type Run = (typeof RUNS)[number]
+type Run = (typeof RUNS)[number]
 
 /** Every case: each run. */
 export const runs = finite((source): Run => source.draw(element(RUNS)))
@@ -122,7 +122,7 @@ const invocationOf = (run: Run): Invocation => {
 }
 
 /** How a run ended, as the check compares it: whether it exited 0, and whether it said why, as its case expects. */
-export type Ended = Readonly<{ passed: boolean; saidWhy: boolean }>
+type Ended = Readonly<{ passed: boolean; saidWhy: boolean }>
 
 /**
  * What a run of `run` must say, by the specification: its test's pass, Vitest's refusal of a run that found no file

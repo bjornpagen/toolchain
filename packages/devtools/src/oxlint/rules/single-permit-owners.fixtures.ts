@@ -11,7 +11,7 @@ import { SEMAPHORES, singlePermitOwners, WITH_PERMITS } from "#oxlint/rules/sing
  */
 
 /** What a statement is, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a lock made"
 	| "a lock taken"
 	| "a statement that is no lock"
@@ -74,7 +74,7 @@ const statements: Gen<Statement> = weighted([
 ])
 
 /** A program: its text, the reports the contract gives it, whether its file is an owner, and its statements. */
-export type Program = Readonly<{
+type Program = Readonly<{
 	code: string
 	reports: number
 	owned: boolean

@@ -18,7 +18,7 @@ import { repositoryAt } from "#turbo.fixtures.ts"
 const ELSEWHERE = ["variable", "package", "path", "nowhere"] as const
 
 /** A case: whether the repository's root holds tsrs-lint, and where another linter lies. */
-export type Linted = Readonly<{ rootHolds: boolean; elsewhere: (typeof ELSEWHERE)[number] }>
+type Linted = Readonly<{ rootHolds: boolean; elsewhere: (typeof ELSEWHERE)[number] }>
 
 /** Every case: a root holding tsrs-lint and one holding none, each beside a linter in every other place or none. */
 export const lintings = finite((source): Linted => ({

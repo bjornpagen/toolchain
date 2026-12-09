@@ -31,7 +31,7 @@ import {
  */
 const UNREAD_CALLS = ["chmod", "utime", "unlink", "rmdir", "truncate", "chdir", "chown"] as const
 
-export type UnreadCall = (typeof UNREAD_CALLS)[number]
+type UnreadCall = (typeof UNREAD_CALLS)[number]
 
 /** Every case: each call. */
 export const unreadCalls = finite((source): UnreadCall => source.draw(element(UNREAD_CALLS)))
@@ -140,7 +140,7 @@ const VOLUME_BYTES = 600_000_000
 /** How the chatty child's path stands: not there, or there (a directory a kilobyte deep under the case's own). */
 const STANDINGS = ["absent", "present"] as const
 
-export type Standing = (typeof STANDINGS)[number]
+type Standing = (typeof STANDINGS)[number]
 
 /** Every case: each standing of the chatty child's path. */
 export const standings = finite((source): Standing => source.draw(element(STANDINGS)))
@@ -155,7 +155,7 @@ const CHATTY_TAIL = Str.repeat(100)("/abcdefghi")
  */
 const WRITERS = ["the child", "a grandchild", "four tracees"] as const
 
-export type Writer = (typeof WRITERS)[number]
+type Writer = (typeof WRITERS)[number]
 
 /** Every case: each writer. */
 export const writers = finite((source): Writer => source.draw(element(WRITERS)))
@@ -274,7 +274,7 @@ const HELD = regex("traces ([0-9]+) together")
  */
 const STORMS = ["one process", "four processes", "a process a turn"] as const
 
-export type Storm = (typeof STORMS)[number]
+type Storm = (typeof STORMS)[number]
 
 /** Every case: each storm. */
 export const storms = finite((source): Storm => source.draw(element(STORMS)))

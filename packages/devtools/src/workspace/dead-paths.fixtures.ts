@@ -50,7 +50,7 @@ const fileGen: Gen<string> = (source) =>
 	)
 
 /** How a live glob is built from its file, as the glob property names its situations. */
-export type Form =
+type Form =
 	| "the file itself"
 	| "its name under **"
 	| "a directory above it"
@@ -60,7 +60,7 @@ export type Form =
 	| "a choice of names"
 
 /** A glob built from a live file, and how. */
-export type Built = Readonly<{ glob: string; form: Form }>
+type Built = Readonly<{ glob: string; form: Form }>
 
 /** A glob built from a live file: one that matches it, by every form the gate reads. */
 const liveGlobOf =
@@ -88,7 +88,7 @@ const liveGlobOf =
 	}
 
 /** A file of a tree and a glob built from it. */
-export type Matched = Readonly<{ file: string; built: Built }>
+type Matched = Readonly<{ file: string; built: Built }>
 
 /** A file, and a glob built from it. */
 export const matched: Gen<Matched> = (source) => {
@@ -264,7 +264,7 @@ const statedKey = (one: Stated): string =>
 /** A repository: the files of its tree and what it states about them. */
 /** A repository: the files of its tree, what it states about them, and whether side-effect-free's entries carry
  * options beside the first, which oxlint passes the rule and the rule does not read. */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	files: ReadonlyArray<string>
 	stated: ReadonlyArray<Stated>
 	furtherOptions: boolean

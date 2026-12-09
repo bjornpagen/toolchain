@@ -11,7 +11,7 @@ import { waitedOnNow } from "#runner/work.ts"
  */
 
 /** How many fibers ask for one module's closure hash at once, and whether the parent hashes it or answers why not. */
-export type Asks = Readonly<{ askers: number; hashed: boolean }>
+type Asks = Readonly<{ askers: number; hashed: boolean }>
 
 /** One to three askers, the module hashed or not. */
 export const asks = finite((source): Asks => ({

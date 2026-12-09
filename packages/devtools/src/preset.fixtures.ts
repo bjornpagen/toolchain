@@ -22,7 +22,7 @@ import { globMatches } from "#workspace/dead-paths.ts"
  */
 
 /** What a case reaches, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a file no restriction names"
 	| "a restriction's imports on its file"
 	| "a later restriction's list over an earlier one's"
@@ -92,7 +92,7 @@ const restrictionGen: Gen<Restriction> = (source) => ({
 	]
 })
 
-export type Case = Readonly<{
+type Case = Readonly<{
 	root: Lists
 	restrictions: ReadonlyArray<Restriction>
 	library: ReadonlyArray<string>
@@ -159,7 +159,7 @@ const LISTED_RULES = [
 ] as const
 
 /** A rule's entries, each as canonical JSON, sorted: the entries a list holds, whatever their order. */
-export type Entries = Readonly<Record<(typeof LISTED_RULES)[number], ReadonlyArray<string>>>
+type Entries = Readonly<Record<(typeof LISTED_RULES)[number], ReadonlyArray<string>>>
 
 /** An entry with its message dropped, as canonical JSON: the contract says what a list bans, never in which words. */
 const Entry = Schema.Record(Schema.String, Schema.Unknown)

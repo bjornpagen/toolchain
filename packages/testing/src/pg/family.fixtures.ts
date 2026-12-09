@@ -179,7 +179,7 @@ export const checkoutPlaces = [
 ] as const
 
 /** A machine a port's check reads: whether a listener foreign to the member's unit holds the port, whether its unit runs. */
-export type PortMachine = Readonly<{ foreignListens: boolean; unitRuns: boolean }>
+type PortMachine = Readonly<{ foreignListens: boolean; unitRuns: boolean }>
 
 /** Every port machine, one case each. */
 export const portMachines: Gen<PortMachine> = (source) => ({

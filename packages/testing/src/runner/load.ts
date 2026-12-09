@@ -374,7 +374,7 @@ const KeptValue = Schema.Struct({
 /** The kept values a value file states: its default export, an array of { value, reason, since }. */
 const KeptValues = Schema.Array(KeptValue)
 
-export type KeptValue = typeof KeptValue.Type
+type KeptValue = typeof KeptValue.Type
 
 /**
  * The kept values of a value file (a module under `root` whose default export is an array of { value, reason, since }),
@@ -396,7 +396,7 @@ export const keptValuesAt = (
 	)
 
 /** A runner a run runs (runnersAt: "" the package's own, else a nested one's directory) and what it is given to select. */
-export type Routed = Readonly<{ runner: string; selected: ReadonlyArray<string> }>
+type Routed = Readonly<{ runner: string; selected: ReadonlyArray<string> }>
 
 /**
  * What each runner of a package whose nested runners are `nested` (runnersAt) is given of `selected`, the paths and

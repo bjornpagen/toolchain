@@ -21,7 +21,7 @@ import {
  */
 
 /** What a repository reaches, as the property names its situations. */
-export type Feature =
+type Feature =
 	| "a workspace that agrees with the root's"
 	| "a version mismatch"
 	| "an entry one side alone states"
@@ -125,7 +125,7 @@ type Workspace = Readonly<{
 }>
 
 /** A repository: its root's workspace, if it holds one, and the other workspaces of its tree (VENDORED's order). */
-export type Repository = Readonly<{
+type Repository = Readonly<{
 	root: Option.Option<Workspace>
 	vendored: ReadonlyArray<Workspace>
 }>
@@ -593,7 +593,7 @@ const expectedOf = (repository: Repository): ReadonlyArray<Disagreement> => {
 
 /** What the agreement gives a repository: its disagreements, read from the written manifests, and its findings' places
  * (each with whether it is the agreement's), in the disagreements' order; or the file whose manifest it refuses. */
-export type Outcome =
+type Outcome =
 	| Readonly<{
 			kind: "judged"
 			disagreements: ReadonlyArray<Disagreement>

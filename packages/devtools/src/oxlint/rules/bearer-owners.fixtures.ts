@@ -124,7 +124,7 @@ const statements: Gen<Statement> = weighted<Statement>([
 ])
 
 /** A statement and whether its file is an owner: the reports go with the file. */
-export type Drawn = Readonly<{ statement: Statement; owned: boolean }>
+type Drawn = Readonly<{ statement: Statement; owned: boolean }>
 
 /** A statement, in an owner or not. */
 export const drawnStatements: Gen<Drawn> = (source) => {

@@ -170,7 +170,7 @@ export const timelineOf = (usage: PropertyUsage): Timeline => ({
 type Landed = Readonly<{ label: string }>
 
 /** One worker process: the CPU it took to start (ms), and its CPU when it last reported (ms). */
-export type WorkerUsage = Readonly<{ started: number; reported: number }>
+type WorkerUsage = Readonly<{ started: number; reported: number }>
 
 /**
  * Whether the workers' systems stated their children's CPU: every reading did, or one did not (a system with no
@@ -405,7 +405,7 @@ export const usageLines = (report: UsageReport): ReadonlyArray<string> => [
  * A run's CPU against its budget: within both parts, or over one or both, with a line for each part it went past
  * saying by how much.
  */
-export type Spent =
+type Spent =
 	| Readonly<{ kind: "within" }>
 	| Readonly<{ kind: "over"; lines: Arr.NonEmptyReadonlyArray<string> }>
 

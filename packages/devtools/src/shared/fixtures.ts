@@ -19,7 +19,7 @@ type FixtureMismatch =
 	  }>
 
 /** A fixture as its rule saw it: its text and the lines the rule reported there. */
-export type FixtureRun = Readonly<{ text: string; reported: ReadonlyArray<number> }>
+type FixtureRun = Readonly<{ text: string; reported: ReadonlyArray<number> }>
 
 const markedLinesOf = (text: string): ReadonlyArray<number> =>
 	Arr.filterMap(Str.split("\n")(text), (line, index) =>

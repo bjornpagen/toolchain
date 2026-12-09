@@ -50,7 +50,7 @@ export const layouts: FiniteSpace<Layout> = finite((source) => ({
 export const keyed = (layout: Layout): boolean => layout.git && layout.typescript && layout.lockfile
 
 /** What a layout exercises. */
-export type LayoutSituation =
+type LayoutSituation =
 	| "a workspace link with a verdict key"
 	| "an installed library with a verdict key"
 	| "a package in no git repository"
@@ -268,7 +268,7 @@ export const KEYED_LINK: Layout = { library: "link", git: true, lockfile: true, 
 /** Which file of a sealed consumer its run cannot read: one a kill of its names, or one nothing names. */
 const SEALINGS = ["an unreadable file a kill names", "an unreadable file nothing names"] as const
 
-export type Sealing = (typeof SEALINGS)[number]
+type Sealing = (typeof SEALINGS)[number]
 
 export const sealings: FiniteSpace<Sealing> = finite((source) => source.draw(element(SEALINGS)))
 

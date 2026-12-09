@@ -12,20 +12,20 @@ import { constant, type Gen, int, map, type Space } from "#gen.ts"
 import { swarm } from "#swarm.ts"
 
 /** The messages a lossy channel's model holds in flight, oldest first. */
-export type InFlight = ReadonlyArray<number>
+type InFlight = ReadonlyArray<number>
 
-export type ChannelParameters = Readonly<{ send: number; receive: undefined; peek: number }>
+type ChannelParameters = Readonly<{ send: number; receive: undefined; peek: number }>
 
-export type ChannelRule = keyof ChannelParameters
+type ChannelRule = keyof ChannelParameters
 
 /**
  * What a channel's observation names: a send delivered or dropped, a receive that got a message or found none, a
  * message seen in place.
  */
-export type ChannelOutcome = "delivered" | "dropped" | "received" | "empty" | "seen"
+type ChannelOutcome = "delivered" | "dropped" | "received" | "empty" | "seen"
 
 /** What a channel shows of a step: the message it received or saw, none for a send or an empty receive. */
-export type Shown = Option.Option<number>
+type Shown = Option.Option<number>
 
 const RULES: Arr.NonEmptyReadonlyArray<ChannelRule> = ["send", "receive", "peek"]
 
@@ -84,7 +84,7 @@ export const CHANNEL: ReactiveMachine<InFlight, ChannelParameters, ChannelOutcom
  * How a channel is built: how many messages it holds before it drops a send; whether it serves the newest message
  * rather than the oldest; and whether it keeps a dropped message where no receive serves it but its size counts it.
  */
-export type ChannelBuild = Readonly<{ capacity: number; reorders: boolean; leaksDropped: boolean }>
+type ChannelBuild = Readonly<{ capacity: number; reorders: boolean; leaksDropped: boolean }>
 
 /** Every way to build a channel of capacity 1 or 2. */
 export const channelBuilds: Gen<ChannelBuild> = (source) => ({

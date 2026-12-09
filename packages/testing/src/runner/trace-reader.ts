@@ -13,7 +13,7 @@ import {
  * directories' root, or why it cannot, a child then no watched one); a child's directory watched, read now (Reading),
  * or forgotten.
  */
-export type TraceReader = Readonly<{
+type TraceReader = Readonly<{
 	start: () => void
 	ready: () => Readonly<{ kind: "ready"; root: string }> | Readonly<{ kind: "failed"; why: string }>
 	watch: (directory: string, child: string) => void

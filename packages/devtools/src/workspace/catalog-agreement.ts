@@ -65,7 +65,7 @@ type Exclusion = Readonly<
 >
 
 /** A workspace as pnpm resolves it: each entry as it states it, and its release-age exclusions. */
-export type ResolvedWorkspace = WorkspaceText &
+type ResolvedWorkspace = WorkspaceText &
 	Readonly<{ entries: ReadonlyMap<string, Stated>; exclusions: ReadonlyArray<Exclusion> }>
 
 /** The default catalog's name, as `catalog:default` and `catalogs.default` write it. */

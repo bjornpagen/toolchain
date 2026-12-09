@@ -11,9 +11,9 @@ import {
 import { boolean, constant, type Gen, int, type Space, type Steered, steered } from "#gen.ts"
 import { type Swarm, swarm } from "#swarm.ts"
 
-export type AccountParameters = Readonly<{ deposit: number; withdraw: number }>
+type AccountParameters = Readonly<{ deposit: number; withdraw: number }>
 
-export type AccountRule = keyof AccountParameters
+type AccountRule = keyof AccountParameters
 
 const ACCOUNT_RULES: readonly [AccountRule, AccountRule] = ["deposit", "withdraw"]
 
@@ -21,7 +21,7 @@ const ACCOUNT_RULES: readonly [AccountRule, AccountRule] = ["deposit", "withdraw
  * What an account's observation names: a deposit credited; a withdrawal paid that leaves the account holding something
  * (debited) or nothing (emptied), or refused as more than it holds.
  */
-export type AccountOutcome = "credited" | "debited" | "emptied" | "refused"
+type AccountOutcome = "credited" | "debited" | "emptied" | "refused"
 
 export type AccountFeature = OutcomeFeature<AccountParameters, AccountOutcome>
 
@@ -49,10 +49,10 @@ const OPENING = 2 ** 31
  * How a case draws its withdrawals' amounts: from every amount, or each at the balance the account holds, aimed at
  * emptying it. A case's mix chooses it, so only a case its steering aims at an emptied withdrawal draws at the balance.
  */
-export type Withdrawals = "drawn" | "at the balance"
+type Withdrawals = "drawn" | "at the balance"
 
 /** What an account's model holds: its balance, and how its case draws its withdrawals, as the case's mix chose. */
-export type Teller = Readonly<{ balance: number; withdrawals: Withdrawals }>
+type Teller = Readonly<{ balance: number; withdrawals: Withdrawals }>
 
 /** A withdrawal's amount, drawn as its case draws withdrawals, in the state the run reached. */
 const withdrawalOf: Readonly<Record<Withdrawals, (balance: number) => Gen<number>>> = {
@@ -116,10 +116,10 @@ export const plainMixes: Space<AccountMix> = accountMixes.under(Option.none())
  * How an account answers a withdrawal of exactly what it holds: pays it, emptying itself, or refuses it as an overdraft,
  * an overdraft check off by one (`amount < balance` where `amount <= balance` is meant).
  */
-export type Exact = "pays" | "refuses"
+type Exact = "pays" | "refuses"
 
 /** How an account is built: how it answers a withdrawal of exactly its balance. */
-export type AccountBuild = Readonly<{ exact: Exact }>
+type AccountBuild = Readonly<{ exact: Exact }>
 
 /** The account built right. */
 export const rightAccount: AccountBuild = { exact: "pays" }
