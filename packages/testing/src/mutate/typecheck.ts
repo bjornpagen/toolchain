@@ -21,8 +21,8 @@ import {
 import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
 
 /**
- * The native compiler refused to type a package: it did not start or open the package's project, or the project holds
- * no file a mutant replaces, so no mutant of it can be told valid.
+ * The native compiler refused to type a package: it did not start or open the package's project, or no tsconfig holds
+ * a file a mutant replaces (typingOf), so no mutant of it can be told valid.
  */
 export class TypecheckRefused extends Schema.TaggedError<
 	TypecheckRefused,
@@ -47,7 +47,7 @@ const readOnlyHost: FileSystemCallbacks = {
 	removeFile: serverFS.noop
 }
 
-/** A snapshot's program of the package; a snapshot that holds no such program refuses. */
+/** A snapshot's program of the project whose tsconfig is `config`; a snapshot that holds no such program refuses. */
 const programOf = (snapshot: Snapshot, config: string) =>
 	Effect.flatMap(
 		Effect.try({
@@ -63,6 +63,50 @@ const programOf = (snapshot: Snapshot, config: string) =>
 					)
 				: Effect.succeed(project.program)
 	)
+
+/**
+ * The tsconfig whose program types a file's mutants, and the live snapshot that holds its project: the run's own
+ * (`config`) when its program holds the file, as a repository's root program holds its tests beside its packages, so a
+ * reader anywhere in it is checked; else the tsconfig nearest the file that holds it, as an editor opens the file (a
+ * package of its own that the run's tsconfig never includes, as grizzle's CLI generator is), the file opened in the live
+ * snapshot to load that project, and the snapshot it came from disposed. A file no tsconfig holds, which the compiler
+ * reads into its inferred project alone, under none of the repository's options, refuses.
+ */
+const typingOf = (live: Snapshot, config: string, file: RealPath) =>
+	Effect.gen(function* () {
+		const own = yield* programOf(live, config)
+		const held = yield* Effect.try({
+			try: () => own.getSourceFile(file) !== undefined,
+			catch: refused("the native compiler failed")
+		})
+		if (held) {
+			return { live, config }
+		}
+		const opened = yield* Effect.try({
+			try: () => live.update({ openFiles: [file] }),
+			catch: refused(`the native compiler did not open ${file}`)
+		})
+		const nearest = yield* Effect.try({
+			try: () => Option.fromUndefinedOr(opened.getDefaultProjectForFile(file)?.configFileName),
+			catch: refused("the native compiler failed")
+		})
+		return yield* Option.match(nearest, {
+			onNone: () =>
+				Effect.andThen(
+					Effect.sync(() => {
+						opened[Symbol.dispose]()
+					}),
+					TypecheckRefused.make({
+						message: `no tsconfig holds ${file}, neither ${config} nor one nearer it, so no mutant of it can be typed`
+					})
+				),
+			onSome: (nearer) =>
+				Effect.sync(() => {
+					live[Symbol.dispose]()
+					return { live: opened, config: String(nearer) }
+				})
+		})
+	})
 
 /** The errors among diagnostics. */
 const errorsIn = (diagnostics: ReadonlyArray<Diagnostic>) =>
@@ -207,17 +251,21 @@ const readersIn = (program: Program, file: RealPath, known: Imports) =>
 		catch: refused("the native compiler did not resolve the program's imports")
 	})
 
-/** What the unmutated program says of a file a run mutates: its text, its surface and its own errors. */
-type Unmutated = Readonly<{ text: string; surface: Surface; errors: Counted }>
+/**
+ * What the unmutated program says of a file a run mutates: the tsconfig whose program types its mutants (typingOf), its
+ * text, its surface and its own errors.
+ */
+type Unmutated = Readonly<{ config: string; text: string; surface: Surface; errors: Counted }>
 
 /**
  * A session's state: the live snapshot, the package as it is; what the unmutated program said of each file a mutant
- * replaced so far; and each own file's imports read so far.
+ * replaced so far; and each own file's imports read so far, by the tsconfig whose program read them, so a file's
+ * readers are those of the program that types it alone.
  */
 type Session = Readonly<{
 	live: Snapshot
 	files: ReadonlyMap<RealPath, Unmutated>
-	imports: Imports
+	imports: ReadonlyMap<string, Imports>
 }>
 
 /**
@@ -293,7 +341,8 @@ const sessionOf = (pkg: RealPath, config: string) =>
 /**
  * The package at `pkg` typed in one native compiler session for the enclosing scope, and whether a mutant's program has
  * a type error the unmutated program does not. A mutant with a type error is invalid: no one could commit it, so no
- * property need kill it.
+ * property need kill it. Each file's mutants are typed in the program that holds it (typingOf): the package's own
+ * tsconfig's, else the nearest one's that does, as a package of its own beside the repository's is typed.
  *
  * A mutant is checked in its own file, and in the files whose types read it (readersIn) only when it changes what they
  * read, its file's surface: a mutant of a function's body that leaves every declaration's type as it was (most of
@@ -302,12 +351,12 @@ const sessionOf = (pkg: RealPath, config: string) =>
  * mutant are read again in the unmutated program, which must find none there either; either finding refuses the run.
  *
  * The compiler starts when the first mutant is checked, so a run that types no mutant never starts it, and it ends
- * with the enclosing scope. The session holds one live snapshot, the package as it is. A mutant's check updates it
- * with the mutant's text (an incremental update of that one file), reads what it needs, and updates that back to the
- * file's own text, each snapshot disposed as soon as its successor exists, so the session never holds more than two
- * programs however many mutants it checks. A snapshot derived from one unmutated snapshot kept for the session's life
- * instead holds every derivation's program state: a session over grizzle's engine grew its compiler past 19 GB in a
- * few hundred checks.
+ * with the enclosing scope. The session holds one live snapshot, the package as it is, with every project a file was
+ * typed in open. A mutant's check updates it with the mutant's text (an incremental update of that one file), reads
+ * what it needs, and updates that back to the file's own text, each snapshot disposed as soon as its successor exists,
+ * so the session never holds more than two snapshots however many mutants it checks. A snapshot derived from one
+ * unmutated snapshot kept for the session's life instead holds every derivation's program state: a session over
+ * grizzle's engine grew its compiler past 19 GB in a few hundred checks.
  */
 export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function* (pkg: RealPath) {
 	const path = yield* Path.Path
@@ -330,12 +379,13 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 		})
 	/**
 	 * Whether what the program of a mutant of `file` found makes it invalid: an error of its own, or readers' errors the
-	 * unmutated program (`restored`) does not have in the same files.
+	 * unmutated program of the tsconfig that types it (`restored`'s, `typing`) does not have in the same files.
 	 */
 	const invalidOf = (
 		found: Found,
 		restored: Snapshot,
-		file: RealPath
+		file: RealPath,
+		typing: string
 	): Effect.Effect<boolean, TypecheckRefused> => {
 		switch (found.kind) {
 			case "own":
@@ -348,7 +398,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 						Option.toArray(Option.fromUndefinedOr(error.fileName))
 					)
 				)
-				return Effect.flatMap(programOf(restored, config), (program) =>
+				return Effect.flatMap(programOf(restored, typing), (program) =>
 					Effect.map(errorsOf(program, file, files), (before) =>
 						adds(countedOf(before), found.errors)
 					)
@@ -356,45 +406,53 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 			}
 		}
 	}
-	/** What the unmutated program says of `file`, read once: the program must hold it. */
-	const unmutatedOf = (state: Session, file: RealPath) =>
+	/**
+	 * What the unmutated program says of `file`, read once in the program that types it (typingOf), with the live
+	 * snapshot that holds that program.
+	 */
+	const unmutatedOf = (
+		state: Session,
+		file: RealPath
+	): Effect.Effect<readonly [Unmutated, Snapshot], TypecheckRefused> =>
 		Option.match(Option.fromUndefinedOr(state.files.get(file)), {
-			onSome: Effect.succeed,
+			onSome: (unmutated) => Effect.succeed([unmutated, state.live] as const),
 			onNone: () =>
 				Effect.gen(function* () {
-					const program = yield* programOf(state.live, config)
-					const held = yield* Effect.try({
-						try: () => program.getSourceFile(file),
-						catch: refused("the native compiler failed")
-					})
-					if (held === undefined) {
-						return yield* TypecheckRefused.make({
-							message: `the program of ${config} holds no ${file}, so no mutant of it can be typed`
-						})
-					}
+					const typing = yield* typingOf(state.live, config, file)
+					const program = yield* programOf(typing.live, typing.config)
 					const errors = yield* errorsOf(program, file, [file])
 					const text = yield* fs
 						.readFileString(file)
 						.pipe(Effect.mapError(refused(`reading ${file}`)))
 					const surface = yield* surfaceOf(program, file)
-					const unmutated: Unmutated = { text, surface, errors: countedOf(errors) }
-					return unmutated
+					const unmutated: Unmutated = {
+						config: typing.config,
+						text,
+						surface,
+						errors: countedOf(errors)
+					}
+					return [unmutated, typing.live] as const
 				})
 		})
 	return (mutated: MutatedFile): Effect.Effect<boolean, TypecheckRefused> =>
 		Effect.flatMap(opened, (session) =>
 			SynchronizedRef.modifyEffect(session, (state) =>
 				Effect.gen(function* () {
-					const unmutated = yield* unmutatedOf(state, mutated.target)
-					const mutant = yield* succeeded(state.live, mutated.target, mutated.text)
-					const typed = yield* programOf(mutant, config)
-					const { found, imports } = yield* foundIn(typed, mutated.target, unmutated, state.imports)
+					const [unmutated, live] = yield* unmutatedOf(state, mutated.target)
+					const mutant = yield* succeeded(live, mutated.target, mutated.text)
+					const typed = yield* programOf(mutant, unmutated.config)
+					const { found, imports } = yield* foundIn(
+						typed,
+						mutated.target,
+						unmutated,
+						state.imports.get(unmutated.config) ?? new Map()
+					)
 					const restored = yield* succeeded(mutant, mutated.target, unmutated.text)
-					const invalid = yield* invalidOf(found, restored, mutated.target)
+					const invalid = yield* invalidOf(found, restored, mutated.target, unmutated.config)
 					const next: Session = {
 						live: restored,
 						files: new Map([...state.files, [mutated.target, unmutated]]),
-						imports
+						imports: new Map([...state.imports, [unmutated.config, imports]])
 					}
 					return [invalid, next] as const
 				})

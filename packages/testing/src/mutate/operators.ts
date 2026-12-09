@@ -69,7 +69,8 @@ export type Choice =
 /**
  * What a mutation run measures: `files` (paths from the checkout) by the library's operators and `families`, those of
  * `operators`, as `choice` chooses among them, against `subjects`, but for the mutants `equivalent` judges.
- * `pkg` is the package whose tsconfig types a mutant.
+ * `pkg` is the package whose tsconfig types a mutant its program holds; one it does not hold is typed by the nearest
+ * tsconfig that does (typecheck.ts typingOf).
  */
 type MutationRun<O extends string> = Readonly<{
 	witnesses: WitnessRun

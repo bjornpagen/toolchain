@@ -21,16 +21,31 @@ const MUTATIONS = ["declaration", "literal", "body", "value"] as const
 type Mutation = (typeof MUTATIONS)[number]
 
 /**
+ * Where the package's files stand in the repository, whose own tsconfig includes the files of its root:
+ *
+ * - root: at the repository's root, held by the repository's tsconfig;
+ * - package: in `pkg/`, a package of its own with its own tsconfig, which the repository's never includes, as grizzle's
+ *   CLI generator is;
+ * - read: in `pkg/` with its own tsconfig too, but f0 read by the repository's own file, which uses its `N` as a number,
+ *   so the repository's program holds f0 as well, as grizzle's root tests hold its engine;
+ * - stray: in `stray/`, which no tsconfig holds.
+ */
+const PLACEMENTS = ["root", "package", "read", "stray"] as const
+
+type Placement = (typeof PLACEMENTS)[number]
+
+/**
  * A package of files: f0 exports a number `n`, its type `N` and a function `k` whose return type is annotated; each
  * later file reads its parent's `n` and `N` through a value import or a type import and exports its own; a stranger
  * reads nothing. One file (or the stranger) uses `N` as a number, and holds a type error of its own, unmutated, when it
- * is `broken`. The mutant of f0 changes what `mutation` says.
+ * is `broken`. The mutant of f0 changes what `mutation` says. The package stands where `placement` says.
  */
 type Package = Readonly<{
 	parents: ReadonlyArray<Readonly<{ parent: number; edge: Edge }>>
 	user: number
 	broken: boolean
 	mutation: Mutation
+	placement: Placement
 }>
 
 export const packageGen: Gen<Package> = (source) => {
@@ -44,7 +59,8 @@ export const packageGen: Gen<Package> = (source) => {
 		parents,
 		user: stranger ? -1 : source.draw(int(0, files - 1)),
 		broken: source.draw(boolean),
-		mutation: source.draw(element(MUTATIONS))
+		mutation: source.draw(element(MUTATIONS)),
+		placement: source.draw(element(PLACEMENTS))
 	}
 }
 
@@ -73,8 +89,42 @@ export const mutantText = (pkg: Package) => {
 	}
 }
 
+/** A tsconfig typing the files of its own folder. */
+const TSCONFIG = `{"compilerOptions":{"strict":true,"noEmit":true,"target":"esnext","module":"nodenext","allowImportingTsExtensions":true,"types":[],"lib":["esnext"]},"include":["*.ts"]}`
+
+/**
+ * Each placement's folder for the package's files, from the repository's root; the files it adds there beside them, a
+ * package's own tsconfig; and whether the repository's own file reads f0.
+ */
+const PLACED: Readonly<
+	Record<
+		Placement,
+		Readonly<{ folder: string; files: ReadonlyArray<readonly [string, string]>; read: boolean }>
+	>
+> = {
+	root: { folder: "", files: [], read: false },
+	package: { folder: "pkg/", files: [["tsconfig.json", TSCONFIG]], read: false },
+	read: { folder: "pkg/", files: [["tsconfig.json", TSCONFIG]], read: true },
+	stray: { folder: "stray/", files: [], read: false }
+}
+
+/** The path of the package's file `name` from the repository's root. */
+export const pathOf = (pkg: Package, name: string) => `${PLACED[pkg.placement].folder}${name}`
+
+/**
+ * The repository's own file, at its root, with `r` as given: a number of its own, after a use of f0's `N` as a number
+ * where its placement reads f0.
+ */
+const ownOf = (pkg: Package, r: string) => {
+	const reader = `import type { N } from "./${pathOf(pkg, "f0.ts")}"\nexport const used = (x: N): number => x\n`
+	return `${PLACED[pkg.placement].read ? reader : ""}export const r: number = ${r}\n`
+}
+
+/** The repository's own file's mutant: a type error of its own. */
+export const ownMutantText = (pkg: Package) => ownOf(pkg, '"one"')
+
 /** The text of each file of the package, by its name, and the stranger's. */
-export const filesOf = (pkg: Package): ReadonlyArray<readonly [string, string]> => {
+const packageFilesOf = (pkg: Package): ReadonlyArray<readonly [string, string]> => {
 	const later = Arr.map(pkg.parents, ({ parent, edge }, index): readonly [string, string] => {
 		const body =
 			edge === "value"
@@ -89,6 +139,20 @@ export const filesOf = (pkg: Package): ReadonlyArray<readonly [string, string]> 
 	]
 }
 
+/**
+ * The repository's files, by their paths from its root: its package.json and its tsconfig, its own file at `own.ts`,
+ * and the package's files where the package stands, with what its placement adds beside them.
+ */
+export const filesOf = (pkg: Package): ReadonlyArray<readonly [string, string]> => [
+	["package.json", `{"type":"module"}`],
+	["tsconfig.json", TSCONFIG],
+	["own.ts", ownOf(pkg, "1")],
+	...Arr.map(
+		[...PLACED[pkg.placement].files, ...packageFilesOf(pkg)],
+		([name, text]) => [pathOf(pkg, name), text] as const
+	)
+]
+
 /** The path from f0 to the user, by the edges it crosses: none for the stranger. */
 export const edgesTo = (pkg: Package): ReadonlyArray<Edge> => {
 	const edges: Array<Edge> = []
@@ -102,12 +166,13 @@ export const edgesTo = (pkg: Package): ReadonlyArray<Edge> => {
 
 /**
  * What typing the mutant must answer, the same whether the user's file holds an error of its own unmutated or not:
- * invalid exactly when the mutant puts a type error in a file that reads it.
+ * invalid exactly when the mutant puts a type error in a file that reads it, the repository's own file among them
+ * where it reads f0.
  */
-export const invalidOf = (pkg: Package): boolean => {
+const invalidOf = (pkg: Package): boolean => {
 	switch (pkg.mutation) {
 		case "declaration":
-			return pkg.user !== -1
+			return pkg.user !== -1 || PLACED[pkg.placement].read
 		case "literal":
 			return false
 		case "body":
@@ -116,3 +181,11 @@ export const invalidOf = (pkg: Package): boolean => {
 			return false
 	}
 }
+
+/**
+ * What a session answers of f0's mutant, of the user's file as it is, and of the repository's own file's mutant, in
+ * turn, wherever the package stands: f0's mutant as invalidOf says, the user's file valid, the own file's mutant
+ * invalid, each file typed by the tsconfig that holds it. A package no tsconfig holds is refused.
+ */
+export const verdictsOf = (pkg: Package) =>
+	pkg.placement === "stray" ? "refused" : { invalid: invalidOf(pkg), after: false, own: true }
