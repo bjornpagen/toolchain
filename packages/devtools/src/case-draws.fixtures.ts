@@ -55,7 +55,7 @@ const caseOf = (cell: Cell, at: number): string => {
 		case "batched":
 			return `export const case${at} = property.batched(int(0, 1), { ${STATED}, window: 2, batches: 1, checkAll: () => (cases) => Effect.sync(() => Arr.map(cases, ([, c]) => Effect.sync(() => { ${use} }))) })`
 		case "exhaustBatched":
-			return `export const case${at} = property.exhaustBatched(finite(int(0, 1)), { box: "0 and 1", ${STATED}, window: 2, batches: 1, checkAll: () => (cases) => Effect.sync(() => Arr.map(cases, ([, c]) => Effect.sync(() => { ${use} }))) })`
+			return `export const case${at} = property.exhaustBatched(finite(int(0, 1)), { box: "0 and 1", ${STATED}, batchSize: 2, checkAll: () => (cases) => Effect.sync(() => Arr.map(cases, ([, c]) => Effect.sync(() => { ${use} }))) })`
 		case "stateful":
 			return `export const case${at} = property.stateful({ kind: "reactive", machine: CHANNEL, mix: channelMixes, real: (_resources, c) => () => Effect.sync(() => { ${use}; return channelReal(channelOf({ capacity: 1, reorders: false, leaksDropped: false })) }) }, { size: { min: 0, max: 1 }, needs: {}, situations: [], oracle: { kind: "universal", name: "none" }, kept: [], kills: [] })`
 	}

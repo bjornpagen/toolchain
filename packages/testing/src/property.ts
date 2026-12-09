@@ -266,14 +266,17 @@ type Stated<S, F extends string, N extends Needs, E> = Readonly<{
 }>
 
 /**
- * What a property states of its required situations, where its space does not state them (Situated): the situations,
- * each to be reached by a witness case (empty for none), and its own search budget, when the runner's (floorCases,
- * steeredCases) is wrong for it; without one, the runner's.
+ * The situations a property requires, each to be reached by a witness case (empty for none): an exhaustion's, whose
+ * every case is one, as they are; a sampled search's beside its budget (RequiredSituations).
  */
-export type RequiredSituations<F extends string> = Readonly<{
-	situations: ReadonlyArray<Reached<F>>
-	budget?: Budget
-}>
+export type Situations<F extends string> = Readonly<{ situations: ReadonlyArray<Reached<F>> }>
+
+/**
+ * What a sampled property states of its required situations, where its space does not state them (Situated): the
+ * situations, and its own search budget, when the runner's (floorCases, steeredCases) is wrong for it; without one, the
+ * runner's. An exhaustion states none: it has no floor stream and no steered phase, only its box's every case.
+ */
+export type RequiredSituations<F extends string> = Situations<F> & Readonly<{ budget?: Budget }>
 
 /**
  * A property's own witness budget, plain counts: how many cases its floor stream runs (`floor`), and how many steered
@@ -365,36 +368,47 @@ export type ExploreSpec<S, F extends string, N extends Needs, E> = Omit<
 	}>
 
 /**
- * What an exhaustion states beside its finite space: the box it proves the property inside, in words. An exhaustion
- * has no steered phase, so `guide` steers nothing: it names the files its workers perceive the blocks of from before
- * they load its module, as a check that reads block coverage itself needs (sense.test.ts).
+ * What an exhaustion states beside its finite space: its situations, and the box it proves the property inside, in
+ * words; no budget, since it runs its box's every case once. An exhaustion has no steered phase, so `guide` steers
+ * nothing: it names the files its workers perceive the blocks of from before they load its module, as a check that
+ * reads block coverage itself needs (sense.test.ts).
  */
 export type ExhaustSpec<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
-	RequiredSituations<F> &
+	Situations<F> &
 	Readonly<{ box: string; guide?: GuideOf<N> }>
 
 /**
- * What a batched property states beside its space: cases checked a batch at a time in one evaluation (a type-tier
- * batch checked in one compiler run), still drawn, shrunk alone and parallel across batches. `window` is how many cases
- * its search draws under one snapshot of what is pending and runs at once (the runner's steering window when that is
- * more), a constant of the property, never of the machine, so one seed draws the same cases at any width. `batches` is
- * how many evaluations a window of them is checked in at once, each of at most ⌈window / batches⌉ cases: where its cases
- * run, never what they are, so a property may derive it from the machine (a type tier's programs spread over its
- * cores, each paying its compiler's fixed load). Each case's own effect, from `checkAll`, is its verdict.
+ * What a property whose cases are checked a batch at a time states in place of a check: `checkAll`, which checks a
+ * batch of cases in one evaluation (a type-tier batch checked in one compiler run), each case's own effect its verdict.
  */
-export type BatchedSpec<S, F extends string, N extends Needs, E> = Omit<
-	Stated<S, F, N, E>,
-	"check"
-> &
+type BatchStated<S, F extends string, N extends Needs, E> = Omit<Stated<S, F, N, E>, "check"> &
 	Readonly<{
-		window: number
-		batches: number
 		checkAll: (
 			resources: Resources<N>
 		) => (
 			cases: Arr.NonEmptyReadonlyArray<readonly [S, Case<F>]>
 		) => Effect.Effect<ReadonlyArray<Effect.Effect<void, E>>, E, CheckContext | CountingContext<N>>
 	}>
+
+/**
+ * What a batched property states beside its space: cases checked a batch at a time (BatchStated), still drawn, shrunk
+ * alone and parallel across batches. `window` is how many cases its search draws under one snapshot of what is pending
+ * and runs at once (the runner's steering window when that is more), a constant of the property, never of the machine,
+ * so one seed draws the same cases at any width. `batches` is how many evaluations a window of them is checked in at
+ * once, each of at most ⌈window / batches⌉ cases: where its cases run, never what they are, so a property may derive
+ * it from the machine (a type tier's programs spread over its cores, each paying its compiler's fixed load).
+ */
+export type BatchedSpec<S, F extends string, N extends Needs, E> = BatchStated<S, F, N, E> &
+	Readonly<{ window: number; batches: number }>
+
+/**
+ * What a batched exhaustion states beside its finite space: cases checked a batch at a time (BatchStated), its
+ * situations and its box as an exhaustion's (ExhaustSpec), and `batchSize`, the most cases one evaluation checks: an
+ * exhaustion draws no window, its box's every case sent in batches of that size.
+ */
+export type ExhaustBatchedSpec<S, F extends string, N extends Needs, E> = BatchStated<S, F, N, E> &
+	Situations<F> &
+	Readonly<{ box: string; batchSize: number }>
 
 /**
  * The case a kept value is, as a replay token holds it: the steering it is drawn under and its tape's values (keep.ts
@@ -801,7 +815,7 @@ export const property = {
 	 */
 	exhaustBatched: <S, const F extends string, N extends Needs, E>(
 		space: FiniteSpace<S>,
-		spec: BatchedSpec<S, F, N, E> & RequiredSituations<F> & Readonly<{ box: string }>
+		spec: ExhaustBatchedSpec<S, F, N, E>
 	): Property => {
 		const searched = searchedOf(spec.situations, spec.kept, { kind: "notes" })
 		const checkAll: BatchCheck<S, F, N, E> = spec.checkAll
@@ -817,7 +831,7 @@ export const property = {
 			oracle: spec.oracle,
 			kept: spec.kept,
 			kills: spec.kills,
-			...boundedBy(spec, exhaustSearch(searched, spec.box, batchingOf(spec).group), searched),
+			...boundedBy(spec, exhaustSearch(searched, spec.box, spec.batchSize), searched),
 			keep: keepingOf(drawing, []),
 			exhaustible: noExhaustion,
 			ready: batchesReadied(drawing, spec.needs, checkAll)

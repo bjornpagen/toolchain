@@ -1,4 +1,4 @@
-import { Duration, Formatter } from "effect"
+import { Array as Arr, Duration, Effect, Formatter } from "effect"
 import { drawn, type Exhaustion, type Exploration } from "#explore.ts"
 import {
 	type Coverage,
@@ -9,8 +9,9 @@ import {
 	tallyOf,
 	unreachedOf
 } from "#features.ts"
-import { int } from "#gen.ts"
+import { finite, int } from "#gen.ts"
 import { agree, exact } from "#oracle.ts"
+import { property } from "#property.ts"
 import { caseSeed, floorSeed, fuzzSeed, rotatingSeed, steeredSeed } from "#random.ts"
 import { overrunText } from "#runner/work.ts"
 import { notesOnly } from "#sense.ts"
@@ -52,6 +53,22 @@ const exhaustion = (coverage: Exhaustion<number, "a">["coverage"]): Exhaustion<n
 	caseHang: Duration.seconds(1)
 })
 
+/** What every property below states beside its space, its box and its check. */
+const stated = {
+	needs: {},
+	situations: [],
+	oracle: { kind: "specification", name: "a type-level fixture: the property never runs" },
+	kept: [],
+	kills: []
+} as const
+
+/** An exhaustion's check, of one case. */
+const checkOne = () => () => Effect.void
+
+/** A batched exhaustion's check, of a batch of cases. */
+const checkBatch = () => (cases: ReadonlyArray<unknown>) =>
+	Effect.succeed(Arr.map(cases, () => Effect.void))
+
 export const accepted = Object.freeze([
 	sample(int(0, 9), floor, 1),
 	sample(int(0, 9), rotating, 1),
@@ -72,7 +89,14 @@ export const accepted = Object.freeze([
 			["second", 0]
 		],
 		exact
-	)
+	),
+	property.exhaust(finite(int(0, 9)), { ...stated, box: "every value of 0..9", check: checkOne }),
+	property.exhaustBatched(finite(int(0, 9)), {
+		...stated,
+		box: "every value of 0..9",
+		batchSize: 5,
+		checkAll: checkBatch
+	})
 ])
 
 export const refused = Object.freeze([
@@ -107,5 +131,20 @@ export const refused = Object.freeze([
 	// @ts-expect-error -- an oracle judges every other side against its first, so one side alone is no check
 	agree([["only", 0]], exact),
 	// @ts-expect-error -- a test process's fuzz run carries the budget its fuzz time was decoded to, never text to read again
-	{ kind: "fuzz", suite: "a", fuzzTime: { kind: "given", text: "10d" } } satisfies RunWire["fuzz"]
+	{ kind: "fuzz", suite: "a", fuzzTime: { kind: "given", text: "10d" } } satisfies RunWire["fuzz"],
+	property.exhaust(finite(int(0, 9)), {
+		...stated,
+		box: "every value of 0..9",
+		check: checkOne,
+		// @ts-expect-error -- an exhaustion runs its box's every case once, so it has no floor or steered budget to state
+		budget: { floor: 1, steered: 0 }
+	}),
+	property.exhaustBatched(finite(int(0, 9)), {
+		...stated,
+		box: "every value of 0..9",
+		batchSize: 5,
+		checkAll: checkBatch,
+		// @ts-expect-error -- a batched exhaustion draws no window: it sends its box's every case in batches of its batchSize
+		window: 10
+	})
 ])

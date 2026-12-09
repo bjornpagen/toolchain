@@ -35,8 +35,7 @@ export const namesTyped = property.exhaustBatched(finite(box), {
 		"a respelled rule, rejected",
 		"a rule a toolchain may reject"
 	],
-	window: BOX,
-	batches: 1,
+	batchSize: BOX,
 	show: (cell) => `${cell.site}: ${cell.rule}`,
 	checkAll:
 		({ dir, checkout }) =>

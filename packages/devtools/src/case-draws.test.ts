@@ -23,8 +23,7 @@ export const aCheckCannotDraw = property.exhaustBatched(finite(box), {
 	box: "every site a property is handed its case, under each of its constructors, by a draw and by a measure",
 	needs: { dir: Scratch.dir, checkout: Checkout.dir },
 	situations: ["a draw refused", "a measure admitted"],
-	window: 10,
-	batches: 1,
+	batchSize: 10,
 	show: (cell) => `${cell.site}, ${cell.use}`,
 	checkAll:
 		({ dir, checkout }) =>
