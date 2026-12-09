@@ -94,23 +94,38 @@ export const oneRun = (changed: boolean): Summary => ({
 /** A run of the consumer: its exit code and each runner's summary, in the order they ran. */
 export type Ran = Readonly<{ exitCode: number; summaries: ReadonlyArray<Summary> }>
 
-/** A run's summary lines: `<n> properties: <c> cached, <r> run (...), <f> failed, in ...`. */
-const SUMMARY = regex("^(\\d+) properties: (\\d+) cached, (\\d+) run \\(.*\\), (\\d+) failed, in ")
+/**
+ * A run's summary lines: `<n> properties: <c> cached, <r> run (...), <f> failed, in <t> ms on <w> workers`, `1 property`
+ * and `1 worker` for one.
+ */
+const SUMMARY = regex(
+	"^(\\d+) (property|properties): (\\d+) cached, (\\d+) run \\(.*\\), (\\d+) failed, in \\d+ ms on (\\d+) (worker|workers)$"
+)
 
-/** The summaries a run printed, in order. */
+/** Whether a summary's noun is its count's: `one` for 1 and the plural for every other. */
+const agrees = (count: string, noun: string, one: string): boolean =>
+	(count === "1") === (noun === one)
+
+/**
+ * The summaries a run printed, in order: each line of the summary's form whose nouns are their counts', `property` and
+ * `worker` for 1 and the plurals for every other, so a summary that names one property `1 properties` is none.
+ */
 const summariesOf = (printed: string): ReadonlyArray<Summary> =>
 	Arr.flatMap(Str.split("\n")(printed), (line) => {
 		const match = SUMMARY.exec(line)
-		return match === null
-			? []
-			: [
+		if (match === null) {
+			return []
+		}
+		return agrees(match[1], match[2], "property") && agrees(match[6], match[7], "worker")
+			? [
 					{
 						properties: Number(match[1]),
-						cached: Number(match[2]),
-						run: Number(match[3]),
-						failed: Number(match[4])
+						cached: Number(match[3]),
+						run: Number(match[4]),
+						failed: Number(match[5])
 					}
 				]
+			: []
 	})
 
 /** `toolchain-test run` from the consumer's root, on one worker, its verdict cache in the scratch directory. */

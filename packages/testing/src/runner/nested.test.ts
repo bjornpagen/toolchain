@@ -13,7 +13,7 @@ import { type Edited, edits, nestedRuns, oneRun } from "#runner/nested.fixtures.
  * package, is not run, though its property fails. Run again after an edit, each runner runs its property exactly when
  * the edit is in its closure and answers it from the verdict cache otherwise. Each case writes the consumer from the
  * checkout's own library (Checkout.dir) and runs it in a child process. Oracle: the specification, over the runs'
- * exit codes and each runner's summary.
+ * exit codes and each runner's summary, whose noun is its count's (`1 property`, runner/cli.ts counted).
  */
 export const everyNestedRunnerRunsWhereItsClosureChanged = property.exhaust(edits, {
 	box: "a consumer whose runner nests one runner and holds another package, run, then run again after an edit of nothing, of the nested runner's library, or of the package's own",
@@ -66,6 +66,12 @@ export const everyNestedRunnerRunsWhereItsClosureChanged = property.exhaust(edit
 			original: '\t\t\t\tif (relative !== "" && names.has(PACKAGE_FILE)) {\n',
 			replacement: "\t\t\t\tif (false) {\n",
 			why: "Another package's runner is run as a nested one of this package, so its failing property turns this package's run red; the property fails on a third summary and exit 1."
+		},
+		{
+			file: "packages/testing/src/runner/cli.ts",
+			original: "count === 1 ? one : many",
+			replacement: "many",
+			why: "A runner's run of its one property says `1 properties`, a noun that is not its count's; the property fails on runs with no summary."
 		}
 	]
 })

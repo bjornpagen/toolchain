@@ -490,8 +490,8 @@ type Reused = Summary &
 		third: Option.Option<Summary>
 	}>
 
-/** The summary line a run ends on: `<n> properties: <c> cached, <r> run (...)`. */
-const SUMMARY = regex("([0-9]+) properties: ([0-9]+) cached, ([0-9]+) run")
+/** The summary line a run ends on: `<n> properties: <c> cached, <r> run (...)`, `1 property: ...` for one. */
+const SUMMARY = regex("([0-9]+) propert(?:y|ies): ([0-9]+) cached, ([0-9]+) run")
 
 /**
  * The library's entry `entry` run with `args` in the consumer at `directory`, git looking no higher, its CPU allowance

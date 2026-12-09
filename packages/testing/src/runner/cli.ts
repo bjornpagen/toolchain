@@ -95,6 +95,10 @@ const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding)
 		)
 	)
 
+/** `count` things, named `one` where the count is 1 and `many` otherwise: `1 property`, `0 properties`, `2 workers`. */
+const counted = (count: number, one: string, many: string): string =>
+	`${count} ${count === 1 ? one : many}`
+
 /**
  * One runner's run, the runner at `at` (the package's own, or a nested one, runnersAt): every property `selected`
  * names, each answered from the verdict cache where its key holds a pass (affected.ts runKeyingAt: its joint closure,
@@ -189,7 +193,7 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
 						"",
-						`${discovered.length} properties: ${cached.length} cached, ${ranCount} run (${observed} observed past their keys, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${outcome.workers.length} workers`,
+						`${counted(discovered.length, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${observed} observed past their keys, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.workers.length, "worker", "workers")}`,
 						...(spent.kind === "over" ? spent.lines : [])
 					],
 					"\n"
