@@ -5,6 +5,7 @@ import { cpuMeter, cpuSpent } from "#live.ts"
 import { runNeedsOf } from "#property.ts"
 import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
+import { counted } from "#runner/counted.ts"
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
 import { type Places, type PoolSpec, placesOf, poolOf } from "#runner/pool.ts"
@@ -146,7 +147,7 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 				const cpu = yield* cpuSince
 				if (spent(budget, cases, cpu)) {
 					yield* Console.log(
-						`${sampled.length} properties fuzzed: ${rounds} rounds, ${cases} cases, in ${Math.round(cpu)} ms of CPU, no case failed`
+						`${counted(sampled.length, "property", "properties")} fuzzed: ${counted(rounds, "round", "rounds")}, ${counted(cases, "case", "cases")}, in ${Math.round(cpu)} ms of CPU, no case failed`
 					)
 					return 0
 				}

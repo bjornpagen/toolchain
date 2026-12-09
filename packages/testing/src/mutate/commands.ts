@@ -33,6 +33,7 @@ import { importClosuresAt, noVerdicts, trackedIn, verdictsAt } from "#runner/aff
 import { editOf } from "#runner/cache.ts"
 import { moduleSyntax } from "#runner/closure.ts"
 import type { Mutation, RunnerConfig } from "#runner/config.ts"
+import { counted } from "#runner/counted.ts"
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { runnerLimits } from "#runner/limits.ts"
 import { type Discovered, statedConfigOf } from "#runner/load.ts"
@@ -186,7 +187,7 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 				Arr.join(
 					[
 						...Arr.flatMap(byProperty, ([subject, its]) => [
-							`${subject.id}: ${String(Arr.filter(its, (one) => one.verdict.kind === "killed").length)} of ${String(its.length)} kills killed`,
+							`${subject.id}: ${String(Arr.filter(its, (one) => one.verdict.kind === "killed").length)} of ${counted(its.length, "kill", "kills")} killed`,
 							...Arr.flatMap(its, failingLine)
 						]),
 						...Arr.map(
@@ -194,7 +195,7 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 							(one) => `${one.property}: killed (a cached verdict): ${one.kill.why}`
 						),
 						"",
-						`${String(judged.length)} kills of ${String(subjects.length)} properties: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unloaded"))} unloaded, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${String(pool.width)} workers; ${String(cached.length)} kills a cached verdict answered`
+						`${counted(judged.length, "kill", "kills")} of ${counted(subjects.length, "property", "properties")}: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unloaded"))} unloaded, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}; ${counted(cached.length, "kill", "kills")} a cached verdict answered`
 					],
 					"\n"
 				)
@@ -421,7 +422,7 @@ export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 			yield* Console.log(
 				Arr.join(
 					[
-						`mutate: ${String(judged.length)} mutants of ${Arr.join(files, ", ")} against ${String(subjects.length)} properties: ${String(killed)} killed, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("unjudged"))} unjudged, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${String(pool.width)} workers`,
+						`mutate: ${counted(judged.length, "mutant", "mutants")} of ${Arr.join(files, ", ")} against ${counted(subjects.length, "property", "properties")}: ${String(killed)} killed, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("unjudged"))} unjudged, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}`,
 						operatorsLine(Arr.dedupe(operators), judged),
 						...(survived > 0
 							? ["survivors, by file and operator:", ...listedReport(judged, "survived")]
@@ -486,20 +487,20 @@ const CENSUS_HEADER = [
 ] as const
 
 /** A property's row of the census table. */
-const censusRow = (module: string, counted: Counted): string => {
-	const { by, why } = shownBy(counted.standing)
+const censusRow = (module: string, tested: Counted): string => {
+	const { by, why } = shownBy(tested.standing)
 	return Arr.join(
 		Arr.map(
 			[
-				counted.id,
+				tested.id,
 				module,
-				counted.standing.kind,
+				tested.standing.kind,
 				by,
-				String(counted.productKills),
-				String(counted.killedKills),
-				String(counted.otherKills),
-				String(counted.kept),
-				String(counted.tried),
+				String(tested.productKills),
+				String(tested.killedKills),
+				String(tested.otherKills),
+				String(tested.kept),
+				String(tested.tried),
 				why
 			],
 			cell
@@ -655,14 +656,18 @@ export const censusCommand = (root: string, args: ReadonlyArray<string>) =>
 				),
 				...Arr.map(ofForeign, (one) => censusRow(one.id, one))
 			]
-			const counted = [...ofProperties, ...ofForeign]
+			const tests = [...ofProperties, ...ofForeign]
 			const took = yield* timed.elapsed
 			const count = (kind: Counted["standing"]["kind"]) =>
-				Arr.filter(counted, (one) => one.standing.kind === kind).length
+				Arr.filter(tests, (one) => one.standing.kind === kind).length
 			yield* Console.log(Arr.join([Arr.join(CENSUS_HEADER, "\t"), ...rows], "\n"))
 			yield* Console.error(
-				`census: ${String(counted.length)} tests: ${String(count("catches"))} catch, ${String(count("never-caught"))} never caught, ${String(count("unjudged"))} unjudged; ${String(Arr.reduce(counted, 0, (sum, one) => sum + one.tried))} mutants tried over ${String(sources.length)} product files, in ${String(Math.round(took))} ms on ${String(pool.width)} workers`
+				`census: ${counted(tests.length, "test", "tests")}: ${counted(count("catches"), "catches", "catch")}, ${String(count("never-caught"))} never caught, ${String(count("unjudged"))} unjudged; ${counted(
+					Arr.reduce(tests, 0, (sum, one) => sum + one.tried),
+					"mutant",
+					"mutants"
+				)} tried over ${counted(sources.length, "product file", "product files")}, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}`
 			)
-			return count("catches") === counted.length ? 0 : 1
+			return count("catches") === tests.length ? 0 : 1
 		})
 	)

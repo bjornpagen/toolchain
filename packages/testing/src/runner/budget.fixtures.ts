@@ -75,6 +75,10 @@ const seconds = (millis: number) => `${(millis / 1000).toFixed(1)} s`
 const mostOf = (imports: ReadonlyArray<number>): number =>
 	Arr.reduce(imports, 0, (larger, one) => Math.max(larger, one))
 
+/** A count of modules as a run prints it: `1 module`, and `<n> modules` for every other count. */
+const modulesText = (modules: number): string =>
+	modules === 1 ? "1 module" : `${String(modules)} modules`
+
 /**
  * The lines a run that spent `spent` ends with under `budget`, by the specification: one naming its CPU beyond its
  * readyings where that passed the run part, then one for each property, in its record's order, whose largest import
@@ -92,7 +96,7 @@ export const overLinesOf = (
 	...Arr.flatMap(spent.rows, (row) =>
 		mostOf(row.modules) > budget.modules
 			? [
-					`over its import budget: ${row.label}'s module loads ${String(mostOf(row.modules))} modules as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(mostOf(row.imports))} of CPU)`
+					`over its import budget: ${row.label}'s module loads ${modulesText(mostOf(row.modules))} as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(mostOf(row.imports))} of CPU)`
 				]
 			: []
 	)

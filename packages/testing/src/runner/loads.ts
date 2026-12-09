@@ -3,6 +3,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { LoadCache, LoadKey } from "#runner/cache.ts"
 import { childCompileCacheOf, sharedStore } from "#runner/compile-cache.ts"
 import type { RunnerConfig } from "#runner/config.ts"
+import { counted } from "#runner/counted.ts"
 import { childEnvironmentOf, workerEnvironmentOf } from "#runner/environment.ts"
 import { reportedBy, type ModuleVerdict } from "#runner/load-report.ts"
 import { configOf, matchedBy } from "#runner/load.ts"
@@ -209,7 +210,7 @@ export const loadCommand = <R>(
 				[
 					...checked.said,
 					...Arr.map(failed, (one) => `${one.module}: FAILED TO LOAD: ${one.message}`),
-					`${modules.length} modules: ${checked.loaded.length} loaded apart, ${checked.cached} cached, ${failed.length} failed`
+					`${counted(modules.length, "module", "modules")}: ${checked.loaded.length} loaded apart, ${checked.cached} cached, ${failed.length} failed`
 				],
 				"\n"
 			)

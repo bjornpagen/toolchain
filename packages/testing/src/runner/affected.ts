@@ -46,6 +46,7 @@ import {
 	workingTree
 } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
+import { counted } from "#runner/counted.ts"
 import { type KeyGrounds, keyGroundsOf } from "#runner/grounds.ts"
 import { type Discovered, runnersAt } from "#runner/load.ts"
 import type { LoadKeying } from "#runner/loads.ts"
@@ -1350,7 +1351,7 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 							(one) =>
 								`${one.id}: UNVERIFIED: the landing touches it and no pass stands for it at what it lands (none at its key, or one whose trace no longer reads alike)`
 						),
-						`${String(touched.length)} of ${String(properties.length)} properties touched since ${ref}: ${String(touched.length - unverified.length)} carry a green verdict at what they land, ${String(unverified.length)} do not${Arr.isReadonlyArrayNonEmpty(unverified) ? `; run them first: toolchain-test run, a database property in the machine's database job` : ""}`
+						`${String(touched.length)} of ${counted(properties.length, "property", "properties")} touched since ${ref}: ${counted(touched.length - unverified.length, "carries a green verdict at what it lands", "carry a green verdict at what they land")}, ${counted(unverified.length, "does not", "do not")}${Arr.isReadonlyArrayNonEmpty(unverified) ? `; run them first: toolchain-test run, a database property in the machine's database job` : ""}`
 					],
 					"\n"
 				)

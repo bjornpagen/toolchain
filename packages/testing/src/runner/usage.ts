@@ -1,5 +1,6 @@
 import { Array as Arr, Option, Order, Result, Schema, String as Str } from "effect"
 import type { RunBudget } from "#runner/config.ts"
+import { counted } from "#runner/counted.ts"
 import { unwatched } from "#runner/observe.ts"
 import type { ChildrenCpu } from "#runner/protocol.ts"
 import { labelOf, type Stack } from "#runner/stack.ts"
@@ -406,11 +407,11 @@ const PRINTED_LONGEST = 20
  */
 export const usageLines = (report: UsageReport): ReadonlyArray<string> => [
 	`CPU ${seconds(report.total)}: parent ${seconds(report.parent)}, workers ${seconds(report.workers)} (starting ${seconds(report.workersStarted)}, readying ${seconds(report.readying)}, cases ${seconds(report.cases)}, the rest ${seconds(report.workersOther)}), ${childrenText(report)}; its backends ${seconds(report.backends)}, ${seconds(report.metered)} with them, ${seconds(report.run)} of it beyond the workers' starts and readyings, the run needs' opens and the pools' span, what its run budget bounds`,
-	`wall time on the workers ${seconds(report.wall)}, the ${Math.min(PRINTED_LONGEST, report.rows.length)} longest of ${report.rows.length} properties:`,
+	`wall time on the workers ${seconds(report.wall)}, the ${Math.min(PRINTED_LONGEST, report.rows.length)} longest of ${counted(report.rows.length, "property", "properties")}:`,
 	...Arr.map(
 		Arr.take(report.rows, PRINTED_LONGEST),
 		(row) =>
-			`  ${percent(row.wallShare)} (${percent(row.wallCumulative)}) ${seconds(row.wall)}: ${row.cases} cases at ${row.wallPerCase.toFixed(1)} ms, readying ${seconds(row.readyingWall)}; CPU ${seconds(row.cpu)}; queued ${seconds(row.queued)}; its chain ${row.rounds} rounds, ${seconds(row.chain)}; ${row.label}`
+			`  ${percent(row.wallShare)} (${percent(row.wallCumulative)}) ${seconds(row.wall)}: ${counted(row.cases, "case", "cases")} at ${row.wallPerCase.toFixed(1)} ms, readying ${seconds(row.readyingWall)}; CPU ${seconds(row.cpu)}; queued ${seconds(row.queued)}; its chain ${counted(row.rounds, "round", "rounds")}, ${seconds(row.chain)}; ${row.label}`
 	)
 ]
 
@@ -440,7 +441,7 @@ export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 			const cpu = Arr.reduce(row.imports, 0, (larger, one) => Math.max(larger, one))
 			return most > budget.modules
 				? [
-						`over its import budget: ${row.label}'s module loads ${String(most)} modules as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(cpu)} of CPU)`
+						`over its import budget: ${row.label}'s module loads ${counted(most, "module", "modules")} as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(cpu)} of CPU)`
 					]
 				: []
 		})
@@ -450,4 +451,4 @@ export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 
 /** What a property's verdict line adds as it lands: its timeline (Timeline), part by part. */
 export const timelineText = (timeline: Timeline): string =>
-	`queued ${seconds(timeline.queued)}, ${seconds(timeline.onWorker)} on the workers, CPU ${seconds(timeline.cpu)}; its chain ${timeline.rounds} rounds, ${seconds(timeline.chain)}`
+	`queued ${seconds(timeline.queued)}, ${seconds(timeline.onWorker)} on the workers, CPU ${seconds(timeline.cpu)}; its chain ${counted(timeline.rounds, "round", "rounds")}, ${seconds(timeline.chain)}`

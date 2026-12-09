@@ -16,6 +16,7 @@ import {
 import { replayOf, replayTokenOf } from "#replay.ts"
 import type { RunKeying, Seeding } from "#runner/affected.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
+import { counted } from "#runner/counted.ts"
 import { fuzz } from "#runner/fuzz.ts"
 import { keptValuesAt, requiredFlagsAt, routedTo, runnersAt } from "#runner/load.ts"
 import { type LoadKeying, loadCommand } from "#runner/loads.ts"
@@ -94,10 +95,6 @@ const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding)
 			})
 		)
 	)
-
-/** `count` things, named `one` where the count is 1 and `many` otherwise: `1 property`, `0 properties`, `2 workers`. */
-const counted = (count: number, one: string, many: string): string =>
-	`${count} ${count === 1 ? one : many}`
 
 /**
  * One runner's run, the runner at `at` (the package's own, or a nested one, runnersAt): every property `selected`
@@ -193,7 +190,7 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
 						"",
-						`${counted(discovered.length, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${observed} observed past their keys, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.workers.length, "worker", "workers")}`,
+						`${counted(discovered.length, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.workers.length, "worker", "workers")}`,
 						...(spent.kind === "over" ? spent.lines : [])
 					],
 					"\n"
