@@ -2,6 +2,7 @@ import {
 	Array as Arr,
 	Effect,
 	FileSystem,
+	Number as Num,
 	Option,
 	Order,
 	Path,
@@ -409,7 +410,7 @@ export const treesOf = Effect.fn("testing.mutate.treesOf")(function* (checkout: 
 	const home = yield* realPathOf(directory).pipe(Effect.mapError(failed(`reading ${directory}`)))
 	const made = yield* Ref.make(0)
 	const fresh = Effect.gen(function* () {
-		const index = yield* Ref.getAndUpdate(made, (n) => n + 1)
+		const index = yield* Ref.getAndUpdate(made, Num.increment)
 		const at = path.join(home, String(index))
 		yield* fs.makeDirectory(at).pipe(Effect.mapError(failed(`mkdir ${at}`)))
 		return yield* realPathOf(at).pipe(Effect.mapError(failed(`reading ${at}`)))

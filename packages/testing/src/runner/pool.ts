@@ -6,6 +6,7 @@ import {
 	Effect,
 	Fiber,
 	Inspectable,
+	Number as Num,
 	Option,
 	Order,
 	Queue,
@@ -236,12 +237,12 @@ export const placesShared = (
 		}))
 	}
 	const extra = width - kinds
-	const total = Arr.reduce(weights, 0, (sum, weight) => sum + weight)
+	const total = Num.sumAll(weights)
 	const quotas = Arr.map(weights, (weight) =>
-		total === 0 ? extra / kinds : (weight * extra) / total
+		Num.divide(weight * extra, total).pipe(Option.getOrElse(() => extra / kinds))
 	)
 	const floors = Arr.map(quotas, Math.floor)
-	const left = extra - Arr.reduce(floors, 0, (sum, floor) => sum + floor)
+	const left = extra - Num.sumAll(floors)
 	const ranked = Arr.sort(
 		Arr.map(quotas, (quota, kind) => ({ kind, part: quota - Math.floor(quota) })),
 		Order.combine(

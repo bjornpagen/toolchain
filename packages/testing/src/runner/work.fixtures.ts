@@ -5,6 +5,7 @@ import {
 	Duration,
 	Effect,
 	FileSystem,
+	Number as Num,
 	Option,
 	Order,
 	String as Str
@@ -1261,7 +1262,7 @@ export const manyLoopsJudged = (
 				measured: `wall ${String(now.wall - first.wall)} ms, queued ${(now.stir.queued - first.stir.queued).toFixed(1)} ms, written ${String(now.stir.written - first.stir.written)} bytes, busiest ${Arr.join(
 					Arr.map(Arr.take(moves, 3), (move) => move.toFixed(1)),
 					" "
-				)} ms, summed ${Arr.reduce(moves, 0, (total, move) => total + move).toFixed(1)} ms, ${String(started.length)} started, ${String(ended.length)} ended, ${String(now.members.size)} members`
+				)} ms, summed ${Num.sumAll(moves).toFixed(1)} ms, ${String(started.length)} started, ${String(ended.length)} ended, ${String(now.members.size)} members`
 			}
 		})
 	)

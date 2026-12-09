@@ -1,4 +1,4 @@
-import { Effect, Option, Ref } from "effect"
+import { Effect, Number as Num, Option, Ref } from "effect"
 /**
  * Awaiting a fact (fact.ts awaitFact): the value returned holds the fact and lies within what concurrent fibers made
  * true, waiting on no timer. Oracle: the specification, stated in the search.
@@ -40,7 +40,7 @@ export const awaitedFact = property.explore(
 					const count = yield* Ref.make(0)
 					const countUp = Effect.gen(function* () {
 						for (let step = 0; step < steps; step += 1) {
-							yield* Ref.update(count, (n) => n + 1)
+							yield* Ref.update(count, Num.increment)
 						}
 					})
 					for (let fiber = 0; fiber < fibers; fiber += 1) {

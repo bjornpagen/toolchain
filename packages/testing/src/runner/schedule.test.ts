@@ -466,8 +466,8 @@ export const sizedToWork = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"\t\t\t\tMath.min(\n\t\t\t\t\troom,\n\t\t\t\t\tscheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting\n\t\t\t\t)",
-			replacement: "\t\t\t\tMath.min(room, pool.most)",
+				"\t\t? Num.clamp(scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting, {\n",
+			replacement: "\t\t? Num.clamp(pool.most, {\n",
 			why: "The pool forks every worker it may have as soon as it can, whatever its queue wants, so a run of one small module starts one worker a core (PERF: a one-kill run spent 139 of its 180 CPU-s booting workers); this property fails."
 		}
 	]

@@ -1,4 +1,4 @@
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Number as Num, Option } from "effect"
 import { array, constant, element, type Gen, int, oneOf, shuffled } from "#gen.ts"
 import { by, equivalence, exact, ordered, set } from "#oracle.ts"
 
@@ -75,7 +75,7 @@ export const equivalenceOf = (comparison: Comparison) => {
 			return by((answer: Answer) => Option.fromUndefinedOr(answer[0]), exact)
 		case "within one":
 			return by(
-				(answer: Answer) => Arr.reduce(answer, 0, (sum, item) => sum + item),
+				(answer: Answer) => Num.sumAll(answer),
 				equivalence(
 					(left: number, right: number) => Math.abs(left - right) <= 1,
 					() => 0,
@@ -95,7 +95,7 @@ export const equivalenceOf = (comparison: Comparison) => {
  */
 export const agreesOf = (comparison: Comparison, left: Answer, right: Answer): boolean => {
 	const distinct = (answer: Answer) => new Set(answer).size === answer.length
-	const sum = (answer: Answer) => Arr.reduce(answer, 0, (total, item) => total + item)
+	const sum = (answer: Answer) => Num.sumAll(answer)
 	switch (comparison) {
 		case "ordered":
 			return left.length === right.length && Arr.every(left, (item, at) => item === right[at])

@@ -1,4 +1,13 @@
-import { Array as Arr, Effect, Exit, Fiber, FileSystem, Option, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	Exit,
+	Fiber,
+	FileSystem,
+	Number as Num,
+	Option,
+	String as Str
+} from "effect"
 import { assert } from "#assert.ts"
 import { countWithin } from "#enumerate.ts"
 import { array, boolean, element, finite, int } from "#gen.ts"
@@ -1072,7 +1081,7 @@ export const leasesTakeDistinctPlaces = property.explore(
 			({ width, leases }) =>
 				Effect.gen(function* () {
 					c.note(
-						Arr.reduce(leases, 0, (sum, workers) => sum + workers) > width
+						Num.sumAll(leases) > width
 							? "more places asked at once than the width holds"
 							: "all at once within the width"
 					)
@@ -1377,7 +1386,7 @@ export const kindsShareTheWidth = property.explore(
 				)
 				const places = placesShared(widthOf(shared.width), shared.weights)
 				const taken = Arr.flatMap(places, ({ at }) => at)
-				const total = Arr.reduce(shared.weights, 0, (sum, weight) => sum + weight)
+				const total = Num.sumAll(shared.weights)
 				const extra = shared.width - kinds
 				assert.deepEqual(
 					{
@@ -1424,8 +1433,8 @@ export const kindsShareTheWidth = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/pool.ts",
-				original: "(weight * extra) / total",
-				replacement: "extra / kinds",
+				original: "Num.divide(weight * extra, total)",
+				replacement: "Num.divide(extra, kinds)",
 				why: "The width is split evenly whatever the kinds' weights, so a kind of one property holds as many workers as a kind of a thousand."
 			}
 		]

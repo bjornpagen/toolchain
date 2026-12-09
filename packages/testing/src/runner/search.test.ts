@@ -37,7 +37,7 @@
  *
  * Oracles are stated per property.
  */
-import { Array as Arr, Effect, Option, Order } from "effect"
+import { Array as Arr, Effect, Number as Num, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { casesToTarget } from "#features.ts"
 import { boolean, characterOf, element, finite, int, string } from "#gen.ts"
@@ -984,7 +984,7 @@ export const coverageVerdict = property.explore(verdictSketches, {
 					c.note("left to the steered phase")
 					assert.deepEqual(
 						verdict.kind === "explored"
-							? verdict.steered >= 1 && verdict.steered <= sketch.budget
+							? Num.between(verdict.steered, { minimum: 1, maximum: sketch.budget })
 							: Option.exists(
 									findingOf(verdict),
 									(finding) =>

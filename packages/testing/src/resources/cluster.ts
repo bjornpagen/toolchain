@@ -6,6 +6,7 @@ import {
 	Deferred,
 	Effect,
 	Layer,
+	Number as Num,
 	Option,
 	Predicate,
 	Ref,
@@ -360,7 +361,7 @@ const openOwner = (
 			template: (name) =>
 				Ref.update(counts.templates, (held) => new Set(held).add(`${member.name} ${name}`))
 		}
-		return { member, session, key, serial: Ref.updateAndGet(serial, (n) => n + 1), counted }
+		return { member, session, key, serial: Ref.updateAndGet(serial, Num.increment), counted }
 	})
 
 /**

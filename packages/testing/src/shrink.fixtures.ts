@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, Order, Record as Rec } from "effect"
+import { Array as Arr, Effect, Number as Num, Option, Order, Record as Rec } from "effect"
 import { assert } from "#assert.ts"
 import { everyCase } from "#chance.fixtures.ts"
 import { array, boolean, element, type Gen, int, map, oneOf, span, weighted } from "#gen.ts"
@@ -80,7 +80,7 @@ export const failsBy = (predicate: Predicate, k: number) => (items: ReadonlyArra
 		case "an item at least k":
 			return Arr.some(items, (item) => item >= k)
 		case "a sum at least k":
-			return Arr.reduce(items, 0, (sum, item) => sum + item) >= k
+			return Num.sumAll(items) >= k
 		case "at least k items":
 			return items.length >= k
 		case "a descent":
@@ -675,7 +675,7 @@ export const thresholdOf = (predicate: Predicate, leaves: ReadonlyArray<number>)
 		case "an item at least k":
 			return Arr.reduce(leaves, 0, (most, leaf) => Math.max(most, leaf))
 		case "a sum at least k":
-			return Arr.reduce(leaves, 0, (sum, leaf) => sum + leaf)
+			return Num.sumAll(leaves)
 		case "at least k items":
 			return leaves.length
 		case "a descent":
@@ -695,7 +695,10 @@ const spanRunsOf = (tape: Tape): ReadonlyArray<Run> =>
 
 /** Whether every span of a tape lies within its decisions. */
 export const spansWithin = (tape: Tape): boolean =>
-	Arr.every(spanRunsOf(tape), ({ start, end }) => start >= 0 && start <= end && end <= tape.length)
+	Arr.every(
+		spanRunsOf(tape),
+		({ start, end }) => Num.between(start, { minimum: 0, maximum: end }) && end <= tape.length
+	)
 
 /**
  * The collections of a tape as `array` draws them: each `array` span, the decisions from its start to its first item

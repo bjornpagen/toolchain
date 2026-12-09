@@ -1,4 +1,4 @@
-import { Array as Arr, Config, Duration, Effect, FileSystem, Ref } from "effect"
+import { Array as Arr, Config, Duration, Effect, FileSystem, Number as Num, Ref } from "effect"
 import { boolean, element, finite, type Gen, int, map } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep, waitingOn, watchdogGraceMillis } from "#live.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
@@ -499,7 +499,7 @@ const runsCounted = (silence: RunAgain): Need<Ref.Ref<number>> => ({
 const silencedAgain = <E, R>(silence: RunAgain, counted: Effect.Effect<Ref.Ref<number>, E, R>) =>
 	Effect.flatMap(counted, (count) =>
 		count.pipe(
-			Ref.updateAndGet((runs) => runs + 1),
+			Ref.updateAndGet(Num.increment),
 			Effect.flatMap((runs) => (runs > 1 ? silenced(silence) : Effect.void))
 		)
 	)

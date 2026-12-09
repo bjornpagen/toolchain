@@ -1,4 +1,4 @@
-import { Array as Arr, Option, Order, String as Str } from "effect"
+import { Array as Arr, Number as Num, Option, Order, String as Str } from "effect"
 import { runOfLabel } from "#runner/stack.ts"
 import { widthOf } from "#workers.ts"
 
@@ -334,7 +334,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		if (sum !== undefined) {
 			return (counted * sum.millis) / sum.count
 		}
-		return measuredCases === 0 ? counted : (counted * measuredMillis) / measuredCases
+		return Num.divide(counted * measuredMillis, measuredCases).pipe(Option.getOrElse(() => counted))
 	}
 
 	/**
@@ -855,13 +855,10 @@ export const forksOf = <U extends Scheduled>(
 ): number => {
 	const room = pool.most - view.workers
 	return room > 0
-		? Math.max(
-				0,
-				Math.min(
-					room,
-					scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting
-				)
-			)
+		? Num.clamp(scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting, {
+				minimum: 0,
+				maximum: room
+			})
 		: 0
 }
 

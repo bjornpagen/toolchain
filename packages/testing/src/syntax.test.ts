@@ -5,7 +5,7 @@
  * first inside that statement, since every statement before it is whole. Oracle: the specification, stated per
  * statement in the roster (syntax.fixtures.ts).
  */
-import { Array as Arr, Effect, Option } from "effect"
+import { Array as Arr, Effect, Number as Num, Option } from "effect"
 import { assert } from "#assert.ts"
 import { property } from "#property.ts"
 import { firstRefusedOf, modules, situationsOf, textOf } from "#syntax.fixtures.ts"
@@ -28,7 +28,9 @@ export const syntaxDiagnostics = property.explore(modules, {
 			const first = Option.map(Arr.head(diagnostics), (diagnostic) => diagnostic.pos)
 			assert.deepEqual(
 				Option.map(first, (pos) =>
-					Option.exists(refused, (lies) => pos >= lies.start && pos <= lies.end)
+					Option.exists(refused, (lies) =>
+						Num.between(pos, { minimum: lies.start, maximum: lies.end })
+					)
 				),
 				Option.map(refused, () => true),
 				"no diagnostic for a module that parses, and the first inside its first refused statement for one that does not"

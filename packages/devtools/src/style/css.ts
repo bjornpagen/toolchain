@@ -1,4 +1,4 @@
-import { Array as Arr, Option, String as Str } from "effect"
+import { Array as Arr, Number as Num, Option, String as Str } from "effect"
 
 const WHITESPACE: ReadonlyArray<string> = [" ", "\t", "\n", "\r", "\f", "\v"]
 
@@ -92,7 +92,10 @@ const hexRunAt = (text: string, start: number): number => {
 
 const isHexColorAt = (text: string, index: number): boolean => {
 	const run = hexRunAt(text, index + 1)
-	return run >= 3 && run <= 8 && !characterIs(text, index + 1 + run, isWordCharacter)
+	return (
+		Num.between(run, { minimum: 3, maximum: 8 }) &&
+		!characterIs(text, index + 1 + run, isWordCharacter)
+	)
 }
 
 export const hasLiteralColor = (text: string): boolean =>

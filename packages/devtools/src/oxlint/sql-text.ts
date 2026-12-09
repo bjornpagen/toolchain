@@ -1,4 +1,4 @@
-import { Array as Arr, Option, String as Str } from "effect"
+import { Array as Arr, Number as Num, Option, String as Str } from "effect"
 
 /** A character of a regular-expression word: an ASCII letter, a digit or an underscore. */
 const isWordCharacter = (character: string): boolean =>
@@ -27,7 +27,7 @@ const quoteEnd = (
 			index += 1
 		}
 	}
-	return Option.map(lastPair, (pair) => pair + 1)
+	return Option.map(lastPair, Num.increment)
 }
 
 /** The end of a block comment whose body starts at `from`; an unclosed one is no comment. */

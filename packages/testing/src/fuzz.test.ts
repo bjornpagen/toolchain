@@ -4,7 +4,7 @@
  * refused; and a budget it decodes to encodes as a fuzz time that decodes to it again, whatever its count. Oracle: the
  * specification, Go's grammar, each unit's span as Effect's Duration measures it.
  */
-import { Duration, Effect, Exit, Schema, String as Str } from "effect"
+import { Duration, Effect, Exit, Number as Num, Schema, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import type { Reached } from "#features.ts"
 import {
@@ -64,7 +64,10 @@ export const fuzzTimeRefused = property.exhaust(finite(nearFuzzTimes), {
 			Schema.decodeEffect(FuzzTime)(`${Str.repeat(digits)("7")}${unit}`).pipe(
 				Effect.exit,
 				Effect.map((exit) =>
-					assert.equal(Exit.isSuccess(exit), digits >= 1 && digits <= 9 && isUnit(unit))
+					assert.equal(
+						Exit.isSuccess(exit),
+						Num.between(digits, { minimum: 1, maximum: 9 }) && isUnit(unit)
+					)
 				)
 			),
 	oracle: {

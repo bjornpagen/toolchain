@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, Path, Ref, type Scope } from "effect"
+import { Effect, FileSystem, Number as Num, Option, Path, Ref, type Scope } from "effect"
 import type { Loading } from "#mutate/checkout.ts"
 import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
 import type { WorkerImage } from "#mutate/pool.ts"
@@ -57,7 +57,7 @@ export const imagesOf = Effect.fn("testing.mutate.imagesOf")(function* (
 	const written = yield* Ref.make(0)
 	const textFile = (text: string) =>
 		Effect.gen(function* () {
-			const index = yield* Ref.getAndUpdate(written, (n) => n + 1)
+			const index = yield* Ref.getAndUpdate(written, Num.increment)
 			const file = path.join(texts, `${String(index)}.txt`)
 			yield* Effect.acquireRelease(fs.writeFileString(file, text), () =>
 				Effect.ignore(fs.remove(file))

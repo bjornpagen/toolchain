@@ -1,4 +1,14 @@
-import { Array as Arr, Deferred, Effect, Formatter, Option, Order, Schema, Struct } from "effect"
+import {
+	Array as Arr,
+	Deferred,
+	Effect,
+	Formatter,
+	Number as Num,
+	Option,
+	Order,
+	Schema,
+	Struct
+} from "effect"
 import { awaitFact } from "#fact.ts"
 import { array, element, type Gen, int } from "#gen.ts"
 import {
@@ -332,11 +342,7 @@ export const disjointSessions: Gen<Sessions<Named, Move>> = (source) => {
 /** How many orders interleave sessions of these lengths, each keeping its own order: (Σ n)! / Π n!. */
 export const multinomialOf = (lengths: ReadonlyArray<number>): number => {
 	const factorial = (n: number): number => (n <= 1 ? 1 : n * factorial(n - 1))
-	return Arr.reduce(
-		lengths,
-		factorial(Arr.reduce(lengths, 0, (sum, n) => sum + n)),
-		(orders, n) => orders / factorial(n)
-	)
+	return Arr.reduce(lengths, factorial(Num.sumAll(lengths)), (orders, n) => orders / factorial(n))
 }
 
 /** Each session's after: none, or one of the sessions, itself included. */

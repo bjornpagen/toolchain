@@ -7,7 +7,7 @@
  * leaning magnitude from the same words; every case of a generator once, in its order, all of them counted; a stream's
  * cases from its seed alone.
  */
-import { Array as Arr, Effect, Option, Order } from "effect"
+import { Array as Arr, Effect, Number as Num, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { everyCase, everyValue, fraction, shareOf } from "#chance.fixtures.ts"
 import {
@@ -238,7 +238,7 @@ export const weightedShares = property.explore(weightLists, {
 	situations: ["a total past 256"],
 	check: (_resources, c) => (weights) =>
 		Effect.sync(() => {
-			const total = Arr.reduce(weights, 0, (sum, weight) => sum + weight)
+			const total = Num.sumAll(weights)
 			if (total > 256) {
 				c.note("a total past 256")
 			}

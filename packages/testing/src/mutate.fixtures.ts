@@ -1,4 +1,4 @@
-import { Array as Arr } from "effect"
+import { Array as Arr, Number as Num } from "effect"
 import { array, boolean, element, type Gen, int, map, weighted } from "#gen.ts"
 import { wordsOf } from "#random.ts"
 import { generate, randomChooser, recorder } from "#source.ts"
@@ -51,9 +51,8 @@ export const lengthsOf = (seed: Tape, donor: Tape): ReadonlySet<number> => {
 
 /** Whether every decision of a tape lies within its range. */
 export const withinRanges = (tape: Tape): boolean =>
-	Arr.every(
-		Arr.fromIterable(tape.values.entries()),
-		([at, value]) => value >= (tape.lo[at] ?? 0) && value <= (tape.hi[at] ?? 0)
+	Arr.every(Arr.fromIterable(tape.values.entries()), ([at, value]) =>
+		Num.between(value, { minimum: tape.lo[at] ?? 0, maximum: tape.hi[at] ?? 0 })
 	)
 
 /** The seeds of one mutation: the tape mutated, its donor, and the words the mutator draws its edits from. */

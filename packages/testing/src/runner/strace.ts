@@ -337,7 +337,7 @@ type Pending = { bytes: Uint8Array; length: number }
 /** What a trace's first reading carries in (Carried): nothing. */
 export const carriedAnew = (): Carried => ({ pending: new Map() })
 
-/** @formatConstant The bytes a trace's lines are cut by: newline, space, `"`, `(`, `<`, `>`, `\\`, `x`, 0 and 9. */
+/** @formatConstant The bytes a trace's lines are cut by: newline, space, `"`, `(`, `<`, `>`, `\\`, `x` and 0. */
 const BYTE = {
 	newline: 10,
 	space: 32,
@@ -349,8 +349,7 @@ const BYTE = {
 	comma: 44,
 	slash: 47,
 	x: 120,
-	zero: 48,
-	nine: 57
+	zero: 48
 } as const
 
 /** UNFINISHED_TAIL, RESUMED_MARK and RESUMED_TAIL as the bytes a trace holds. */
@@ -364,11 +363,25 @@ const UTF8 = new TextDecoder()
 /** @formatConstant FNV-1a's 32-bit offset basis and prime. */
 const FNV = { basis: 0x811c9dc5, prime: 0x01000193 } as const
 
+/**
+ * By the byte, 1 where it is one of `members` and 0 elsewhere: a byte's class read in one load, as the trace's per-byte
+ * loops read it (canonicalInto, pidOf), where Number.between, an Order's two comparisons and the closures they make,
+ * costs some twenty times as much a byte and a trace runs to gigabytes.
+ */
+const classOf = (members: string): Uint8Array => {
+	const bytes = new TextEncoder().encode(members)
+	return Uint8Array.from({ length: 256 }, (_, byte) => Number(bytes.includes(byte)))
+}
+
+/** The decimal digits, and the lowercase hexadecimal ones strace writes an address in, by the byte (classOf). */
+const DIGITS = classOf("0123456789")
+const HEX_DIGITS = classOf("0123456789abcdef")
+
 /** Whether a byte is a decimal digit. */
-const digit = (byte: number): boolean => byte >= BYTE.zero && byte <= BYTE.nine
+const digit = (byte: number): boolean => DIGITS[byte] === 1
 
 /** Whether a byte is a lowercase hexadecimal digit, as strace writes an address. */
-const hexDigit = (byte: number): boolean => digit(byte) || (byte >= 97 && byte <= 102)
+const hexDigit = (byte: number): boolean => HEX_DIGITS[byte] === 1
 
 /**
  * Copies `bytes[from, to)` into the memo's scratch at `at` as the call's canonical line, hashing what it copies on

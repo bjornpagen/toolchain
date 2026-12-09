@@ -45,7 +45,7 @@ export const tapeMutation = property.explore(seeds, {
 	kills: [
 		{
 			file: "packages/testing/src/source.ts",
-			original: "\t\tconst fits = offered >= lo && offered <= hi",
+			original: "\t\tconst fits = Num.between(offered, { minimum: lo, maximum: hi })",
 			replacement: "\t\tconst fits = offered >= lo",
 			why: "A replayed value past its decision's highest value is kept, not replayed as the decision's simplest, so a mutant replays outside its decision's range; the property fails."
 		}

@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Fiber, Option, Result, String as Str } from "effect"
+import { Array as Arr, Effect, Fiber, Number as Num, Option, Result, String as Str } from "effect"
 import {
 	casesToTarget,
 	residualOf,
@@ -891,7 +891,10 @@ const unreachedOf = (
 
 /** A window's indices from `start`, `size` of them at most, below `end`. */
 const indicesOf = (start: number, size: number, end: number): ReadonlyArray<number> =>
-	Array.from({ length: Math.max(0, Math.min(size, end - start)) }, (_, offset) => start + offset)
+	Array.from(
+		{ length: Num.clamp(end - start, { minimum: 0, maximum: size }) },
+		(_, offset) => start + offset
+	)
 
 /**
  * The dependent rounds an exploration's plan holds (protocol.ts Evaluator), as its search sends them: after its kept tokens;

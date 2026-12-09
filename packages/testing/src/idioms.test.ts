@@ -17,6 +17,7 @@ import {
 	Cause,
 	Effect,
 	Formatter,
+	Number as Num,
 	Option,
 	Record as Rec,
 	Result,
@@ -698,7 +699,7 @@ export const proportionalShares = property.explore(computedWeights, {
 	situations: ["a weight of zero", "a total past 256", "no weight at all", "one weight alone"],
 	check: (_resources, c) => (weights) =>
 		Effect.sync(() => {
-			const total = Arr.reduce(weights, 0, (sum, weight) => sum + weight)
+			const total = Num.sumAll(weights)
 			if (Arr.some(weights, (weight) => weight === 0)) {
 				c.note("a weight of zero")
 			}
@@ -1257,11 +1258,11 @@ export const wideInts = property.explore(
 				Effect.sync(() => {
 					const farthest = generate(recorder(), int(lo, hi), greatestChooser).value
 					assert.ok(
-						lo <= value && value <= hi && Number.isInteger(value),
+						Num.between(value, { minimum: lo, maximum: hi }) && Number.isInteger(value),
 						`${value} lies within ${lo}..${hi}`
 					)
 					assert.ok(
-						lo <= farthest && farthest <= hi,
+						Num.between(farthest, { minimum: lo, maximum: hi }),
 						`${farthest}, every decision at its greatest, lies within ${lo}..${hi}`
 					)
 				}),

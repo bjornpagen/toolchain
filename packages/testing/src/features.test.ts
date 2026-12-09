@@ -17,7 +17,7 @@
  *   up a series at a time, and stops at its first failing case. Its length is a function of its labels alone. Oracle:
  *   the specification, read case by case (features.fixtures.ts rotatingLengthOf).
  */
-import { Array as Arr, Effect, Option } from "effect"
+import { Array as Arr, Effect, Number as Num, Option } from "effect"
 import { assert } from "#assert.ts"
 import { fraction, plus, times } from "#chance.fixtures.ts"
 import {
@@ -198,7 +198,7 @@ export const goodTuring = property.exhaust(
 			() =>
 			({ n, weights }) =>
 				Effect.sync(() => {
-					const total = BigInt(Arr.reduce(weights, 0, (sum, weight) => sum + weight))
+					const total = BigInt(Num.sumAll(weights))
 					const expectedRisk = Arr.reduce(
 						sequencesOf(n, weights),
 						fraction(0n, 1n),

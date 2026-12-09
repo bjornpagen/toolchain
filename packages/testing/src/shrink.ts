@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Function as Fn, Option, Order } from "effect"
+import { Array as Arr, Effect, Function as Fn, Number as Num, Option, Order } from "effect"
 import type { Gen } from "#gen.ts"
 import { type Generated, forcedChooser, generate, recorder } from "#source.ts"
 import { digestOf, shortlex, type Tape } from "#tape.ts"
@@ -608,7 +608,7 @@ export const shrinkInOrder = <X, U, R>(
 			const ahead = speculated(
 				walk,
 				best,
-				Math.max(1, Math.min(free, room())),
+				Num.clamp(free, { minimum: 1, maximum: room() }),
 				(values) => seenIn(tried, values) || !belowBest(values)
 			)
 			if (ahead.kind === "round-end") {

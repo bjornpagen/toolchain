@@ -1,4 +1,4 @@
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Number as Num, Option } from "effect"
 import { array, boolean, type Gen, int } from "#gen.ts"
 import {
 	afterFinished,
@@ -826,17 +826,8 @@ export const stepped = ({ workers, chains }: Chains): Stepped => {
 	}
 	return {
 		makespan: step,
-		work: Arr.reduce(
-			chains,
-			0,
-			(sum, units) => sum + Arr.reduce(units, 0, (all, one) => all + one)
-		),
-		longest: Arr.reduce(chains, 0, (most, units) =>
-			Math.max(
-				most,
-				Arr.reduce(units, 0, (all, one) => all + one)
-			)
-		),
+		work: Arr.reduce(chains, 0, (sum, units) => sum + Num.sumAll(units)),
+		longest: Arr.reduce(chains, 0, (most, units) => Math.max(most, Num.sumAll(units))),
 		ran
 	}
 }

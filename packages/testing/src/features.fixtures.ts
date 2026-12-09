@@ -1,4 +1,4 @@
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Number as Num, Option } from "effect"
 import { type Fraction, fraction, times } from "#chance.fixtures.ts"
 import { casesToTarget, RISK_TARGET, riskBoundOf } from "#features.ts"
 import { array, element, type Gen, int, option } from "#gen.ts"
@@ -48,7 +48,7 @@ const discoveriesOf = (seen: number): number => {
  * are all the bound and the missing mass depend on.
  */
 export const missesOf = (weights: ReadonlyArray<number>, most: number): ReadonlyArray<number> => {
-	const total = Arr.reduce(weights, 0, (sum, weight) => sum + weight)
+	const total = Num.sumAll(weights)
 	const missingOf = (seen: number) =>
 		Arr.reduce(weights, 0, (mass, weight, situation) =>
 			(seen & (1 << situation)) === 0 ? mass + weight / total : mass
@@ -89,7 +89,7 @@ export const sequencesOf = (
 	length: number,
 	weights: ReadonlyArray<number>
 ): ReadonlyArray<readonly [ReadonlyArray<number>, Fraction]> => {
-	const total = BigInt(Arr.reduce(weights, 0, (sum, weight) => sum + weight))
+	const total = BigInt(Num.sumAll(weights))
 	let sequences: ReadonlyArray<readonly [ReadonlyArray<number>, Fraction]> = [
 		[[], fraction(1n, 1n)]
 	]

@@ -10,7 +10,7 @@
 import { AssertionError } from "node:assert"
 import { isDeepStrictEqual } from "node:util"
 import { regex } from "arkregex"
-import { Array as Arr, Effect, Option, Order, String as Str } from "effect"
+import { Array as Arr, Effect, Number as Num, Option, Order, String as Str } from "effect"
 import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import {
@@ -307,7 +307,7 @@ export const combinatorsAgreeWithTheirDefinitions = property.exhaust(
 					means(
 						"between includes both ends",
 						between(Math.min(a.k, b.k), Math.max(a.k, b.k)).explain(x).matched,
-						x >= Math.min(a.k, b.k) && x <= Math.max(a.k, b.k)
+						Num.between(x, { minimum: Math.min(a.k, b.k), maximum: Math.max(a.k, b.k) })
 					)
 					means(
 						"hasSubstr is a substring",

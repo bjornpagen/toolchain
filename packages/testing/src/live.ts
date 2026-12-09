@@ -303,16 +303,7 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 			return 0
 		}
 		const stat = readFileSync(file)
-		const first = stat.indexOf(0x20)
-		let nanos = 0
-		for (let at = first + 1; at < stat.length; at += 1) {
-			const byte = stat[at] ?? 0x20
-			if (byte < 0x30 || byte > 0x39) {
-				break
-			}
-			nanos = nanos * 10 + (byte - 0x30)
-		}
-		return nanos / 1_000_000
+		return Number.parseInt(stat.toString("latin1", stat.indexOf(0x20) + 1), 10) / 1_000_000
 	}
 	/**
 	 * Ends the process with `report`, saying what the thread waited before it did: the grace it waited past the moment,
@@ -384,15 +375,7 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 		if (total < 0) {
 			return 0
 		}
-		let micros = 0
-		for (let index = total + 6; index < stalls.length; index += 1) {
-			const byte = stalls[index] ?? 0x20
-			if (byte < 0x30 || byte > 0x39) {
-				break
-			}
-			micros = micros * 10 + (byte - 0x30)
-		}
-		return micros / 1000
+		return Number.parseInt(stalls.toString("latin1", total + 6), 10) / 1000
 	}
 	/** The main thread's CPU and its cgroup's memory stall now, a silence's start. */
 	const reading = (): Silence => ({ ...mainTimes(), stall: memoryStall() })

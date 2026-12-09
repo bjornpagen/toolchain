@@ -1,4 +1,4 @@
-import { Array as Arr } from "effect"
+import { Array as Arr, Number as Num } from "effect"
 import { between, biased, caseSeed, type Stream, type Words, wordsOf } from "#random.ts"
 import type { Status, Tape } from "#tape.ts"
 
@@ -47,7 +47,7 @@ export type Weights = Readonly<{
 export const weightsOf = (weights: Arr.NonEmptyReadonlyArray<number>): Weights => ({
 	kind: "weighted",
 	weights,
-	total: Arr.reduce(weights, 0, (sum, weight) => sum + weight)
+	total: Num.sumAll(weights)
 })
 
 /** The option a unit of weight below the total falls in: each option owns the next `weight` units, in order. */
@@ -196,7 +196,7 @@ export const recorder = (): Recorder => {
 			return lo
 		}
 		const offered = chooser.exhausted(length) ? lo - 1 : chooser.draw(lo, hi, length, spread)
-		const fits = offered >= lo && offered <= hi
+		const fits = Num.between(offered, { minimum: lo, maximum: hi })
 		if (!fits && status === "complete") {
 			status = "overrun"
 		}

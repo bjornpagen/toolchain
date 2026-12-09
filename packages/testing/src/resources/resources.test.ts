@@ -318,7 +318,7 @@ export const builtOnce = property.exhaust(finite(int(2, 8)), {
 							),
 							Effect.scoped
 						)
-						const template = tokenTemplate(token ?? "", () => Ref.update(builds, (n) => n + 1))
+						const template = tokenTemplate(token ?? "", () => Ref.update(builds, Num.increment))
 						const names = yield* Effect.forEach(
 							Array.from({ length: builders }, () => template.open),
 							(open) =>
@@ -684,10 +684,7 @@ export const clonedAsAsked = property.exhaust(finite(int(0, 50)), {
 					budget: marksTemplate.budget,
 					build: marksTemplate.build,
 					open: Effect.map(marksTemplate.open, (opened) => ({
-						clone: started.pipe(
-							Ref.update((clones) => clones + 1),
-							Effect.andThen(opened.clone)
-						)
+						clone: started.pipe(Ref.update(Num.increment), Effect.andThen(opened.clone))
 					}))
 				}
 				const startedInCase = yield* Effect.gen(function* () {
