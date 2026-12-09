@@ -1545,6 +1545,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				),
 			sampling: Effect.sync(() => sampling)
 		}
+		/**
+		 * The pool's usage as it stands (Pool usage): its properties', and a copy of each worker process's. Named, so a
+		 * count of this process's calls (calls.ts) tells its reads apart (runner/run.test.ts aRunLooksEachTimelineUpOnce).
+		 */
+		const usageNow = (): PoolUsage => ({
+			properties: Arr.fromIterable(properties.values()),
+			workers: Arr.map(processes, (usage) => ({ ...usage })),
+			children: childrenStated
+		})
 		return {
 			evaluator,
 			cut: Effect.sync(() => {
@@ -1582,11 +1591,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				),
 			cases: Effect.sync(() => Arr.take(counts, workers.length)),
 			held: Effect.sync(() => Arr.take(scheduler.held(), workers.length)),
-			usage: Effect.sync((): PoolUsage => ({
-				properties: Arr.fromIterable(properties.values()),
-				workers: Arr.map(processes, (usage) => ({ ...usage })),
-				children: childrenStated
-			})),
+			usage: Effect.sync(usageNow),
 			timeline: (label) => Effect.sync(() => timelineOf(properties.get(label) ?? unused(label))),
 			observed: (label) =>
 				Effect.sync((): Observed => ({

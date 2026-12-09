@@ -4,10 +4,14 @@
  * of the caller's that is still open; a token naming a property its module does not hold forks nothing; and one whose
  * label is no property identity loads no module. Over a planted package whose config and test module say which
  * processes loaded them. And a run's TEST_SEED (givenSeed) names a seed exactly when its text writes a 32-bit word, in
- * decimal or in hexadecimal after `0x`; every other text is refused. Oracles are stated per property.
+ * decimal or in hexadecimal after `0x`; every other text is refused. And a run (runPackage) looks each property's
+ * timeline up once by its label and reads each pool's whole usage once, counted as calls in its process (calls.ts), so
+ * the work of its timelines is linear in its properties. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
+import { callCounting } from "#calls.ts"
+import { element, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
@@ -20,9 +24,11 @@ import {
 	SEED_TEXTS,
 	seedReadOf,
 	seedTexts,
+	timelineWorkOf,
 	tokenOf
 } from "#runner/run.fixtures.ts"
 import { replayToken } from "#runner/run.ts"
+import { countedRunRoot } from "#runner/runs.fixtures.ts"
 
 export const aReplayHoldsNothingPastItsAnswer = property.exhaust(replayedTokens, {
 	box: "a token naming a planted package's property, one naming a property its module does not hold, and one whose label is the module's path alone",
@@ -94,3 +100,39 @@ export const aSeedTextNamesAThirtyTwoBitSeed = property.exhaust(seedTexts, {
 		}
 	]
 })
+
+export const aRunLooksEachTimelineUpOnce = property.exhaust(
+	finite((source) => source.draw(element([1, 4]))),
+	{
+		box: "a package of 1 or of 4 modules, each one property of two values that reads a run need's value (runner/runs.fixtures.ts countedRunRoot), every property on workers of one kind, so on one pool, run whole",
+		needs: { calls: callCounting, directory: Scratch.dir },
+		situations: [],
+		check:
+			({ directory }) =>
+			(modules) =>
+				Effect.gen(function* () {
+					const scratch = yield* directory
+					const root = yield* countedRunRoot(scratch, modules)
+					const work = yield* timelineWorkOf(root)
+					assert.deepEqual(work, {
+						verdicts: Array.from({ length: modules }, () => "exhausted" as const),
+						lookups: modules,
+						reads: 1
+					})
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a run looks each property's timeline up once by its label and reads its pool's whole usage once, however many properties the pool runs, so the work of its timelines is linear in them"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/run.ts",
+				original: "\t\t\t\t\t\tconst timeline = yield* pool.timeline(label)\n",
+				replacement:
+					"\t\t\t\t\t\tconst timeline = yield* Effect.andThen(pool.usage, pool.timeline(label))\n",
+				why: "Each property's search's end reads its pool's whole usage again before it looks its timeline up, the snapshot of every property's usage a run took for each before 14be2447, so a pool of 4 properties reads it 5 times, quadratic work in its properties; the property fails."
+			}
+		]
+	}
+)

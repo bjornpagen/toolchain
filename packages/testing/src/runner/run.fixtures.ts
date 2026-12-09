@@ -1,8 +1,9 @@
 import { Array as Arr, ConfigProvider, Effect, FileSystem, Option, String as Str } from "effect"
+import { CallCounter, type Coverage } from "#calls.ts"
 import { element, type FiniteSpace, finite } from "#gen.ts"
 import { replayTokenOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
-import { givenSeed } from "#runner/run.ts"
+import { givenSeed, runPackage, Seed } from "#runner/run.ts"
 
 /**
  * Each token a replay (`toolchain-test replay`, runner/run.ts replayToken) is given in the planted package: one naming
@@ -236,3 +237,50 @@ export const EXPECTED_SEED_READS: Readonly<Record<SeedText, SeedRead>> = {
 	"-1": { kind: "refused" },
 	"1.5": { kind: "refused" }
 }
+
+/** The pool's module, as a take of a process's calls (calls.ts) names its script. */
+const POOL_FILE = "/runner/pool.ts"
+
+/** The calls of the pool's function `name` in a take of a process's calls: its count in each of its scripts. */
+const poolCallsOf = (scripts: Coverage, name: string): number =>
+	Arr.reduce(
+		Arr.filter(scripts, (script) =>
+			Str.endsWith(POOL_FILE)(Arr.headNonEmpty(Str.split(script.url, "?")))
+		),
+		0,
+		(n: number, script) =>
+			Arr.reduce(
+				Arr.filter(script.functions, (f) => f.functionName === name),
+				n,
+				(m: number, f) => m + Arr.reduce(Arr.take(f.ranges, 1), 0, (c: number, r) => c + r.count)
+			)
+	)
+
+/**
+ * What a whole run of the package at `root` did to give its properties' timelines, under the check's counter
+ * (CallCounter), counted from a restart of the counts before it to its end: how many timelines its pools looked up by
+ * label (runner/pool.ts Pool timeline) and how many times a pool's whole usage was read (`usageNow`, Pool usage); and
+ * each property's verdict, in discovery order.
+ */
+export const timelineWorkOf = (root: string) =>
+	CallCounter.use((calls) =>
+		Effect.gen(function* () {
+			yield* Effect.sync(() => {
+				calls.restart()
+				calls.take()
+			})
+			const outcome = yield* runPackage({
+				root,
+				seedOf: () => Seed.make(1),
+				conductOf: () => "clean",
+				reach: "full",
+				selected: []
+			})
+			const taken = yield* Effect.sync(() => calls.take())
+			return {
+				verdicts: Arr.map(outcome.properties, (ran) => ran.verdict.kind),
+				lookups: poolCallsOf(taken, "timeline"),
+				reads: poolCallsOf(taken, "usageNow")
+			}
+		})
+	)
