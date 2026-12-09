@@ -26,7 +26,8 @@ import {
  * repository with its lockfile, so its verdicts are keyed, whose one property `toolchain-test run` runs twice, one input
  * of its verdict's key changed between the runs, or none, or one input that is no part of it; or whose property observes
  * past its key, which no run answers from the cache; or whose property clones a database template on a cluster of the
- * consumer's own, the template's build reading a file; or whose property fails, which no run answers from the cache.
+ * consumer's own, the template's build reading a file; or whose property fails, which no run answers from the cache; or
+ * whose second run's read changes while it runs, a third run following once the file reads as the first run read it.
  */
 
 /**
@@ -39,7 +40,8 @@ import {
  * file's status, which no key holds; nothing, or the file, of a property that clones a database template whose
  * build reads a file, the property reading nothing itself; and nothing, of one that does so and starts a Node child
  * that reads its member's socket directory, a path the member holds (its substrate's state), which no key holds and
- * which changes whenever the member starts; and nothing, of a property that fails, whose failure keeps no pass.
+ * which changes whenever the member starts; nothing, of a property that fails, whose failure keeps no pass; and a
+ * file a property reads at run time, which its second run touches as it runs (TOUCHES), restored before a third run.
  */
 const CHANGES = [
 	"nothing",
@@ -50,6 +52,7 @@ const CHANGES = [
 	"TEST_SEED",
 	"nothing, a file read at run time",
 	"a file it reads at run time",
+	"a file it reads at run time, touched as it ran, then restored",
 	"nothing, a file its child process reads",
 	"a file its child process reads",
 	"nothing, a path resolved at run time",
@@ -105,6 +108,19 @@ const READS_LINK = `() => (a) => (readlinkSync(new URL("./pointer", import.meta.
 /** A check that reads a file's status at run time, which no key holds (its times, its inode). */
 const STATUS = `() => (a) => (statSync(new URL("./data.txt", import.meta.url)).size + a >= 0 ? Effect.void : Effect.die("never"))`
 
+/**
+ * A check that reads a marker file at run time and, while it reads `touch`, sets the marker's times to now (utimes,
+ * which no guard sees, so the run observes nothing past its key), so its read of the marker changed while it ran.
+ */
+const TOUCHES = `() => (a) => (readFileSync(new URL("./marker.txt", import.meta.url), "utf8") === "touch\\n" ? utimesSync(new URL("./marker.txt", import.meta.url), new Date(), new Date()) : undefined, a >= 0 ? Effect.void : Effect.die("never"))`
+
+/** The marker TOUCHES reads, as a case writes it: `keep`, or `touch`. */
+const markerOf = (text: "keep" | "touch"): Write => ({
+	kind: "file",
+	path: "test/marker.txt",
+	text: `${text}\n`
+})
+
 /** A check that fails on every case. */
 const FAILS = `() => () => Effect.die("it fails")`
 
@@ -127,8 +143,9 @@ type ConsumerProperty =
 
 /**
  * What a change is: the consumer's property and whether it passes, what is written before the first run and between
- * the runs, the second run's variables, and the checkout the second run runs in: the first run's, or another of the same
- * repository, written alike.
+ * the runs, the second run's variables, the checkout the second run runs in: the first run's, or another of the same
+ * repository, written alike; and, where the change makes a third run, what is written before it, in the second's
+ * checkout under its variables.
  */
 type Making = Readonly<{
 	property: ConsumerProperty
@@ -137,6 +154,7 @@ type Making = Readonly<{
 	between: ReadonlyArray<Write>
 	second: Readonly<Record<string, string>>
 	checkout: "same" | "another"
+	third: Option.Option<ReadonlyArray<Write>>
 }>
 
 /**
@@ -153,7 +171,8 @@ const making = (
 	first: [],
 	between,
 	second,
-	checkout: "same"
+	checkout: "same",
+	third: Option.none()
 })
 
 /**
@@ -169,7 +188,8 @@ const databaseMaking = (
 	first: [],
 	between,
 	second: FIRST,
-	checkout: "same"
+	checkout: "same",
+	third: Option.none()
 })
 
 /** The remote every checkout of the consumer names, so its checkouts are one repository's and share its verdicts. */
@@ -203,6 +223,11 @@ const MAKINGS: Readonly<Record<Change, Making>> = {
 		[{ kind: "file", path: "test/data.txt", text: "other data\n" }],
 		FIRST
 	),
+	"a file it reads at run time, touched as it ran, then restored": {
+		...making(TOUCHES, [markerOf("touch")], FIRST),
+		first: [markerOf("keep")],
+		third: Option.some([markerOf("keep")])
+	},
 	"nothing, a file its child process reads": making(CHILD_READS, [], FIRST),
 	"a file its child process reads": making(
 		CHILD_READS,
@@ -403,7 +428,7 @@ const propertyFilesOf = (
 					["test.config.ts", PLAIN_CONFIG],
 					[
 						"test/reused.test.ts",
-						`import { readFileSync, readlinkSync, realpath, statSync } from "node:fs"\nimport { spawnSync } from "node:child_process"\nimport { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { shared } from "./shared.ts"\n\nexport const reused = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: ${property.check},\n\toracle: { kind: "specification", name: "never fails" },\n\tkept: [],\n\tkills: []\n})\n`
+						`import { readFileSync, readlinkSync, realpath, statSync, utimesSync } from "node:fs"\nimport { spawnSync } from "node:child_process"\nimport { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { shared } from "./shared.ts"\n\nexport const reused = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: ${property.check},\n\toracle: { kind: "specification", name: "never fails" },\n\tkept: [],\n\tkills: []\n})\n`
 					]
 				],
 				before: () => Effect.void,
@@ -449,19 +474,21 @@ const filesOf = (property: ConsumerProperty) =>
 		left: own.left
 	}))
 
+/** A run's summary: whether it passed, and how many properties it answered cached and ran. */
+type Summary = Readonly<{ passed: boolean; cached: number; ran: number }>
+
 /**
- * How a run went, as the check compares it: whether it passed, how many properties it answered cached and ran, what
- * the case's cluster left in the account's states home (pg/settle.fixtures.ts accountStatesOf) once both runs ended
- * (none, since every settle of a family keeps its state in the family's own states home, the case's), and the exit code
- * of `toolchain-test verified` against the empty tree just before it ran (verifiedIn).
+ * How the second run went, as the check compares it: its summary, what the case's cluster left in the account's states
+ * home (pg/settle.fixtures.ts accountStatesOf) once its runs ended (none, since every settle of a family keeps its state
+ * in the family's own states home, the case's), the exit code of `toolchain-test verified` against the empty tree just
+ * before it ran (verifiedIn), and the third run's summary, none where the change makes no third run.
  */
-type Reused = Readonly<{
-	passed: boolean
-	cached: number
-	ran: number
-	left: ReadonlyArray<string>
-	verified: number
-}>
+type Reused = Summary &
+	Readonly<{
+		left: ReadonlyArray<string>
+		verified: number
+		third: Option.Option<Summary>
+	}>
 
 /** The summary line a run ends on: `<n> properties: <c> cached, <r> run (...)`. */
 const SUMMARY = regex("([0-9]+) properties: ([0-9]+) cached, ([0-9]+) run")
@@ -509,10 +536,10 @@ export const unitIn = (
 		{}
 	).pipe(waitingOn(`a consumer's ${entry} in a unit of its own`))
 
-/** `toolchain-test run` in the consumer at `directory` (unitIn): how it went (Reused), or none when it printed no summary. */
+/** `toolchain-test run` in the consumer at `directory` (unitIn): its summary, or none when it printed none. */
 const runIn = (directory: string, env: Readonly<Record<string, string>>) =>
 	Effect.map(unitIn(directory, env, "runner/cli-entry.ts", ["run"]), ([exitCode, stdout]) =>
-		Option.map(Option.fromNullishOr(SUMMARY.exec(stdout)), (found) => ({
+		Option.map(Option.fromNullishOr(SUMMARY.exec(stdout)), (found): Summary => ({
 			passed: exitCode === 0,
 			cached: Number(found[2]),
 			ran: Number(found[3])
@@ -536,8 +563,8 @@ const verifiedIn = (directory: string, env: Readonly<Record<string, string>>) =>
 /**
  * Writes the consumer for `change` into `directory` from the checkout whose testing package is at `library`
  * (Checkout.dir, so a kill's mutant is in it), runs `toolchain-test run` there, makes the change, asks
- * `toolchain-test verified` whether the property lands verified (verifiedIn), and runs it again; gives how the second
- * run went.
+ * `toolchain-test verified` whether the property lands verified (verifiedIn), and runs it again, and a third time where
+ * the change makes a third run, what it writes written first; gives how the second run went, and the third's summary.
  */
 export const reusedOf = (directory: string, library: string, change: Change) =>
 	Effect.scoped(
@@ -559,8 +586,16 @@ export const reusedOf = (directory: string, library: string, change: Change) =>
 			yield* Effect.forEach(made.between, (write) => written(second, write), { discard: true })
 			const verified = yield* verifiedIn(second, { ...homes, ...made.second })
 			const outcome = yield* runIn(second, { ...homes, ...made.second })
+			const third = yield* Option.match(made.third, {
+				onNone: () => Effect.succeedNone,
+				onSome: (writes) =>
+					Effect.andThen(
+						Effect.forEach(writes, (write) => written(second, write), { discard: true }),
+						runIn(second, { ...homes, ...made.second })
+					)
+			})
 			const leftThere = yield* left
-			return Option.map(outcome, (run): Reused => ({ ...run, left: leftThere, verified }))
+			return Option.map(outcome, (run): Reused => ({ ...run, left: leftThere, verified, third }))
 		})
 	)
 
@@ -580,6 +615,7 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 	TEST_SEED: false,
 	"nothing, a file read at run time": true,
 	"a file it reads at run time": false,
+	"a file it reads at run time, touched as it ran, then restored": false,
 	"nothing, a file its child process reads": true,
 	"a file its child process reads": false,
 	"nothing, a path resolved at run time": true,
@@ -603,7 +639,9 @@ const VERIFIED: Readonly<Record<Change, boolean>> = { ...ANSWERED, TEST_SEED: tr
 
 /**
  * How the second run must go: it passes exactly when its property does (Making's passes), and answers its property from
- * the cache or runs it (ANSWERED); and the gate before it lets the property land or refuses it (VERIFIED).
+ * the cache or runs it (ANSWERED); the gate before it lets the property land or refuses it (VERIFIED); and a third run,
+ * where the change makes one, passes, answering its property from the first run's pass: the second's trace read a file
+ * that changed while it ran, so that run kept nothing under its key, and the file reads again as the first run read it.
  */
 export const expectedOf = (change: Change): Option.Option<Reused> =>
 	Option.some({
@@ -611,5 +649,6 @@ export const expectedOf = (change: Change): Option.Option<Reused> =>
 		cached: ANSWERED[change] ? 1 : 0,
 		ran: ANSWERED[change] ? 0 : 1,
 		left: [],
-		verified: VERIFIED[change] ? 0 : 1
+		verified: VERIFIED[change] ? 0 : 1,
+		third: Option.map(MAKINGS[change].third, (): Summary => ({ passed: true, cached: 1, ran: 0 }))
 	})

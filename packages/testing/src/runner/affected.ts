@@ -49,12 +49,12 @@ import type { RunnerConfig } from "#runner/config.ts"
 import { type KeyGrounds, keyGroundsOf } from "#runner/grounds.ts"
 import { type Discovered, runnersAt } from "#runner/load.ts"
 import type { LoadKeying } from "#runner/loads.ts"
-import { observationText, type ReadBy, widerOf } from "#runner/observe.ts"
+import { observationText, type ReadBy } from "#runner/observe.ts"
 import type { Observed } from "#runner/pool.ts"
 import {
+	answersForItsKey,
 	type Conduct,
 	loadPackage,
-	passedRunOf,
 	type RunOutcome,
 	Seed,
 	WORKER_ENTRY
@@ -977,7 +977,7 @@ const footprintOf = (weighing: Weighing, lookup: TraceLookup, one: Weighed, id: 
 /**
  * What a repository's runs know each property does past its key (runner/run.ts Conduct), so a run gives each workers
  * of its conduct's kind (runner/run.ts Workers). `conductOf` answers what its last run did in windows of its own, and
- * `kept` keeps what its run's pools saw it do (noteOf): a note of its conduct, none where it did nothing past its key.
+ * `kept` keeps what a run's pools saw it do (noteOf): a note of its conduct, none where it did nothing past its key.
  * A note is one file `<home>/conduct/<SHA-256 of the property id>`, its conduct's name on its first line and why on the
  * next (an observer's observation), written whole by a rename and removed once a run of its property does nothing past
  * its key, which no verdict reads: it only places a property's cases, and deleting it at any time costs one run of the
@@ -986,7 +986,7 @@ const footprintOf = (weighing: Weighing, lookup: TraceLookup, one: Weighed, id: 
  */
 type Notes = Readonly<{
 	conductOf: (id: PropertyId) => Effect.Effect<Conduct, VerdictCacheUnusable>
-	kept: (id: PropertyId, seen: ReadonlyArray<Observed>) => Effect.Effect<void, VerdictCacheUnusable>
+	kept: (id: PropertyId, seen: Observed) => Effect.Effect<void, VerdictCacheUnusable>
 }>
 
 /** A note's conduct, as its first line names it: any but clean, which no note states. */
@@ -1009,15 +1009,12 @@ const readerNotes: Readonly<Record<ReadBy, Option.Option<Note>>> = {
 }
 
 /**
- * The note of what a run's pools saw a property do in windows of its own (runner/pool.ts Observed), the widest of its
- * runs': its first observation; else its widest reader's (readerNotes); none where it did nothing past its key.
+ * The note of what a run's pools saw a property do in windows of its own (runner/pool.ts Observed): its first
+ * observation; else its widest reader's (readerNotes); none where it did nothing past its key.
  */
-const noteOf = (seen: Arr.NonEmptyReadonlyArray<Observed>): Option.Option<Note> =>
-	Option.match(Arr.head(Arr.getSomes(Arr.map(seen, (one) => one.own))), {
-		onNone: () =>
-			readerNotes[
-				Arr.reduce<Observed, ReadBy>(seen, "none", (wider, one) => widerOf(wider, one.readBy))
-			],
+const noteOf = (seen: Observed): Option.Option<Note> =>
+	Option.match(seen.own, {
+		onNone: () => readerNotes[seen.readBy],
 		onSome: (observation) =>
 			Option.some({ conduct: "observing", why: observationText(observation) })
 	})
@@ -1081,33 +1078,23 @@ export const notesAt = (home: string) =>
 					})
 				}),
 			kept: (id, seen) =>
-				Arr.match(seen, {
-					onEmpty: () => Effect.void,
-					onNonEmpty: (ran) =>
-						Effect.flatMap(fileOf(id), (file) =>
-							Option.match(noteOf(ran), {
-								onNone: () => Effect.mapError(fs.remove(file, { force: true }), unusable(file)),
-								onSome: (note) => written(file, note)
-							})
-						)
-				})
+				Effect.flatMap(fileOf(id), (file) =>
+					Option.match(noteOf(seen), {
+						onNone: () => Effect.mapError(fs.remove(file, { force: true }), unusable(file)),
+						onSome: (note) => written(file, note)
+					})
+				)
 		} satisfies Notes
 	})
 
 /**
- * Whether a property's run answers for its key and its trace: the run ran it and its search passed (run.ts
- * passedRunOf), and no worker that ran it had observed past both by then (runner/observe.ts), so its verdict depends on
- * nothing they do not hold.
- */
-const answersForItsKey = (outcome: RunOutcome, id: PropertyId): boolean =>
-	passedRunOf(outcome, id).pipe(Option.exists((ran) => Option.isNone(ran.observed.unclean)))
-
-/**
- * Records each weighed property's verdict under its key: a pass when its run answers for its key (answersForItsKey) and
- * its trace was kept (traces.ts tracesWritten: every keyable read of the workers that ran it, none changed since the run
- * began `began`), its trace written before its record, so a record always has its trace; a failure otherwise, which
- * removes the pass its key held. It keeps what each does (Notes): known to observe when a window of its own observed or
- * made a keyable read, so its next run takes workers of their own.
+ * Records the verdict of each weighed property `due` that its run ran (`outcome`, each property's one run found by its
+ * identity), under its key: a pass when its run answers for its key (run.ts answersForItsKey) and every read of its trace
+ * stands since the run began `began` (traces.ts tracesWritten), its trace written before its record, so a record always
+ * has its trace; a failure when its run does not answer for its key, which removes the pass its key held; and nothing
+ * where its trace read a file that changed while it ran, which is said: that run answers neither way, so whatever its
+ * key held stands. It keeps what each run saw its property do (Notes), so its next run takes workers of their kind. A
+ * property the run never ran keeps nothing.
  */
 const recorded = (
 	weighing: Weighing,
@@ -1117,56 +1104,46 @@ const recorded = (
 	began: number
 ) =>
 	Effect.gen(function* () {
-		const placed = yield* Effect.forEach(due, (one) =>
-			Effect.map(
-				verdictFileOf(weighing.verdicts, one.key).pipe(Effect.provide(weighing.hashing)),
-				(place) => ({
-					one,
-					record: place.file,
-					runs: Arr.filter(outcome.properties, (ran) => ran.id === one.found.id)
-				})
-			)
+		const runs = new Map(Arr.map(outcome.properties, (ran) => [ran.id, ran] as const))
+		const placed = yield* Effect.forEach(
+			Arr.getSomes(
+				Arr.map(due, (one) =>
+					Option.map(Option.fromUndefinedOr(runs.get(one.found.id)), (ran) => ({ one, ran }))
+				)
+			),
+			({ one, ran }) =>
+				Effect.map(
+					verdictFileOf(weighing.verdicts, one.key).pipe(Effect.provide(weighing.hashing)),
+					(place) => ({ one, ran, record: place.file, answers: answersForItsKey(ran) })
+				)
 		)
-		const { kept, changed } = yield* tracesWritten(
+		const changed = yield* tracesWritten(
 			weighing.repository,
 			weighing.verdicts,
 			began,
-			Arr.filterMap(placed, (each) =>
-				answersForItsKey(outcome, each.one.found.id)
-					? Result.succeed({
-							record: each.record,
-							traces: Arr.flatMap(each.runs, (ran) => ran.observed.traces)
-						})
-					: Result.failVoid
+			Arr.map(
+				Arr.filter(placed, (each) => each.answers),
+				(each) => ({ record: each.record, traces: each.ran.observed.traces })
 			),
 			new Map<string, Standing>()
 		).pipe(Effect.provide(weighing.hashing))
 		yield* Effect.forEach(
 			placed,
 			(each) =>
-				Option.match(Option.fromUndefinedOr(changed.get(each.record)), {
-					onNone: () => Effect.void,
-					onSome: (path) =>
-						Console.log(
-							`${each.one.found.id}: its pass is not kept, since ${path}, which its trace reads, changed while it ran`
-						)
-				}),
-			{ discard: true }
-		)
-		yield* Effect.forEach(
-			placed,
-			(each) =>
 				Effect.andThen(
-					kept.has(each.record)
-						? weighing.cache.record(each.one.key, "passed")
+					each.answers
+						? Option.match(Option.fromUndefinedOr(changed.get(each.record)), {
+								onNone: () => weighing.cache.record(each.one.key, "passed"),
+								onSome: (path) =>
+									Console.log(
+										`${each.one.found.id}: its pass is not kept, since ${path}, which its trace reads, changed while it ran; what its key held stands`
+									)
+							})
 						: Effect.andThen(
 								weighing.cache.record(each.one.key, "failed"),
 								tracesRemoved(each.record)
 							),
-					notes.kept(
-						each.one.found.id,
-						Arr.map(each.runs, (ran) => ran.observed)
-					)
+					notes.kept(each.one.found.id, each.ran.observed)
 				),
 			{ discard: true }
 		)

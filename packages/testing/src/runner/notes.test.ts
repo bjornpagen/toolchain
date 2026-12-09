@@ -36,8 +36,8 @@ export const aNoteIsOneFileNamingTheLastConduct = property.exhaust(noteCases, {
 					assert.deepEqual([refused._tag, refused.path], ["VerdictCacheUnusable", file])
 					return
 				}
-				yield* notes.kept(NOTED_ID, [observedOf(drawn.first)])
-				yield* notes.kept(NOTED_ID, [observedOf(drawn.second)])
+				yield* notes.kept(NOTED_ID, observedOf(drawn.first))
+				yield* notes.kept(NOTED_ID, observedOf(drawn.second))
 				const conduct = yield* notes.conductOf(NOTED_ID)
 				const files = yield* filesUnder(home)
 				assert.deepEqual(
@@ -63,8 +63,8 @@ export const aNoteIsOneFileNamingTheLastConduct = property.exhaust(noteCases, {
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original:
-				"\t\t\t\t\t\t\t\tonNone: () => Effect.mapError(fs.remove(file, { force: true }), unusable(file)),\n",
-			replacement: "\t\t\t\t\t\t\t\tonNone: () => Effect.void,\n",
+				"\t\t\t\t\t\tonNone: () => Effect.mapError(fs.remove(file, { force: true }), unusable(file)),\n",
+			replacement: "\t\t\t\t\t\tonNone: () => Effect.void,\n",
 			why: "A run that saw its property do nothing past its key leaves the earlier run's note, so the property keeps taking workers of a kind it no longer needs; the property fails."
 		},
 		{

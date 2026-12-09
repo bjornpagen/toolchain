@@ -102,13 +102,12 @@ export const emptyOutcome: RunOutcome = {
 }
 
 /**
- * A property's run in an outcome, if its search passed (protocol.ts verdictPassed): its one PropertyRun, a run running
- * each property once, on its one stack (loadPackage).
+ * Whether a property's run answers for its key and its trace: its search passed (protocol.ts verdictPassed), and no
+ * worker that ran it had observed past both by then (runner/observe.ts), so its verdict depends on nothing they do not
+ * hold.
  */
-export const passedRunOf = (outcome: RunOutcome, id: PropertyId): Option.Option<PropertyRun> =>
-	Arr.findFirst(outcome.properties, (ran) => ran.id === id).pipe(
-		Option.filter((ran) => verdictPassed(ran.verdict))
-	)
+export const answersForItsKey = (ran: PropertyRun): boolean =>
+	verdictPassed(ran.verdict) && Option.isNone(ran.observed.unclean)
 
 /**
  * What a property is known to do past its key (runner/observe.ts), as its last run did in windows of its own: nothing

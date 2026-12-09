@@ -140,10 +140,9 @@ type Kept = Readonly<{ record: string; traces: ReadonlyArray<WorkerReads> }>
 /**
  * The traces of a run's passes `passes`, in the repository at `repository`, under the cache's verdicts directory
  * `verdicts`: each pass's trace beside its record, then the run's reads file, written once, so a reads file no trace
- * names was never one a trace needed. It gives the record files of the
- * passes kept (`kept`), each a pass every read of which stands since `began` (milliseconds since the epoch), the run's
- * start (traces.ts standsSince), and of every other the first read of its trace that does not (`changed`). Each read is weighed once, through
- * `standings`.
+ * names was never one a trace needed. A pass is kept exactly when every read of its trace stands since `began`
+ * (milliseconds since the epoch), the run's start (traces.ts standsSince); it gives, by its record file, each other's
+ * first read that does not. Each read is weighed once, through `standings`.
  */
 export const tracesWritten = (
 	repository: string,
@@ -216,7 +215,7 @@ export const tracesWritten = (
 		)
 		const keptPasses = Arr.filter(passes, (pass) => !changed.has(pass.record))
 		if (!Arr.isReadonlyArrayNonEmpty(keptPasses)) {
-			return { kept: new Set<string>(), changed }
+			return changed
 		}
 		const text = yield* Effect.orDie(encodeReadsFile({ reads, workers: orders }))
 		const name = yield* nameOf(text)
@@ -230,7 +229,7 @@ export const tracesWritten = (
 			yield* writtenWhole(`${pass.record}.${name}.trace`, trace)
 		}
 		yield* writtenWhole(`${verdicts}/reads/${name}.reads`, text)
-		return { kept: new Set(Arr.map(keptPasses, (pass) => pass.record)), changed }
+		return changed
 	})
 
 /** Removes every trace of the record file `record`: its key holds no pass, so none of them answers. */

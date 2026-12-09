@@ -100,10 +100,8 @@ export const consumersRunInEveryLayout = property.exhaust(layouts, {
 		},
 		{
 			file: "packages/testing/src/runner/affected.ts",
-			original:
-				'kept.has(each.record)\n\t\t\t\t\t\t? weighing.cache.record(each.one.key, "passed")',
-			replacement:
-				'kept.has(each.record)\n\t\t\t\t\t\t? weighing.cache.record(each.one.key, "failed")',
+			original: 'onNone: () => weighing.cache.record(each.one.key, "passed"),',
+			replacement: 'onNone: () => weighing.cache.record(each.one.key, "failed"),',
 			why: "a run records no pass for a property whose search passed, so a key that holds a verdict never holds it"
 		}
 	]
