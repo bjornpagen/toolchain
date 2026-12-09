@@ -98,14 +98,17 @@ export const spentAt = (size: number, change: Change, place: number, turn: numbe
 	const turned = [...Arr.drop(items, turn), ...Arr.take(items, turn)]
 	const [first, second] = answersOfNumbers(items, turned, change, place)
 	let spent = 0
-	const counted: Equivalence<number> = (left, right) => {
-		spent += 1
-		return exact(left, right)
+	const counted: Equivalence<number> = {
+		diff: (left, right) => {
+			spent += 1
+			return exact.diff(left, right)
+		},
+		hash: (item) => {
+			spent += 1
+			return Hash.number(item)
+		},
+		describe: exact.describe
 	}
-	const keyed = (item: number) => {
-		spent += 1
-		return Hash.number(item)
-	}
-	set(keyed, counted)(first, second)
+	set(counted).diff(first, second)
 	return spent
 }

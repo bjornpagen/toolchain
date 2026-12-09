@@ -10,6 +10,7 @@ import {
 	unreachedOf
 } from "#features.ts"
 import { int } from "#gen.ts"
+import { agree, exact } from "#oracle.ts"
 import { caseSeed, floorSeed, fuzzSeed, rotatingSeed, steeredSeed } from "#random.ts"
 import { overrunText } from "#runner/work.ts"
 import { notesOnly } from "#sense.ts"
@@ -20,7 +21,8 @@ import { sample } from "#source.ts"
  * The type tier of the witness verdict, checked by the package's typecheck: each `accepted` entry compiles, and each
  * `refused` entry is a type error its directive names, so a change that lets a case the run's seed drew decide a
  * verdict, or a witness phase draw from the run's seed, fails here before any test runs; and a hang or a loss spelled by
- * anything but a judge of the work (runner/work.ts Overrun), so a race against the live clock cannot be reported as one.
+ * anything but a judge of the work (runner/work.ts Overrun), so a race against the live clock cannot be reported as one;
+ * and an oracle of one side (oracle.ts Sides), which compares nothing and so could never fail.
  */
 const floor = floorSeed("witness types")
 
@@ -62,7 +64,14 @@ export const accepted = Object.freeze([
 	exploration(required<"a">(["a"], { cases: 0, sense: notesOnly })),
 	exploration(noCoverage),
 	exhaustion(requiredInSpace<"a">(["a"])),
-	exhaustion(noCoverage)
+	exhaustion(noCoverage),
+	agree(
+		[
+			["first", 0],
+			["second", 0]
+		],
+		exact
+	)
 ])
 
 export const refused = Object.freeze([
@@ -93,5 +102,7 @@ export const refused = Object.freeze([
 	// @ts-expect-error -- steering exists only inside a requirement, never beside no coverage
 	exploration({ kind: "none", steered: { cases: 1, sense: notesOnly } }),
 	// @ts-expect-error -- an Overrun is a judge's verdict on the work it read, minted by the judge alone, never written
-	overrunText({ kind: "spent", spent: 30_000, budget: 30_000 })
+	overrunText({ kind: "spent", spent: 30_000, budget: 30_000 }),
+	// @ts-expect-error -- an oracle judges every other side against its first, so one side alone is no check
+	agree([["only", 0]], exact)
 ])

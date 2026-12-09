@@ -1,14 +1,25 @@
 import { Array as Arr, Option } from "effect"
-import { array, constant, element, type Gen, int, oneOf } from "#gen.ts"
-import { by, equivalence, exact, ordered, set, structuralHash } from "#oracle.ts"
+import { array, constant, element, type Gen, int, oneOf, shuffled } from "#gen.ts"
+import { by, equivalence, exact, ordered, set } from "#oracle.ts"
 
 /**
  * What agree's property (oracle.ts agree) shares: the comparisons an oracle's sides are judged by, each as the library
  * spells it and as its definition says.
  */
 
-/** The comparisons an oracle's sides are judged by: in order, as sets, through a projection, or within a tolerance. */
-export const COMPARISONS = ["ordered", "set", "by first item", "within one"] as const
+/**
+ * The comparisons an oracle's sides are judged by: in order, as sets, through a projection, or within a tolerance; and
+ * as a set of items each judged through a projection (their parity), and as a set holding one set, whose hashes must
+ * follow their items' comparisons for equal sets to meet.
+ */
+export const COMPARISONS = [
+	"ordered",
+	"set",
+	"by first item",
+	"within one",
+	"set by parity",
+	"set of sets"
+] as const
 
 export type Comparison = (typeof COMPARISONS)[number]
 
@@ -18,18 +29,24 @@ export type Answer = ReadonlyArray<number>
 const answers: Gen<Answer> = array(int(0, 3), { min: 0, max: 3 })
 
 /**
- * A comparison, the first side's answer, and up to three more sides', each drawn afresh or the first's own, so a set
- * comparison meets two sides that repeat an item equally often, which only the repeat tells from a set.
+ * A comparison, the first side's answer, and one to three more sides', each drawn afresh, the first's own or the first's
+ * items in another order, so a set comparison meets two sides that repeat an item equally often, which only the repeat
+ * tells from a set, and two sides that hold the same items in different orders, which only an unordered hash meets.
  */
 export const agreements: Gen<
-	Readonly<{ comparison: Comparison; first: Answer; rest: ReadonlyArray<Answer> }>
+	Readonly<{ comparison: Comparison; first: Answer; rest: Arr.NonEmptyReadonlyArray<Answer> }>
 > = (source) => {
 	const comparison = source.draw(element(COMPARISONS))
 	const first = source.draw(answers)
+	const later = oneOf([
+		answers,
+		constant(first),
+		shuffled(first, { min: first.length, max: first.length })
+	])
 	return {
 		comparison,
 		first,
-		rest: source.draw(array(oneOf([answers, constant(first)]), { min: 0, max: 3 }))
+		rest: [source.draw(later), ...source.draw(array(later, { min: 0, max: 2 }))]
 	}
 }
 
@@ -53,14 +70,22 @@ export const equivalenceOf = (comparison: Comparison) => {
 		case "ordered":
 			return ordered<number>(exact)
 		case "set":
-			return set<number>(structuralHash, exact)
+			return set<number>(exact)
 		case "by first item":
 			return by((answer: Answer) => Option.fromUndefinedOr(answer[0]), exact)
 		case "within one":
 			return by(
 				(answer: Answer) => Arr.reduce(answer, 0, (sum, item) => sum + item),
-				equivalence((left: number, right: number) => Math.abs(left - right) <= 1, String)
+				equivalence(
+					(left: number, right: number) => Math.abs(left - right) <= 1,
+					() => 0,
+					String
+				)
 			)
+		case "set by parity":
+			return set(by((item: number) => item % 2, exact))
+		case "set of sets":
+			return by((answer: Answer) => [answer], set(set<number>(exact)))
 	}
 }
 
@@ -85,5 +110,11 @@ export const agreesOf = (comparison: Comparison, left: Answer, right: Answer): b
 			return left[0] === right[0]
 		case "within one":
 			return Math.abs(sum(left) - sum(right)) <= 1
+		case "set by parity": {
+			const parities = (answer: Answer) => Arr.map(answer, (item) => item % 2)
+			return agreesOf("set", parities(left), parities(right))
+		}
+		case "set of sets":
+			return agreesOf("set", left, right)
 	}
 }

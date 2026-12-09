@@ -112,7 +112,7 @@ import {
 } from "#idioms.fixtures.ts"
 import { corrupted, drawnFeature, passed, WILD_IS_DATA, WildTouched, wildOf } from "#lsw.ts"
 import { allOf, assertThat, isSortedBy, multisetOf } from "#matcher.ts"
-import { agree, exact, set, structuralHash } from "#oracle.ts"
+import { agree, exact, set } from "#oracle.ts"
 import { matching, PatternRefused } from "#pattern.ts"
 import { property } from "#property.ts"
 import { floorSeed, rotatingSeed, wordsOf } from "#random.ts"
@@ -409,7 +409,7 @@ export const shuffledArrangements = property.exhaust(finite(shuffleBox), {
 					["shuffled", everyValue(shuffled(values, size))],
 					["model", arrangementsModel(values, size)]
 				],
-				set(structuralHash, exact)
+				set(exact)
 			)
 		},
 	oracle: {
@@ -519,7 +519,7 @@ export const alphabets = property.exhaust(finite(firstLetters), {
 				["alphabet", everyValue(alphabet(letters))],
 				["model", alphabetsModel(letters)]
 			],
-			set(structuralHash, exact)
+			set(exact)
 		),
 	oracle: {
 		kind: "second-implementation",
@@ -868,14 +868,14 @@ export const sortedCollections = property.exhaust(finite(rangeBox), {
 						["increasing", everyValue(increasing(lo, hi, strict))],
 						["model", ascendingModel(lo, hi, strict, 1)]
 					],
-					set(structuralHash, exact)
+					set(exact)
 				)
 				yield* agree(
 					[
 						["nondecreasing", everyValue(nondecreasing(lo, hi, size))],
 						["model", width === 0 ? (size.min === 0 ? [[]] : []) : ascendingModel(lo, hi, size, 0)]
 					],
-					set(structuralHash, exact)
+					set(exact)
 				)
 				const values = Array.from({ length: width }, (_, i) => `v${lo + i}`)
 				yield* agree(
@@ -888,7 +888,7 @@ export const sortedCollections = property.exhaust(finite(rangeBox), {
 							)
 						]
 					],
-					set(structuralHash, exact)
+					set(exact)
 				)
 			}),
 	oracle: { kind: "second-implementation", name: "each space built by naive recursion" },
@@ -917,7 +917,7 @@ export const trees = property.exhaust(finite(int(1, 5)), {
 					["parents", drawnTrees],
 					["model", treesModel(nodes)]
 				],
-				set(structuralHash, exact)
+				set(exact)
 			)
 		}),
 	oracle: { kind: "second-implementation", name: "every parent array built by naive recursion" },
@@ -948,7 +948,7 @@ export const compositions = property.exhaust(finite(compositionBox), {
 					["composition", everyValue(composition(total, parts))],
 					["model", compositionsModel(total, parts)]
 				],
-				set(structuralHash, exact)
+				set(exact)
 			),
 	oracle: { kind: "second-implementation", name: "every composition built by naive recursion" },
 	kept: [],

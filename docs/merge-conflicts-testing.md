@@ -89,8 +89,8 @@ without anyone knowing.
 - **The guard module goes** (`guardHook`, `waitingOnShared`, `LayerHung`). grizzle deleted it on 2026-11-08 because
   it had no caller. It still has none in any of the five repositories. superstarter, edullm and the CLI generator
   still ship it, unchanged, and their own `guard.test.ts` goes with it.
-- **A set comparison holds each item once.** In grizzle's `oracle.ts`, `set(key, item)` takes a key (`structuralHash`
-  for `exact`). A repeated item on either side is now a difference, and `multiset` is gone.
+- **A set comparison holds each item once.** In grizzle's `oracle.ts`, `set(item)` groups by the item's `Equivalence`
+  hash (`exact` hashes structurally). A repeated item on either side is now a difference, and `multiset` is gone.
   - edullm calls `multiset` twice and `set` in four suites. Its adoption must rewrite those calls, and any answer that
     repeats an item will fail.
   - The other consumers don't use the oracle.
@@ -106,8 +106,8 @@ without anyone knowing.
     `NoSerialOrder`, interleaving's deadlock record, and the lint rules searched over drawn programs.
 - **The lint plugin is grizzle's.**
   - superstarter's rules are already byte-identical to it.
-  - The one exception is `no-ordered-unordered`'s message. It names grizzle's `set(structuralHash, exact)`, where
-    superstarter's names `multiset`.
+  - The one exception is `no-ordered-unordered`'s message. It names grizzle's `set(exact)`, where superstarter's
+    names `multiset`.
   - Every copy's rule tests pass against it except two of edullm's. `no-fixed-seed` no longer reports a literal
     stream (`sample(generator, 7, 100)`, `caseSeed(3, index)`), because a stream is a branded type now, so the type
     checker refuses those calls before the rule would.

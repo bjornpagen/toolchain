@@ -8,7 +8,7 @@ import { Array as Arr, Effect, Option, Order } from "effect"
 import { assert } from "#assert.ts"
 import { element, finite, int, shuffled } from "#gen.ts"
 import { answersOf, CHANGES, distinct, ITEMS, sameItems, spentAt } from "#oracle.fixtures.ts"
-import { exact, set, structuralHash } from "#oracle.ts"
+import { exact, set } from "#oracle.ts"
 import { property } from "#property.ts"
 
 export const setComparison = property.exhaust(
@@ -31,7 +31,7 @@ export const setComparison = property.exhaust(
 				Effect.sync(() => {
 					c.note(change)
 					const [first, second] = answersOf(left, right, change, at)
-					const agreed = Option.isNone(set(structuralHash, exact)(first, second))
+					const agreed = Option.isNone(set(exact).diff(first, second))
 					const same =
 						distinct(first) &&
 						distinct(second) &&
