@@ -1,0 +1,4 @@
+{
+	// A second program of an Effect-free package, over a base that carries no Effect plugin.
+	"extends": "@bjornpagen/devtools/tsconfig.effect-free.json",
+}

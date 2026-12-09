@@ -50,6 +50,7 @@
 		"@effect/tsgo": "catalog:",
 		"effect": "catalog:",
 		"eslint-plugin-better-tailwindcss": "catalog:",
+		"jsonc-parser": "catalog:",
 		"oxlint": "catalog:",
 		"typescript": "catalog:"
 	}

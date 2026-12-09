@@ -2,6 +2,32 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every tsconfig of the repository's own is gated, read as TypeScript reads it (2026-12-08)
+
+The workspace gate held only each package's `tsconfig.json` to the one plugin block, so a `tsconfig.<name>.json` beside
+the root's or a package's (a DOM build, a floor build) went unchecked; it read every tsconfig as strict JSON, where
+TypeScript reads JSON with comments, and read each again for every check; and it matched the shared base's diagnostics
+to @effect/tsgo's with case and hyphens set aside, though the language service reads a diagnostic by its exact name.
+Now each tsconfig is read once, as JSON with comments, and every `tsconfig.<name>.json` directly at the root or a
+package root is held like the rest.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Point each package variant at the root's plugin block**: a `tsconfig.<name>.json` at a package root declares no
+   plugins, every extends of its chain names a tsconfig, and it takes its plugins from the root `tsconfig.json` (none,
+   if the package is listed in `effectFree`). A variant that extends the root's own base (`../../tsconfig.base.json`)
+   draws `effect-free-packages`; extend `../../tsconfig.json` instead, keeping its own `include`. In grizzle this is
+   `packages/grizzle/tsconfig.dom.json`, the one new finding.
+2. **Keep root variants plugin-free**: a `tsconfig.<name>.json` beside the root's (its base, say) may declare no plugins
+   and must extend what exists; it is not held to the block, as the root's block may extend it.
+3. **Nothing to do for comments**: comments and trailing commas in a tsconfig are accepted now. A tsconfig that is not
+   JSON with comments fails the run, naming its file, the parse error and its offset.
+4. **Spell diagnostics exactly**: a tsconfig that restates the Effect plugin names each diagnostic as the shared base
+   does, which spells each as @effect/tsgo's schema does (`cryptoRandomUUIDInEffect`, never
+   `crypto-random-uuid-in-effect`); a respelling sets nothing and is reported.
+5. **An `effectFree` package's package.json is checked even with no tsconfig.json**: it names Effect only as a peer
+   (with the dev copy that serves it).
+
 ## Consumer migration: every rule name is a built-in rule's canonical name (2026-12-08)
 
 oxlint reads one rule under many names: a bare `no-unused-vars` as `eslint/no-unused-vars`, a bare

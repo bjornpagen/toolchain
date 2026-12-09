@@ -1,9 +1,11 @@
 {
+	// TypeScript reads a tsconfig as JSON with comments, and so does the gate.
+	"extends": "./tsconfig.base.json",
 	"compilerOptions": {
 		"plugins": [
 			{
-				"name": "@effect/language-service"
-			}
-		]
-	}
+				"name": "@effect/language-service",
+			},
+		],
+	},
 }

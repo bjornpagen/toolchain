@@ -30,6 +30,7 @@ catalog:
   effect: 4.1.4
   eslint-plugin-better-tailwindcss: 4.11.0
   fallow: 3.44.0
+  jsonc-parser: 3.3.1
   oxfmt: 0.79.0
   oxlint: 1.94.0
   pg: 8.23.1

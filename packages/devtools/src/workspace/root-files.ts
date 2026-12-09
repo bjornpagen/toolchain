@@ -1,7 +1,8 @@
-import { Array as Arr, Effect, FileSystem, Option, Result, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import type { Finding } from "#shared/finding.ts"
 import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
+import { readTsconfig } from "#workspace/tsconfigs.ts"
 
 /**
  * The root's files: the TypeScript files under no workspace package, the root's own (its configuration, and in
@@ -30,37 +31,30 @@ const TYPESCRIPT_EXTENSIONS: ReadonlyArray<string> = [".ts", ".tsx"]
 /** The characters that make an include entry a glob, which oxlint would read as a literal path. */
 const WILDCARDS: ReadonlyArray<string> = ["*", "?", "{", "["]
 
-/** What the root's checks read of the root tsconfig: its include, the paths of the root's files. */
-const RootTsconfig = Schema.fromJsonString(
-	Schema.Struct({ include: Schema.NonEmptyArray(Schema.String) })
-)
-
 /** What the gate reads of the root manifest: its scripts. */
 const Manifest = Schema.fromJsonString(
 	Schema.Struct({ scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })
 )
 
-/** The include of the root tsconfig at `root`: the paths of the root's files. A root tsconfig with no include, or one
- * the dev tools cannot read, fails the tool, since the root's files are then whatever TypeScript defaults to. */
-export const rootIncludeOf = Effect.fn("rootIncludeOf")(function* (root: string) {
-	const fs = yield* FileSystem.FileSystem
-	const path = `${root}/${ROOT_TSCONFIG}`
-	const text = yield* fs
-		.readFileString(path)
-		.pipe(
-			Effect.mapError((cause) =>
-				DevtoolFailure.make({ detail: `${path} could not be read`, cause })
+/** The include of a root tsconfig as the tsconfig gate read it (workspace/tsconfigs.ts): the paths of the root's files.
+ * A root tsconfig with no include fails the tool, since the root's files are then whatever TypeScript defaults to. */
+export const rootIncludeIn = (
+	tsconfig: Readonly<{ file: string; config: Readonly<{ include?: ReadonlyArray<string> }> }>
+): Effect.Effect<Arr.NonEmptyReadonlyArray<string>, DevtoolFailure> => {
+	const include = tsconfig.config.include ?? []
+	return Arr.isReadonlyArrayNonEmpty(include)
+		? Effect.succeed(include)
+		: Effect.fail(
+				DevtoolFailure.make({
+					detail: `${tsconfig.file} names the root's files in no include: list each root file or directory by path`
+				})
 			)
-		)
-	const decoded = yield* Schema.decodeEffect(RootTsconfig)(text).pipe(
-		Effect.mapError((cause) =>
-			DevtoolFailure.make({
-				detail: `${path} names the root's files in no include: list each root file or directory by path`,
-				cause
-			})
-		)
-	)
-	return { text, include: decoded.include }
+}
+
+/** The include of the root tsconfig at `root`, read as the tsconfig gate reads it: JSON with comments. */
+export const rootIncludeOf = Effect.fn("rootIncludeOf")(function* (root: string) {
+	const tsconfig = yield* readTsconfig(`${root}/${ROOT_TSCONFIG}`)
+	return yield* rootIncludeIn(tsconfig)
 })
 
 /** A path without a leading `./` or a trailing `/`, as the gate compares paths. */

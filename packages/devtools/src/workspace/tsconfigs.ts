@@ -11,15 +11,19 @@ import {
 } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import type { Finding } from "#shared/finding.ts"
-import { relativeTo, Repository } from "#shared/repository.ts"
+import { jsoncValueOf } from "#shared/jsonc.ts"
+import { relativeTo } from "#shared/repository.ts"
 import { EffectFree } from "#workspace/rules.ts"
 
 /**
  * The repository's tsconfig gate, run by the workspace gate at the repository root: the Effect diagnostics every
  * tsconfig sets, the shared base's list held to the installed @effect/tsgo's roster, the one plugin block the root
- * tsconfig declares, and the Effect-free packages the repository's toolchain lists. It reads JSON alone and opens no
- * TypeScript program. A workspace package under the root's vendor/ is another repository's, checked by that
- * repository's own gate, so the gate leaves it alone.
+ * tsconfig declares, and the Effect-free packages the repository's toolchain lists. The tsconfigs it holds are the two
+ * bases the dev tools ship and every one a typecheck's `-p` names: the root's tsconfig.json and each
+ * `tsconfig.<name>.json` beside it, and each own workspace package's tsconfig.json and each `tsconfig.<name>.json`
+ * beside that. It reads each once, as TypeScript reads it, JSON with comments, follows every extends of its chain
+ * once, and opens no TypeScript program. A workspace package under the root's vendor/ is another repository's, checked
+ * by that repository's own gate, so the gate leaves it alone.
  */
 
 const inspectionFailure = (subject: string) => (cause: unknown) =>
@@ -28,23 +32,43 @@ const inspectionFailure = (subject: string) => (cause: unknown) =>
 /** The Effect language service's plugin name in a tsconfig's `compilerOptions.plugins`. */
 const EFFECT_PLUGIN = "@effect/language-service"
 
-/** What the gate reads of a tsconfig: the config it extends, and the plugins it declares with the severity each sets
- * per diagnostic. */
-const Tsconfig = Schema.fromJsonString(
-	Schema.Struct({
-		extends: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-		compilerOptions: Schema.optionalKey(
-			Schema.Struct({
-				plugins: Schema.Struct({
-					name: Schema.String,
-					diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
-				}).pipe(Schema.Array, Schema.optionalKey)
-			})
-		)
-	})
-)
+/** The tsconfig a directory's typecheck reads when it names none. */
+const PRIMARY = "tsconfig.json"
+
+/** What the gate reads of a tsconfig: the configs it extends, the files it includes, and the plugins it declares with
+ * the severity each sets per diagnostic. */
+const Tsconfig = Schema.Struct({
+	extends: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+	include: Schema.optionalKey(Schema.Array(Schema.String)),
+	compilerOptions: Schema.optionalKey(
+		Schema.Struct({
+			plugins: Schema.Struct({
+				name: Schema.String,
+				diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+			}).pipe(Schema.Array, Schema.optionalKey)
+		})
+	)
+})
 
 const decodeTsconfig = Schema.decodeUnknownEffect(Tsconfig)
+
+/** A tsconfig as the gate read it: its file, its text, and what the gate reads of it. */
+type TsconfigRead = Readonly<{ file: string; text: string; config: typeof Tsconfig.Type }>
+
+/** The tsconfig at `file`, read as TypeScript reads one: JSON with comments. A tsconfig that cannot be read, or that
+ * is not JSON with comments of the shape the gate reads, fails the run. */
+export const readTsconfig = Effect.fn("readTsconfig")(function* (file: string) {
+	const fs = yield* FileSystem.FileSystem
+	const text = yield* fs.readFileString(file).pipe(Effect.mapError(inspectionFailure(file)))
+	const value = yield* jsoncValueOf(file, text)
+	const config = yield* decodeTsconfig(value).pipe(
+		Effect.mapError((cause) =>
+			DevtoolFailure.make({ detail: `${file} is not a tsconfig this gate reads`, cause })
+		)
+	)
+	const read: TsconfigRead = { file, text, config }
+	return read
+})
 
 /** The severities each Effect language-service plugin a tsconfig declares sets, by diagnostic. */
 const severitiesIn = (
@@ -62,6 +86,13 @@ const severitiesIn = (
  * the toolchain drops it: each repository's root tsconfig restates the plugin once with its own rejections off too. */
 const TSCONFIG_BASE = `${import.meta.dirname}/../../tsconfig.base.json`
 
+/** The tsconfig base the dev tools ship for an Effect-free package, as a package's tsconfig names it, and where it lies:
+ * the shared base with an empty plugin list. A repository's own base that sets no plugin serves as well, as the gate
+ * judges what a tsconfig resolves to, never which file it names. */
+const EFFECT_FREE_BASE = "@bjornpagen/devtools/tsconfig.effect-free.json"
+
+const EFFECT_FREE_BASE_FILE = `${import.meta.dirname}/../../tsconfig.effect-free.json`
+
 /**
  * The Effect diagnostics the toolchain turns off for every repository, each with why. The shared base lists each at
  * off, and so does every tsconfig that restates the plugin, so no repository is asked to obey one or rejects it on its
@@ -72,97 +103,341 @@ const DROPPED_DIAGNOSTICS: Readonly<Record<string, string>> = {
 		"Effect.forEach and Effect.all run one effect at a time when no concurrency is stated, so the option it demands restates the default as { concurrency: 1 }, and a width is a limit that answers to its evidence where it is written, not to a diagnostic (Bjorn, 2026-11-14)"
 }
 
-const readTsconfig = (config: string) =>
+/** Whether a file's name is a tsconfig a typecheck's `-p` names beside a directory's tsconfig.json:
+ * `tsconfig.<name>.json`. */
+const isVariant = (name: string): boolean =>
+	name !== PRIMARY && Str.startsWith("tsconfig.")(name) && Str.endsWith(".json")(name)
+
+/** A tsconfig and the chain it extends, each config of it read once: what each of its extends names, in its order. */
+type Chain = TsconfigRead & Readonly<{ extended: ReadonlyArray<Extended> }>
+
+/** What one extends of a tsconfig names: a tsconfig the gate found, with its own chain; a specifier that names no
+ * tsconfig the gate finds; or a tsconfig the chain already passed through, which TypeScript refuses as a cycle. */
+type Extended =
+	| Readonly<{ kind: "found"; chain: Chain }>
+	| Readonly<{ kind: "missing"; specifier: string }>
+	| Readonly<{ kind: "cycle"; file: string }>
+
+/** The chains read so far, by file, so no tsconfig is read twice however many chains pass through it. */
+type Memo = Readonly<Record<string, Chain>>
+
+/** A tsconfig's extends read so far, and the chains read by then. */
+type Folded = Readonly<{ extended: ReadonlyArray<Extended>; memo: Memo }>
+
+const appended = (sofar: Folded, extended: Extended, memo: Memo): Folded => ({
+	extended: [...sofar.extended, extended],
+	memo
+})
+
+/** The configs a tsconfig extends: none, the one it names, or each of a list. */
+const extendedOf = (config: typeof Tsconfig.Type): ReadonlyArray<string> => {
+	const named = config.extends
+	if (named === undefined) {
+		return []
+	}
+	return typeof named === "string" ? [named] : named
+}
+
+/** A tsconfig a config extends, found as TypeScript finds it: a path relative to the config, or a package's file looked
+ * up in the node_modules above it; a name without `.json` is tried with it, and a package with its tsconfig.json. */
+const extendedFile = (from: string, specifier: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const text = yield* fs.readFileString(config).pipe(Effect.mapError(inspectionFailure(config)))
-		return yield* decodeTsconfig(text).pipe(
-			Effect.mapError((cause) =>
-				DevtoolFailure.make({ detail: `${config} is not a tsconfig this lint reads`, cause })
-			)
+		const path = yield* Path.Path
+		const directory = path.dirname(from)
+		const candidatesAt = (target: string): ReadonlyArray<string> =>
+			Str.endsWith(".json")(target) ? [target] : [`${target}.json`, `${target}/tsconfig.json`]
+		const candidates =
+			Str.startsWith(".")(specifier) || Str.startsWith("/")(specifier)
+				? candidatesAt(path.resolve(directory, specifier))
+				: Arr.flatMap(
+						Arr.map(directoriesUp(directory), (above) => `${above}/node_modules/${specifier}`),
+						candidatesAt
+					)
+		const found = yield* Effect.filter(candidates, (candidate) =>
+			fs.exists(candidate).pipe(Effect.mapError(inspectionFailure(candidate)))
 		)
+		return Arr.head(found)
 	})
 
-/** The diagnostics the shared base lists, by name. */
-const listedDiagnostics = Effect.gen(function* () {
-	const path = yield* Path.Path
-	const base = path.resolve(TSCONFIG_BASE)
-	const config = yield* readTsconfig(base)
-	return { base, listed: Arr.flatMap(severitiesIn(config), Record.keys) }
+/** A directory and each one above it, nearest first. */
+const directoriesUp = (directory: string): ReadonlyArray<string> => {
+	const segments = Str.split("/")(directory)
+	return Arr.map(Arr.take(segments, segments.length - 1), (_, index) =>
+		Arr.join(Arr.take(segments, segments.length - index), "/")
+	)
+}
+
+/** The tsconfig at `file` with its whole chain, `through` the configs that led to it, each config read once across
+ * every chain `memo` holds. */
+const chainOf = (
+	file: string,
+	through: ReadonlyArray<string>,
+	memo: Memo
+): Effect.Effect<
+	Readonly<{ chain: Chain; memo: Memo }>,
+	DevtoolFailure,
+	FileSystem.FileSystem | Path.Path
+> =>
+	Option.match(Record.get(memo, file), {
+		onSome: (chain) => Effect.succeed({ chain, memo }),
+		onNone: () =>
+			Effect.gen(function* () {
+				const read = yield* readTsconfig(file)
+				const passed = [...through, file]
+				const folded = yield* Effect.reduce(
+					extendedOf(read.config),
+					(): Folded => ({ extended: [], memo }),
+					(sofar, specifier) =>
+						Effect.flatMap(extendedFile(file, specifier), (target) =>
+							Option.match(target, {
+								onNone: () =>
+									Effect.succeed(appended(sofar, { kind: "missing", specifier }, sofar.memo)),
+								onSome: (found) =>
+									Arr.contains(passed, found)
+										? Effect.succeed(appended(sofar, { kind: "cycle", file: found }, sofar.memo))
+										: Effect.map(chainOf(found, passed, sofar.memo), (next) =>
+												appended(sofar, { kind: "found", chain: next.chain }, next.memo)
+											)
+							})
+						)
+				)
+				const chain: Chain = { ...read, extended: folded.extended }
+				return { chain, memo: { ...folded.memo, [file]: chain } }
+			})
+	})
+
+/** A workspace package as the gate holds it: its root, and whether the toolchain's effectFree lists it. */
+type Package = Readonly<{ leaf: string; listed: boolean }>
+
+/** Where a tsconfig of the repository's own lies besides its root tsconfig.json: a `tsconfig.<name>.json` beside the
+ * root's, a package's tsconfig.json, or a `tsconfig.<name>.json` beside that. */
+type Role =
+	| Readonly<{ kind: "root-variant" }>
+	| Readonly<{ kind: "package"; package: Package }>
+	| Readonly<{ kind: "package-variant"; package: Package }>
+
+/** A tsconfig of the repository's own, with its chain, and where it lies. */
+type Held = Readonly<{ chain: Chain; role: Role }>
+
+/** The dependency fields of a package.json, each by package name. */
+const Dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+
+/** What the gate reads of a package's package.json: every package it depends on, by field. */
+const PackageManifest = Schema.fromJsonString(
+	Schema.Struct({
+		dependencies: Dependencies,
+		devDependencies: Dependencies,
+		peerDependencies: Dependencies,
+		optionalDependencies: Dependencies
+	})
+)
+
+const decodePackageManifest = Schema.decodeUnknownEffect(PackageManifest)
+
+/** The tsconfigs the gate holds in a workspace, each read once with its chain: the two bases the dev tools ship, the
+ * root tsconfig.json, and every other of the repository's own with where it lies; the own packages with no
+ * tsconfig.json; the manifest of each package the toolchain's effectFree lists; every own package; and the directories
+ * effectFree lists, relative to the root. */
+type Tsconfigs = Readonly<{
+	root: string
+	base: Chain
+	effectFreeBase: Chain
+	rootTsconfig: Chain
+	others: ReadonlyArray<Held>
+	bare: ReadonlyArray<Package>
+	manifests: ReadonlyArray<Readonly<{ leaf: string; manifest: typeof PackageManifest.Type }>>
+	packages: ReadonlyArray<Package>
+	effectFree: ReadonlyArray<string>
+}>
+
+/** The package.json of a package's root. */
+const readManifest = Effect.fn("readManifest")(function* (leaf: string) {
+	const fs = yield* FileSystem.FileSystem
+	const file = `${leaf}/package.json`
+	const text = yield* fs.readFileString(file).pipe(Effect.mapError(inspectionFailure(file)))
+	const manifest = yield* decodePackageManifest(text).pipe(
+		Effect.mapError((cause) =>
+			DevtoolFailure.make({ detail: `${file} is not a package.json this lint reads`, cause })
+		)
+	)
+	return { leaf, manifest }
 })
 
-/** The root tsconfig and every own workspace package's tsconfig.json that exists. */
-const workspaceTsconfigs = Effect.gen(function* () {
-	const fs = yield* FileSystem.FileSystem
-	const { root, packages } = yield* Repository
-	const configs = Arr.map(packages, (leaf) => `${leaf}/tsconfig.json`)
-	const present = yield* Effect.filter(configs, (config) =>
-		fs.exists(config).pipe(Effect.mapError(inspectionFailure(config)))
+/**
+ * Every tsconfig the gate holds in the workspace at `root`, by its file list (paths from the root), its own packages'
+ * roots and the package directories, relative to the root, its toolchain's effectFree lists: each read once, and every
+ * config its chain extends once. A base the dev tools ship is held as one wherever it lies, the dev tools' own
+ * package's root in the toolchain repository among them.
+ */
+export const loadedTsconfigs = Effect.fn("loadedTsconfigs")(function* (
+	input: Readonly<{
+		root: string
+		packages: ReadonlyArray<string>
+		files: ReadonlyArray<string>
+		effectFree: ReadonlyArray<string>
+	}>
+) {
+	const path = yield* Path.Path
+	const shown = relativeTo(input.root)
+	const packages = Arr.map(input.packages, (leaf): Package => ({
+		leaf,
+		listed: Arr.contains(input.effectFree, shown(leaf))
+	}))
+	const variantsIn = (directory: string): ReadonlyArray<string> =>
+		Arr.filterMap(input.files, (file) =>
+			path.dirname(file) === directory && isVariant(path.basename(file))
+				? Result.succeed(`${input.root}/${file}`)
+				: Result.failVoid
+		)
+	const hasPrimary = (one: Package): boolean =>
+		Arr.contains(input.files, `${shown(one.leaf)}/${PRIMARY}`)
+	const baseFile = path.resolve(TSCONFIG_BASE)
+	const effectFreeFile = path.resolve(EFFECT_FREE_BASE_FILE)
+	const placed: ReadonlyArray<Readonly<{ file: string; role: Role }>> = [
+		...Arr.map(variantsIn("."), (file) => ({ file, role: { kind: "root-variant" } as const })),
+		...Arr.flatMap(packages, (one) => [
+			...Arr.map(Arr.filter([one], hasPrimary), () => ({
+				file: `${one.leaf}/${PRIMARY}`,
+				role: { kind: "package", package: one } as const
+			})),
+			...Arr.map(variantsIn(shown(one.leaf)), (file) => ({
+				file,
+				role: { kind: "package-variant", package: one } as const
+			}))
+		])
+	]
+	const own = Arr.filter(placed, ({ file }) => file !== baseFile && file !== effectFreeFile)
+	const base = yield* chainOf(baseFile, [], {})
+	const effectFreeBase = yield* chainOf(effectFreeFile, [], base.memo)
+	const rootTsconfig = yield* chainOf(`${input.root}/${PRIMARY}`, [], effectFreeBase.memo)
+	const others = yield* Effect.reduce(
+		own,
+		(): Readonly<{ held: ReadonlyArray<Held>; memo: Memo }> => ({
+			held: [],
+			memo: rootTsconfig.memo
+		}),
+		(sofar, one) =>
+			Effect.map(chainOf(one.file, [], sofar.memo), (next) => ({
+				held: [...sofar.held, { chain: next.chain, role: one.role }],
+				memo: next.memo
+			}))
 	)
-	return [`${root}/tsconfig.json`, ...present]
+	const manifests = yield* Effect.forEach(
+		Arr.filter(packages, (one) => one.listed),
+		(one) => readManifest(one.leaf)
+	)
+	const tsconfigs: Tsconfigs = {
+		root: input.root,
+		base: base.chain,
+		effectFreeBase: effectFreeBase.chain,
+		rootTsconfig: rootTsconfig.chain,
+		others: others.held,
+		bare: Arr.filter(packages, (one) => !hasPrimary(one)),
+		manifests,
+		packages,
+		effectFree: input.effectFree
+	}
+	return tsconfigs
 })
+
+/** The tsconfigs of a workspace on disk, its file list the entries of its root's directory and of each package's: the
+ * files a typecheck's `-p` reads, as the fixture workspaces and the properties write them. */
+export const directoryTsconfigs = Effect.fn("directoryTsconfigs")(function* (
+	input: Readonly<{
+		root: string
+		packages: ReadonlyArray<string>
+		effectFree: ReadonlyArray<string>
+	}>
+) {
+	const fs = yield* FileSystem.FileSystem
+	const shown = relativeTo(input.root)
+	const entriesOf = (directory: string) =>
+		fs.readDirectory(directory).pipe(Effect.mapError(inspectionFailure(directory)))
+	const rootEntries = yield* entriesOf(input.root)
+	const packageEntries = yield* Effect.forEach(input.packages, (leaf) =>
+		Effect.map(entriesOf(leaf), (names) => Arr.map(names, (name) => `${shown(leaf)}/${name}`))
+	)
+	return yield* loadedTsconfigs({
+		...input,
+		files: [...rootEntries, ...Arr.flatten(packageEntries)]
+	})
+})
+
+/** The diagnostics a tsconfig's Effect plugin lists, by name. */
+const listedIn = (chain: Chain): ReadonlyArray<string> =>
+	Arr.flatMap(severitiesIn(chain.config), Record.keys)
+
+/** A tsconfig held to the standard, and whose standard it is: a base the dev tools ship, which sets off only what the
+ * toolchain drops, or one of the repository's own, which sets off what the repository's toolchain rejects too. */
+type Standard = Readonly<{ chain: Chain; off: ReadonlyArray<string>; shipped: boolean }>
 
 /**
  * Every Effect diagnostic the shared base lists is set the same way in every tsconfig that declares the plugin. The
  * base sets each to error, or off where the toolchain drops it, since a rejection is a repository's own; the repository's
  * tsconfigs set it off exactly when the toolchain drops it or the repository's toolchain rejects it, with its reason,
- * and error otherwise. So a diagnostic is turned off with its reason or not at all, and the root tsconfig, which
- * restates the plugin with the repository's rejections and its per-file overrides, cannot drift from the standard.
+ * and error otherwise. So a diagnostic is turned off with its reason or not at all, and no tsconfig of the repository,
+ * the root's, which restates the plugin with the repository's rejections and its per-file overrides, or any other,
+ * can drift from the standard.
  */
-const standardFindings = (rejected: ReadonlyArray<string>) =>
-	Effect.gen(function* () {
-		const { root } = yield* Repository
-		const shown = relativeTo(root)
-		const { base, listed } = yield* listedDiagnostics
-		const workspace = yield* workspaceTsconfigs
-		const dropped = Record.keys(DROPPED_DIAGNOSTICS)
-		const held = [
-			{ config: base, off: dropped },
-			...Arr.map(workspace, (config) => ({ config, off: Arr.union(dropped, rejected) }))
-		]
-		const findings = yield* Effect.forEach(held, (standard) =>
-			Effect.map(readTsconfig(standard.config), (decoded) => {
-				const expected = (diagnostic: string): string =>
-					Arr.contains(standard.off, diagnostic) ? "off" : "error"
-				const { config } = standard
-				return Arr.flatMap(severitiesIn(decoded), (severities) => [
-					...Arr.filterMap(
-						Arr.dedupe([...listed, ...standard.off]),
-						(diagnostic): Result.Result<Finding, void> => {
-							const set = Record.get(severities, diagnostic)
-							if (Option.contains(set, expected(diagnostic))) {
-								return Result.failVoid
-							}
-							return Result.succeed({
-								file: config,
-								line: 1,
-								column: 1,
-								rule: "rejected-diagnostics",
-								message: `${shown(config)} ${Option.match(set, {
-									onNone: () => "does not list",
-									onSome: (severity) => `sets ${severity} for`
-								})} the Effect diagnostic ${diagnostic}, which the standard sets to ${expected(diagnostic)}.`,
-								suggestion: Arr.contains(dropped, diagnostic)
-									? "The toolchain drops it for every repository: set it to off."
-									: Arr.contains(standard.off, diagnostic)
-										? "The repository's toolchain rejects it: set it to off."
-										: "Set it to error, or reject it in toolchain.config.ts's rejected.diagnostics with its reason, which needs the owner."
-							})
-						}
-					),
-					...Arr.map(Arr.difference(Record.keys(severities), listed), (diagnostic): Finding => ({
-						file: config,
+const standardFindings = (
+	tsconfigs: Tsconfigs,
+	rejected: ReadonlyArray<string>
+): ReadonlyArray<Finding> => {
+	const shown = relativeTo(tsconfigs.root)
+	const listed = listedIn(tsconfigs.base)
+	const dropped = Record.keys(DROPPED_DIAGNOSTICS)
+	const own = Arr.union(dropped, rejected)
+	const held: ReadonlyArray<Standard> = [
+		{ chain: tsconfigs.base, off: dropped, shipped: true },
+		{ chain: tsconfigs.effectFreeBase, off: dropped, shipped: true },
+		...Arr.map(
+			[tsconfigs.rootTsconfig, ...Arr.map(tsconfigs.others, (one) => one.chain)],
+			(chain): Standard => ({ chain, off: own, shipped: false })
+		)
+	]
+	return Arr.flatMap(held, (standard) => {
+		const expected = (diagnostic: string): string =>
+			Arr.contains(standard.off, diagnostic) ? "off" : "error"
+		const { file, config } = standard.chain
+		return Arr.flatMap(severitiesIn(config), (severities) => [
+			...Arr.filterMap(
+				Arr.dedupe([...listed, ...standard.off]),
+				(diagnostic): Result.Result<Finding, void> => {
+					const set = Record.get(severities, diagnostic)
+					if (Option.contains(set, expected(diagnostic))) {
+						return Result.failVoid
+					}
+					return Result.succeed({
+						file,
 						line: 1,
 						column: 1,
 						rule: "rejected-diagnostics",
-						message: `${shown(config)} lists the Effect diagnostic ${diagnostic}, which the shared base does not.`,
-						suggestion: "List every diagnostic in the shared base, and only those."
-					}))
-				])
-			})
-		)
-		return Arr.flatten(findings)
+						message: `${shown(file)} ${Option.match(set, {
+							onNone: () => "does not list",
+							onSome: (severity) => `sets ${severity} for`
+						})} the Effect diagnostic ${diagnostic}, which the standard sets to ${expected(diagnostic)}.`,
+						suggestion: Arr.contains(dropped, diagnostic)
+							? "The toolchain drops it for every repository: set it to off."
+							: Arr.contains(standard.off, diagnostic)
+								? "The repository's toolchain rejects it: set it to off."
+								: standard.shipped
+									? "Set it to error: a base the dev tools ship sets off only what the toolchain drops for every repository, and a repository rejects a diagnostic in its own root tsconfig.json, with its reason in toolchain.config.ts's rejected.diagnostics."
+									: "Set it to error, or reject it in toolchain.config.ts's rejected.diagnostics with its reason, which needs the owner."
+					})
+				}
+			),
+			...Arr.map(Arr.difference(Record.keys(severities), listed), (diagnostic): Finding => ({
+				file,
+				line: 1,
+				column: 1,
+				rule: "rejected-diagnostics",
+				message: `${shown(file)} lists the Effect diagnostic ${diagnostic}, which the shared base does not.`,
+				suggestion: "List every diagnostic in the shared base, and only those."
+			}))
+		])
 	})
+}
 
 /** The oxlint plugin namespace every preset rule sits in, as `effecttsgo/<kebab-case diagnostic>`. */
 const ROSTER_NAMESPACE = "effecttsgo/"
@@ -174,14 +449,51 @@ const RosterPreset = Schema.fromJsonString(
 
 const decodeRosterPreset = Schema.decodeUnknownEffect(RosterPreset)
 
-/** A diagnostic's name as the roster and the tsconfig spell it alike: lowercase, hyphens removed. */
-const comparable = (name: string): string => Str.replaceAll("-", "")(Str.toLowerCase(name))
+/** What the gate reads of @effect/tsgo's tsconfig schema: every diagnostic its plugin's diagnosticSeverity takes, by the
+ * name a tsconfig spells it with. */
+const TsgoSchema = Schema.fromJsonString(
+	Schema.Struct({
+		definitions: Schema.Struct({
+			effectLanguageServicePluginDiagnosticSeverityDefinition: Schema.Struct({
+				properties: Schema.Record(Schema.String, Schema.Unknown)
+			})
+		})
+	})
+)
+
+const decodeTsgoSchema = Schema.decodeUnknownEffect(TsgoSchema)
+
+const isUpper = (character: string): boolean => character !== Str.toLowerCase(character)
+
+const isLower = (character: string): boolean => character !== Str.toUpperCase(character)
+
+/** A diagnostic's name as @effect/tsgo's oxlint presets spell it: kebab case, a run of capitals one word
+ * (cryptoRandomUUIDInEffect is crypto-random-uuid-in-effect). */
+const kebabOf = (name: string): string => {
+	const characters = Str.split("")(name)
+	return Arr.join(
+		Arr.map(characters, (character, index) =>
+			index > 0 &&
+			isUpper(character) &&
+			(!Option.exists(Arr.get(characters, index - 1), isUpper) ||
+				Option.exists(Arr.get(characters, index + 1), isLower))
+				? `-${Str.toLowerCase(character)}`
+				: Str.toLowerCase(character)
+		),
+		""
+	)
+}
+
+/** A diagnostic's name with case and hyphens set aside: never what the gate compares, only how it names the shipped
+ * diagnostic a respelling of one means. */
+const foldedOf = (name: string): string => Str.replaceAll("-", "")(Str.toLowerCase(name))
 
 /**
- * Every diagnostic of the installed @effect/tsgo, the one the dev tools resolve, in its oxlint presets' kebab case: every
- * rule its presets name. A preset directory that cannot be found or read, that holds no preset, whose presets this
- * gate cannot read, that names a rule outside the namespace or that names no rule fails the run: an unknown roster is
- * never a pass.
+ * Every diagnostic of the installed @effect/tsgo, the one the dev tools resolve, by the exact name a tsconfig spells it
+ * with: every rule its oxlint presets name, spelled as its tsconfig schema spells that diagnostic. A preset directory
+ * that cannot be found or read, that holds no preset, whose presets this gate cannot read, that names a rule outside
+ * the namespace or that names no rule, and a schema that spells no diagnostic as a rule names it, fail the run: an
+ * unknown roster is never a pass.
  */
 const installedRoster = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
@@ -228,22 +540,51 @@ const installedRoster = Effect.gen(function* () {
 	if (!Arr.isReadonlyArrayNonEmpty(rules)) {
 		return yield* DevtoolFailure.make({ detail: `${directory} names no @effect/tsgo rule` })
 	}
-	return Arr.map(rules, (rule) => Str.slice(ROSTER_NAMESPACE.length)(rule))
+	const schemaFile = path.join(path.dirname(manifest), "schema.json")
+	const schemaText = yield* fs
+		.readFileString(schemaFile)
+		.pipe(Effect.mapError(inspectionFailure(schemaFile)))
+	const schema = yield* decodeTsgoSchema(schemaText).pipe(
+		Effect.mapError((cause) =>
+			DevtoolFailure.make({
+				detail: `${schemaFile} is not a tsconfig schema this gate reads`,
+				cause
+			})
+		)
+	)
+	const spelled = Record.keys(
+		schema.definitions.effectLanguageServicePluginDiagnosticSeverityDefinition.properties
+	)
+	return yield* Effect.forEach(rules, (rule) =>
+		Effect.fromOption(
+			Arr.findFirst(spelled, (name) => kebabOf(name) === Str.slice(ROSTER_NAMESPACE.length)(rule))
+		).pipe(
+			Effect.mapError(() =>
+				DevtoolFailure.make({
+					detail: `${schemaFile} spells no diagnostic as the preset rule ${rule} names it, so the gate cannot tell how a tsconfig spells it`
+				})
+			)
+		)
+	)
 })
 
 /**
- * The shared base lists exactly the diagnostics the installed @effect/tsgo ships, compared by name with case and
- * hyphens set aside: a diagnostic a new release adds is listed, at error or rejected with its reason, and one it
- * drops goes.
+ * The shared base lists exactly the diagnostics the installed @effect/tsgo ships, each by its exact name: a diagnostic
+ * a new release adds is listed, at error or dropped for every repository with its reason, and one it drops goes. The
+ * language service reads a diagnostic by its exact name, so a respelling (kebab case, another case) sets nothing, and is
+ * refused as a diagnostic the release does not ship, its suggestion the name it means.
  */
-const rosterFindings = Effect.gen(function* () {
-	const { root } = yield* Repository
-	const { base, listed } = yield* listedDiagnostics
-	const roster = yield* installedRoster
-	const listedComparable = Arr.map(listed, comparable)
-	const rosterComparable = Arr.map(roster, comparable)
+export const rosterFindings = (
+	input: Readonly<{
+		root: string
+		base: string
+		listed: ReadonlyArray<string>
+		roster: ReadonlyArray<string>
+	}>
+): ReadonlyArray<Finding> => {
+	const shown = relativeTo(input.root)(input.base)
 	const at = (message: string, suggestion: string): Finding => ({
-		file: base,
+		file: input.base,
 		line: 1,
 		column: 1,
 		rule: "diagnostic-roster",
@@ -251,52 +592,43 @@ const rosterFindings = Effect.gen(function* () {
 		suggestion
 	})
 	return [
-		...Arr.filterMap(roster, (diagnostic) =>
-			Arr.contains(listedComparable, comparable(diagnostic))
+		...Arr.filterMap(input.roster, (diagnostic) =>
+			Arr.contains(input.listed, diagnostic)
 				? Result.failVoid
 				: Result.succeed(
 						at(
-							`${relativeTo(root)(base)} does not list the Effect diagnostic ${diagnostic}, which the installed @effect/tsgo ships.`,
-							"List it at error, or reject it in toolchain.config.ts's rejected.diagnostics with its reason, which needs the owner."
+							`${shown} does not list the Effect diagnostic ${diagnostic}, which the installed @effect/tsgo ships.`,
+							"List it in the shared base at error, or, if the toolchain drops it for every repository, at off with its reason in DROPPED_DIAGNOSTICS (workspace/tsconfigs.ts); a repository rejects it in its own root tsconfig.json, never in the shared base."
 						)
 					)
 		),
-		...Arr.filterMap(listed, (diagnostic) =>
-			Arr.contains(rosterComparable, comparable(diagnostic))
+		...Arr.filterMap(input.listed, (diagnostic) =>
+			Arr.contains(input.roster, diagnostic)
 				? Result.failVoid
 				: Result.succeed(
 						at(
-							`${relativeTo(root)(base)} lists the Effect diagnostic ${diagnostic}, which the installed @effect/tsgo does not ship.`,
-							"Remove it from the shared base and every tsconfig that restates the plugin."
+							`${shown} lists the Effect diagnostic ${diagnostic}, which the installed @effect/tsgo does not ship.`,
+							Option.match(
+								Arr.findFirst(
+									input.roster,
+									(shipped) => foldedOf(shipped) === foldedOf(diagnostic)
+								),
+								{
+									onNone: () =>
+										"Remove it from the shared base and every tsconfig that restates the plugin.",
+									onSome: (shipped) =>
+										`Spell it ${shipped}, as @effect/tsgo does: the language service reads a diagnostic by its exact name, so any other spelling sets nothing.`
+								}
+							)
 						)
 					)
 		)
 	]
-})
-
-/** The configs a tsconfig extends: none, the one it names, or each of a list. */
-const extendedOf = (config: typeof Tsconfig.Type): ReadonlyArray<string> => {
-	const named = config.extends
-	if (named === undefined) {
-		return []
-	}
-	return typeof named === "string" ? [named] : named
 }
 
-/** The dependency fields of a package.json, each by package name. */
-const Dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
-
-/** What the gate reads of a package's package.json: every package it depends on, by field. */
-const PackageManifest = Schema.fromJsonString(
-	Schema.Struct({
-		dependencies: Dependencies,
-		devDependencies: Dependencies,
-		peerDependencies: Dependencies,
-		optionalDependencies: Dependencies
-	})
-)
-
-const decodePackageManifest = Schema.decodeUnknownEffect(PackageManifest)
+/** Effect itself, or a package of its `@effect` scope. */
+const isEffectPackage = (name: string): boolean =>
+	name === "effect" || Str.startsWith("@effect/")(name)
 
 /** The packages one dependency field names. */
 const namedIn = (field: Readonly<Record<string, string>> | undefined): ReadonlyArray<string> =>
@@ -325,127 +657,113 @@ const loadedEffectOf = (manifest: typeof PackageManifest.Type): ReadonlyArray<st
  * plugins' names; none when no config of the chain declares any. */
 type PluginBlock = Option.Option<Readonly<{ file: string; names: ReadonlyArray<string> }>>
 
-/** A tsconfig a config extends, found as TypeScript finds it: a path relative to the config, or a package's file looked
- * up in the node_modules above it; a name without `.json` is tried with it, and a package with its tsconfig.json. */
-const extendedFile = (from: string, specifier: string) =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const path = yield* Path.Path
-		const directory = path.dirname(from)
-		const candidatesAt = (target: string): ReadonlyArray<string> =>
-			Str.endsWith(".json")(target) ? [target] : [`${target}.json`, `${target}/tsconfig.json`]
-		const candidates =
-			Str.startsWith(".")(specifier) || Str.startsWith("/")(specifier)
-				? candidatesAt(path.resolve(directory, specifier))
-				: Arr.flatMap(
-						Arr.map(directoriesUp(directory), (above) => `${above}/node_modules/${specifier}`),
-						candidatesAt
-					)
-		const found = yield* Effect.filter(candidates, (candidate) =>
-			fs.exists(candidate).pipe(Effect.mapError(inspectionFailure(candidate)))
-		)
-		return Arr.head(found)
-	})
+/** A tsconfig whose chain the gate cannot follow, and why. */
+type Unread = Readonly<{ file: string; message: string }>
 
-/** A directory and each one above it, nearest first. */
-const directoriesUp = (directory: string): ReadonlyArray<string> => {
-	const segments = Str.split("/")(directory)
-	return Arr.map(Arr.take(segments, segments.length - 1), (_, index) =>
-		Arr.join(Arr.take(segments, segments.length - index), "/")
+/** The chains a tsconfig extends, last first, or the first of its extends that names no tsconfig or comes back to one
+ * the chain passed through. */
+const extendedChainsOf = (chain: Chain): Result.Result<ReadonlyArray<Chain>, Unread> =>
+	Result.all(
+		Arr.map(Arr.reverse(chain.extended), (one): Result.Result<Chain, Unread> => {
+			switch (one.kind) {
+				case "found":
+					return Result.succeed(one.chain)
+				case "missing":
+					return Result.fail({
+						file: chain.file,
+						message: `${chain.file} extends ${one.specifier}, which names no tsconfig the gate finds.`
+					})
+				case "cycle":
+					return Result.fail({
+						file: chain.file,
+						message: `${chain.file} extends ${one.file}, which extends it in turn, so its chain never ends.`
+					})
+			}
+		})
 	)
-}
 
 /** A tsconfig's plugin block, resolved through its extends chain; an extends that names no file, or a chain that comes
  * back to a config it holds, is reported where it is written. */
-const pluginBlockOf = (
-	config: string,
-	held: ReadonlyArray<string>
-): Effect.Effect<
-	Result.Result<PluginBlock, Readonly<{ file: string; message: string }>>,
-	DevtoolFailure,
-	FileSystem.FileSystem | Path.Path
-> =>
-	Effect.gen(function* () {
-		if (Arr.contains(held, config)) {
-			return Result.fail({
-				file: config,
-				message: `${config} extends itself, through ${Arr.join(held, ", ")}.`
-			})
-		}
-		const decoded = yield* readTsconfig(config)
-		const plugins = decoded.compilerOptions?.plugins
-		if (plugins !== undefined) {
-			return Result.succeed(
-				Option.some({ file: config, names: Arr.map(plugins, (plugin) => plugin.name) })
-			)
-		}
-		const extended = Arr.reverse(extendedOf(decoded))
-		const resolved = yield* Effect.forEach(extended, (specifier) =>
-			Effect.map(extendedFile(config, specifier), (file) => ({ specifier, file }))
+const pluginBlockOf = (chain: Chain): Result.Result<PluginBlock, Unread> => {
+	const plugins = chain.config.compilerOptions?.plugins
+	if (plugins !== undefined) {
+		return Result.succeed(
+			Option.some({ file: chain.file, names: Arr.map(plugins, (plugin) => plugin.name) })
 		)
-		const unresolved = Arr.findFirst(resolved, ({ file }) => Option.isNone(file))
-		if (Option.isSome(unresolved)) {
-			return Result.fail({
-				file: config,
-				message: `${config} extends ${unresolved.value.specifier}, which names no tsconfig the gate finds.`
-			})
-		}
-		for (const { file } of resolved) {
-			if (Option.isSome(file)) {
-				const block = yield* pluginBlockOf(file.value, [...held, config])
-				if (Result.isFailure(block) || Option.isSome(block.success)) {
-					return block
-				}
-			}
-		}
-		return Result.succeed(Option.none())
-	})
+	}
+	const none: Result.Result<PluginBlock, Unread> = Result.succeed(Option.none())
+	return Result.flatMap(extendedChainsOf(chain), (extended) =>
+		Arr.reduce(extended, none, (found, next) =>
+			Result.isSuccess(found) && Option.isNone(found.success) ? pluginBlockOf(next) : found
+		)
+	)
+}
 
-/** Effect itself, or a package of its `@effect` scope. */
-const isEffectPackage = (name: string): boolean =>
-	name === "effect" || Str.startsWith("@effect/")(name)
-
-/** A workspace as the gate reads it: its root, its packages' roots, and the package directories, relative to the
- * root, that the toolchain's effectFree lists. */
-type Workspace = Readonly<{
-	root: string
-	packages: ReadonlyArray<string>
-	effectFree: ReadonlyArray<string>
-}>
+/** Whether a plugin block holds the Effect plugin. */
+const carriesEffect = (found: PluginBlock): boolean =>
+	Option.exists(found, ({ names }) => Arr.contains(names, EFFECT_PLUGIN))
 
 /** A finding the workspace gate reports at the top of a file. */
 const workspaceFinding = (
 	input: Readonly<{ file: string; rule: string; message: string; suggestion: string }>
 ): Finding => ({ ...input, line: 1, column: 1 })
 
-/** The root tsconfig declares the Effect plugin exactly once: it is the one plugin block every package inherits. */
-const rootBlockFindings = (workspace: Workspace) =>
-	Effect.gen(function* () {
-		const config = `${workspace.root}/tsconfig.json`
-		const decoded = yield* readTsconfig(config)
-		const declared = severitiesIn(decoded).length
-		if (declared === 1) {
-			return []
-		}
-		return [
-			workspaceFinding({
-				file: config,
-				rule: "effect-plugin-block",
-				message: `The root tsconfig.json declares the Effect plugin ${String(declared)} times; it declares it exactly once, for every package to inherit.`,
-				suggestion:
-					"Declare the plugin once in the root tsconfig.json, its per-file overrides as root-relative includes."
-			})
-		]
+/** A chain the gate cannot follow, where it is written. */
+const unreadFinding = (unread: Unread): Finding =>
+	workspaceFinding({
+		file: unread.file,
+		rule: "effect-plugin-block",
+		message: unread.message,
+		suggestion: "Extend a tsconfig that exists: a path relative to this one, or a package's file."
 	})
 
+/** The root tsconfig declares the Effect plugin exactly once: it is the one plugin block every package inherits. */
+const rootBlockFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+	const declared = severitiesIn(tsconfigs.rootTsconfig.config).length
+	if (declared === 1) {
+		return []
+	}
+	return [
+		workspaceFinding({
+			file: tsconfigs.rootTsconfig.file,
+			rule: "effect-plugin-block",
+			message: `The root tsconfig.json declares the Effect plugin ${String(declared)} times; it declares it exactly once, for every package to inherit.`,
+			suggestion:
+				"Declare the plugin once in the root tsconfig.json, its per-file overrides as root-relative includes."
+		})
+	]
+}
+
+/** The base the dev tools ship for an Effect-free package carries no Effect plugin, so a package that extends it
+ * carries none either. */
+const effectFreeBaseFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+	const { file } = tsconfigs.effectFreeBase
+	return Result.match(pluginBlockOf(tsconfigs.effectFreeBase), {
+		onFailure: (unread) => [unreadFinding(unread)],
+		onSuccess: (found) =>
+			carriesEffect(found)
+				? [
+						workspaceFinding({
+							file,
+							rule: "effect-free-packages",
+							message: `${relativeTo(tsconfigs.root)(file)}, the base an Effect-free package extends, carries the Effect plugin.`,
+							suggestion:
+								"Give it an empty plugin list, so nothing it extends gives it the Effect plugin."
+						})
+					]
+				: []
+	})
+}
+
 /** Every directory the toolchain's effectFree lists is a workspace package. */
-const listedFindings = (workspace: Workspace): ReadonlyArray<Finding> =>
-	Arr.filterMap(workspace.effectFree, (directory) =>
-		Arr.contains(workspace.packages, `${workspace.root}/${directory}`)
+const listedFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+	const shown = Arr.map(tsconfigs.packages, (one) => relativeTo(tsconfigs.root)(one.leaf))
+	return Arr.filterMap(tsconfigs.effectFree, (directory) =>
+		Arr.contains(shown, directory)
 			? Result.failVoid
 			: Result.succeed(
 					workspaceFinding({
-						file: `${workspace.root}/package.json`,
+						file: `${tsconfigs.root}/package.json`,
 						rule: "effect-free-packages",
 						message: `toolchain.config.ts's effectFree lists ${directory}, which is no workspace package.`,
 						suggestion:
@@ -453,149 +771,140 @@ const listedFindings = (workspace: Workspace): ReadonlyArray<Finding> =>
 					})
 				)
 	)
+}
 
-/** A tsconfig an Effect-free package may extend: the dev tools' base with no plugin. A repository's own base that sets no
- * plugin serves as well, as the gate judges what a tsconfig resolves to, never which file it names. */
-const EFFECT_FREE_BASE = "@bjornpagen/devtools/tsconfig.effect-free.json"
-
-/**
- * One package's tsconfig and manifest against the one plugin block and the Effect-free list. Every package has a
- * tsconfig.json that declares no plugin of its own. The gate follows its extends chain to the plugin block it resolves
- * to: a listed package's carries no Effect plugin, and any other package's is the root tsconfig.json's, which holds the
- * Effect plugin. A listed package's package.json names Effect only as a peer (with the dev copy that serves it in the
- * repository's workspace), the one form a package that is Effect-free at run time and names Effect's types needs.
- */
-const packageFindings = (workspace: Workspace, leaf: string) =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const shown = relativeTo(workspace.root)(leaf)
-		const listed = Arr.contains(workspace.effectFree, shown)
-		const config = `${leaf}/tsconfig.json`
-		const rootConfig = `${workspace.root}/tsconfig.json`
-		const present = yield* fs.exists(config).pipe(Effect.mapError(inspectionFailure(config)))
-		if (!present) {
-			return [
-				workspaceFinding({
-					file: `${leaf}/package.json`,
-					rule: "effect-plugin-block",
-					message: `${shown} has no tsconfig.json, so nothing type-checks it.`,
-					suggestion: listed
-						? `Give it a tsconfig.json that extends one with no Effect plugin, such as ${EFFECT_FREE_BASE}.`
-						: "Give it a tsconfig.json that extends the root tsconfig.json."
-				})
-			]
-		}
-		const decoded = yield* readTsconfig(config)
-		const plugins =
-			decoded.compilerOptions?.plugins === undefined
-				? []
-				: [
-						workspaceFinding({
-							file: config,
-							rule: "effect-plugin-block",
-							message: `${shown}/tsconfig.json declares compiler plugins; the root tsconfig.json holds the one Effect plugin block.`,
-							suggestion: listed
-								? "Drop the plugins: an Effect-free package carries none."
-								: "Drop the plugins and move any per-file override into the root tsconfig.json, its include relative to the root."
-						})
-					]
-		const resolved = yield* pluginBlockOf(config, [])
-		const shownFile = relativeTo(workspace.root)
-		const block = Result.match(resolved, {
-			onFailure: (unread) => [
-				workspaceFinding({
-					file: unread.file,
-					rule: "effect-plugin-block",
-					message: unread.message,
-					suggestion:
-						"Extend a tsconfig that exists: a path relative to this one, or a package's file."
-				})
-			],
-			onSuccess: (found) => {
-				const carriesEffect = Option.exists(found, ({ names }) =>
-					Arr.contains(names, EFFECT_PLUGIN)
-				)
-				if (listed) {
-					return carriesEffect
-						? [
-								workspaceFinding({
-									file: config,
-									rule: "effect-free-packages",
-									message: `${shown} is Effect-free, but its tsconfig.json carries the Effect plugin, from ${Option.match(found, { onNone: () => "nowhere", onSome: ({ file }) => shownFile(file) })}.`,
-									suggestion: `Extend a tsconfig that sets no Effect plugin, such as ${EFFECT_FREE_BASE} or a base of the repository's own, or take it off toolchain.config.ts's effectFree if it uses Effect.`
-								})
-							]
-						: []
-				}
-				return Option.exists(found, ({ file }) => file === rootConfig)
-					? []
-					: [
-							workspaceFinding({
-								file: config,
-								rule: "effect-free-packages",
-								message: `${shown}/tsconfig.json does not take its plugins from the root tsconfig.json, so it does not carry the Effect plugin block.`,
-								suggestion:
-									"Extend the root tsconfig.json, or list the package in toolchain.config.ts's effectFree if it uses no Effect."
-							})
-						]
-			}
-		})
-		if (!listed) {
-			return [...plugins, ...block]
-		}
-		const manifestFile = `${leaf}/package.json`
-		const text = yield* fs
-			.readFileString(manifestFile)
-			.pipe(Effect.mapError(inspectionFailure(manifestFile)))
-		const manifest = yield* decodePackageManifest(text).pipe(
-			Effect.mapError((cause) =>
-				DevtoolFailure.make({
-					detail: `${manifestFile} is not a package.json this lint reads`,
-					cause
-				})
-			)
-		)
-		const loaded = loadedEffectOf(manifest)
-		const dependencies = Arr.isReadonlyArrayNonEmpty(loaded)
+/** A package's tsconfig against the block it resolves to: a listed package's carries no Effect plugin, and any other
+ * package's is the root tsconfig.json's, which holds the Effect plugin. */
+const packageBlockFindings = (
+	tsconfigs: Tsconfigs,
+	chain: Chain,
+	one: Package,
+	found: PluginBlock
+): ReadonlyArray<Finding> => {
+	const shown = relativeTo(tsconfigs.root)
+	if (one.listed) {
+		return carriesEffect(found)
 			? [
 					workspaceFinding({
-						file: manifestFile,
+						file: chain.file,
 						rule: "effect-free-packages",
-						message: `${shown} is Effect-free, but its package.json names ${Arr.join(loaded, ", ")} where its code would load it at run time.`,
-						suggestion:
-							"Drop the dependency, or state it as a peer (with the dev copy that serves it) if the package names its types alone, or take the package off toolchain.config.ts's effectFree."
+						message: `${shown(one.leaf)} is Effect-free, but ${shown(chain.file)} carries the Effect plugin, from ${Option.match(found, { onNone: () => "nowhere", onSome: ({ file }) => shown(file) })}.`,
+						suggestion: `Extend a tsconfig that sets no Effect plugin, such as ${EFFECT_FREE_BASE} or a base of the repository's own, or take it off toolchain.config.ts's effectFree if it uses Effect.`
 					})
 				]
 			: []
-		return [...plugins, ...block, ...dependencies]
+	}
+	return Option.exists(found, ({ file }) => file === tsconfigs.rootTsconfig.file)
+		? []
+		: [
+				workspaceFinding({
+					file: chain.file,
+					rule: "effect-free-packages",
+					message: `${shown(chain.file)} does not take its plugins from the root tsconfig.json, so it does not carry the Effect plugin block.`,
+					suggestion:
+						"Extend the root tsconfig.json, or list the package in toolchain.config.ts's effectFree if it uses no Effect."
+				})
+			]
+}
+
+/**
+ * One tsconfig of the repository's own against the one plugin block: it declares no plugin of its own, every extends
+ * of its chain names a tsconfig, and a package's resolves to the block its package's listing gives it. A
+ * `tsconfig.<name>.json` beside the root's may be the root's own base, which the root's block extends, so it is held to
+ * the first two alone.
+ */
+const heldFindings = (tsconfigs: Tsconfigs, held: Held): ReadonlyArray<Finding> => {
+	const { chain, role } = held
+	const listed = role.kind !== "root-variant" && role.package.listed
+	const declared =
+		chain.config.compilerOptions?.plugins === undefined
+			? []
+			: [
+					workspaceFinding({
+						file: chain.file,
+						rule: "effect-plugin-block",
+						message: `${relativeTo(tsconfigs.root)(chain.file)} declares compiler plugins; the root tsconfig.json holds the one Effect plugin block.`,
+						suggestion: listed
+							? "Drop the plugins: an Effect-free package carries none."
+							: "Drop the plugins and move any per-file override into the root tsconfig.json, its include relative to the root."
+					})
+				]
+	const block = Result.match(pluginBlockOf(chain), {
+		onFailure: (unread) => [unreadFinding(unread)],
+		onSuccess: (found) => {
+			switch (role.kind) {
+				case "root-variant":
+					return []
+				case "package":
+				case "package-variant":
+					return packageBlockFindings(tsconfigs, chain, role.package, found)
+			}
+		}
+	})
+	return [...declared, ...block]
+}
+
+/** An own package with no tsconfig.json, which nothing type-checks. */
+const bareFinding = (tsconfigs: Tsconfigs, one: Package): Finding =>
+	workspaceFinding({
+		file: `${one.leaf}/package.json`,
+		rule: "effect-plugin-block",
+		message: `${relativeTo(tsconfigs.root)(one.leaf)} has no tsconfig.json, so nothing type-checks it.`,
+		suggestion: one.listed
+			? `Give it a tsconfig.json that extends one with no Effect plugin, such as ${EFFECT_FREE_BASE}.`
+			: "Give it a tsconfig.json that extends the root tsconfig.json."
 	})
 
-/** Every finding of the one plugin block and the Effect-free list over a workspace. */
-const workspaceFindings = (workspace: Workspace) =>
-	Effect.gen(function* () {
-		const root = yield* rootBlockFindings(workspace)
-		const packages = yield* Effect.forEach(workspace.packages, (leaf) =>
-			packageFindings(workspace, leaf)
-		)
-		return [...root, ...listedFindings(workspace), ...Arr.flatten(packages)]
-	})
+/** A listed package's package.json names Effect only as a peer (with the dev copy that serves it in the repository's
+ * workspace), the one form a package that is Effect-free at run time and names Effect's types needs. */
+const manifestFindings = (
+	tsconfigs: Tsconfigs,
+	read: Tsconfigs["manifests"][number]
+): ReadonlyArray<Finding> => {
+	const loaded = loadedEffectOf(read.manifest)
+	return Arr.isReadonlyArrayNonEmpty(loaded)
+		? [
+				workspaceFinding({
+					file: `${read.leaf}/package.json`,
+					rule: "effect-free-packages",
+					message: `${relativeTo(tsconfigs.root)(read.leaf)} is Effect-free, but its package.json names ${Arr.join(loaded, ", ")} where its code would load it at run time.`,
+					suggestion:
+						"Drop the dependency, or state it as a peer (with the dev copy that serves it) if the package names its types alone, or take the package off toolchain.config.ts's effectFree."
+				})
+			]
+		: []
+}
 
-/** Every finding of the tsconfig gate over the repository: the base and the tree held to the roster and the
- * repository's rejected diagnostics, and its own packages to the one plugin block and its Effect-free list. */
-export const tsconfigFindings = (
-	input: Readonly<{ effectFree: ReadonlyArray<string>; rejectedDiagnostics: ReadonlyArray<string> }>
-) =>
-	Effect.gen(function* () {
-		const { root, packages } = yield* Repository
-		const standard = yield* standardFindings(input.rejectedDiagnostics)
-		const roster = yield* rosterFindings
-		const workspace = yield* workspaceFindings({
-			root,
-			packages,
-			effectFree: input.effectFree
-		})
-		return [...standard, ...roster, ...workspace]
-	})
+/** Every finding of the one plugin block and the Effect-free list over a workspace's tsconfigs, each once: a broken
+ * extends is reported where it is written, however many held tsconfigs extend through it. */
+const workspaceFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> =>
+	Arr.dedupeWith(
+		[
+			...rootBlockFindings(tsconfigs),
+			...effectFreeBaseFindings(tsconfigs),
+			...listedFindings(tsconfigs),
+			...Arr.flatMap(tsconfigs.others, (held) => heldFindings(tsconfigs, held)),
+			...Arr.map(tsconfigs.bare, (one) => bareFinding(tsconfigs, one)),
+			...Arr.flatMap(tsconfigs.manifests, (read) => manifestFindings(tsconfigs, read))
+		],
+		(one, other) =>
+			one.file === other.file && one.rule === other.rule && one.message === other.message
+	)
+
+/** Every finding of the tsconfig gate over a workspace's tsconfigs: every tsconfig held to the standard and the
+ * repository's rejected diagnostics, the shared base to the roster, and the repository's own tsconfigs to the one
+ * plugin block and its Effect-free list. */
+export const tsconfigFindings = (tsconfigs: Tsconfigs, rejected: ReadonlyArray<string>) =>
+	Effect.map(installedRoster, (roster) => [
+		...standardFindings(tsconfigs, rejected),
+		...rosterFindings({
+			root: tsconfigs.root,
+			base: tsconfigs.base.file,
+			listed: listedIn(tsconfigs.base),
+			roster
+		}),
+		...workspaceFindings(tsconfigs)
+	])
 
 /** The workspaces that prove the workspace gate: in each `violating-*` one the root and every package draw a finding,
  * and in each `clean-*` one nothing does. */
@@ -618,9 +927,9 @@ type WorkspaceMismatch = Readonly<{
 	unexpected: ReadonlyArray<string>
 }>
 
-/** One fixture workspace's roots, read as the gate reads the repository: its packages are the directories under its
- * `packages/` that hold a package.json. */
-const fixtureWorkspaceOf = (root: string) =>
+/** One fixture workspace's tsconfigs, read as the gate reads the repository's: its packages are the directories under
+ * its `packages/` that hold a package.json. */
+const fixtureTsconfigsOf = (root: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const manifestFile = `${root}/package.json`
@@ -643,15 +952,7 @@ const fixtureWorkspaceOf = (root: string) =>
 			Arr.map(Arr.sort(names, Str.Order), (name) => `${directory}/${name}`),
 			(leaf) => fs.exists(`${leaf}/package.json`).pipe(Effect.mapError(inspectionFailure(leaf)))
 		)
-		return { root, packages, effectFree: manifest.toolchain.effectFree }
-	})
-
-/** One fixture workspace, by its directory's name, and every finding the gate makes of it. */
-const fixtureFindings = (name: string) =>
-	Effect.gen(function* () {
-		const workspace = yield* fixtureWorkspaceOf(`${WORKSPACE_FIXTURES}/${name}`)
-		const findings = yield* workspaceFindings(workspace)
-		return { workspace, findings }
+		return yield* directoryTsconfigs({ root, packages, effectFree: manifest.toolchain.effectFree })
 	})
 
 /** Every fixture workspace against the gate, directory for directory. No fixture workspace of either kind is a
@@ -672,15 +973,16 @@ export const workspaceFixtureMismatches = Effect.gen(function* () {
 	}
 	const mismatches = yield* Effect.forEach([...violating, ...clean], (name) =>
 		Effect.gen(function* () {
-			const { workspace, findings } = yield* fixtureFindings(name)
+			const tsconfigs = yield* fixtureTsconfigsOf(`${WORKSPACE_FIXTURES}/${name}`)
+			const findings = workspaceFindings(tsconfigs)
 			const reported = Arr.dedupe(Arr.map(findings, (finding) => path.dirname(finding.file)))
 			const expected = Str.startsWith("violating-")(name)
-				? [workspace.root, ...workspace.packages]
+				? [tsconfigs.root, ...Arr.map(tsconfigs.packages, (one) => one.leaf)]
 				: []
 			const missing = Arr.difference(expected, reported)
 			const unexpected = Arr.difference(reported, expected)
 			return Arr.isReadonlyArrayNonEmpty(missing) || Arr.isReadonlyArrayNonEmpty(unexpected)
-				? Option.some({ workspace: workspace.root, missing, unexpected })
+				? Option.some({ workspace: tsconfigs.root, missing, unexpected })
 				: Option.none<WorkspaceMismatch>()
 		})
 	)

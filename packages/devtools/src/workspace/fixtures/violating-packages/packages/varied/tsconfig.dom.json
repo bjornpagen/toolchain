@@ -1,0 +1,4 @@
+{
+	// A second program that skips the root's block: it carries the shared base's plugin, not the root's.
+	"extends": "@bjornpagen/devtools/tsconfig.base.json",
+}

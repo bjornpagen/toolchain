@@ -1,0 +1,4 @@
+{
+	// A second program of a package that uses Effect, over the root's one plugin block.
+	"extends": "../../tsconfig.json",
+}

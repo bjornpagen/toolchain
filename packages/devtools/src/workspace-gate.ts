@@ -22,11 +22,15 @@ import { deadPathFindings } from "#workspace/dead-paths.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { parentSnapshot } from "#workspace/parent.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
-import { rootFileFindings, rootIncludeOf } from "#workspace/root-files.ts"
+import { rootFileFindings, rootIncludeIn } from "#workspace/root-files.ts"
 import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-tasks.ts"
 import type { Exceptions } from "#workspace/rules.ts"
 import { readsText, testSystemFindings } from "#workspace/test-system.ts"
-import { tsconfigFindings, workspaceFixtureMismatches } from "#workspace/tsconfigs.ts"
+import {
+	loadedTsconfigs,
+	tsconfigFindings,
+	workspaceFixtureMismatches
+} from "#workspace/tsconfigs.ts"
 import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-components.ts"
 
 /**
@@ -116,10 +120,6 @@ const checkFixtures = Effect.gen(function* () {
 const checkRepository = Effect.gen(function* () {
 	const { root, packages, vendored } = yield* Repository
 	const config = yield* repositoryToolchain
-	const tsconfigs = yield* tsconfigFindings({
-		effectFree: config.effectFree,
-		rejectedDiagnostics: Record.keys(config.rejected.diagnostics)
-	})
 	const fs = yield* FileSystem.FileSystem
 	const read = (path: string) =>
 		fs
@@ -127,6 +127,8 @@ const checkRepository = Effect.gen(function* () {
 			.pipe(Effect.mapError(failureFrom(`${path} could not be read`)))
 	const tracked = yield* gitFilesUnder(root)
 	const files = Arr.map(tracked, relativeTo(root))
+	const tsconfigs = yield* loadedTsconfigs({ root, packages, files, effectFree: config.effectFree })
+	const tsconfigGate = yield* tsconfigFindings(tsconfigs, Record.keys(config.rejected.diagnostics))
 	const textsRead = yield* Effect.forEach(
 		Arr.filter(files, (path) => readsText(path) || readsLoaderText(path)),
 		(path) => Effect.map(read(path), (text) => [path, text] as const),
@@ -174,13 +176,12 @@ const checkRepository = Effect.gen(function* () {
 	const turbo = turboPresent ? yield* Effect.asSome(read(TURBO_CONFIG)) : Option.none<string>()
 	const rootTasks = yield* rootTaskFindings({ root, manifest, turbo })
 	const passThrough = yield* passThroughFindings({ root, turbo })
-	const rootTsconfig = yield* rootIncludeOf(root)
 	const rootFiles = yield* rootFileFindings({
 		root,
 		files,
 		packages: Arr.map(packages, relativeTo(root)),
-		include: rootTsconfig.include,
-		tsconfig: rootTsconfig.text,
+		include: yield* rootIncludeIn(tsconfigs.rootTsconfig),
+		tsconfig: tsconfigs.rootTsconfig.text,
 		manifest
 	})
 	const optionalText = (path: string) =>
@@ -217,7 +218,7 @@ const checkRepository = Effect.gen(function* () {
 	const findings = [
 		...Arr.filter(
 			[
-				...tsconfigs,
+				...tsconfigGate,
 				...extensions,
 				...testSystem,
 				...deadPaths,

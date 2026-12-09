@@ -16,7 +16,7 @@ import { rootIncludeOf } from "#workspace/root-files.ts"
  */
 const main = Effect.gen(function* () {
 	const { root } = yield* Repository
-	const { include } = yield* rootIncludeOf(root)
+	const include = yield* rootIncludeOf(root)
 	const stdio = yield* Stdio.Stdio
 	const args = yield* stdio.args
 	return yield* toolRun(TOOLS.oxlint, [...include, ...args], Option.some(root))

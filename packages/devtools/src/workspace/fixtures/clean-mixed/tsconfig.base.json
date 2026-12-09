@@ -1,0 +1,6 @@
+{
+	// The root's own base, which the root's block extends: a tsconfig beside the root's declares no plugin.
+	"compilerOptions": {
+		"strict": true,
+	},
+}
