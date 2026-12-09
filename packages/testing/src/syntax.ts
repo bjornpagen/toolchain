@@ -25,9 +25,11 @@ declare global {
 
 /**
  * This process's native parser, started at its first parse as the runner's own work (runner/infrastructure.ts), never
- * a property's: its compiler process outlives the unit whose case first parsed, and started as that case's child the
- * guard followed it (runner/observe.ts) and read it as a child still running as the unit ended, so the first unit of
- * every worker that parsed was never cached (70 properties of grizzle's census 5, SWEEP-ADAPTER, 2026-11-30).
+ * a property's: started as the case that first parsed, its start's reads (the compiler's package, read to find its
+ * executable) were that unit's own, past its key, and its compiler process that case's child, which the guard followed
+ * under strace (runner/observe.ts), so the first unit of every worker that parsed read past its key and was noted for
+ * its conduct, keyed by the runner's own files (once, before the guard read a child that outlives its unit as far as it
+ * goes, never cached: 70 properties of grizzle's census 5, SWEEP-ADAPTER, 2026-11-30).
  */
 const parser: Effect.Effect<API, SyntaxUnread> = asInfrastructure(
 	Effect.try({

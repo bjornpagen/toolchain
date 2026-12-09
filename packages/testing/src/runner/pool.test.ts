@@ -505,7 +505,9 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 /**
  * A worker's first parse starts its parser as the runner's own process (syntax.ts parser): a property whose case is its
  * worker's first parse, and one whose case passes at once after it, each run on a fresh pool of one worker, observe
- * nothing past their keys, so both are cached. Oracle: the specification, over what the pool says each observed.
+ * nothing past their keys and read nothing in their windows (Observed readBy), so both are cached with no conduct noted
+ * (runner/affected.ts readerNotes): the parser's start, its compiler's executable looked up in its package and its
+ * process, is no unit's. Oracle: the specification, over what the pool says each observed and read.
  */
 export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean), {
 	box: "a property whose case is its worker's first parse, then one that passes at once, or the parse alone",
@@ -547,7 +549,8 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 								const observed = yield* pool.observed(id)
 								return {
 									outcomes: Arr.map(Arr.flatten(ran), (result) => result.outcome.kind),
-									observed: Option.isSome(observed.unclean) || Option.isSome(observed.own)
+									observed: Option.isSome(observed.unclean) || Option.isSome(observed.own),
+									readBy: observed.readBy
 								}
 							})
 						)
@@ -555,12 +558,16 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 				)
 				assert.deepEqual(
 					seen,
-					Arr.map(thenAnother ? [0, 1] : [0], () => ({ outcomes: ["passed"], observed: false }))
+					Arr.map(thenAnother ? [0, 1] : [0], () => ({
+						outcomes: ["passed"],
+						observed: false,
+						readBy: "none"
+					}))
 				)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a worker's parser is the runner's own process, so the unit whose case first parses, and every unit after it, observes nothing past its key"
+		name: "a worker's parser is the runner's own process, so the unit whose case first parses, and every unit after it, observes nothing past its key and reads nothing in its windows"
 	},
 	kept: [],
 	kills: [
@@ -568,7 +575,7 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 			file: "packages/testing/src/syntax.ts",
 			original: "const parser: Effect.Effect<API, SyntaxUnread> = asInfrastructure(\n",
 			replacement: "const parser: Effect.Effect<API, SyntaxUnread> = ((parse) => parse)(\n",
-			why: "A worker's parser starts as its first parsing case's child, as it did: the guard follows it and reads it as a child still running as the unit ended, so that unit, and every unit after it on the worker, is never cached (70 properties of grizzle's census 5); the property fails."
+			why: "A worker's parser starts as its first parsing case's own work, as it did: the case's window reads the compiler's package to find its executable, and the compiler runs as the case's child under strace, so the unit that first parses reads past its key, its process the reader, and is noted for its conduct, keyed by the runner's own files (where once the guard read the child still running as the unit ended as unclean: 70 properties of grizzle's census 5 never cached); the property fails, that unit's reads its process's."
 		}
 	]
 })
