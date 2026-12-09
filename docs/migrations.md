@@ -202,9 +202,11 @@ What the new tools ask:
   which SqlSchema states. Neither has a fix applied for you: write each by hand, as the toolchain's 45 were (d5f3f46).
   missedPipeableOpportunity, at error already, now reports nested data-first calls 0.73.2 did not:
   `node vendor/toolchain/packages/testing/scripts/codemod/pipe-style.ts --tsc node_modules/.bin/tsc --project <dir>`,
-  from each package's directory, rewrites each in the pipe form with the language server's own fix and lists, for a
-  person, any whose fix would drop a comment; format the modules it wrote and check again, since a pipe may infer less
-  than the nested calls did.
+  from each package's directory, rewrites each in the pipe form with the language server's own fix wherever the pipe
+  adds no diagnostic to its module and changes no type the checker infers there outside the fix's own text, and lists,
+  for a person, each it leaves with why (the diagnostics its pipe adds, the types it infers otherwise), and any whose
+  fix would drop a comment; `--servers <n>` shares the modules out over n language servers. Format the modules it wrote
+  and check again, since a type nested past the depth an inlay hint prints may still change in a module that reads it.
 - **fallow 3.54.0.** Its unused-type finding, at error, reads an exported type no other module imports as unused, even
   where its own module uses it: drop the `export` (the toolchain's 418, 1cca849). A type a package entry exports is
   no finding.
