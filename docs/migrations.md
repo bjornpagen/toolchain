@@ -61,6 +61,43 @@ Before you move `vendor/toolchain` past this section, in the same commit: state 
 `tsrs: 7.1.0-rc.2` in your root's pnpm-workspace.yaml catalog, as stated (the catalog agreement reads the strings), then
 `pnpm install`.
 
+## Consumer migration: mutate's --seed is a 32-bit word, read as TEST_SEED is (2026-12-09)
+
+`toolchain-test mutate --sample <n> --seed <s>` read its seed as any text that Number reads as a whole number of at
+least 0, and drew its sample by that number modulo 2^32: `--seed 4294967296` drew `--seed 0`'s sample, and `1e3`,
+`0b101` and an empty `--seed` ran as 1000, 5 and 0. It now reads the runner's one grammar of a seed (runner/seed.ts
+SeedText), TEST_SEED's: 1 to 10 decimal digits, or `0x` and 1 to 8 hexadecimal digits, naming a word from 0 to
+4294967295. Every other text is refused, `--seed takes a seed, a 32-bit word in decimal or in hexadecimal after 0x, not
+<s>`. A seed from 0 to 4294967295 draws the sample it drew.
+
+Before you move `vendor/toolchain` past this section: a script that passes `--seed` restates a seed past 32 bits, or a
+text outside the grammar, as the 32-bit word it means. No script of grizzle's or metis's passes one.
+
+## Consumer migration: a kill whose mutant does not type is unloaded, never killed (2026-12-09)
+
+A kill whose trial went red was called killed. A mutant that parses but does not type or link (a type error, an Effect
+language service rule's error, a removed export, a name it no longer imports) loads nowhere, so every check that loads
+it went red whatever its property judges: such a kill passed the gate, and the census counted it a catch. Now one
+checker of mutants (`@bjornpagen/testing/verdict` mutantCheckerOf) reads every red trial's mutant, in the kill gate,
+the census, operator mutation and a consumer's own trials (redVerdictOf). A mutant of a module whose own text parses,
+which does not parse or does not type as that text does, in its own file and in every file that reads it, is
+unloaded: `toolchain-test kills` prints `<id>: UNLOADED <file>: <why>` with each error (`TS<code> in <file> at offset
+<n>: <message>`), its summary counts `N unloaded` where it counted `N unparsed`, and it answers 1. A red kill's module
+must be held by a tsconfig of its package, or the gate is refused (TypecheckRefused). Cached kill verdicts are keyed
+by the toolchain's digest, so none recorded before answers after the move.
+
+Before you move `vendor/toolchain` past this section:
+
+1. **Rewrite each kill whose mutant does not type** to code that types and makes the same bug, its `why` restated
+   where the bug moved, or delete one whose bug no longer types at all. `toolchain-test kills <property>` names each,
+   with its errors. The toolchain's own were 65 of the testing package's 839 kills and 11 of the dev tools' 351, and
+   grizzle's are named the same way from its bump to b556042f (grizzle 0a8e0c1c) on. A kill whose mutant's only errors
+   are unused `@ts-expect-error` directives is killed by a type test instead, by the section above.
+2. **Judge a red trial of your own through the checker**: a script that builds a killed RedVerdict itself (metis's
+   packages/syzkaller-browser/scripts/journeys.ts) opens `mutantCheckerOf(pkg)` once a run, judges each red trial by
+   `redVerdictOf(checker, root, kill, red)`, and handles `unloaded` (unloadedText). A killed RedVerdict carries `loads`,
+   which only the checker mints.
+
 ## Consumer migration: TURBO_CONCURRENCY=N% outside a turbo run is N% of the machine (2026-12-09)
 
 A process of no turbo run (a unit, a shell, toolchain-turbo before it starts turbo) read the TURBO_CONCURRENCY it was
