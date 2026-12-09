@@ -103,7 +103,7 @@ export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(st
 })
 
 export const aTraceNoReaderCanReadFailsItsChildLoudly = property.exhaust(writers, {
-	box: "one traced child, or a process it forked, writing 8 MiB of zeros into its record directory every 50 ms, and four tracees statting distinct 4 KB paths faster than a reader parses their trace",
+	box: "one traced child, or a process it forked, writing 8 MiB of zeros every 50 ms into its record directory, or the child into its own trace",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:

@@ -149,11 +149,14 @@ export const standings = finite((source): Standing => source.draw(element(STANDI
 const CHATTY_TAIL = Str.repeat(100)("/abcdefghi")
 
 /**
- * What outruns the reader: junk no reader can read past written into the child's record directory, by the traced
- * child itself or by a process it forked; or four tracees statting distinct paths of 4 KB, whose one strace writes its
- * trace faster than any reader parses it.
+ * What outruns the reader: junk no reader can read past, written into a file of the child's record directory by the
+ * traced child itself or by a process it forked, or appended by the child to its own trace, the file its strace
+ * writes. That third writer was four tracees statting distinct paths of 4 KB, whose one strace was to write its trace
+ * faster than the reader parsed it; at a load of about 300 the reader kept up with it for the program's two minutes and
+ * no bound was passed (2026-12-09), so a case passed only where the reader was the slower. Junk in the trace outruns
+ * any reader, at any pace.
  */
-const WRITERS = ["the child", "a grandchild", "four tracees"] as const
+const WRITERS = ["the child", "a grandchild", "the child, into its trace"] as const
 
 type Writer = (typeof WRITERS)[number]
 
@@ -223,13 +226,18 @@ const volumeProgramOf = (checkout: CheckoutDir, probe: string): string =>
 /** The shell loop that writes the junk: 8 MiB of zeros into the record directory `$d` each 50 ms. */
 const JUNK_LOOP = 'while :; do head -c 8388608 /dev/zero; sleep 0.05; done > "$d/junk"'
 
-/** perl's program for four tracees statting distinct paths of 4 KB as fast as strace lets them. */
-const FOUR_TRACEES =
-	'for (2 .. 4) { last unless fork } my $i = 0; my $p = "/nonexistent" . ("/abcdefghi" x 400); while (1) { -e $p . $i++ }'
+/**
+ * perl's program for a child that appends 8 MiB of zeros to its own trace each 50 ms: the file its parent strace
+ * writes, the word after `-o` in /proc/<ppid>/cmdline. Its write and its select are calls strace does not trace
+ * (runner/traced-calls.ts), so no line of strace's ends past the zeros.
+ */
+const INTO_ITS_TRACE =
+	'open(my $c, "<", "/proc/" . getppid() . "/cmdline") or die; my @w = split chr(0), do { local $/; <$c> }; my $f; for my $i (0 .. $#w - 1) { if ($w[$i] eq "-o") { $f = $w[$i + 1]; last } } open(my $o, ">>", $f) or die; my $z = chr(0) x 8388608; while (1) { syswrite($o, $z); select(undef, undef, undef, 0.05) }'
 
 /**
  * The junk program: a traced bash that finds its own record directory (its parent strace's `-o`) and writes 8 MiB of
- * zeros into a file there each 50 ms, bytes no reader can read past (no line ends); the program drains every 100 ms
+ * zeros into a file there each 50 ms, or a traced perl that appends them to that `-o` file itself (INTO_ITS_TRACE),
+ * bytes no reader can read past (no line ends); the program drains every 100 ms
  * until a reading fails (or the file passes three bounds, or two minutes pass), then waits up to 10 s for the child to
  * end of itself, ends it if it has not, and prints the failure, with the directory's path taken out, and whether the
  * child was killed before the program ended it.
@@ -239,8 +247,8 @@ const junkProgramOf = (checkout: CheckoutDir, writer: Writer): string =>
 		[
 			...preambleOf(checkout),
 			"guardWindow({ kind: 'open', unit: 1 })",
-			writer === "four tracees"
-				? `const kid = child.spawn('perl', ['-e', '${FOUR_TRACEES}'], { cwd: '/', stdio: 'ignore' })`
+			writer === "the child, into its trace"
+				? `const kid = child.spawn('perl', ['-e', '${INTO_ITS_TRACE}'], { cwd: '/', stdio: 'ignore' })`
 				: `const kid = child.spawn('bash', ['-c', 'd=$(dirname "$(tr "\\\\0" "\\\\n" < /proc/$PPID/cmdline | grep -m1 /strace-)"); ${writer === "the child" ? JUNK_LOOP : `(${JUNK_LOOP}) & wait`}'], { cwd: '/', stdio: 'ignore' })`,
 			"const isExited = () => kid.exitCode !== null || kid.signalCode !== null",
 			"let dir = undefined",
@@ -263,7 +271,7 @@ const junkProgramOf = (checkout: CheckoutDir, writer: Writer): string =>
 const junkBound = (failure: string): boolean =>
 	Str.startsWith("TraceBound: <dir>/junk, of the watched child `spawn bash`, held ")(failure)
 
-/** Whether a failure is the TraceBound of the child's own trace, outrun. */
+/** Whether a failure is the TraceBound of the child's own trace, the zeros appended to it. */
 const straceBound = (failure: string): boolean =>
 	Str.startsWith("TraceBound: <dir>/strace-")(failure) &&
 	Str.includes(", of the watched child `spawn perl`, held ")(failure)
@@ -493,7 +501,7 @@ export const junkOf = (directory: string, checkout: CheckoutDir, writer: Writer)
 		const held = HELD.exec(failure)
 		return {
 			saw: {
-				named: (writer === "four tracees" ? straceBound : junkBound)(failure),
+				named: (writer === "the child, into its trace" ? straceBound : junkBound)(failure),
 				pastBound: held !== null && Number(held[1]) > traceHeldBytes,
 				killed: junk.killed
 			},
