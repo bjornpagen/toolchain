@@ -1,6 +1,7 @@
 import { layerDigest } from "@effect/platform-node/NodeCrypto"
 import {
 	Array as Arr,
+	Brand,
 	Console,
 	Context,
 	Effect,
@@ -18,7 +19,7 @@ import { Digest } from "effect/crypto"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { killApplied } from "#mutants.ts"
 import type { Judged } from "#mutate/kills.ts"
-import { type Kill, Property, PropertyId } from "#property.ts"
+import { type Kill, type Property, PropertyId, withKills } from "#property.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
 import {
 	type Edit,
@@ -234,6 +235,24 @@ const editOfKill = (texts: ReadonlyMap<RepoPath, string>, kill: Kill) =>
 		),
 		Effect.transposeOption,
 		Effect.map(Option.flatten)
+	)
+
+/**
+ * A kill by its natural key, the edit it names (its file, its original and its replacement), whatever object holds it:
+ * a kill rebuilt, cloned or copied finds its edit as the one discovered does.
+ */
+type KillKey = string & Brand.Brand<"KillKey">
+
+/** The natural key of `kill` (KillKey): its file, original and replacement, each after its length, so none runs on. */
+const killKeyOf = (kill: Kill): KillKey =>
+	Brand.nominal<KillKey>()(
+		Arr.join(
+			Arr.map(
+				[kill.file, kill.original, kill.replacement],
+				(part) => `${Str.length(part)}:${part}`
+			),
+			""
+		)
 	)
 
 /**
@@ -633,8 +652,9 @@ type EditWeighing = Readonly<{
  * The properties `discovered` of the package at `packageRoot` as their verdicts under edits are keyed (EditWeighing),
  * in `weighing`'s repository: each file a kill of theirs names, and each of `mutated` (the files a command's operator
  * mutants edit, paths from the repository root), read once and its closure hashed beside the properties' modules
- * (modulesWeighedOf); each property's closure and its kills' edits by its id; and each joint closure of a property and
- * an edited file joined once (editedJointOf), however many edits of the file are judged against it.
+ * (modulesWeighedOf); each property's closure by its id, and the edits its kills make by their natural keys (KillKey),
+ * a stale kill's none; and each joint closure of a property and an edited file joined once (editedJointOf), however
+ * many edits of the file are judged against it.
  */
 const editWeighingOf = (
 	weighing: Weighing,
@@ -678,7 +698,14 @@ const editWeighingOf = (
 				const edits = yield* Effect.forEach(found.property.kills, (kill) =>
 					editOfKill(texts, kill)
 				).pipe(Effect.provide(weighing.hashing))
-				return [found.id, { closure, killEdits: Arr.zip(found.property.kills, edits) }] as const
+				const killEdits: ReadonlyMap<KillKey, Edit> = new Map(
+					Arr.getSomes(
+						Arr.zipWith(found.property.kills, edits, (kill, edit) =>
+							Option.map(edit, (made): readonly [KillKey, Edit] => [killKeyOf(kill), made])
+						)
+					)
+				)
+				return [found.id, { closure, killEdits }] as const
 			})
 		)
 		const weighed = new Map(properties)
@@ -706,10 +733,7 @@ const editWeighingOf = (
 				),
 			killEditOf: (id, kill) =>
 				Option.flatMap(Option.fromUndefinedOr(weighed.get(id)), (one) =>
-					Arr.findFirst(one.killEdits, ([own]) => own === kill).pipe(
-						Option.map(([, edit]) => edit),
-						Option.flatten
-					)
+					Option.fromUndefinedOr(one.killEdits.get(killKeyOf(kill)))
 				)
 		} satisfies EditWeighing
 	})
@@ -812,22 +836,6 @@ export type KillVerdicts = Readonly<{
 	>
 	record: (judged: ReadonlyArray<Judged>) => Effect.Effect<void, VerdictCacheUnusable>
 }>
-
-/** A property whose kills are `kills`: the same search, needs and evaluation, judged against those kills alone. */
-export const withKills = (property: Property, kills: ReadonlyArray<Kill>): Property =>
-	new Property({
-		kind: property.kind,
-		needs: property.needs,
-		guide: property.guide,
-		oracle: property.oracle,
-		kept: property.kept,
-		kills,
-		search: property.search,
-		replay: property.replay,
-		keep: property.keep,
-		exhaustible: property.exhaustible,
-		ready: property.ready
-	})
 
 /** The verdicts under edits of an edit weighing: each read and kept under its edit's key, an edit that keys nothing neither. */
 const editVerdictsOf = (weighing: EditWeighing): EditVerdicts => ({

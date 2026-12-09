@@ -594,6 +594,25 @@ export class Property {
 	}
 }
 
+/**
+ * A property whose kills are `kills`: the same search, needs and evaluation, judged against those kills alone. It names
+ * every field of Made, so a field Made gains does not compile here until it is carried.
+ */
+export const withKills = (property: Property, kills: ReadonlyArray<Kill>): Property =>
+	new Property({
+		kind: property.kind,
+		needs: property.needs,
+		guide: property.guide,
+		oracle: property.oracle,
+		kept: property.kept,
+		kills,
+		search: property.search,
+		replay: property.replay,
+		keep: property.keep,
+		exhaustible: property.exhaustible,
+		ready: property.ready
+	})
+
 /** A harness's properties under keys: the runner expands a family into its members, each `<export>/<key>`. */
 export class Family {
 	readonly members: Readonly<Record<string, Property>>

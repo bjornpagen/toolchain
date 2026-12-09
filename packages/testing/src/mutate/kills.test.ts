@@ -23,9 +23,8 @@ import { LOAD_FILE, OVERRUNS, overrunSpace, overruns } from "#mutate/overrun.fix
 import { checkProperty, processPool } from "#mutate/processes.fixtures.ts"
 import type { Subject } from "#mutate/schedule.ts"
 import { treesOf } from "#mutate/tree.ts"
-import { property, PropertyId } from "#property.ts"
+import { property, PropertyId, withKills } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { withKills } from "#runner/affected.ts"
 /**
  * The kill gate (mutate/kills.ts), on real worker images: each kill is applied to its file in a checkout and its
  * property's check runs on a process started from the kill's image, the module hook for a property that loads the code
