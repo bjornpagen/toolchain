@@ -26,19 +26,30 @@ const ToolchainSchema = Schema.Struct({
 /** The module a toolchain.config.ts is, as far as the loader reads it: its default export. */
 const ConfigModule = Schema.Struct({ default: ToolchainSchema })
 
-/** An oxlint override block, as far as the workspace gate reads it: the globs it names and the rules it sets. */
+/** A scope's rules by name, none where the configuration sets none. */
+const Rules = Schema.Record(Schema.String, Schema.Unknown).pipe(
+	Schema.withDecodingDefaultKey(Effect.succeed({}))
+)
+
+/** An oxlint override block, as far as the workspace gate reads it: the globs it names and leaves out (none where it
+ * leaves none out) and the rules it sets. */
 const Override = Schema.Struct({
 	files: Schema.Array(Schema.String),
-	excludeFiles: Schema.String.pipe(Schema.Array, Schema.optionalKey),
-	rules: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+	excludeFiles: Schema.String.pipe(Schema.Array, Schema.withDecodingDefaultKey(Effect.succeed([]))),
+	rules: Rules
 })
 
-export type Override = typeof Override.Type
-
-/** An oxlint configuration, as far as the workspace gate reads it: its override blocks. */
-const LintConfigModule = Schema.Struct({
-	default: Schema.Struct({ overrides: Override.pipe(Schema.Array, Schema.optionalKey) })
+/** An oxlint configuration, as far as the workspace gate reads it: the rules of its top and its override blocks, none
+ * where it has none. */
+const LintConfig = Schema.Struct({
+	rules: Rules,
+	overrides: Override.pipe(Schema.Array, Schema.withDecodingDefaultKey(Effect.succeed([])))
 })
+
+export type LintConfig = typeof LintConfig.Type
+
+/** The module an oxlint.config.ts is, as far as the workspace gate reads it: its default export. */
+const LintConfigModule = Schema.Struct({ default: LintConfig })
 
 /**
  * A root module of the repository a tool reads: its file, what it holds and what its export must be, as its refusals
@@ -94,17 +105,15 @@ export const repositoryToolchain: Effect.Effect<
 	decode: Schema.decodeUnknownEffect(ConfigModule)
 })
 
-/** The override blocks of the repository's oxlint configuration: its root oxlint.config.ts's, loaded and decoded. */
-export const repositoryOverrides: Effect.Effect<
-	ReadonlyArray<Override>,
+/** The repository's oxlint configuration, its top's rules and its override blocks: its root oxlint.config.ts's default
+ * export, loaded and decoded. */
+export const repositoryLint: Effect.Effect<
+	LintConfig,
 	DevtoolFailure,
 	FileSystem.FileSystem | Path.Path | Repository
-> = Effect.map(
-	rootModule({
-		file: LINT_CONFIG_FILE,
-		holds: "oxlint configuration",
-		exports: "an oxlint configuration",
-		decode: Schema.decodeUnknownEffect(LintConfigModule)
-	}),
-	(config) => config.overrides ?? []
-)
+> = rootModule({
+	file: LINT_CONFIG_FILE,
+	holds: "oxlint configuration",
+	exports: "an oxlint configuration",
+	decode: Schema.decodeUnknownEffect(LintConfigModule)
+})

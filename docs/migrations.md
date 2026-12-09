@@ -2,6 +2,25 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every side-effect-free listing names a file of the repository's own (2026-12-09)
+
+side-effect-free checks the claims its options list for a module in that module's file alone, so a listing at a path
+that is none of the repository's own files was checked nowhere, while every file importing the module read its claims
+as proven: grizzle's listing of `vendor/toolchain/packages/limit/src/limit.ts`, which the toolchain deleted with
+@bjornpagen/limit, proved four functions no lint has read since, and a listing at a file of a submodule or of a
+vendored tree is never checked either, since those files are another repository's, linted by its gate under its own
+configuration. Now the workspace gate's dead-paths reads side-effect-free's options at the top of oxlint.config.ts and
+in every override and reports each listing whose `file` is not one of the repository's own files by its path from the
+root (the files git shows, a submodule's and a vendored tree's left out), at the line of oxlint.config.ts that names
+it.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Delete every dead listing**: each `modules` entry of side-effect-free whose `file` names no file of the
+   repository's own goes, with any comment kept for it (grizzle: the `vendor/toolchain/packages/limit/src/limit.ts`
+   entry). A listing whose module moved names its file's new path from the root. edullm and qti-pie run no
+   side-effect-free, and metis and the toolchain list no module, so none of them has an edit.
+
 ## Consumer migration: a repository that vendors by snapshot is held to its manifest (2026-12-09)
 
 A repository may now vendor another repository's files as plain files of its own tree, each tree at a directory of its

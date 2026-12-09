@@ -54,6 +54,14 @@ const Options = Schema.Struct({
 	modules: Schema.Array(Module)
 })
 
+/**
+ * The files the options list modules at, each a path from the repository's root. The rule checks a listing in the file
+ * at its path alone, so a listing at no file proves its claims to every file importing it and is checked nowhere: the
+ * workspace gate holds each to a file the repository holds (workspace/dead-paths.ts), since a lint rule reads no files.
+ */
+export const listedFilesOf = (options: typeof Options.Type): ReadonlyArray<string> =>
+	Arr.map(options.modules, (module) => module.file)
+
 /** The leads that mark a function as having no side effects, as bundlers read them. */
 export const MARKS: ReadonlyArray<string> = ["@__NO_SIDE_EFFECTS__", "#__NO_SIDE_EFFECTS__"]
 

@@ -9,11 +9,12 @@ import {
 } from "@bjornpagen/testing/gen"
 import { Array as Arr, Option, Result, String as Str } from "effect"
 import { STANDARD_GLOBS } from "#preset.ts"
-import { deadPathFindings } from "#workspace/dead-paths.ts"
+import { deadPathFindings, LISTING_RULE, listedPathsOf } from "#workspace/dead-paths.ts"
 
 /**
  * The repositories the dead-paths properties draw (dead-paths.test.ts), from a grammar of the gate's contract: a tree
- * of files, and the globs of its oxlint overrides and the paths of its exceptions, each built from a file of the tree
+ * of files, and the globs of its oxlint overrides, the paths of its exceptions and the files its side-effect-free
+ * options list modules at, at the top of its configuration, in an override or both, each built from a file of the tree
  * (live) or from a path no file holds (dead), beside globs the gate cannot read and the preset's own globs; and what
  * the gate finds in one.
  */
@@ -26,6 +27,11 @@ type Feature =
 	| "a standard glob"
 	| "a live exception"
 	| "a dead exception"
+	| "a live listing"
+	| "a dead listing"
+	| "a dead listing in an override"
+	| "a dead listing twice"
+	| "an entry with further options"
 
 /** The files of a tree: a few directories deep, names of a few letters, each with an extension. */
 const segments = element(["src", "test", "lib", "a", "bb"] as const)
@@ -104,10 +110,36 @@ const deadGlobGen: Gen<string> = (source) =>
 		])
 	)
 
+/** A path a listing names that no file of the tree is: beneath a directory no file is under, a file's directory, or
+ * a file's path from somewhere other than the root. */
+const deadListingGen =
+	(files: Arr.NonEmptyReadonlyArray<string>): Gen<string> =>
+	(source) => {
+		const file = source.draw(element(files))
+		const directories = Arr.dropRight(Str.split("/")(file), 1)
+		return source.draw(
+			element([
+				`${DEAD_ROOT}/${source.draw(names)}.ts`,
+				Arr.isReadonlyArrayNonEmpty(directories) ? Arr.join(directories, "/") : `${DEAD_ROOT}/x.ts`,
+				`./${file}`
+			])
+		)
+	}
+
+/** Where an oxlint configuration sets side-effect-free's options: at its top, in an override, or in both. */
+type Place = "top" | "override"
+
 /** One statement of a repository about its files, the findings the contract gives it, and what it is. */
 type Stated =
 	| Readonly<{ kind: "glob"; glob: string; findings: number; feature: Feature }>
 	| Readonly<{ kind: "exception"; path: string; findings: number; feature: Feature }>
+	| Readonly<{
+			kind: "listing"
+			path: string
+			places: ReadonlyArray<Place>
+			findings: number
+			feature: Feature
+	  }>
 
 const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 	weighted([
@@ -180,22 +212,98 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 				findings: 1,
 				feature: "a dead exception"
 			})
+		],
+		[
+			2,
+			(source): Stated => ({
+				kind: "listing",
+				path: source.draw(element(files)),
+				places: source.draw(
+					element<ReadonlyArray<Place>>([["top"], ["override"], ["top", "override"]])
+				),
+				findings: 0,
+				feature: "a live listing"
+			})
+		],
+		[
+			2,
+			(source): Stated => ({
+				kind: "listing",
+				path: source.draw(deadListingGen(files)),
+				places: ["top"],
+				findings: 1,
+				feature: "a dead listing"
+			})
+		],
+		[
+			1,
+			(source): Stated => ({
+				kind: "listing",
+				path: source.draw(deadListingGen(files)),
+				places: ["override"],
+				findings: 1,
+				feature: "a dead listing in an override"
+			})
+		],
+		[
+			1,
+			(source): Stated => ({
+				kind: "listing",
+				path: source.draw(deadListingGen(files)),
+				places: ["top", "override"],
+				findings: 1,
+				feature: "a dead listing twice"
+			})
 		]
 	])
 
-/** What a statement states: a glob, or an exception's path, which the gate holds apart. */
+/** What a statement states: a glob, an exception's path or a listing's, which the gate holds apart. */
 const statedKey = (one: Stated): string =>
-	one.kind === "glob" ? `glob ${one.glob}` : `path ${one.path}`
+	one.kind === "glob" ? `glob ${one.glob}` : `${one.kind} ${one.path}`
 
 /** A repository: the files of its tree and what it states about them. */
-export type Repository = Readonly<{ files: ReadonlyArray<string>; stated: ReadonlyArray<Stated> }>
+/** A repository: the files of its tree, what it states about them, and whether side-effect-free's entries carry
+ * options beside the first, which oxlint passes the rule and the rule does not read. */
+export type Repository = Readonly<{
+	files: ReadonlyArray<string>
+	stated: ReadonlyArray<Stated>
+	furtherOptions: boolean
+}>
 
 export const repositories: Gen<Repository> = (source) => {
 	const files = Arr.dedupe(source.draw(array(fileGen, { min: 1, max: 6 })))
 	const nonEmpty = Option.getOrThrow(Option.liftPredicate(files, Arr.isArrayNonEmpty))
 	const stated = source.draw(array(statedOf(nonEmpty), { min: 1, max: 5 }))
-	return { files, stated: Arr.dedupeWith(stated, (a, b) => statedKey(a) === statedKey(b)) }
+	return {
+		files,
+		stated: Arr.dedupeWith(stated, (a, b) => statedKey(a) === statedKey(b)),
+		furtherOptions: source.draw(boolean)
+	}
 }
+
+/** What a repository is, as the dead-paths property names its situations: each statement's feature, and its entries'
+ * further options. */
+export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
+	...Arr.map(repository.stated, (one) => one.feature),
+	...(repository.furtherOptions ? ["an entry with further options" as const] : [])
+]
+
+/** The rules of a scope of the configuration at `place`: side-effect-free at error with a module at each path listed
+ * there, and further options when the repository's entries carry them, beside a rule that lists none. */
+const rulesAt = (repository: Repository, place: Place): Readonly<Record<string, unknown>> => ({
+	"eslint/no-console": "error",
+	[LISTING_RULE]: [
+		"error",
+		{
+			modules: Arr.filterMap(repository.stated, (one) =>
+				one.kind === "listing" && Arr.contains(one.places, place)
+					? Result.succeed({ file: one.path, specifiers: [], functions: [], constants: [] })
+					: Result.failVoid
+			)
+		},
+		...(repository.furtherOptions ? [{ modules: [] }] : [])
+	]
+})
 
 /** The dead-paths findings the gate gives a repository. */
 export const findingsOf = (repository: Repository): number =>
@@ -207,7 +315,8 @@ export const findingsOf = (repository: Repository): number =>
 			text: "",
 			globs: Arr.filterMap(repository.stated, (one) =>
 				one.kind === "glob" ? Result.succeed(one.glob) : Result.failVoid
-			)
+			),
+			listed: listedPathsOf([rulesAt(repository, "top"), rulesAt(repository, "override")])
 		},
 		toolchain: {
 			path: "toolchain.config.ts",

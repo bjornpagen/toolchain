@@ -1,13 +1,43 @@
-import { Array as Arr, Option, Result, String as Str } from "effect"
+import { Array as Arr, Option, Result, Schema, String as Str } from "effect"
+import plugin from "#oxlint-plugin.ts"
+import { listedFilesOf, sideEffectFree } from "#oxlint/rules/side-effect-free.ts"
 import type { Finding } from "#shared/finding.ts"
 import type { Exceptions } from "#workspace/rules.ts"
 
 /**
  * The dead-paths gate: every path a repository states about its files names one. An oxlint override whose globs match
- * no file lints nothing and says nothing true, and an exception whose path names no file excuses nothing; both outlive
- * the files they were written for. The globs the preset scopes its own blocks by (test modules, test scope) are the
- * standard's definitions, which a repository's files need not all match, and are left alone.
+ * no file lints nothing and says nothing true, an exception whose path names no file excuses nothing, and a module
+ * side-effect-free's options list at a path that is none of the repository's own files (gitFilesUnder's: a submodule's
+ * and a vendored tree's are another repository's, linted by its own gate and never under this listing) is checked
+ * nowhere, while every file importing it reads its claims as proven; all outlive the files they were written for. The
+ * globs the preset scopes its own blocks by (test modules, test scope) are the standard's definitions, which a
+ * repository's files need not all match, and are left alone.
  */
+
+/** The rule whose options list modules at files of the repository, as a configuration names it. */
+export const LISTING_RULE = `${plugin.meta.name}/${"side-effect-free" satisfies keyof typeof plugin.rules}`
+
+/** A rule's entry that carries options, `[level, options, ...]`, its first options decoded as side-effect-free reads
+ * them; else none. */
+const decodeListing = Schema.decodeUnknownOption(
+	Schema.TupleWithRest(Schema.Tuple([Schema.Unknown, sideEffectFree.options]), [Schema.Unknown])
+)
+
+/**
+ * Every path an oxlint configuration's scopes, the rules of its top and of each override, list a side-effect-free
+ * module at, once each. An entry whose options do not decode lists none: the rule itself reports that in every file.
+ */
+export const listedPathsOf = (
+	scopes: ReadonlyArray<Readonly<Record<string, unknown>>>
+): ReadonlyArray<string> =>
+	Arr.dedupe(
+		Arr.flatMap(scopes, (rules) =>
+			Option.match(decodeListing(rules[LISTING_RULE]), {
+				onNone: () => [],
+				onSome: ([, options]) => listedFilesOf(options)
+			})
+		)
+	)
 
 /** A glob as the gate reads it: segments of literal text, `*` within a segment, `?` for one character, `**` for any
  * number of segments, and `{a,b}` alternatives. A character class or a negation is a glob it cannot read. */
@@ -90,17 +120,22 @@ const lineOf = (text: string, needle: string): number =>
 	) + 1
 
 /** What the dead-paths gate reads: the repository's root and files (by their path from the root), the globs of its
- * oxlint configuration's overrides beside the preset's own, its exceptions, and the two configuration files' texts and
- * paths, which a finding points into. */
+ * oxlint configuration's overrides beside the preset's own, the paths its side-effect-free options list modules at, its
+ * exceptions, and the two configuration files' texts and paths, which a finding points into. */
 export type Stated = Readonly<{
 	root: string
 	files: ReadonlyArray<string>
-	lint: Readonly<{ path: string; text: string; globs: ReadonlyArray<string> }>
+	lint: Readonly<{
+		path: string
+		text: string
+		globs: ReadonlyArray<string>
+		listed: ReadonlyArray<string>
+	}>
 	toolchain: Readonly<{ path: string; text: string; exceptions: Exceptions }>
 	standard: ReadonlyArray<string>
 }>
 
-/** Every glob of an override and every path of an exception that names no file of the repository. */
+/** Every glob of an override, every path of an exception and every side-effect-free listing that names no file. */
 export const deadPathFindings = (stated: Stated): ReadonlyArray<Finding> => {
 	const globs = Arr.dedupe(
 		Arr.filter(stated.lint.globs, (glob) => !Arr.contains(stated.standard, glob))
@@ -138,5 +173,15 @@ export const deadPathFindings = (stated: Stated): ReadonlyArray<Finding> => {
 					})
 		)
 	)
-	return [...deadGlobs, ...deadExceptions]
+	const deadListings = Arr.map(
+		Arr.filter(stated.lint.listed, (path) => !Arr.contains(stated.files, path)),
+		(path): Finding => ({
+			file: `${stated.root}/${stated.lint.path}`,
+			line: lineOf(stated.lint.text, path),
+			column: 1,
+			rule: "dead-paths",
+			message: `side-effect-free lists a module at ${path}, which names no file of the repository's own (a submodule's or a vendored tree's files are another repository's, which this configuration never lints): no claim listed for it is checked, and every file importing it reads them as proven. Delete the listing, or list the module at its file's path from the root.`
+		})
+	)
+	return [...deadGlobs, ...deadExceptions, ...deadListings]
 }

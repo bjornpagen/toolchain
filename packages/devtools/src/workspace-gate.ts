@@ -7,7 +7,7 @@ import { invocationOf } from "#shared/arguments.ts"
 import {
 	CONFIG_FILE,
 	LINT_CONFIG_FILE,
-	repositoryOverrides,
+	repositoryLint,
 	repositoryToolchain
 } from "#shared/config.ts"
 import { failureFrom } from "#shared/devtool.ts"
@@ -18,7 +18,7 @@ import { runDevtool } from "#shared/run.ts"
 import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
 import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
-import { deadPathFindings } from "#workspace/dead-paths.ts"
+import { deadPathFindings, listedPathsOf } from "#workspace/dead-paths.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { parentSnapshot } from "#workspace/parent.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
@@ -41,30 +41,30 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * the shared base to the installed @effect/tsgo's roster (diagnostic-roster), the root tsconfig to the one Effect
  * plugin block every package inherits (effect-plugin-block), each Effect-free package's tsconfig and manifest to
  * carrying no Effect (effect-free-packages), every file git shows to a TypeScript extension, but a JSON file's loader
- * and its declaration, each holding its code alone (ts-only-extensions, workspace/extensions.ts), every
- * oxlint override glob and exception path to naming a file (dead-paths), every root script named as a generic turbo
- * task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks), turbo.json
- * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs (turbo-compile-cache), and
- * pnpm's verified install, so no task's pnpm run verifies a vendored package's own workspace (turbo-pnpm-verified,
- * workspace/pass-through.ts), every
- * TypeScript file under no workspace package to a path the root tsconfig's include names, which the root's typecheck
- * and its lint (`toolchain-oxlint-root`) both read, and the root's oxlint script to that lint (root-files), and the
- * test system's gates (workspace/test-system.ts): no worker flag in a script, and, in a repository that runs the
- * properties pack, no Vitest configuration, no plant and no numbered shard of a test module; and the banned-packages
- * law (workspace/banned-packages.ts): no manifest, catalog or lockfile importer of the repository names a banned
- * package, which no exception excuses; the catalog agreement (workspace/catalog-agreement.ts): every pnpm workspace in
- * the tree at any depth, its own or a submodule's, states each entry it shares with the root's at the root's versions,
- * with the root's release-age exclusions of it, a versioned one naming the root's versions alone, which no exception
- * excuses; the components law (workspace/tsgo-components.ts): every component @effect/tsgo patches that the repository
- * installs, tsrs among them, is at a version the installed @effect/tsgo ships a patched build of, which no exception
- * excuses; the core lint set (workspace/core-lint.ts): every oxlint configuration the repository holds, a vendored
- * package's among them, loads the dev tools' plugin and holds every core rule at error, as oxlint resolves it, which no
- * exception excuses; and, in a repository that vendors by snapshot (vendor/VENDORED.json), the vendoring rule
- * (workspace/vendoring.ts): no .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees
- * and their manifest, and each vendored tree the tree its entry records, which no exception excuses either.
- * The repository's decisions come from its toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and
- * its exceptions, which excuse the files they list from one of these rules and name no other. `--fixtures` runs the
- * tsconfig gate against its fixture workspaces instead. Exit status 1 means findings, 2 that the gate itself failed.
+ * and its declaration, each holding its code alone (ts-only-extensions, workspace/extensions.ts), every oxlint override
+ * glob, exception path and side-effect-free listing to naming a file (dead-paths), every root script named as a generic
+ * turbo task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks),
+ * turbo.json to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs
+ * (turbo-compile-cache), and pnpm's verified install, so no task's pnpm run verifies a vendored package's own workspace
+ * (turbo-pnpm-verified, workspace/pass-through.ts), every TypeScript file under no workspace package to a path the root
+ * tsconfig's include names, which the root's typecheck and its lint (`toolchain-oxlint-root`) both read, and the root's
+ * oxlint script to that lint (root-files), and the test system's gates (workspace/test-system.ts): no worker flag in a
+ * script, and, in a repository that runs the properties pack, no Vitest configuration, no plant and no numbered shard
+ * of a test module; and the banned-packages law (workspace/banned-packages.ts): no manifest, catalog or lockfile
+ * importer of the repository names a banned package, which no exception excuses; the catalog agreement
+ * (workspace/catalog-agreement.ts): every pnpm workspace in the tree at any depth, its own or a submodule's, states
+ * each entry it shares with the root's at the root's versions, with the root's release-age exclusions of it, a
+ * versioned one naming the root's versions alone, which no exception excuses; the components law
+ * (workspace/tsgo-components.ts): every component @effect/tsgo patches that the repository installs, tsrs among them,
+ * is at a version the installed @effect/tsgo ships a patched build of, which no exception excuses; the core lint set
+ * (workspace/core-lint.ts): every oxlint configuration the repository holds, a vendored package's among them, loads the
+ * dev tools' plugin and holds every core rule at error, as oxlint resolves it, which no exception excuses; and, in a
+ * repository that vendors by snapshot (vendor/VENDORED.json), the vendoring rule (workspace/vendoring.ts): no
+ * .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees and their manifest, and each
+ * vendored tree the tree its entry records, which no exception excuses either. The repository's decisions come from its
+ * toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions, which excuse the files
+ * they list from one of these rules and name no other. `--fixtures` runs the tsconfig gate against its fixture
+ * workspaces instead. Exit status 1 means findings, 2 that the gate itself failed.
  */
 
 /** A path with its `.` segments dropped, so a root package's `<root>/./package.json` is `<root>/package.json`. */
@@ -140,7 +140,7 @@ const checkRepository = Effect.gen(function* () {
 	const texts = new Map(textsRead)
 	const textOf = (path: string) => Option.fromUndefinedOr(texts.get(path))
 	const extensions = tsOnlyExtensionFindings({ root, files, textOf })
-	const overrides = yield* repositoryOverrides
+	const lint = yield* repositoryLint
 	const parent = yield* parentSnapshot(root)
 	const testSystem = testSystemFindings(
 		{
@@ -149,26 +149,26 @@ const checkRepository = Effect.gen(function* () {
 			textOf,
 			parent,
 			lintConfig: LINT_CONFIG_FILE,
-			shapeExemptions: Arr.flatMap(overrides, (override) =>
-				Option.exists(Option.fromUndefinedOr(override.rules), (rules) =>
-					Arr.contains(["off", 0], rules[SHAPE_RULE])
-				)
-					? override.files
-					: []
+			shapeExemptions: Arr.flatMap(lint.overrides, (override) =>
+				Arr.contains(["off", 0], override.rules[SHAPE_RULE]) ? override.files : []
 			)
 		},
 		packNamesOf(config.packs)
 	)
 	const lintText = yield* read(LINT_CONFIG_FILE)
-	const globs = Arr.flatMap(overrides, (override) => [
+	const globs = Arr.flatMap(lint.overrides, (override) => [
 		...override.files,
-		...(override.excludeFiles ?? [])
+		...override.excludeFiles
+	])
+	const listed = listedPathsOf([
+		lint.rules,
+		...Arr.map(lint.overrides, (override) => override.rules)
 	])
 	const toolchainText = yield* read(CONFIG_FILE)
 	const deadPaths = deadPathFindings({
 		root,
 		files,
-		lint: { path: LINT_CONFIG_FILE, text: lintText, globs },
+		lint: { path: LINT_CONFIG_FILE, text: lintText, globs, listed },
 		toolchain: { path: CONFIG_FILE, text: toolchainText, exceptions: config.exceptions },
 		standard: STANDARD_GLOBS
 	})
