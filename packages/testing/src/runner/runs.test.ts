@@ -34,10 +34,8 @@ export const runNeedOpensOnce = property.exhaust(finite(int(1, 3)), {
 				const root = yield* countedRunRoot(scratch, modules)
 				const outcome = yield* runPackage({
 					root,
-					seedOf: () => Seed.make(1),
-					conductOf: () => "clean",
 					reach: "full",
-					selected: []
+					properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 				})
 				const written = yield* fs.readFileString(`${root}/${OPENED}`)
 				const opened = Arr.filter(Str.split(written, "\n"), Str.isNonEmpty)

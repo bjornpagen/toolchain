@@ -933,10 +933,8 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 					Effect.gen(function* () {
 						const outcome = yield* runPackage({
 							root,
-							seedOf: () => Seed.make(1),
-							conductOf: () => "clean",
 							reach: "full",
-							selected: []
+							properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 						})
 						const files = yield* fs.readDirectory(root)
 						return {
@@ -980,10 +978,8 @@ export const aWorkerStillClosingIsWaitedForNeverEndedByAClock = property.exhaust
 					Effect.gen(function* () {
 						const outcome = yield* runPackage({
 							root,
-							seedOf: () => Seed.make(1),
-							conductOf: () => "clean",
 							reach: "full",
-							selected: []
+							properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 						})
 						const files = yield* fs.readDirectory(root)
 						return {

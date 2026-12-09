@@ -272,10 +272,8 @@ export const timelineWorkOf = (root: string) =>
 			})
 			const outcome = yield* runPackage({
 				root,
-				seedOf: () => Seed.make(1),
-				conductOf: () => "clean",
 				reach: "full",
-				selected: []
+				properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 			})
 			const taken = yield* Effect.sync(() => calls.take())
 			return {

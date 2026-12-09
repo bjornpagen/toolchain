@@ -122,8 +122,6 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 			})
 			const keying = yield* keyingOf(at, selected, seeding)
 			const drawn = yield* drawnSeed
-			const seedOf =
-				keying.kind === "keyed" ? keying.seedOf : () => Option.getOrElse(given, () => drawn)
 			yield* given.pipe(
 				Option.match({
 					onSome: (seed) => `TEST_SEED=${seed}`,
@@ -146,18 +144,25 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 					)
 				)
 			}
-			const answered = new Set(Arr.map(cached, (one) => one.id))
 			const { config, discovered } = yield* loadPackage(at, selected)
-			const due = Arr.filter(discovered, (found) => !answered.has(found.id))
-			const outcome = Arr.isReadonlyArrayNonEmpty(due)
-				? yield* runPackage({
-						root: at,
-						seedOf,
-						conductOf: keying.kind === "keyed" ? keying.conductOf : () => "clean",
-						reach: "full",
-						selected: Arr.map(due, (found) => found.id)
-					})
-				: emptyOutcome
+			const outcome =
+				keying.kind === "unkeyed"
+					? yield* runPackage({
+							root: at,
+							reach: "full",
+							properties: {
+								kind: "selected",
+								selected,
+								seed: Option.getOrElse(given, () => drawn)
+							}
+						})
+					: Arr.isReadonlyArrayNonEmpty(keying.due)
+						? yield* runPackage({
+								root: at,
+								reach: "full",
+								properties: { kind: "due", due: keying.due }
+							})
+						: emptyOutcome
 			if (keying.kind === "keyed") {
 				yield* keying.record(outcome)
 			}

@@ -81,10 +81,8 @@ export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedS
 				const root = yield* plantedAloneRoot(scratch, planted)
 				const outcome = yield* runPackage({
 					root,
-					seedOf: () => Seed.make(1),
-					conductOf: () => "clean",
 					reach: "full",
-					selected: []
+					properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 				})
 				const judged = yield* Effect.forEach(outcome.properties, (ran) =>
 					judgedRunOf(root, ran.verdict)

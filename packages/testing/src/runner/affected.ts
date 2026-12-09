@@ -54,6 +54,7 @@ import type { Observed } from "#runner/pool.ts"
 import {
 	answersForItsKey,
 	type Conduct,
+	type Due,
 	loadPackage,
 	type RunOutcome,
 	Seed,
@@ -933,8 +934,9 @@ export const noVerdicts: Readonly<{ kills: KillVerdicts; edits: EditVerdicts }> 
 /**
  * The verdicts under edits of the package at `root`, for the properties `discovered` of it under `config`, for a
  * command that judges kills or mutants itself (`toolchain-test kills`, `mutate` and `census`): its kills' and its
- * edits', none kept when the package has no verdict key. Each kill's file and each of `mutated` (the files the
- * command's operator mutants edit, paths from the repository root) is weighed for the keys of edits of it.
+ * edits', none kept when the package has no verdict key, a line saying why (a package in no git repository, a closure
+ * that will not hash), as `run` says it. Each kill's file and each of `mutated` (the files the command's operator
+ * mutants edit, paths from the repository root) is weighed for the keys of edits of it.
  */
 export const verdictsAt = (
 	root: string,
@@ -944,23 +946,21 @@ export const verdictsAt = (
 ) =>
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
-		const weighing = yield* Option.match(grounds.repository, {
-			onNone: () => Effect.succeedNone,
-			onSome: (repository) =>
-				weighingOf(repository).pipe(
-					Effect.flatMap((weighed) =>
-						editWeighingOf(weighed, grounds.packageRoot, config, discovered, mutated)
-					),
-					Effect.option
-				)
-		})
-		return Option.match(weighing, {
-			onNone: () => noVerdicts,
-			onSome: (weighed) => {
-				const edits = editVerdictsOf(weighed)
-				return { kills: killVerdictsOf(edits, weighed.killEditOf), edits }
-			}
-		})
+		const weighing = yield* repositoryIn(root, grounds).pipe(
+			Effect.flatMap(weighingOf),
+			Effect.flatMap((weighed) =>
+				editWeighingOf(weighed, grounds.packageRoot, config, discovered, mutated)
+			),
+			Effect.result
+		)
+		if (Result.isFailure(weighing)) {
+			yield* Console.log(
+				`verdicts not read or recorded: ${Inspectable.toStringUnknown(weighing.failure, 0)}`
+			)
+			return noVerdicts
+		}
+		const edits = editVerdictsOf(weighing.success)
+		return { kills: killVerdictsOf(edits, weighing.success.killEditOf), edits }
 	})
 
 /**
@@ -1187,17 +1187,16 @@ type Recording = (
 
 /**
  * How `toolchain-test run` reads and keeps the verdict cache (runner/cli.ts run). Keyed: each property loaded whose key
- * holds a pass is `cached`, answered without running; every other runs on its key's seed (`seedOf`), and `record` keeps
- * each verdict it ran under its key, and what each property is known to do past it (`conductOf`, Notes), so a run gives
- * a property workers of its conduct's kind. Unkeyed (a package in no git repository, a closure that will not hash, the
+ * holds a pass is `cached`, answered without running; every other is `due` (runner/run.ts Due), on its key's seed and
+ * in workers of what it is known to do past its key (Notes), and `record` keeps each verdict it ran under its key, and
+ * its conduct. Unkeyed (a package in no git repository, a closure that will not hash, the
  * hasher's TypeScript not installed): every property runs, nothing is read or kept, and `why` says why.
  */
 export type RunKeying =
 	| Readonly<{
 			kind: "keyed"
 			cached: ReadonlyArray<Cached>
-			seedOf: (id: PropertyId) => Seed
-			conductOf: (id: PropertyId) => Conduct
+			due: ReadonlyArray<Due>
 			record: Recording
 	  }>
 	| Readonly<{ kind: "unkeyed"; why: string }>
@@ -1235,20 +1234,22 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 		const answered = yield* Effect.forEach(searched, (one) =>
 			Effect.map(standsAt(weighed, lookup, one), (passed) => ({ one, passed }))
 		)
-		const due = Arr.filterMap(answered, ({ one, passed }) =>
+		const unanswered = Arr.filterMap(answered, ({ one, passed }) =>
 			passed ? Result.failVoid : Result.succeed(one)
 		)
-		const seeds = new Map(Arr.map(searched, (one) => [one.found.id, one.seed] as const))
-		const conducted = yield* Effect.forEach(due, (one) =>
-			Effect.map(notes.conductOf(one.found.id), (conduct) => [one.found.id, conduct] as const)
+		const due = yield* Effect.forEach(unanswered, (one) =>
+			Effect.map(notes.conductOf(one.found.id), (conduct): Due => ({
+				id: one.found.id,
+				seed: one.seed,
+				conduct
+			}))
 		)
-		const conducts = new Map(conducted)
-		const record = Arr.isReadonlyArrayNonEmpty(due)
+		const record = Arr.isReadonlyArrayNonEmpty(unanswered)
 			? Effect.map(
 					runBegan(weighed.verdicts),
 					(began): Recording =>
 						(outcome) =>
-							recorded(weighed, notes, due, outcome, began)
+							recorded(weighed, notes, unanswered, outcome, began)
 				)
 			: Effect.succeed<Recording>(() => Effect.void)
 
@@ -1257,12 +1258,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			cached: Arr.filterMap(answered, ({ one, passed }) =>
 				passed ? Result.succeed({ id: one.found.id, key: one.key }) : Result.failVoid
 			),
-			seedOf: (id) =>
-				Option.getOrThrowWith(
-					Option.fromUndefinedOr(seeds.get(id)),
-					() => new Error(`${id} runs with no key weighed for it`)
-				),
-			conductOf: (id) => conducts.get(id) ?? "clean",
+			due,
 			record: yield* record
 		} satisfies RunKeying
 	})

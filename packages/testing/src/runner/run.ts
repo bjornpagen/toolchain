@@ -120,19 +120,54 @@ export const answersForItsKey = (ran: PropertyRun): boolean =>
 export type Conduct = "clean" | "reading" | "spawning" | "observing"
 
 /**
- * What to run: the package root, each property's seed (its rotating stream's: a run's derived from each property's
- * verdict key, or TEST_SEED's for all), what it is known to do past its key (Conduct: its workers are its conduct's
- * kind), the reach (every phase, or the witnesses alone), and which properties: every one, or those the arguments name,
- * each a module path or a directory of them (a prefix of a module's path), or a property identity
- * (`<module>#<export>`, which names a family's every member too).
+ * A property a keyed run runs (runner/affected.ts runKeyingAt), as its key's weighing gives it: its identity, the seed
+ * of its rotating stream, derived from its verdict key or TEST_SEED's, and what it is known to do past its key
+ * (Conduct: its workers are its conduct's kind).
  */
-type RunRequest = Readonly<{
-	root: string
-	seedOf: (id: PropertyId) => Seed
-	conductOf: (id: PropertyId) => Conduct
-	reach: Reach
-	selected: ReadonlyArray<string>
-}>
+export type Due = Readonly<{ id: PropertyId; seed: Seed; conduct: Conduct }>
+
+/**
+ * Which properties a run runs, each with its seed and conduct: those the arguments `selected` name (every one when
+ * they name none; each a module path or a directory of them, a prefix of a module's path, or a property identity,
+ * `<module>#<export>`, which names a family's every member too), each on the run's one `seed` and clean, as an unkeyed
+ * run runs them; or a keyed run's `due`, each on its own.
+ */
+type RunProperties =
+	| Readonly<{ kind: "selected"; selected: ReadonlyArray<string>; seed: Seed }>
+	| Readonly<{ kind: "due"; due: Arr.NonEmptyReadonlyArray<Due> }>
+
+/** What to run: the package root, the reach (every phase, or the witnesses alone), its properties (RunProperties). */
+type RunRequest = Readonly<{ root: string; reach: Reach; properties: RunProperties }>
+
+/** A discovered property as a run runs it: on its seed, in workers of its conduct's kind. */
+type Ran = Readonly<{ found: Discovered; seed: Seed; conduct: Conduct }>
+
+/** The arguments that load `properties` (loadPackage): the selected, or each due property's identity. */
+const argumentsOf = (properties: RunProperties): ReadonlyArray<string> =>
+	properties.kind === "selected" ? properties.selected : Arr.map(properties.due, (one) => one.id)
+
+/**
+ * The `discovered` properties `properties` loaded, each as it runs (Ran): a selected one on the run's seed, clean; a
+ * due one on its own seed and conduct, found by its identity once; one the due no longer names runs nowhere.
+ */
+const ransOf = (
+	properties: RunProperties,
+	discovered: ReadonlyArray<Discovered>
+): ReadonlyArray<Ran> => {
+	if (properties.kind === "selected") {
+		return Arr.map(discovered, (found): Ran => ({ found, seed: properties.seed, conduct: "clean" }))
+	}
+	const due = new Map(Arr.map(properties.due, (one) => [one.id, one] as const))
+	return Arr.getSomes(
+		Arr.map(discovered, (found) =>
+			Option.map(Option.fromUndefinedOr(due.get(found.id)), (one): Ran => ({
+				found,
+				seed: one.seed,
+				conduct: one.conduct
+			}))
+		)
+	)
+}
 
 /** The worker's entry module, beside this one (runner/worker-entry.ts, which runs runner/worker.ts). */
 export const WORKER_ENTRY = `${import.meta.dirname}/worker-entry.ts`
@@ -161,7 +196,13 @@ const labelOfWorkers = ([stack, coverage, conduct]: Workers): string =>
  * A property's run as runPackage plans it: its place in discovery order, the property, the stack it runs on, and the
  * workers its cases go to (Workers), its conduct asked once.
  */
-type Planned = Readonly<{ index: number; found: Discovered; stack: Stack; workers: Workers }>
+type Planned = Readonly<{
+	index: number
+	found: Discovered
+	seed: Seed
+	stack: Stack
+	workers: Workers
+}>
 
 /** A kind of workers and the runs whose cases go to it, in discovery order: one pool's runs. */
 type Kind = Readonly<{ workers: Workers; runs: Arr.NonEmptyReadonlyArray<Planned> }>
@@ -485,29 +526,31 @@ export const runPackage = (
 ): Effect.Effect<RunOutcome, LoadFailed | PoolFailed, NodeServices> =>
 	Effect.gen(function* () {
 		const runTimed = yield* stopwatch
-		const { config, discovered, stackOf } = yield* loadPackage(request.root, request.selected)
-		const declares = Arr.some(discovered, (found) => declaresTemplate(found.property.needs))
+		const { config, discovered, stackOf } = yield* loadPackage(
+			request.root,
+			argumentsOf(request.properties)
+		)
+		const rans = ransOf(request.properties, discovered)
+		if (!Arr.isReadonlyArrayNonEmpty(rans)) {
+			return emptyOutcome
+		}
+		const declares = Arr.some(rans, ({ found }) => declaresTemplate(found.property.needs))
 		return yield* Effect.gen(function* () {
 			const opening = yield* Effect.sync(() => process.cpuUsage())
 			const values = yield* openedRuns(
-				runNeedsOf(Arr.map(discovered, (found) => found.property.needs)),
+				runNeedsOf(Arr.map(rans, ({ found }) => found.property.needs)),
 				request.root,
 				needStallMillis
 			)
 			const opened = yield* Effect.sync(() => process.cpuUsage(opening))
 			const kinds = kindsOf(
-				Arr.map(discovered, (found, index): Planned => {
+				Arr.map(rans, ({ found, seed, conduct }, index): Planned => {
 					const stack = stackOf(found)
-					return {
-						index,
-						found,
-						stack,
-						workers: workersOf(stack, found, request.conductOf(found.id))
-					}
+					return { index, found, seed, stack, workers: workersOf(stack, found, conduct) }
 				})
 			)
 			const shared = placesShared(
-				runWorkers(discovered.length),
+				runWorkers(rans.length),
 				Arr.map(kinds, ({ runs }) => runs.length)
 			)
 			const pooling = yield* Effect.sync(() => process.cpuUsage())
@@ -530,14 +573,14 @@ export const runPackage = (
 					({ index }) => index,
 					Order.Number
 				),
-				({ found, stack, spec, pool }) =>
+				({ found, seed, stack, spec, pool }) =>
 					Effect.gen(function* () {
 						const label = labelOf(found.id, stack)
 						const [verdict, reruns] = yield* searchedAlone(
 							found.property,
 							{
 								id: label,
-								seed: request.seedOf(found.id),
+								seed,
 								limits: runnerLimits,
 								evaluator: pool.evaluator,
 								reach: request.reach

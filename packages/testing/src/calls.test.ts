@@ -79,10 +79,8 @@ export const aPropertyCountsCallsOnWorkersThatCountThem = property.exhaust(
 					const planted = yield* routedRunRoot(scratch, beside)
 					const outcome = yield* runPackage({
 						root: planted.directory,
-						seedOf: () => Seed.make(1),
-						conductOf: () => "clean",
 						reach: "full",
-						selected: []
+						properties: { kind: "selected", selected: [], seed: Seed.make(1) }
 					})
 					assert.deepEqual(
 						Arr.map(outcome.properties, (ran) => ran.verdict.kind),
