@@ -1,4 +1,10 @@
-import { CLOCK_RULES, EVERY_FILE_RULES, MODULE_RULES, TEST_RULES } from "@bjornpagen/testing/oxlint"
+import {
+	CLOCK_RULES,
+	EVERY_FILE_RULES,
+	MODULE_RULES,
+	TEST_RULES,
+	type VITEST_RULES
+} from "@bjornpagen/testing/oxlint"
 import { TEST_SCOPE, TEST_SUFFIXES, VITEST_CONFIGS } from "@bjornpagen/testing/scope"
 import { Array as Arr, Option, Record, Result, String as Str } from "effect"
 import type { DummyRule, DummyRuleMap, OxlintConfig, OxlintOverride } from "oxlint"
@@ -41,23 +47,71 @@ type PartsOf<T extends Toolchain> = "core" | Extract<keyof T["packs"], PackName>
 /** The rules a toolchain rejects, by name. */
 type RejectedOf<T extends Toolchain> = Extract<keyof T["rejected"]["rules"], string>
 
-/** The rules the preset builds from a repository's lists, by the name oxlint gives each after its plugin's prefix. */
-type ListedName =
-	| "no-restricted-globals"
-	| "no-restricted-imports"
-	| "no-restricted-properties"
-	| "no-unassigned-import"
+/** A key of oxlint's rule map by its canonical name: an ESLint rule, which the map holds bare, under `eslint/`. */
+type CanonicalOf<K extends string> = K extends `${string}/${string}` ? K : `eslint/${K}`
 
 /**
- * A block's rules: naming one of the repository's rejected rules is a type error, and so is naming a rule the preset
- * builds from lists, spelled any way oxlint reads it (`eslint/no-restricted-imports`, `no-restricted-imports`,
- * `typescript/no-restricted-imports`, `@typescript-eslint/no-restricted-imports` are one rule to oxlint): a block that
- * set one would replace the lists on its files, the shared bans and the repository's own with them, so a block adds to
- * the lists only through a restriction (Project's `restrictions`), which keeps them.
+ * oxlint's built-in rules, each by its canonical name: every rule of oxlint's own rule map (DummyRuleMap), an ESLint
+ * rule under `eslint/` and every other under its plugin's prefix. The preset names every built-in rule so, and so does
+ * every toolchain and every block.
  */
-export type ActiveRules<Rejected extends string> = DummyRuleMap &
-	Partial<Record<Rejected, never>> &
-	Readonly<Record<`${string}${ListedName}`, never>>
+type BuiltInRule = CanonicalOf<
+	Extract<
+		keyof {
+			[K in keyof DummyRuleMap as string extends K ? never : K]: K
+		},
+		string
+	>
+>
+
+/** A rule's name after its plugin's prefix. */
+type NameOf<R extends string> = R extends `${string}/${infer N}` ? N : never
+
+/**
+ * The prefixes oxlint 1.94 reads as a built-in plugin's: `@typescript-eslint` and `typescript-eslint` as
+ * `typescript`'s, `import-x` as `import`'s, `react-hooks` as `react`'s, `jsx_a11y` as `jsx-a11y`'s, `react_perf` as
+ * `react-perf`'s, `@next` (`@next/next/no-img-element`, `@next/no-img-element`) as `nextjs`'s, `deepscan` as `oxc`'s,
+ * and an `eslint-plugin-` prefix as the plugin it names (`eslint-plugin-react/jsx-key`).
+ */
+type AliasPrefix =
+	| "@typescript-eslint"
+	| "typescript-eslint"
+	| "import-x"
+	| "react-hooks"
+	| "jsx_a11y"
+	| "react_perf"
+	| "@next"
+	| "deepscan"
+	| `eslint-plugin-${string}`
+
+/**
+ * Every name oxlint reads as a built-in rule that is not the rule's canonical one, but the alias prefixes' (a pattern of
+ * its own in CanonicalRules): a rule's bare name, which oxlint reads as the first plugin's rule of that name
+ * (`no-unassigned-import` as `import/no-unassigned-import`, `consistent-return` as `typescript/consistent-return`), and
+ * an ESLint rule under `typescript/` but TypeScript's own, which oxlint reads as the ESLint rule (`typescript/no-shadow`
+ * as `eslint/no-shadow`).
+ */
+type Respelled =
+	| NameOf<BuiltInRule>
+	| Exclude<`typescript/${NameOf<Extract<BuiltInRule, `eslint/${string}`>>}`, BuiltInRule>
+
+/**
+ * A rule map that names each built-in rule by its canonical name: a respelling is a type error, so no two keys of one map
+ * are one rule to oxlint, and a key spread over another (a block's `off`) is the rule's whole word on the block, never a
+ * second spelling oxlint orders against the first.
+ */
+type CanonicalRules = DummyRuleMap &
+	Partial<Record<Respelled, never>> &
+	Readonly<Record<`${AliasPrefix}/${string}`, never>>
+
+/**
+ * A block's rules: each built-in rule by its canonical name (CanonicalRules), and none of the repository's rejected rules
+ * or of the rules the preset builds from lists. A rejected rule is off in every block; a block that set a listed rule
+ * would replace the lists on its files, the shared bans and the repository's own with them, so a block adds to the lists
+ * only through a restriction (Project's `restrictions`), which keeps them.
+ */
+export type ActiveRules<Rejected extends string> = CanonicalRules &
+	Partial<Record<Rejected | ListedRule, never>>
 
 /** oxlint's built-in plugins, in the order a configuration lists them, each with the part that runs it. */
 const PLUGINS = [
@@ -270,7 +324,7 @@ export const GENERIC_RULES = {
 		"react/todo": "error",
 		"react/unsupported-syntax": "error"
 	}
-} as const satisfies Readonly<Record<Part, DummyRuleMap>>
+} as const satisfies Readonly<Record<Part, CanonicalRules>>
 
 /** Relative imports are banned everywhere: a file reaches its package's files through `#` subpath imports. */
 const RELATIVE_IMPORTS: RestrictedPattern = {
@@ -392,7 +446,7 @@ const EFFECT_FREE_BANS = {
 	"typescript/strict-boolean-expressions": "error",
 	"eslint/no-console": "error",
 	"node/no-process-env": "error"
-} as const satisfies DummyRuleMap
+} as const satisfies CanonicalRules
 
 /** Where a repository's library reads no environment, which is its caller's to hand it: the library's directories, by
  * repository-relative path without a trailing "/" (as toolchain.config.ts's effectFree names them), and the sanctioned
@@ -678,21 +732,29 @@ export type PluginOptions<P extends Part> = {
 	readonly [R in NamedRule<P>]: OptionsOf<(typeof plugin.rules)[R]>
 }
 
-/** Every rule the preset turns on itself, by name: a repository may reject none of them. */
+/** Every built-in rule the preset names itself: its generic rules, the Effect-free bans, the rules it builds from lists,
+ * and the testing library's Vitest rules, which it holds test scope to. */
 type StandardRule =
 	| { [P in Part]: keyof (typeof GENERIC_RULES)[P] }[Part]
 	| keyof typeof EFFECT_FREE_BANS
 	| ListedRule
-	| `${typeof plugin.meta.name}/${PluginRule}`
+	| keyof typeof VITEST_RULES
 
-/** The rules a toolchain rejects that the preset turns on. */
-type RejectedStandard<T extends Toolchain> = Extract<keyof T["rejected"]["rules"], StandardRule>
+/**
+ * What a toolchain may reject: a built-in rule, by its canonical name, that the preset does not name. A plugin rule is
+ * the standard's (the dev tools', the testing library's, a Tailwind app's class rules) or the repository's own plugin's,
+ * and a respelling names no rule of its own, so each rejected name is the very key every block's `off` sets.
+ */
+type Rejectable = Exclude<BuiltInRule, StandardRule>
 
-/** A toolchain that rejects a rule the preset turns on is refused by type: the reason of each such rule must be
- * never, so the error names the rule. */
-type RejectsNoStandardRule<T extends Toolchain> = [RejectedStandard<T>] extends [never]
+/** The names a toolchain rejects that it may not. */
+type Unrejectable<T extends Toolchain> = Exclude<keyof T["rejected"]["rules"], Rejectable>
+
+/** A toolchain that rejects a name it may not is refused by type: the reason of each such name must be never, so the
+ * error names it. */
+type RejectsOnlyRejectable<T extends Toolchain> = [Unrejectable<T>] extends [never]
 	? unknown
-	: Readonly<{ rejected: Readonly<{ rules: Readonly<Record<RejectedStandard<T>, never>> }> }>
+	: Readonly<{ rejected: Readonly<{ rules: Readonly<Record<Unrejectable<T>, never>> }> }>
 
 /** A plugin's names: one options object for each of its rules that takes them. */
 export type NamesOf<P extends Plugin> = {
@@ -819,7 +881,8 @@ export type Project<Rejected extends string, P extends Part> = Lists &
 		/** The repository's own oxlint plugins, each made by `ownPlugin`. */
 		ownPlugins: ReadonlyArray<OwnPlugin>
 		tests: Tests
-		/** The project's exceptions, in order; later blocks win. A block names no rule the preset builds from lists. */
+		/** The project's exceptions, in order; later blocks win. A block names each built-in rule by its canonical name, and
+		 * no rejected rule and no rule the preset builds from lists (ActiveRules). */
 		overrides: ReadonlyArray<
 			Readonly<{ files: ReadonlyArray<string>; rules: ActiveRules<Rejected> }>
 		>
@@ -828,8 +891,9 @@ export type Project<Rejected extends string, P extends Part> = Lists &
 /** The standard bound to one repository's toolchain: `active` types an exception block's rules against what the
  * repository rejects, and `lintConfig` builds its oxlint configuration. */
 export type Standard<Rejected extends string, P extends Part> = Readonly<{
-	/** A block's rules, refused by type when they name a rejected rule. lintConfig turns every rejected rule off after
-	 * each block, so no block can bring one back. */
+	/** A block's rules, refused by type when they respell a built-in rule or name a rejected or listed rule (ActiveRules).
+	 * lintConfig turns every rejected rule off after each block, by the one name the block could set it by, so no block
+	 * can bring one back. */
 	active: <const R extends ActiveRules<Rejected>>(rules: R) => R
 	/** The repository's oxlint configuration: the shared standard with the repository's lists. */
 	lintConfig: (project: Project<Rejected, P>) => OxlintConfig
@@ -839,10 +903,11 @@ export type Standard<Rejected extends string, P extends Part> = Readonly<{
  * The standard for one repository, from its toolchain.config.ts: its rejected rules are off in every block of every
  * configuration it builds, and naming one in a block is a type error; the plugins, generic rules and plugin rules of
  * the core and of each pack it lists are on; its Effect-free directories are held to the Effect-free bans. A toolchain
- * that rejects a rule the standard itself turns on is refused by type.
+ * that rejects a name it may not (Rejectable: a respelling, a plugin rule, a rule the standard itself names) is refused
+ * by type.
  */
 export const standard = <const T extends Toolchain>(
-	toolchain: T & RejectsNoStandardRule<T>
+	toolchain: T & RejectsOnlyRejectable<T>
 ): Standard<RejectedOf<T>, PartsOf<T>> => {
 	const parts: ReadonlyArray<Part> = ["core", ...packNamesOf(toolchain.packs)]
 	const runs = (part: Part): boolean => Arr.contains(parts, part)

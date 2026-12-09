@@ -2,6 +2,30 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every rule name is a built-in rule's canonical name (2026-12-08)
+
+oxlint reads one rule under many names: a bare `no-unused-vars` as `eslint/no-unused-vars`, a bare
+`no-unassigned-import` as the first plugin's rule of that name (`import/no-unassigned-import`), `typescript/no-shadow`
+as `eslint/no-shadow`, `@typescript-eslint/`, `typescript-eslint/`, `import-x/`, `react-hooks/`, `jsx_a11y/`,
+`react_perf/`, `@next/`, `deepscan/` and any `eslint-plugin-<plugin>/` prefix as a built-in plugin's. A block that
+named a rejected or listed rule by a second name was admitted by type, and oxlint ordered the two spellings against
+each other, so `active({ "no-unused-vars": "error" })` brought a rejected rule back. Now `ActiveRules` (a block's rules,
+`standard(...).active`) admits each built-in rule only by its canonical name (`eslint/`, `typescript/`, `import/`, ...,
+the keys of oxlint's own rule map) and refuses a respelling or an alias prefix by type; and `standard(toolchain)`
+refuses a rejected name that is not a built-in rule the preset leaves unnamed (`Rejectable`): a respelling, a plugin
+rule (`devtools/`, `testing/`, `better-tailwindcss/`, the repository's own plugin's), or a rule the preset names,
+the testing library's Vitest rules (`vitest/no-focused-tests`, ...) among them.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Name every rejected rule canonically** in toolchain.config.ts's `rejected.rules`: `eslint/no-unused-vars`, never
+   `no-unused-vars`; `typescript/no-explicit-any`, never `@typescript-eslint/no-explicit-any`. A rule the typecheck
+   reports as `never` there is one the preset names or a plugin's: delete its rejection (a plugin rule is the
+   standard's or your own plugin's to turn off in a block).
+2. **Name every built-in rule a block sets canonically**: an `active({...})` or an override's `rules` that the
+   typecheck refuses names a rule by a second name; write the name oxlint's rule map holds (`oxlint --print-config`
+   prints it, with an ESLint rule bare: write that one under `eslint/`).
+
 ## Consumer migration: a search's space is held by kind, and no-case-list follows every name (2026-12-08)
 
 `devtools/no-case-list` told where a search holds its space by the shape of an untagged object (`{ argument: 0 }`,
