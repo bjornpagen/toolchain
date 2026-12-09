@@ -1,6 +1,13 @@
 import { Array as Arr, Option, Result, String as Str } from "effect"
 import type { Finding } from "#shared/finding.ts"
-import type { Snapshot } from "#workspace/quarantine.ts"
+
+/** A repository as the rule reads it: its root, every file git shows by its path from the root, and the text of each
+ * file the rule reads (readsLoaderText), none for a file the repository does not hold. */
+type Tree = Readonly<{
+	root: string
+	files: ReadonlyArray<string>
+	textOf: (path: string) => Option.Option<string>
+}>
 
 /** JavaScript's own extensions, and TypeScript's of a module kind (.mts, .cts): a repository's code is .ts or .tsx. */
 const JAVASCRIPT_EXTENSIONS: ReadonlyArray<string> = [".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
@@ -65,8 +72,8 @@ const codeOf = (text: string): ReadonlyArray<string> =>
 
 const sameLines = Arr.makeEquivalence(Str.Equivalence)
 
-/** Whether a JSON file the snapshot holds has its loader and its declaration beside it, each holding its code alone. */
-const loaded = (tree: Snapshot, json: string): boolean => {
+/** Whether a JSON file the repository holds has its loader and its declaration beside it, each holding its code alone. */
+const loaded = (tree: Tree, json: string): boolean => {
 	const name = Arr.lastNonEmpty(Str.split("/")(json))
 	return (
 		Arr.contains(tree.files, json) &&
@@ -81,9 +88,7 @@ const loaded = (tree: Snapshot, json: string): boolean => {
 /** Every file git shows that holds code is TypeScript: a JavaScript extension is refused, except on a piece of a JSON
  * file's loader that stands whole. The repository is its root and its files at the working tree, with the text of each
  * file the rule reads (readsLoaderText). */
-export const tsOnlyExtensionFindings = (
-	tree: Snapshot & Readonly<{ root: string }>
-): ReadonlyArray<Finding> =>
+export const tsOnlyExtensionFindings = (tree: Tree): ReadonlyArray<Finding> =>
 	Arr.filterMap(tree.files, (file): Result.Result<Finding, void> =>
 		Arr.some(JAVASCRIPT_EXTENSIONS, (extension) => Str.endsWith(extension)(file)) &&
 		!Option.exists(jsonOf(file), (json) => loaded(tree, json))

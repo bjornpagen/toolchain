@@ -2,6 +2,43 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: the quarantine is gone, and the test system's gates read each file as its tool reads it (2026-12-08)
+
+The test system's gates let a package keep its unconverted test modules on Vitest under one
+`quarantine.vitest.config.ts`, whose `include` list could only fall against the parent commit's, beside an oxlint
+override that exempted exactly those modules from `testing/test-module-shape`. That quarantine is gone, with the
+gate's reading of the parent commit. The gates also read their files as text: a manifest with `JSON.parse`, so one
+Node refuses was read as one without scripts and every flag in it passed, and each script's line by searching for its
+name, so a manifest named after a script reported that script at the name's line; a command split at spaces and quotes
+alone, so a flag against `;`, `|`, `&`, `)` or `]`, a flag in kebab-case (`--max-workers`) and a flag ending a line of
+a file written with CRLF passed; and a Vite configuration was Vitest's wherever its text named `vitest` (a comment, a
+plugin's package) or a line began `test:` (a plugin's option), while a `test` member on the configuration's own line or
+named by a string passed. Now each file is read once by what its name makes it: a manifest as Node's JSON, as a syntax
+tree, each script at the line its name is written on; a command in one pass that ends a word at white space, a carriage
+return, a quote and a shell's or YAML's punctuation, each flag read as a runner's CLI reads it (its hyphens dropped and
+lowercased); and a Vite configuration parsed by TypeScript's native compiler, Vitest's where it imports, re-exports or
+references Vitest or holds a `test` member at the top of the configuration it exports.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Delete the quarantine**: `quarantine.vitest.config.ts`, and every file whose name holds the word `vitest` and,
+   after it, `config` or `workspace` (`vitest.unit.config.ts` among them), is a no-vitest-config finding in a
+   repository that runs the properties pack. Convert its test modules to properties, or delete them.
+2. **Hold every test module to its shape**: an oxlint override that holds one of the preset's test-module rules
+   (`testing/test-module-shape`) at less than error (`off`, `0`, `warn`, `1`, `allow`) is a no-vitest-config finding at
+   oxlint.config.ts in a repository that runs the properties pack. Delete the statement; restating it at `error`,
+   `deny`, `2` or `["deny", ...]` is no finding.
+3. **Make every package.json one Node reads**: a manifest with a comment or a trailing comma, one that is no JSON
+   object, and one whose `scripts` is no object of string commands each fail the workspace gate (exit 2), naming the
+   file.
+4. **Delete every worker flag the gate now reads**: a worker flag in kebab-case, against a shell's or YAML's
+   punctuation, or ending a line written with CRLF is a no-worker-flags finding, as its camelCase spelling always was.
+5. **Drop Vitest from every Vite configuration**: in a repository that runs the properties pack, a `vite.config.*`
+   that imports, re-exports or references Vitest or one of its entries (`vitest/config`), or holds a `test` member at
+   the top of the configuration it exports (through `defineConfig`, `mergeConfig`, a function's `return`, a spread or a
+   name declared at the module's top), is a no-vitest-config finding at the line of its first such mark. A comment or a
+   plugin's own option that names Vitest or `test` no longer draws one.
+
 ## Consumer migration: core-lint reads what a configuration states as oxlint reads it, scope by scope (2026-12-08)
 
 The workspace gate's core-lint rule found a rule a configuration turns on but never runs by reading the configuration
@@ -115,19 +152,25 @@ package root is held like the rest.
 
 Before you move `vendor/toolchain` past this section, in the same commit:
 
-1. **Point each package variant at the root's plugin block**: a `tsconfig.<name>.json` at a package root declares no
+1. **Add `jsonc-parser` to your root catalog**: the dev tools now depend on `jsonc-parser: catalog:` (3.3.1), so every
+   repository whose pnpm workspace includes `vendor/toolchain/packages/devtools` (grizzle, metis, edullm and qti-pie,
+   each with a strict `catalogMode`) adds `jsonc-parser: 3.3.1` to the catalog of its `pnpm-workspace.yaml` and
+   updates its lockfile with `pnpm install --offline`, not `--frozen-lockfile`, which refuses the new entry (3.3.1 is
+   in the store wherever the toolchain itself was installed; elsewhere `pnpm install`, which `minimumReleaseAge`
+   admits, 3.3.1 being long released).
+2. **Point each package variant at the root's plugin block**: a `tsconfig.<name>.json` at a package root declares no
    plugins, every extends of its chain names a tsconfig, and it takes its plugins from the root `tsconfig.json` (none,
    if the package is listed in `effectFree`). A variant that extends the root's own base (`../../tsconfig.base.json`)
    draws `effect-free-packages`; extend `../../tsconfig.json` instead, keeping its own `include`. In grizzle this is
    `packages/grizzle/tsconfig.dom.json`, the one new finding.
-2. **Keep root variants plugin-free**: a `tsconfig.<name>.json` beside the root's (its base, say) may declare no plugins
+3. **Keep root variants plugin-free**: a `tsconfig.<name>.json` beside the root's (its base, say) may declare no plugins
    and must extend what exists; it is not held to the block, as the root's block may extend it.
-3. **Nothing to do for comments**: comments and trailing commas in a tsconfig are accepted now. A tsconfig that is not
+4. **Nothing to do for comments**: comments and trailing commas in a tsconfig are accepted now. A tsconfig that is not
    JSON with comments fails the run, naming its file, the parse error and its offset.
-4. **Spell diagnostics exactly**: a tsconfig that restates the Effect plugin names each diagnostic as the shared base
+5. **Spell diagnostics exactly**: a tsconfig that restates the Effect plugin names each diagnostic as the shared base
    does, which spells each as @effect/tsgo's schema does (`cryptoRandomUUIDInEffect`, never
    `crypto-random-uuid-in-effect`); a respelling sets nothing and is reported.
-5. **An `effectFree` package's package.json is checked even with no tsconfig.json**: it names Effect only as a peer
+6. **An `effectFree` package's package.json is checked even with no tsconfig.json**: it names Effect only as a peer
    (with the dev copy that serves it).
 
 ## Consumer migration: every rule name is a built-in rule's canonical name (2026-12-08)

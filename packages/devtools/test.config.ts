@@ -73,7 +73,6 @@ export default defineRunner({
 		"src/workspace/dead-paths.test.ts",
 		"src/workspace/extensions.test.ts",
 		"src/workspace/pass-through.test.ts",
-		"src/workspace/quarantine.test.ts",
 		"src/workspace/root-files.test.ts",
 		"src/workspace/root-tasks.test.ts",
 		"src/workspace/test-system.test.ts",

@@ -1,39 +1,102 @@
+import { MODULE_RULES } from "@bjornpagen/testing/oxlint"
 import { TEST_SUFFIXES } from "@bjornpagen/testing/scope"
-import { Array as Arr, Option, Record, Result, Schema, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	Option,
+	Order,
+	Record,
+	Result,
+	Schema,
+	type Scope,
+	String as Str
+} from "effect"
+import * as ts from "typescript/ast"
+import type { API } from "typescript/sync"
 import type { PackName } from "#config.ts"
+import type { LintConfig } from "#shared/config.ts"
+import { type DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import type { Finding } from "#shared/finding.ts"
-import { QUARANTINE, quarantineFindings, type Snapshot } from "#workspace/quarantine.ts"
+import { jsonTreeOf, memberOf } from "#shared/jsonc.ts"
+import { nativeSession, syntaxOf } from "#shared/native-api.ts"
 import { TEST_SYSTEM_RULES, type TestSystemRule } from "#workspace/rules.ts"
 
 /**
- * The workspace gate's checks of the test system, over the repository's file list and the text of the files they
- * read: the toolchain's runner is the one test runner and the case is its unit of parallelism, so no file of the
- * repository configures another runner, splits a test module into numbered shards, asks a runner for fewer workers,
- * or keeps a plant. The rules of the properties pack (another runner's configuration, a shard) hold a repository once
- * its tests are properties; the core's (a worker flag, a plant) hold every repository.
+ * The workspace gate's checks of the test system, over the repository's file list, the files they read, each read once
+ * by what its name makes it (ReadFile), and its oxlint configuration's overrides: the toolchain's runner is the one test
+ * runner and the case is its unit of parallelism, so no file of the repository configures another runner, splits a
+ * test module into numbered shards, asks a runner for fewer workers, or keeps a plant, and no override holds a test
+ * module to less than its shape. The rules of the properties pack (another runner's configuration, a shard) hold a
+ * repository once its tests are properties; the core's (a worker flag, a plant) hold every repository.
  */
+
+/** A package script: its name, its command, and the line of its manifest its name is written on. */
+type Script = Readonly<{ name: string; command: string; line: number }>
+
+/** A command a file runs, and the line it is written on. */
+type Command = Readonly<{ line: number; command: string }>
 
 /**
- * A repository's files as the checks read them: its root, every file git shows by its path from the root and the text
- * of each file a check reads (readsText); the parent commit's files and quarantine texts, none for a root commit; and
- * the globs of the oxlint overrides that exempt test modules from their shape, with the configuration's path.
+ * A file a check reads, read once by what its name makes it: a package manifest, as its scripts; lefthook's
+ * configuration or a shell script, as its commands, every line but a comment; a Vite configuration, as the line of the
+ * first mark that makes it Vitest's, none where nothing does.
  */
-export type Tree = Snapshot &
-	Readonly<{
-		root: string
-		parent: Option.Option<Snapshot>
-		lintConfig: string
-		shapeExemptions: ReadonlyArray<string>
-	}>
+export type ReadFile =
+	| Readonly<{ kind: "manifest"; path: string; scripts: ReadonlyArray<Script> }>
+	| Readonly<{ kind: "commands"; path: string; commands: ReadonlyArray<Command> }>
+	| Readonly<{ kind: "vite-config"; path: string; vitest: Option.Option<number> }>
 
-/** The configuration files of Vitest, by their name's stem: every one is another runner's configuration. */
-const VITEST_STEMS: ReadonlyArray<string> = ["vitest.config", "vitest.workspace"]
+/** What a file is read as. */
+type ReadKind = ReadFile["kind"]
 
-/** The configuration files of Vite, by their name's stem: one is Vitest's when it holds a test block. */
-const VITE_STEMS: ReadonlyArray<string> = ["vite.config"]
+/**
+ * A repository as the checks read it: its root, every file git shows by its path from the root, the files a check
+ * reads (readFilesOf), and the overrides of its oxlint configuration, with the configuration's path.
+ */
+type Tree = Readonly<{
+	root: string
+	files: ReadonlyArray<string>
+	read: ReadonlyArray<ReadFile>
+	lint: Readonly<{ path: string; overrides: LintConfig["overrides"] }>
+}>
 
-/** The flags that tell a test runner how many workers to run, or to run its files one at a time: a whole token, or a
- * token beginning with one of WORKER_FLAG_PREFIXES. */
+const baseNameOf = (path: string): string => Arr.lastNonEmpty(Str.split("/")(path))
+
+/** What each kind of file a check reads is named: package.json is a manifest, lefthook's configuration and a shell
+ * script hold commands, and a name beginning `vite.config.` is Vite's configuration. */
+const READ_KINDS: ReadonlyArray<readonly [kind: ReadKind, named: (name: string) => boolean]> = [
+	["manifest", (name) => name === "package.json"],
+	[
+		"commands",
+		(name) => name === "lefthook.yml" || name === "lefthook.yaml" || Str.endsWith(".sh")(name)
+	],
+	["vite-config", Str.startsWith("vite.config.")]
+]
+
+/** What a file is read as, by its name; none for a file no check reads. */
+const readKindOf = (path: string): Option.Option<ReadKind> =>
+	Option.map(
+		Arr.findFirst(READ_KINDS, ([, named]) => named(baseNameOf(path))),
+		([kind]) => kind
+	)
+
+/** The words of a Vitest configuration's name that follow `vitest` in it, any one of which makes it one. */
+const VITEST_CONFIG_WORDS: ReadonlyArray<string> = ["config", "workspace"]
+
+/** Whether a file is Vitest's own configuration by its name: among the name's dot-separated words, `vitest` and, after
+ * it, `config` or `workspace`; so vitest.config.ts, vitest.workspace.ts, vitest.unit.config.ts and
+ * quarantine.vitest.config.ts all are, and vitest.setup.ts and vitest0.ts are not. */
+const isVitestConfigName = (name: string): boolean => {
+	const words = Str.split(".")(name)
+	return Option.exists(
+		Arr.findFirstIndex(words, (word) => word === "vitest"),
+		(at) => Arr.some(Arr.drop(words, at + 1), (word) => Arr.contains(VITEST_CONFIG_WORDS, word))
+	)
+}
+
+/** The flags that tell a test runner how many workers to run, or to run its files one at a time, as its CLI lists them:
+ * a command may spell each in camelCase or kebab-case, negated with `no-` or not, and flagNameOf reads every spelling
+ * as one name. */
 export const WORKER_FLAGS: ReadonlyArray<string> = [
 	"--maxWorkers",
 	"--minWorkers",
@@ -58,25 +121,327 @@ export const TEST_PLANTS = "test/plants/"
 /** The package scripts that ran or checked plants: `plants`, and every `plants:` script. */
 export const PLANT_SCRIPT = "plants"
 
-/** The files whose text a check reads: package manifests, lefthook's configuration, shell scripts and Vite's
- * configurations. */
-export const readsText = (path: string): boolean => {
-	const name = baseNameOf(path)
-	return (
-		name === "package.json" ||
-		name === "lefthook.yml" ||
-		name === "lefthook.yaml" ||
-		name === QUARANTINE ||
-		Str.endsWith(".sh")(name) ||
-		Option.isSome(stemIn(name, VITE_STEMS))
+/** A word's flag, the word before any `=`: `--maxWorkers` of `--maxWorkers=2`. */
+const flagOf = (word: string): string => Arr.headNonEmpty(Str.split("=")(word))
+
+/** A word's flag name, read as a runner's CLI reads its flags: the flag past its `--`, its hyphens dropped and
+ * lowercased, so `--max-workers=2`, `--maxWorkers` and `--maxworkers` are one name, `maxworkers`; none for a word that
+ * is no long flag. */
+const flagNameOf = (word: string): Option.Option<string> =>
+	Str.startsWith("--")(word)
+		? Option.some(Str.toLowerCase(Str.replaceAll("-", "")(Str.slice(2)(flagOf(word)))))
+		: Option.none()
+
+/** The flag names of WORKER_FLAGS. */
+const WORKER_NAMES: ReadonlySet<string> = new Set(
+	Arr.flatMap(WORKER_FLAGS, (flag) => Option.toArray(flagNameOf(flag)))
+)
+
+/** The flag names of WORKER_FLAG_PREFIXES. */
+const WORKER_PREFIX_NAMES: ReadonlyArray<string> = Arr.flatMap(WORKER_FLAG_PREFIXES, (flag) =>
+	Option.toArray(flagNameOf(flag))
+)
+
+/** Whether a word is a worker flag: its flag name is one of WORKER_FLAGS's, or begins with one of
+ * WORKER_FLAG_PREFIXES's. */
+const isWorkerFlag = (word: string): boolean =>
+	Option.exists(
+		flagNameOf(word),
+		(name) =>
+			WORKER_NAMES.has(name) ||
+			Arr.some(WORKER_PREFIX_NAMES, (prefix) => Str.startsWith(prefix)(name))
 	)
+
+/** The characters that end a word of a command: white space, a line's carriage return, quotes, and the punctuation a
+ * shell or YAML parts words with. */
+const WORD_ENDS: ReadonlySet<string> = new Set([
+	" ",
+	"\t",
+	"\r",
+	"\n",
+	'"',
+	"'",
+	"`",
+	";",
+	"|",
+	"&",
+	"(",
+	")",
+	"[",
+	"]",
+	"{",
+	"}",
+	",",
+	"<",
+	">"
+])
+
+/** A command's words, read in one pass: each run of characters between word ends. */
+const wordsOf = (command: string): ReadonlyArray<string> => {
+	const words: Array<string> = []
+	let word = ""
+	for (const character of command) {
+		if (WORD_ENDS.has(character)) {
+			if (word !== "") {
+				words.push(word)
+			}
+			word = ""
+		} else {
+			word = `${word}${character}`
+		}
+	}
+	return word === "" ? words : [...words, word]
 }
 
-const baseNameOf = (path: string): string => Arr.lastNonEmpty(Str.split("/")(path))
+/** The 1-based line of a text that an offset into it lies on. */
+const lineAt = (text: string, offset: number): number =>
+	Str.split("\n")(Str.slice(0, offset)(text)).length
 
-/** The stem of a file name among `stems`: `vite.config` of `vite.config.mts`. */
-const stemIn = (name: string, stems: ReadonlyArray<string>): Option.Option<string> =>
-	Arr.findFirst(stems, (stem) => Str.startsWith(`${stem}.`)(name))
+/** The commands of lefthook's configuration or of a shell script: every line but a comment, each with its 1-based line.
+ * A line's carriage return is a word end, so a file written with CRLF reads as one written with LF. */
+const commandLinesOf = (text: string): ReadonlyArray<Command> =>
+	Arr.filterMap(Str.split("\n")(text), (command, at): Result.Result<Command, void> =>
+		Str.startsWith("#")(Str.trim(command))
+			? Result.failVoid
+			: Result.succeed({ line: at + 1, command })
+	)
+
+/** A manifest's top, as far as it is read: an object. */
+const ObjectNode = Schema.Struct({ type: Schema.Literal("object") })
+
+/** A manifest's `scripts` member as its tree holds it: an object, each of whose properties is a string key, at its
+ * offset, and a string command. */
+const ScriptsNode = Schema.Struct({
+	type: Schema.Literal("object"),
+	children: Schema.Array(
+		Schema.Struct({
+			children: Schema.Tuple([
+				Schema.Struct({
+					type: Schema.Literal("string"),
+					value: Schema.String,
+					offset: Schema.Finite
+				}),
+				Schema.Struct({ type: Schema.Literal("string"), value: Schema.String })
+			])
+		})
+	)
+})
+
+/** A package manifest, read as Node reads the file, as its scripts, each at the line its name is written on: a manifest
+ * that is no JSON object, or whose `scripts` is no object of string commands, fails the gate, so no manifest's scripts
+ * go unread. */
+const manifestOf = (path: string, text: string): Effect.Effect<ReadFile, DevtoolFailure> =>
+	Effect.gen(function* () {
+		const tree = yield* jsonTreeOf(path, text)
+		yield* Schema.decodeUnknownEffect(ObjectNode)(tree).pipe(
+			Effect.mapError(failureFrom(`${path} is no JSON object`))
+		)
+		const scripts = yield* Option.match(memberOf(tree, "scripts"), {
+			onNone: () => Effect.succeed<ReadonlyArray<Script>>([]),
+			onSome: (node) =>
+				Schema.decodeUnknownEffect(ScriptsNode)(node).pipe(
+					Effect.mapBoth({
+						onSuccess: (decoded) =>
+							Arr.map(decoded.children, ({ children: [name, command] }): Script => ({
+								name: name.value,
+								command: command.value,
+								line: lineAt(text, name.offset)
+							})),
+						onFailure: failureFrom(
+							`${path} holds a scripts member that is no object of string commands`
+						)
+					})
+				)
+		})
+		return { kind: "manifest", path, scripts }
+	})
+
+/** Whether a module specifier names Vitest or one of its entries: `vitest`, `vitest/config`. */
+const isVitestModule = (specifier: string): boolean =>
+	specifier === "vitest" || Str.startsWith("vitest/")(specifier)
+
+/** A configuration's member at its top: every member of an object literal but a spread, whose object's members are the
+ * configuration's own. */
+type Member = Exclude<ts.ObjectLiteralElementLike, ts.SpreadAssignment>
+
+/** What each name declared at a module's top holds: a variable's initializer, or a function declaration. */
+type Declared = ReadonlyMap<string, ts.Node>
+
+const declaredOf = (tree: ts.SourceFile): Declared =>
+	new Map(
+		Arr.flatMap(tree.statements, (statement): ReadonlyArray<readonly [string, ts.Node]> => {
+			if (ts.isVariableStatement(statement)) {
+				return Arr.filterMap(
+					statement.declarationList.declarations,
+					(declaration): Result.Result<readonly [string, ts.Node], void> =>
+						ts.isIdentifier(declaration.name) && declaration.initializer !== undefined
+							? Result.succeed([declaration.name.text, declaration.initializer])
+							: Result.failVoid
+				)
+			}
+			return ts.isFunctionDeclaration(statement) && statement.name !== undefined
+				? [[statement.name.text, statement]]
+				: []
+		})
+	)
+
+/** The expressions a function's body returns: each `return`'s, at any depth of its statements but within no function
+ * of its own. */
+const returnsOf = (node: ts.Node): ReadonlyArray<ts.Expression> => {
+	if (ts.isReturnStatement(node)) {
+		return Option.toArray(Option.fromUndefinedOr(node.expression))
+	}
+	return ts.isFunctionLikeDeclaration(node)
+		? []
+		: Arr.flatMap(Arr.fromIterable(node.childrenIter()), returnsOf)
+}
+
+/**
+ * The members at the top of the configuration an expression evaluates to, as far as its syntax says: an object
+ * literal's own and those of each object it spreads; through parentheses, `as`, `satisfies`, `!`, a type assertion and
+ * `await`; every argument of a call (`defineConfig(…)`, `mergeConfig(…, …)`), both branches of a conditional, what a
+ * function returns (its expression body, or each `return` of its block), and what a name declared at the module's top
+ * holds, each name followed once.
+ */
+const membersOf = (
+	declared: Declared,
+	followed: ReadonlySet<string>,
+	node: ts.Node
+): ReadonlyArray<Member> => {
+	const of = (inner: ts.Node): ReadonlyArray<Member> => membersOf(declared, followed, inner)
+	if (ts.isObjectLiteralExpression(node)) {
+		return Arr.flatMap(node.properties, (member) =>
+			ts.isSpreadAssignment(member) ? of(member.expression) : [member]
+		)
+	}
+	if (
+		ts.isParenthesizedExpression(node) ||
+		ts.isAsExpression(node) ||
+		ts.isSatisfiesExpression(node) ||
+		ts.isNonNullExpression(node) ||
+		ts.isTypeAssertion(node) ||
+		ts.isAwaitExpression(node)
+	) {
+		return of(node.expression)
+	}
+	if (ts.isCallExpression(node)) {
+		return Arr.flatMap(node.arguments, of)
+	}
+	if (ts.isConditionalExpression(node)) {
+		return [...of(node.whenTrue), ...of(node.whenFalse)]
+	}
+	if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) {
+		return Option.match(Option.fromUndefinedOr(node.body), {
+			onNone: () => [],
+			onSome: (body) => (ts.isBlock(body) ? Arr.flatMap(returnsOf(body), of) : of(body))
+		})
+	}
+	return ts.isIdentifier(node) && !followed.has(node.text)
+		? Option.match(Option.fromUndefinedOr(declared.get(node.text)), {
+				onNone: () => [],
+				onSome: (held) => membersOf(declared, new Set([...followed, node.text]), held)
+			})
+		: []
+}
+
+/** Whether a member's name is `test`, as an identifier, a string literal or a shorthand spells it. */
+const isTestName = (name: ts.PropertyName): boolean =>
+	(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "test"
+
+/**
+ * Where a Vite configuration is Vitest's, by the position each mark starts at: a reference to Vitest's types, an import
+ * or a re-export from Vitest or one of its entries, and a `test` member at the top of the configuration the module
+ * exports (membersOf); a plugin's own options lie below the top and are never read.
+ */
+const vitestMarksOf = (tree: ts.SourceFile): ReadonlyArray<number> => {
+	const declared = declaredOf(tree)
+	return [
+		...Arr.filterMap(tree.typeReferenceDirectives, (reference): Result.Result<number, void> =>
+			isVitestModule(reference.fileName) ? Result.succeed(reference.pos) : Result.failVoid
+		),
+		...Arr.flatMap(tree.statements, (statement): ReadonlyArray<number> => {
+			if (
+				(ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+				statement.moduleSpecifier !== undefined &&
+				ts.isStringLiteral(statement.moduleSpecifier) &&
+				isVitestModule(statement.moduleSpecifier.text)
+			) {
+				return [statement.getStart(tree)]
+			}
+			return ts.isExportAssignment(statement)
+				? Arr.filterMap(
+						membersOf(declared, new Set(), statement.expression),
+						(member): Result.Result<number, void> =>
+							isTestName(member.name) ? Result.succeed(member.name.getStart(tree)) : Result.failVoid
+					)
+				: []
+		})
+	]
+}
+
+/** The 1-based line of a Vite configuration's first mark that makes it Vitest's; none where nothing does. */
+const vitestLineOf = (tree: ts.SourceFile): Option.Option<number> =>
+	Option.map(
+		Arr.head(Arr.sort(vitestMarksOf(tree), Order.Number)),
+		(position) => tree.getLineAndCharacterOfPosition(position).line + 1
+	)
+
+/** A file a check reads, with what its name makes it and its text. */
+type Named = Readonly<{ path: string; kind: ReadKind; text: string }>
+
+/** A file read as its kind reads it; a Vite configuration parsed by the native compiler's session. */
+const readFileOf = (
+	session: Effect.Effect<API, DevtoolFailure, Scope.Scope>,
+	root: string,
+	file: Named
+): Effect.Effect<ReadFile, DevtoolFailure, Scope.Scope> => {
+	switch (file.kind) {
+		case "manifest":
+			return manifestOf(file.path, file.text)
+		case "commands":
+			return Effect.succeed({
+				kind: "commands",
+				path: file.path,
+				commands: commandLinesOf(file.text)
+			})
+		case "vite-config":
+			return Effect.flatMap(session, (api) =>
+				Effect.map(
+					syntaxOf({ api, file: `${root}/${file.path}`, text: file.text, read: vitestLineOf }),
+					(vitest): ReadFile => ({ kind: "vite-config", path: file.path, vitest })
+				)
+			)
+	}
+}
+
+/**
+ * The files of a repository the checks read, each read once as what its name makes it (READ_KINDS) from the text
+ * `read` gives: a manifest that is no JSON object of string scripts fails the gate, and the Vite configurations are
+ * parsed by one native compiler session, which starts only where the repository holds one.
+ */
+export const readFilesOf = (
+	input: Readonly<{
+		root: string
+		files: ReadonlyArray<string>
+		read: (path: string) => Effect.Effect<string, DevtoolFailure>
+	}>
+): Effect.Effect<ReadonlyArray<ReadFile>, DevtoolFailure> =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const named = yield* Effect.forEach(
+				Arr.filterMap(input.files, (path) =>
+					Option.match(readKindOf(path), {
+						onNone: () => Result.failVoid,
+						onSome: (kind) => Result.succeed({ path, kind })
+					})
+				),
+				(file) => Effect.map(input.read(file.path), (text): Named => ({ ...file, text })),
+				{ concurrency: "unbounded" }
+			)
+			const session = yield* Effect.cached(nativeSession({ cwd: input.root }))
+			return yield* Effect.forEach(named, (file) => readFileOf(session, input.root, file))
+		})
+	)
 
 /** A finding at a repository-relative path and line. */
 const findingAt = (
@@ -87,80 +452,37 @@ const findingAt = (
 	message: string
 ): Finding => ({ file: `${tree.root}/${path}`, line, column: 1, rule, message })
 
-/** The 1-based lines of a text. */
-const linesOf = (text: string): ReadonlyArray<readonly [line: number, text: string]> =>
-	Arr.map(Str.split("\n")(text), (line, at) => [at + 1, line] as const)
+/** The commands a file runs, each with its line: a manifest's scripts, and lefthook's configuration's and a shell
+ * script's lines but their comments; a Vite configuration runs none. */
+const commandsOf = (file: ReadFile): ReadonlyArray<Command> => {
+	switch (file.kind) {
+		case "manifest":
+			return file.scripts
+		case "commands":
+			return file.commands
+		case "vite-config":
+			return []
+	}
+}
 
-/** A line's words as a shell or a manifest writes them: split at spaces, tabs and quotes, each word without its `=`
- * value. */
-const wordsOf = (line: string): ReadonlyArray<string> =>
-	Arr.map(
-		Arr.filter(
-			Str.split(" ")(
-				Arr.join(
-					Arr.map(Str.split("")(line), (character) =>
-						Arr.contains(["\t", '"', "'", "`"], character) ? " " : character
-					),
-					""
-				)
-			),
-			Str.isNonEmpty
-		),
-		(word) => Arr.headNonEmpty(Str.split("=")(word))
-	)
+/** A rule's level at error, as oxlint spells it. */
+const AtError = Schema.Literals(["error", "deny", 2])
 
-/** Whether a word is a worker flag. */
-const isWorkerFlag = (word: string): boolean =>
-	Arr.contains(WORKER_FLAGS, word) ||
-	Arr.some(WORKER_FLAG_PREFIXES, (prefix) => Str.startsWith(prefix)(word))
-
-/** A package manifest's scripts, as far as the checks read it. */
-const Manifest = Schema.fromJsonString(
-	Schema.Struct({ scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })
+/** Whether a rule's entry holds it at error: its level alone, or first of `[level, ...options]`. */
+const isAtError = Schema.is(
+	Schema.Union([AtError, Schema.TupleWithRest(Schema.Tuple([AtError]), [Schema.Unknown])])
 )
 
-const decodeManifest = Schema.decodeUnknownOption(Manifest)
+/** The rules the preset holds every test module to, at error, once the repository runs the properties pack. */
+const MODULE_RULE_NAMES: ReadonlyArray<string> = Record.keys({ ...MODULE_RULES })
 
-/** The line of a text that first holds `needle`, else the first. */
-const lineHolding = (text: string, needle: string): number =>
-	Option.getOrElse(
-		Arr.findFirst(linesOf(text), ([line, held]) =>
-			Str.includes(needle)(held) ? Option.some(line) : Option.none()
-		),
-		() => 1
-	)
+/** What every finding of another runner's configuration says. */
+const VITEST_GONE =
+	"Vitest is no longer the runner: the toolchain's runner reads test.config.ts (defineRunner) and runs every test module. Delete this configuration; a Vite configuration keeps no test block and reads nothing of Vitest's."
 
-/** A package script: its name, its command, and the line of its manifest it is written on. */
-type Script = readonly [name: string, command: string, line: number]
-
-/** A command a file runs, and its line. */
-type Command = readonly [line: number, command: string]
-
-/** The scripts of a package manifest with the line each is written on; none for a file that is no manifest. */
-const scriptsOf = (text: string): ReadonlyArray<Script> =>
-	Option.match(decodeManifest(text), {
-		onNone: () => [],
-		onSome: (manifest) =>
-			Arr.map(
-				Record.toEntries(manifest.scripts ?? {}),
-				([name, command]) => [name, command, lineHolding(text, `"${name}"`)] as const
-			)
-	})
-
-/** The commands a file runs, each with its line: a manifest's scripts, and every line of lefthook's configuration and
- * of a shell script but a comment. */
-const commandsOf = (path: string, text: string): ReadonlyArray<Command> =>
-	baseNameOf(path) === "package.json"
-		? Arr.map(scriptsOf(text), ([, command, line]) => [line, command] as const)
-		: Arr.filter(linesOf(text), ([, line]) => !Str.startsWith("#")(Str.trim(line)))
-
-/** Whether a Vite configuration is Vitest's: it reads Vitest, or a line of it opens a `test` block. */
-const isVitestBlock = (text: string): boolean =>
-	Str.includes("vitest")(text) ||
-	Arr.some(linesOf(text), ([, line]) => {
-		const trimmed = Str.trim(line)
-		return Str.startsWith("test:")(trimmed) || Str.startsWith("test :")(trimmed)
-	})
+/** Whether a package script runs or checks plants. */
+const isPlantScript = (name: string): boolean =>
+	name === PLANT_SCRIPT || Str.startsWith(`${PLANT_SCRIPT}:`)(name)
 
 /** Whether a file name is a numbered shard of a test module: `<stem>-<digits>.test.ts`. */
 const isShard = (name: string): boolean =>
@@ -190,39 +512,40 @@ const isPlant = (path: string): boolean =>
 	(Str.endsWith(".patch")(path) &&
 		Arr.contains(Arr.dropRight(Str.split("/")(path), 1), PLANTS_DIRECTORY))
 
-/** Whether a package script runs or checks plants. */
-const isPlantScript = (name: string): boolean =>
-	name === PLANT_SCRIPT || Str.startsWith(`${PLANT_SCRIPT}:`)(name)
-
 /** Each rule of the test system's gates: its part and its check. */
 const RULES = {
 	"no-vitest-config": {
 		part: "properties",
 		check: (tree: Tree): ReadonlyArray<Finding> => [
-			...Arr.filterMap(tree.files, (path): Result.Result<Finding, void> => {
-				const name = baseNameOf(path)
-				const vitest = Option.isSome(stemIn(name, VITEST_STEMS))
-				const vite =
-					Option.isSome(stemIn(name, VITE_STEMS)) && Option.exists(tree.textOf(path), isVitestBlock)
-				return vitest || vite
-					? Result.succeed(
-							findingAt(
-								tree,
-								path,
-								1,
-								"no-vitest-config",
-								`Vitest is no longer the runner: the toolchain's runner reads test.config.ts (defineRunner). Delete this configuration; a Vite configuration keeps no test block, and a test module not yet converted waits in its package's ${QUARANTINE}.`
-							)
-						)
+			...Arr.filterMap(tree.files, (path): Result.Result<Finding, void> =>
+				isVitestConfigName(baseNameOf(path))
+					? Result.succeed(findingAt(tree, path, 1, "no-vitest-config", VITEST_GONE))
 					: Result.failVoid
-			}),
-			...quarantineFindings({
-				root: tree.root,
-				current: tree,
-				parent: tree.parent,
-				lintConfig: tree.lintConfig,
-				shapeExemptions: tree.shapeExemptions
-			})
+			),
+			...Arr.filterMap(tree.read, (file): Result.Result<Finding, void> =>
+				file.kind === "vite-config"
+					? Option.match(file.vitest, {
+							onNone: () => Result.failVoid,
+							onSome: (line) =>
+								Result.succeed(findingAt(tree, file.path, line, "no-vitest-config", VITEST_GONE))
+						})
+					: Result.failVoid
+			),
+			...Arr.flatMap(tree.lint.overrides, (override) =>
+				Arr.filterMap(MODULE_RULE_NAMES, (rule): Result.Result<Finding, void> =>
+					Record.has(override.rules, rule) && !isAtError(override.rules[rule])
+						? Result.succeed(
+								findingAt(
+									tree,
+									tree.lint.path,
+									1,
+									"no-vitest-config",
+									`The override for ${Arr.join(override.files, ", ")} holds ${rule} at less than error, which the preset holds every test module to: a test module keeps its shape, and none waits on another runner. Delete the statement.`
+								)
+							)
+						: Result.failVoid
+				)
+			)
 		]
 	},
 	"no-plants": {
@@ -241,28 +564,22 @@ const RULES = {
 						)
 					: Result.failVoid
 			),
-			...Arr.flatMap(
-				Arr.filter(tree.files, (path) => baseNameOf(path) === "package.json"),
-				(path: string): ReadonlyArray<Finding> =>
-					tree.textOf(path).pipe(
-						Option.match({
-							onNone: (): ReadonlyArray<Script> => [],
-							onSome: scriptsOf
-						}),
-						Arr.filterMap(([name, , line]): Result.Result<Finding, void> =>
-							isPlantScript(name)
+			...Arr.flatMap(tree.read, (file): ReadonlyArray<Finding> =>
+				file.kind === "manifest"
+					? Arr.filterMap(file.scripts, (script): Result.Result<Finding, void> =>
+							isPlantScript(script.name)
 								? Result.succeed(
 										findingAt(
 											tree,
-											path,
-											line,
+											file.path,
+											script.line,
 											"no-plants",
-											`The script ${name} runs or checks plants, which are gone: delete it.`
+											`The script ${script.name} runs or checks plants, which are gone: delete it.`
 										)
 									)
 								: Result.failVoid
 						)
-					)
+					: []
 			)
 		]
 	},
@@ -286,33 +603,22 @@ const RULES = {
 	"no-worker-flags": {
 		part: "core",
 		check: (tree: Tree): ReadonlyArray<Finding> =>
-			Arr.flatMap(
-				Arr.filter(
-					tree.files,
-					(path) => readsText(path) && Option.isNone(stemIn(baseNameOf(path), VITE_STEMS))
-				),
-				(path: string): ReadonlyArray<Finding> =>
-					tree.textOf(path).pipe(
-						Option.match({
-							onNone: (): ReadonlyArray<Command> => [],
-							onSome: (text) => commandsOf(path, text)
-						}),
-						Arr.filterMap(([line, command]): Result.Result<Finding, void> =>
-							Option.match(Arr.findFirst(wordsOf(command), isWorkerFlag), {
-								onNone: () => Result.failVoid,
-								onSome: (flag) =>
-									Result.succeed(
-										findingAt(
-											tree,
-											path,
-											line,
-											"no-worker-flags",
-											`${flag} sizes a test runner's workers or runs its files one at a time: the runner runs every case at full width, and no script narrows it. Delete the flag.`
-										)
-									)
-							})
-						)
-					)
+			Arr.flatMap(tree.read, (file) =>
+				Arr.filterMap(commandsOf(file), (command): Result.Result<Finding, void> =>
+					Option.match(Arr.findFirst(wordsOf(command.command), isWorkerFlag), {
+						onNone: () => Result.failVoid,
+						onSome: (word) =>
+							Result.succeed(
+								findingAt(
+									tree,
+									file.path,
+									command.line,
+									"no-worker-flags",
+									`${flagOf(word)} sizes a test runner's workers or runs its files one at a time: the runner runs every case at full width, and no script narrows it. Delete the flag.`
+								)
+							)
+					})
+				)
 			)
 	}
 } as const satisfies {

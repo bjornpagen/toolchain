@@ -1,8 +1,8 @@
 import { Schema } from "effect"
 
 /**
- * The test system's gates (workspace/test-system.ts): another runner's configuration, a plant, a numbered shard of a
- * test module, a worker flag in a script.
+ * The test system's gates (workspace/test-system.ts): another runner's configuration or an override that holds a test
+ * module to less than its shape, a plant, a numbered shard of a test module, a worker flag in a script.
  */
 export const TEST_SYSTEM_RULES = [
 	"no-vitest-config",

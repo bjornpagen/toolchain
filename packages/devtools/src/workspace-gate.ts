@@ -20,12 +20,11 @@ import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
 import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
 import { deadPathFindings, listedPathsOf } from "#workspace/dead-paths.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
-import { parentSnapshot } from "#workspace/parent.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeIn } from "#workspace/root-files.ts"
 import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-tasks.ts"
 import type { Exceptions } from "#workspace/rules.ts"
-import { readsText, testSystemFindings } from "#workspace/test-system.ts"
+import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
 	loadedTsconfigs,
 	tsconfigFindings,
@@ -49,8 +48,9 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * (turbo-pnpm-verified, workspace/pass-through.ts), every TypeScript file under no workspace package to a path the root
  * tsconfig's include names, which the root's typecheck and its lint (`toolchain-oxlint-root`) both read, and the root's
  * oxlint script to that lint (root-files), and the test system's gates (workspace/test-system.ts): no worker flag in a
- * script, and, in a repository that runs the properties pack, no Vitest configuration, no plant and no numbered shard
- * of a test module; and the banned-packages law (workspace/banned-packages.ts): no manifest, catalog or lockfile
+ * script and no plant, and, in a repository that runs the properties pack, no Vitest configuration, by its name or a
+ * Vite configuration's syntax, no numbered shard of a test module and no oxlint override that holds a test module to
+ * less than its shape; and the banned-packages law (workspace/banned-packages.ts): no manifest, catalog or lockfile
  * importer of the repository names a banned package, which no exception excuses; the catalog agreement
  * (workspace/catalog-agreement.ts): every pnpm workspace in the tree at any depth, its own or a submodule's, states
  * each entry it shares with the root's at the root's versions, with the root's release-age exclusions of it, a
@@ -92,10 +92,6 @@ const isExcepted = (exceptions: Exceptions, root: string, finding: Finding): boo
 			exception.rule === finding.rule && Arr.some(exception.files, isAt(root, finding.file))
 	)
 
-/** The testing plugin's rule of a test module's shape, as a configuration names it: an override that turns it off
- * exempts the quarantined modules. */
-const SHAPE_RULE = "testing/test-module-shape"
-
 /** The fixture workspaces against the tsconfig gate, directory for directory. */
 const checkFixtures = Effect.gen(function* () {
 	const { root } = yield* Repository
@@ -132,27 +128,18 @@ const checkRepository = Effect.gen(function* () {
 	const files = Arr.map(tracked, relativeTo(root))
 	const tsconfigs = yield* loadedTsconfigs({ root, packages, files, effectFree: config.effectFree })
 	const tsconfigGate = yield* tsconfigFindings(tsconfigs, Record.keys(config.rejected.diagnostics))
-	const textsRead = yield* Effect.forEach(
-		Arr.filter(files, (path) => readsText(path) || readsLoaderText(path)),
+	const loaderTexts = yield* Effect.forEach(
+		Arr.filter(files, readsLoaderText),
 		(path) => Effect.map(read(path), (text) => [path, text] as const),
 		{ concurrency: "unbounded" }
 	)
-	const texts = new Map(textsRead)
+	const texts = new Map(loaderTexts)
 	const textOf = (path: string) => Option.fromUndefinedOr(texts.get(path))
 	const extensions = tsOnlyExtensionFindings({ root, files, textOf })
 	const lint = yield* repositoryLint
-	const parent = yield* parentSnapshot(root)
+	const testFiles = yield* readFilesOf({ root, files, read })
 	const testSystem = testSystemFindings(
-		{
-			root,
-			files,
-			textOf,
-			parent,
-			lintConfig: LINT_CONFIG_FILE,
-			shapeExemptions: Arr.flatMap(lint.overrides, (override) =>
-				Arr.contains(["off", 0], override.rules[SHAPE_RULE]) ? override.files : []
-			)
-		},
+		{ root, files, read: testFiles, lint: { path: LINT_CONFIG_FILE, overrides: lint.overrides } },
 		packNamesOf(config.packs)
 	)
 	const lintText = yield* read(LINT_CONFIG_FILE)
