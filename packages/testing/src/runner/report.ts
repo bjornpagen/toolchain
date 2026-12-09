@@ -14,9 +14,9 @@ import type {
 /**
  * What a run prints: one line per property, its residual risk or its proof, and for each failure exactly the case it
  * ran, the failure and its replay token, a token the run judged alone in a fresh process to fail so (runner/alone.ts
- * judgedAlone), or that its tape does not reproduce it and the smallest case its shrink held that does; and, while a
- * failing case shrinks, a line for each failing case the shrink holds as the smallest so far, with its replay token, as
- * it holds it (bestSoFarLineOf). Nothing else.
+ * judgedAlone), or that its tape does not reproduce it, what its token did there, and the smallest case its shrink held
+ * that does; and, while a failing case shrinks, a line for each failing case the shrink holds as the smallest so far,
+ * with its replay token, as it holds it (bestSoFarLineOf). Nothing else.
  */
 
 /** How many decimals a risk prints with. */
@@ -162,6 +162,34 @@ const aloneText = (alone: Verdict): string => {
 	}
 }
 
+/**
+ * What a failure's token did judged alone past what its headline says of it (aloneText): the report of the worker it
+ * lost (how the worker ended, by whom, what it last wrote), its failure where it failed otherwise, its need's failure;
+ * nothing where it passed, was stale (the headline's why) or hung or misused its case (the headline's leg and case).
+ */
+const aloneLines = (alone: Verdict): ReadonlyArray<string> => {
+	if (alone.kind !== "failed") {
+		return []
+	}
+	const finding = alone.finding
+	switch (finding.kind) {
+		case "lost":
+		case "rejected":
+			return [`judged alone: ${finding.report}`]
+		case "falsified":
+			return [`judged alone: ${finding.failure}`]
+		case "unopened":
+			return [`judged alone: ${finding.message}`]
+		case "hung":
+		case "misused":
+		case "stale":
+		case "unreached":
+		case "uncountable":
+		case "unreproduced":
+			return []
+	}
+}
+
 /** A replayable finding's lines above its replay: the case as it ran and the failure and its shrink, or its report. */
 const caseLines = (finding: Replayable): ReadonlyArray<string> => {
 	switch (finding.kind) {
@@ -189,7 +217,8 @@ const replayLineOf = (finding: Replayable): string => {
 
 /**
  * A finding's lines below its headline: the case as it ran, the failure, the shrink and the replay token; for one its
- * tape does not reproduce, its token named as no replay, and the smallest case its shrink held that fails so alone.
+ * tape does not reproduce, its token named as no replay, what the token did alone (aloneLines), and the smallest case
+ * its shrink held that fails so alone.
  */
 export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 	switch (finding.kind) {
@@ -202,6 +231,7 @@ export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 			return [
 				...caseLines(finding.finding),
 				`its token, which does not reproduce it: '${finding.token}'`,
+				...aloneLines(finding.alone),
 				Option.match(finding.closest, {
 					onNone: () =>
 						"no failing case its search held fails so alone, so the failure has no replay token",

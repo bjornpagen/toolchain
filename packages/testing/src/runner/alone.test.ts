@@ -3,7 +3,8 @@
  * failure did (runner/alone.ts): judgedAlone over every way a search ends and every way each token judges alone, by the
  * specification; and a run of a planted package whose property fails after a failure in its worker, whose shrink so
  * reaches a case that passes alone, against one whose every failure fails alone, each token the run names replayed as
- * `toolchain-test replay` replays it. Oracles are stated per property.
+ * `toolchain-test replay` replays it; and what a failure its token does not reproduce states of the token judged alone
+ * (runner/report.ts), by the specification. Oracles are stated per property.
  */
 import { Array as Arr, Effect, Ref } from "effect"
 import { assert } from "#assert.ts"
@@ -14,14 +15,18 @@ import {
 	ALONE_SITUATIONS,
 	aloneCases,
 	aloneOf,
+	aloneStatedOf,
 	expectedOf,
 	heldOf,
+	judgedAloneSpace,
 	judgedRunOf,
 	plantedAloneRoot,
 	plantedSpace,
-	searchedOf
+	searchedOf,
+	unreproducedOf
 } from "#runner/alone.fixtures.ts"
 import { judgedAlone } from "#runner/alone.ts"
+import { findingLines } from "#runner/report.ts"
 import { runPackage } from "#runner/run.ts"
 import { Seed } from "#runner/seed.ts"
 
@@ -126,3 +131,37 @@ export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedS
 		}
 	]
 })
+
+export const anUnreproducedFailureStatesWhatItsTokenDidAlone = property.exhaust(
+	finite(judgedAloneSpace),
+	{
+		box: "a failure whose token passes alone, is stale, loses its worker, fails, hangs, misuses its case or fails to open its need",
+		needs: {},
+		situations: [],
+		check: () => (alone) =>
+			Effect.sync(() => {
+				const lines = findingLines(unreproducedOf(alone))
+				const at = lines.indexOf("its token, which does not reproduce it: 't0'")
+				assert.deepEqual(at === -1 ? lines : lines.slice(at + 1, -1), aloneStatedOf(alone))
+			}),
+		oracle: {
+			kind: "specification",
+			name: "below its token's line, an unreproduced failure states what the token did alone past its headline: the report of the worker it lost, its other failure, its need's failure"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/report.ts",
+				original: "\t\t\t\t...aloneLines(finding.alone),\n",
+				replacement: "",
+				why: "A failure whose token lost its worker alone states only that it did (the full suite at grizzle 65cbe672: the worker's launch found no Node, exit 127, and the run said only `lost its worker on the replayed case`); the property fails."
+			},
+			{
+				file: "packages/testing/src/runner/report.ts",
+				original: `\t\t\treturn [\`judged alone: \${finding.failure}\`]\n`,
+				replacement: "\t\t\treturn []\n",
+				why: "A hung failure whose token fails alone otherwise states no word of how it failed; the property fails."
+			}
+		]
+	}
+)

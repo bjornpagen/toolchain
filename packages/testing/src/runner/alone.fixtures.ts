@@ -2,7 +2,13 @@ import { Array as Arr, Effect, FileSystem, Option } from "effect"
 import { boolean, int, map, type Space } from "#gen.ts"
 import { replayOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
-import { lostOtherwise, type Printed, type Replayable, type Verdict } from "#runner/protocol.ts"
+import {
+	type Finding,
+	lostOtherwise,
+	type Printed,
+	type Replayable,
+	type Verdict
+} from "#runner/protocol.ts"
 import { replayToken } from "#runner/run.ts"
 import { labelOf, runOfLabel } from "#runner/stack.ts"
 
@@ -243,6 +249,118 @@ export const expectedOf = (
 		},
 		judged: Arr.map([drawn.at, ...Arr.reverse(walked)], tokenAt),
 		situation: Option.isSome(closest) ? "a closest" : "no closest"
+	}
+}
+
+/**
+ * How a failure's token judges alone, otherwise than its failure did (its tape does not reproduce it): it passes, is
+ * stale, loses its worker, fails, hangs, misuses its case, or its need fails to open.
+ */
+const JUDGED_ALONE = [
+	"passes",
+	"is stale",
+	"loses its worker",
+	"fails",
+	"hangs",
+	"misuses its case",
+	"fails its need"
+] as const
+
+/** How a failure's token judges alone (JUDGED_ALONE). */
+type JudgedAlone = (typeof JUDGED_ALONE)[number]
+
+/** Each way a failure's token judges alone otherwise than its failure did (JUDGED_ALONE). */
+export const judgedAloneSpace: Space<JudgedAlone> = map(int(0, JUDGED_ALONE.length - 1), (at) =>
+	Arr.getUnsafe(JUDGED_ALONE, at)
+)
+
+/**
+ * The report of a worker lost judging a token alone, as the pool writes it for one whose launch found no Node (the
+ * full suite at grizzle 65cbe672, its Node install replaced while it ran, 2026-12-09).
+ */
+const LOST_ALONE =
+	"a worker ended (exit 127) before it was ready, so it is not forked again; what it last wrote:\nsh: 1: exec: /opt/node/26.13.1-2e24dd789f24/bin/node: not found"
+
+/** The failure of a token's case judged alone that fails otherwise than its hung failure did. */
+const FAILED_ALONE = "the check failed alone"
+
+/** The message of a need that failed to open as a token was judged alone. */
+const UNOPENED_ALONE = "the server would not start"
+
+/**
+ * A failure its token, `t0`, does not reproduce, judged alone as `alone` says: a hung case's where the token fails
+ * alone (a falsified one's would reproduce it), a falsified case's otherwise; its shrink held no case that fails so.
+ */
+export const unreproducedOf = (alone: JudgedAlone): Finding => {
+	const token = tokenAt(0)
+	const failed = (finding: Finding): Verdict => ({ kind: "failed", finding })
+	const verdictOf = (): Verdict => {
+		switch (alone) {
+			case "passes":
+				return PASSED
+			case "is stale":
+				return failed({
+					kind: "stale",
+					phase: "replayed",
+					where: "the token",
+					why: "it ran otherwise",
+					token
+				})
+			case "loses its worker":
+				return failed({
+					kind: "lost",
+					phase: "replayed",
+					where: "the replayed case",
+					by: lostOtherwise,
+					report: LOST_ALONE,
+					witness: { kind: "token", token }
+				})
+			case "fails":
+				return failed({
+					kind: "falsified",
+					phase: "independent",
+					where: "case 1",
+					printed: PRINTED,
+					failure: FAILED_ALONE,
+					shrinking: { kind: "minimal", candidates: 1 },
+					token
+				})
+			case "hangs":
+				return failed(replayableOf("hung", token))
+			case "misuses its case":
+				return failed(replayableOf("misused", token))
+			case "fails its need":
+				return failed({ kind: "unopened", need: "server", message: UNOPENED_ALONE })
+		}
+	}
+	return {
+		kind: "unreproduced",
+		finding: replayableOf(alone === "fails" ? "hung" : "falsified", token),
+		token,
+		alone: verdictOf(),
+		closest: Option.none()
+	}
+}
+
+/**
+ * What a failure's lines state of its token judged alone, below the token's line and above the closest's (runner/
+ * report.ts findingLines), by the specification: the report of the worker it lost, its other failure, its need's
+ * failure; nothing past the headline where it passed, was stale (the headline's why), hung (its leg) or misused its
+ * case.
+ */
+export const aloneStatedOf = (alone: JudgedAlone): ReadonlyArray<string> => {
+	switch (alone) {
+		case "loses its worker":
+			return [`judged alone: ${LOST_ALONE}`]
+		case "fails":
+			return [`judged alone: ${FAILED_ALONE}`]
+		case "fails its need":
+			return [`judged alone: ${UNOPENED_ALONE}`]
+		case "passes":
+		case "is stale":
+		case "hangs":
+		case "misuses its case":
+			return []
 	}
 }
 
