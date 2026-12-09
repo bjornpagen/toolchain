@@ -19,8 +19,9 @@ import { sharedStore } from "#runner/compile-cache.ts"
 /**
  * The pool's teardown (runner/pool.ts), over a pool of its own running a planted property (pool.fixtures.ts) from the
  * checkout (Checkout.dir, so a mutant of pool.ts reaches it): a worker leaves none of the children it started running,
- * for the pool ends the worker's process group with it, at once when the worker ends with no finalizer of its own run
- * (SIGKILL, as its watchdog ends it), while the pool is still open, and once the worker has exited when the pool
+ * children the guard does not follow (started as the runner's own work, as a need's server is), which nothing but the
+ * pool ends, for the pool ends the worker's process group with it, at once when the worker ends with no finalizer of its
+ * own run (SIGKILL, as its watchdog ends it), while the pool is still open, and once the worker has exited when the pool
  * closes. A unit whose worker never finishes loading its module (its top level loops forever), whatever its property
  * needs, is reported lost while readying, within a load's bound and the silence grace, never left waiting for a word
  * from a worker that cannot send one; and a unit sent to a worker that can no longer say anything (its main thread held
@@ -86,7 +87,7 @@ import { runPackage, Seed, WORKER_ENTRY } from "#runner/run.ts"
 import { widthOf } from "#workers.ts"
 
 export const workersLeaveNoChild = property.exhaust(finite(leavings), {
-	box: "one to three children, their worker ended or left running",
+	box: "one to three children the guard does not follow, their worker ended or left running",
 	needs: { checkout: Checkout.dir, directory: Scratch.dir },
 	situations: [],
 	check:

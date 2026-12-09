@@ -5,6 +5,7 @@ import { plantedBudget } from "#planted.fixtures.ts"
 import { type Need, property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
+import { asInfrastructure } from "#runner/infrastructure.ts"
 import { unwatched } from "#runner/observe.ts"
 import type { Batch, Evaluator } from "#runner/protocol.ts"
 import { WorkerIndex } from "#runner/services.ts"
@@ -39,10 +40,14 @@ export const leavings: Gen<Leaving> = (source) => ({
 
 /**
  * A property planted to leave children behind its worker: its case starts as many children as its value says, each
- * running until it is ended, in its worker's process group as a property's own program is (blocking.fixtures.ts
- * programRun), and unreferenced, so its worker may still exit on its own, and writes their process ids, a line each, to
- * the file CHILD_FILE names. Then it ends its worker with SIGKILL, as its watchdog ends it (or the pool, past a phase's
- * bound and grace), so nothing of the worker's own ends a child, or passes, leaving its worker running with them.
+ * running until it is ended, in its worker's process group, started as the runner's own work (runner/infrastructure.ts)
+ * as a need's server is (resources/cluster.ts), so the guard follows none of them: a child the guard follows it records,
+ * and once the child's worker has ended any process's sweep of the ended worker's record directories ends it
+ * (runner/trace-reader-thread.ts swept), which ended every child of this property's while its children were its case's
+ * own, the pool's end of the group unreached (its three kills survived). Each is unreferenced, so its worker may still
+ * exit on its own, and the case writes their process ids, a line each, to the file CHILD_FILE names. Then it ends its
+ * worker with SIGKILL, as its watchdog ends it (or the pool, past a phase's bound and grace), so nothing of the worker's
+ * own ends a child, or passes, leaving its worker running with them.
  */
 export const leavesChildren = property.exhaust(finite(leavings), {
 	box: "one to three children, the worker ended or left running",
@@ -52,15 +57,19 @@ export const leavesChildren = property.exhaust(finite(leavings), {
 		Effect.gen(function* () {
 			const file = yield* Config.String(CHILD_FILE)
 			const fs = yield* FileSystem.FileSystem
-			const pids = Array.from({ length: leaving.children }, () => {
-				const child = childProcesses.spawn(
-					process.execPath,
-					["-e", "setInterval(() => undefined, 2 ** 30)"],
-					{ stdio: "ignore" }
+			const pids = yield* asInfrastructure(
+				Effect.sync(() =>
+					Array.from({ length: leaving.children }, () => {
+						const child = childProcesses.spawn(
+							process.execPath,
+							["-e", "setInterval(() => undefined, 2 ** 30)"],
+							{ stdio: "ignore" }
+						)
+						child.unref()
+						return String(child.pid)
+					})
 				)
-				child.unref()
-				return String(child.pid)
-			})
+			)
 			yield* fs.writeFileString(file, Arr.join(pids, "\n"))
 			if (leaving.endsItsWorker) {
 				process.kill(process.pid, "SIGKILL")
