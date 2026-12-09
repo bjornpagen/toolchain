@@ -36,20 +36,20 @@ are findings.
 
 ## Consumer migration: the catalog states ranges, with @effect/tsgo 0.76.0, fallow 3.54.0 and pnpm 12.28.0 (2026-12-09)
 
-The toolchain's catalog states each entry as `>=` its latest release a day old (the workspace's minimumReleaseAge),
-so the lockfile alone says which version is installed, and holds four exact, each with its reason beside it in
+The toolchain's catalog states each entry as `>=` its latest release a day old (the workspace's minimumReleaseAge), so
+the lockfile alone says which version is installed, and holds four exact, each with its reason beside it in
 pnpm-workspace.yaml: drizzle-orm at 1.0.0-rc.6 (its tagged dev builds, `1.0.0-rc.5-<hash>`, sort above rc.6 under
-SemVer, so a range takes one), effect at 4.1.4 with @effect/platform-node and @effect/vitest (at 4.2.1, a minor past,
-those two peer effect ^4.2.1), oxlint at 1.96.0 (1.97.0 crashes in its range-index traverse on an offset inside a
-namespace or `declare` block) and tsrs at 7.1.0-beta.tsrs9 (@effect/tsgo 0.76.0 ships tsrs2, tsrs4, tsrs7 and tsrs9
-alone, and a range takes 7.1.0-rc.1 or rc.2). The lockfile moves @effect/tsgo 0.73.2 to 0.76.0, typescript 7.1.0-beta
-to 7.1.1-rc, tsrs 7.1.0-beta.tsrs3 to 7.1.0-beta.tsrs9, fallow 3.44.0 to 3.54.0, oxfmt 0.79.0 to 0.82.0, oxlint 1.94.0
-to 1.96.0, arkregex 0.0.15 to 0.0.21, drizzle-orm 1.0.0-rc.5 to 1.0.0-rc.6, @types/node 26.6.6 to 26.6.11,
-@types/react 19.3.0 to 19.3.3, turbo 2.11.13 to 2.11.14, vite 8.3.8 to 8.4.1 and vitest 5.1.1 to 5.1.2; @types/pg, pg,
-jsonc-parser, tailwindcss and eslint-plugin-better-tailwindcss (its 4.12.0 is younger than a day) stay. The testing
-package's peers are ranges from the same floors: oxlint `>=1.96.0`, pg `>=8.23.1`, typescript `>=7.1.1-rc` (which no
-7.1.0 nightly satisfies, as `^7.1.0-beta` did), vite `>=8.4.1` and vitest `>=5.1.2`. The root's `packageManager` is
-pnpm@12.28.0.
+SemVer, so a range takes one), effect at 4.1.7, its newest 4.1 (4.1.4 at 3b320ee), with @effect/platform-node and
+@effect/vitest (at 4.2.1, a minor past, those two peer effect ^4.2.1), oxlint at 1.96.0 (1.97.0 crashes in its
+range-index traverse on an offset inside a namespace or `declare` block) and tsrs at 7.1.0-beta.tsrs9 (@effect/tsgo
+0.76.0 ships tsrs2, tsrs4, tsrs7 and tsrs9 alone, and a range takes 7.1.0-rc.1 or rc.2). The lockfile moves @effect/tsgo
+0.73.2 to 0.76.0, typescript 7.1.0-beta to 7.1.1-rc, tsrs 7.1.0-beta.tsrs3 to 7.1.0-beta.tsrs9, fallow 3.44.0 to 3.54.0,
+oxfmt 0.79.0 to 0.82.0, oxlint 1.94.0 to 1.96.0, arkregex 0.0.15 to 0.0.21, drizzle-orm 1.0.0-rc.5 to 1.0.0-rc.6,
+@types/node 26.6.6 to 26.6.11, @types/react 19.3.0 to 19.3.3, turbo 2.11.13 to 2.11.14, vite 8.3.8 to 8.4.1, vitest
+5.1.1 to 5.1.2 and effect, @effect/platform-node and @effect/vitest 4.1.4 to 4.1.7; @types/pg, pg, jsonc-parser,
+tailwindcss and eslint-plugin-better-tailwindcss (its 4.12.0 is younger than a day) stay. The testing package's peers
+are ranges from the same floors: oxlint `>=1.96.0`, pg `>=8.23.1`, typescript `>=7.1.1-rc` (which no 7.1.0 nightly
+satisfies, as `^7.1.0-beta` did), vite `>=8.4.1` and vitest `>=5.1.2`. The root's `packageManager` is pnpm@12.28.0.
 
 What the new tools ask:
 

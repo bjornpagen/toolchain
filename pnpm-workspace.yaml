@@ -21,17 +21,18 @@ minimumReleaseAgeExclude:
 # Each entry is `>=` its latest release a day old, the lockfile the version installed, but a hold, exact, says why.
 catalogMode: strict
 catalog:
-  "@effect/platform-node": 4.1.4
+  "@effect/platform-node": 4.1.7
   "@effect/tsgo": ">=0.76.0"
-  "@effect/vitest": 4.1.4
+  "@effect/vitest": 4.1.7
   "@types/node": ">=26.6.11"
   "@types/pg": ">=8.23.1"
   "@types/react": ">=19.3.3"
   arkregex: ">=0.0.21"
   # Held: drizzle's tagged dev builds (1.0.0-rc.5-ab785fc) sort above 1.0.0-rc.6 under SemVer, so a range takes one.
   drizzle-orm: 1.0.0-rc.6
-  # Held, @effect/platform-node and @effect/vitest with it: at 4.2.1, a minor past, those two peer effect ^4.2.1.
-  effect: 4.1.4
+  # Held at its newest 4.1, @effect/platform-node and @effect/vitest with it: at 4.2.1, a minor past, those two peer
+  # effect ^4.2.1.
+  effect: 4.1.7
   eslint-plugin-better-tailwindcss: ">=4.11.0"
   fallow: ">=3.54.0"
   jsonc-parser: ">=3.3.1"
