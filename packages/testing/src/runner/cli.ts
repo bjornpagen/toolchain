@@ -20,14 +20,8 @@ import { fuzz } from "#runner/fuzz.ts"
 import { keptValuesAt, requiredFlagsAt, routedTo, runnersAt } from "#runner/load.ts"
 import { type LoadKeying, loadCommand } from "#runner/loads.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
-import {
-	drawnSeed,
-	emptyOutcome,
-	givenSeed,
-	loadPackage,
-	replayToken,
-	runPackage
-} from "#runner/run.ts"
+import { emptyOutcome, loadPackage, replayToken, runPackage } from "#runner/run.ts"
+import { drawnSeed, givenSeed } from "#runner/seed.ts"
 import { affectedModule } from "#runner/settle.ts"
 import { labelOf, runOfLabel } from "#runner/stack.ts"
 import { withTypeScript } from "#runner/typescript-peer.ts"

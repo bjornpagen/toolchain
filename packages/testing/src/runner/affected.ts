@@ -57,9 +57,9 @@ import {
 	type Due,
 	loadPackage,
 	type RunOutcome,
-	Seed,
 	WORKER_ENTRY
 } from "#runner/run.ts"
+import { Seed } from "#runner/seed.ts"
 import { traceLookupOf, traceStands, tracesRemoved, tracesWritten } from "#runner/traces.ts"
 
 /**

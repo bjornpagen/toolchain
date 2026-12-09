@@ -15,7 +15,8 @@ import { coverageMode } from "#coverage.ts"
 import { element, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { runPackage, Seed } from "#runner/run.ts"
+import { runPackage } from "#runner/run.ts"
+import { Seed } from "#runner/seed.ts"
 
 export const aCountOfCallsIsExactWhateverItsFunctionRanBefore = property.exhaust(
 	finite((source) => ({

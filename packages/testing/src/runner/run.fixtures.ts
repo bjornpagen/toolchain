@@ -3,7 +3,8 @@ import { CallCounter, type Coverage } from "#calls.ts"
 import { element, type FiniteSpace, finite } from "#gen.ts"
 import { replayTokenOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
-import { givenSeed, runPackage, Seed } from "#runner/run.ts"
+import { runPackage } from "#runner/run.ts"
+import { givenSeed, Seed } from "#runner/seed.ts"
 import { labelOf, type RunLabel } from "#runner/stack.ts"
 
 /**
@@ -157,7 +158,7 @@ export const expectedLeftOf = (
 }
 
 /**
- * Each TEST_SEED a run is given (runner/run.ts givenSeed): none; the least and the greatest 32-bit seeds, in decimal and
+ * Each TEST_SEED a run is given (runner/seed.ts givenSeed): none; the least and the greatest 32-bit seeds, in decimal and
  * in hexadecimal, either case; the least decimal past 32 bits and the greatest decimal the grammar admits; and texts
  * outside the grammar: nine hexadecimal digits, a negative, a fraction.
  */

@@ -3,10 +3,11 @@
  * pool of one worker it forked for the property its token names, that worker ended, before it answers, inside a scope
  * of the caller's that is still open; a token naming a property its module does not hold forks nothing; and one whose
  * label is no property identity loads no module. Over a planted package whose config and test module say which
- * processes loaded them. And a run's TEST_SEED (givenSeed) names a seed exactly when its text writes a 32-bit word, in
- * decimal or in hexadecimal after `0x`; every other text is refused. And a run (runPackage) looks each property's
- * timeline up once by its label and reads each pool's whole usage once, counted as calls in its process (calls.ts), so
- * the work of its timelines is linear in its properties. Oracles are stated per property.
+ * processes loaded them. And a run's TEST_SEED (runner/seed.ts givenSeed, which the Vitest integration's setup reads
+ * too) names a seed exactly when its text writes a 32-bit word, in decimal or in hexadecimal after `0x`; every other
+ * text is refused. And a run (runPackage) looks each property's timeline up once by its label and reads each pool's
+ * whole usage once, counted as calls in its process (calls.ts), so the work of its timelines is linear in its
+ * properties. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
@@ -94,7 +95,7 @@ export const aSeedTextNamesAThirtyTwoBitSeed = property.exhaust(seedTexts, {
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/runner/run.ts",
+			file: "packages/testing/src/runner/seed.ts",
 			original: "Schema.isBetween({ minimum: 0, maximum: 0xffff_ffff })",
 			replacement: "Schema.isBetween({ minimum: 0, maximum: 9_999_999_999 })",
 			why: "A decimal past 32 bits names a seed outside the space a search's rotating stream is drawn from, as the grammar alone admits it; the property fails."

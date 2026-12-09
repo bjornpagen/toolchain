@@ -11,7 +11,7 @@ import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { runPackage, Seed } from "#runner/run.ts"
+import { runPackage } from "#runner/run.ts"
 import {
 	closureWorkspaceIn,
 	countedRunRoot,
@@ -20,6 +20,7 @@ import {
 	skipping
 } from "#runner/runs.fixtures.ts"
 import { openedRuns } from "#runner/runs.ts"
+import { Seed } from "#runner/seed.ts"
 
 export const runNeedOpensOnce = property.exhaust(finite(int(1, 3)), {
 	box: "a run need read by the properties of one to three test modules, a worker each",

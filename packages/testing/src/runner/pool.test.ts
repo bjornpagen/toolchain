@@ -90,7 +90,8 @@ import {
 } from "#runner/pool.fixtures.ts"
 import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 import { unwritten } from "#runner/protocol.ts"
-import { runPackage, Seed, WORKER_ENTRY } from "#runner/run.ts"
+import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
+import { Seed } from "#runner/seed.ts"
 import { widthOf } from "#workers.ts"
 
 export const workersLeaveNoChild = property.exhaust(finite(leavings), {

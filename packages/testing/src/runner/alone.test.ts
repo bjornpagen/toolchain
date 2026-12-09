@@ -22,7 +22,8 @@ import {
 	searchedOf
 } from "#runner/alone.fixtures.ts"
 import { judgedAlone } from "#runner/alone.ts"
-import { runPackage, Seed } from "#runner/run.ts"
+import { runPackage } from "#runner/run.ts"
+import { Seed } from "#runner/seed.ts"
 
 export const aFailureNamesOnlyATokenThatFailsSoAlone = property.exhaust(finite(aloneCases), {
 	box: "zero to three held tokens, each way a search ends, its token the last held or one never held, and each token passing, failing so or failing otherwise alone",
