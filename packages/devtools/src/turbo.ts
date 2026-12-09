@@ -7,6 +7,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
+import { SUBMODULE_KEY, submoduleKeyUnder } from "#shared/submodule-key.ts"
 import { runWidth, type TurboRun } from "#shared/threads.ts"
 
 /**
@@ -25,7 +26,12 @@ import { runWidth, type TurboRun } from "#shared/threads.ts"
  * 2026-11-20: /tmp at 1,048,460 of its 1,048,576 inodes, 435,000 of them node-compile-cache entries, every lane's shell
  * failing with ENOSPC); the root is the repository's (shared/repository.ts), from whichever of its directories the run
  * starts in, so a run from a package's directory and one from the root keep one cache, where a run keyed the cache to
- * its working directory, one per directory it started in. A repository's scripts run their turbo through it. Its
+ * its working directory, one per directory it started in. It sets TOOLCHAIN_SUBMODULES to the root's submodules' key
+ * (shared/submodule-key.ts: every submodule the index records, at any depth, by its checkout's commit and its files'
+ * changes from it), which turbo hashes into every task (turbo.json's globalEnv, which the workspace gate holds a
+ * repository with a submodule to: workspace/turbo-key.ts), so a task whose tool or configuration lives in a submodule
+ * runs again when the submodule's checkout or files change, where turbo, hashing a task by its package's files alone,
+ * replayed the pass another commit of the toolchain had given. A repository's scripts run their turbo through it. Its
  * arguments are parsed once, before anything runs (turboRunOf): the width and the directory are the wrapper's, so a
  * `--concurrency` (which turbo would run at, over the TURBO_CONCURRENCY its every task divides the machine by) or a
  * `--cwd` (another directory than the one whose repository keys the cache) or a `--root-turbo-json` (a configuration
@@ -91,6 +97,7 @@ const main = Effect.gen(function* () {
 	const compiled = yield* compileCacheOf(root).pipe(
 		Effect.mapError(failureFrom("the compile cache's directory could not be read"))
 	)
+	const key = yield* submoduleKeyUnder(root)
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 	return yield* spawner
 		.exitCode(
@@ -98,7 +105,8 @@ const main = Effect.gen(function* () {
 				env: {
 					TURBO_CONCURRENCY: `${width}`,
 					[runAllowanceVariable]: `${processors}`,
-					NODE_COMPILE_CACHE: compiled
+					NODE_COMPILE_CACHE: compiled,
+					[SUBMODULE_KEY]: key
 				},
 				extendEnv: true,
 				stdin: "inherit",

@@ -38,6 +38,7 @@ import {
 	workspaceFixtureMismatches
 } from "#workspace/tsconfigs.ts"
 import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-components.ts"
+import { turboKeyFindings } from "#workspace/turbo-key.ts"
 import { vendoringFindings } from "#workspace/vendoring.ts"
 
 /**
@@ -72,7 +73,10 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees and their manifest, and each
  * vendored tree the tree its entry records, which no exception excuses either; and the submodule checkouts
  * (workspace/submodules.ts): every submodule the index records, at any depth, checked out at the commit its gitlink
- * records, so no tool runs another commit's files than the repository's, which no exception excuses. The repository's
+ * records, so no tool runs another commit's files than the repository's, which no exception excuses; and the
+ * submodules' key in turbo's hash (workspace/turbo-key.ts): in a repository whose index records a submodule,
+ * turbo.json's globalEnv lists TOOLCHAIN_SUBMODULES, which toolchain-turbo sets to the submodules' checkouts and their
+ * files' changes, so no task replays a pass another commit of a submodule gave, which no exception excuses. The repository's
  * decisions come from its toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions,
  * which excuse the files they list, each by its plain path as written, from one of these rules and name no other
  * (workspace/exceptions.ts). `--fixtures` runs the tsconfig gate against its fixture workspaces instead. Exit status
@@ -158,6 +162,8 @@ const checkRepository = Effect.gen(function* () {
 	const turbo = turboPresent ? yield* Effect.asSome(read(TURBO_CONFIG)) : Option.none<string>()
 	const rootTasks = yield* rootTaskFindings({ root, manifest, turbo })
 	const passThrough = yield* passThroughFindings({ root, turbo })
+	const submodules = yield* submodulesUnder(root)
+	const turboKey = yield* turboKeyFindings({ root, turbo, submodules })
 	const rootFiles = yield* rootFileFindings({
 		root,
 		files,
@@ -199,7 +205,6 @@ const checkRepository = Effect.gen(function* () {
 	const components = yield* installedComponents
 	const coreLint = yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])
 	const vendoring = yield* vendoringFindings(root, files)
-	const submodules = yield* submodulesUnder(root)
 	const findings = exceptedFindings({
 		root,
 		toolchain: { path: CONFIG_FILE, text: toolchainText, exceptions: config.exceptions },
@@ -211,6 +216,7 @@ const checkRepository = Effect.gen(function* () {
 			...turboConfigFindings(root, files),
 			...rootTasks,
 			...passThrough,
+			...turboKey,
 			...rootFiles,
 			...bannedPackages,
 			...catalogAgreement,

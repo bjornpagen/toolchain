@@ -2,6 +2,28 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: TOOLCHAIN_SUBMODULES in turbo.json's globalEnv (2026-12-09)
+
+toolchain-turbo now hands every turbo run TOOLCHAIN_SUBMODULES, the submodules' key: JSON of every submodule the index
+records, at any depth, by its path from the root and its state, its checkout's commit where its files are that
+commit's, the commit, `+` and a SHA-256 of its changes where they are not (an edit of a file of its own, staged or not,
+text or binary, and each untracked file, link or nested repository its ignore rules leave in), and `unchecked` or
+`missing` where it has no checkout; `{}` where the index records none or no repository holds the workspace. turbo
+hashes a task by its package's files and its dependencies' hashes, and a task whose tool or configuration lives in a
+submodule names none of the submodule's files: grizzle's @bjornpagen/grizzle#typecheck, which runs
+vendor/toolchain's toolchain-typecheck over a tsconfig extending the toolchain's base, hashed alike with
+vendor/toolchain at 436562a, at bd9e715, with a file of its own edited and with an untracked file in it, so a run after
+a bump replayed the pass the toolchain before it had given. The workspace gate has a new rule no exception excuses,
+turbo-submodule-key: a repository whose index records a submodule and that holds a turbo.json lists
+"TOOLCHAIN_SUBMODULES" in turbo.json's globalEnv, the finding at its globalEnv line; listed, every task's hash holds
+every submodule's checkout and changes, so a bump, a checkout moved or an edit in vendor/toolchain runs each task
+again. toolchain-turbo reads the key with git (`ls-files --stage`, and in each checkout `diff HEAD` and `ls-files
+--others`) before turbo starts, about 0.1 to 0.4 s in grizzle.
+
+Before you move `vendor/toolchain` past this section: add "TOOLCHAIN_SUBMODULES" to turbo.json's globalEnv. On
+2026-12-09 grizzle, edullm and metis each listed `["NODE_ENV"]` alone, so each fails the gate until it does; qti-pie
+holds no turbo.json and is left alone. The first run after it misses every task's cache once.
+
 ## Consumer migration: every submodule checked out at its gitlink (2026-12-09)
 
 The workspace gate has a new rule no exception excuses, submodule-checkout: every submodule the index records, at any

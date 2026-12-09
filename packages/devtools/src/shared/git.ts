@@ -1,4 +1,13 @@
-import { Array as Arr, Effect, FileSystem, Order, Result, Stream, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	FileSystem,
+	Order,
+	type PlatformError,
+	Result,
+	Stream,
+	String as Str
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { vendoredDestsUnder } from "#shared/vendored.ts"
@@ -44,31 +53,39 @@ const inSubmodule =
 	(file: string): boolean =>
 		Arr.some(submodules, (path) => file === path || Str.startsWith(`${path}/`)(file))
 
-/** What `git <args>` prints to its standard output in `directory`, whole, `subject` naming what it reads where git
- * cannot be run; a failure where git exits other than 0. */
-const gitOutputIn = Effect.fn("gitOutputIn")(function* (
+/**
+ * What `read` makes of what `git <args>` prints to its standard output in `directory`, `subject` naming what it reads
+ * where git cannot be run; a failure where git exits other than 0.
+ */
+export const gitReadIn = <A>(
 	directory: string,
 	args: ReadonlyArray<string>,
-	subject: string
-) {
-	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const command = ChildProcess.make("git", args, { cwd: directory })
-	const [output, exitCode] = yield* spawner.spawn(command).pipe(
-		Effect.flatMap((handle) =>
-			Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
-				concurrency: "unbounded"
+	subject: string,
+	read: (
+		stdout: Stream.Stream<Uint8Array, PlatformError.PlatformError>
+	) => Effect.Effect<A, PlatformError.PlatformError>
+): Effect.Effect<A, DevtoolFailure, ChildProcessSpawner.ChildProcessSpawner> =>
+	Effect.gen(function* () {
+		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const command = ChildProcess.make("git", args, { cwd: directory })
+		const [output, exitCode] = yield* spawner.spawn(command).pipe(
+			Effect.flatMap((handle) =>
+				Effect.all([read(handle.stdout), handle.exitCode], { concurrency: "unbounded" })
+			),
+			Effect.scoped,
+			Effect.mapError(inspectionFailure(subject))
+		)
+		if (exitCode !== 0) {
+			return yield* DevtoolFailure.make({
+				detail: `git ${Arr.join(args, " ")} exited with ${exitCode} in ${directory}`
 			})
-		),
-		Effect.scoped,
-		Effect.mapError(inspectionFailure(subject))
-	)
-	if (exitCode !== 0) {
-		return yield* DevtoolFailure.make({
-			detail: `git ${Arr.join(args, " ")} exited with ${exitCode} in ${directory}`
-		})
-	}
-	return output
-})
+		}
+		return output
+	})
+
+/** What `git <args>` prints to its standard output in `directory`, whole, as gitReadIn reads it. */
+const gitOutputIn = (directory: string, args: ReadonlyArray<string>, subject: string) =>
+	gitReadIn(directory, args, subject, (stdout) => stdout.pipe(Stream.decodeText, Stream.mkString))
 
 /** The records `git <command> <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
  * order. */

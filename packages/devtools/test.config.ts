@@ -51,6 +51,7 @@ export default defineRunner({
 		"src/threads.test.ts",
 		"src/compile-cache.test.ts",
 		"src/turbo.test.ts",
+		"src/turbo-submodules.test.ts",
 		"src/tool-oxlint.test.ts",
 		"src/typecheck.test.ts",
 		"src/preset.test.ts",
@@ -68,6 +69,7 @@ export default defineRunner({
 		"src/oxlint/rules/no-plant.test.ts",
 		"src/oxlint/rules/single-permit-owners.test.ts",
 		"src/shared/git.test.ts",
+		"src/shared/submodule-key.test.ts",
 		"src/workspace/banned-packages.test.ts",
 		"src/workspace/catalog-agreement.test.ts",
 		"src/workspace/dead-paths.test.ts",
@@ -79,6 +81,7 @@ export default defineRunner({
 		"src/workspace/submodules.test.ts",
 		"src/workspace/test-system.test.ts",
 		"src/workspace/tsgo-components.test.ts",
+		"src/workspace/turbo-key.test.ts",
 		"src/workspace/vendoring.test.ts"
 	],
 	smallStack: [],
