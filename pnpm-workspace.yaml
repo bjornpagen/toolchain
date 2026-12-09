@@ -22,7 +22,7 @@ minimumReleaseAgeExclude:
 catalogMode: strict
 catalog:
   "@effect/platform-node": 4.1.7
-  "@effect/tsgo": ">=0.76.0"
+  "@effect/tsgo": ">=0.76.2"
   "@effect/vitest": 4.1.7
   "@types/node": ">=26.6.11"
   "@types/pg": ">=8.23.1"
@@ -41,8 +41,9 @@ catalog:
   oxlint: 1.96.0
   pg: ">=8.23.1"
   tailwindcss: ">=4.3.5"
-  # Held: @effect/tsgo 0.76.0 ships tsrs2, tsrs4, tsrs7 and tsrs9 alone, and a range takes 7.1.0-rc.1 or rc.2.
-  tsrs: 7.1.0-beta.tsrs9
+  # Held: @effect/tsgo 0.76.2 ships tsrs4, tsrs7 and rc.2 alone, and a range takes each tsrs once a day old, which
+  # @effect/tsgo may never ship (none of its releases ships rc.1).
+  tsrs: 7.1.0-rc.2
   turbo: ">=2.11.14"
   typescript: ">=7.1.1-rc"
   vite: ">=8.4.1"

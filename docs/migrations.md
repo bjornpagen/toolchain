@@ -2,6 +2,20 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: @effect/tsgo 0.76.2, tsrs held at 7.1.0-rc.2 (2026-12-09)
+
+@effect/tsgo 0.76.2 ships tsrs 7.1.0-beta.tsrs4, 7.1.0-beta.tsrs7 and 7.1.0-rc.2 alone, not 7.1.0-beta.tsrs9, which the
+catalog held: a lockfile that resolves the catalog's `>=0.76.0` afresh takes 0.76.2, and the gate's tsgo-components law
+fails it (`tsrs 7.1.0-beta.tsrs9 is installed, and @effect/tsgo 0.76.2 ships no patched build of it`). The catalog
+states `"@effect/tsgo": ">=0.76.2"` and holds tsrs at 7.1.0-rc.2, tsrs's port of TypeScript 7.1.1-rc, since a range
+takes each tsrs once it is a day old, which @effect/tsgo may never ship (none of its releases ships 7.1.0-rc.1). The
+lockfile moves @effect/tsgo 0.76.0 to 0.76.2 and tsrs 7.1.0-beta.tsrs9 to 7.1.0-rc.2. 0.76.2 ships the 156
+diagnostics, verdict defaults and oxlint presets 0.76.0 did, so the shared base's list stands.
+
+Before you move `vendor/toolchain` past this section, in the same commit: state `"@effect/tsgo": ">=0.76.2"` and
+`tsrs: 7.1.0-rc.2` in your root's pnpm-workspace.yaml catalog, as stated (the catalog agreement reads the strings), then
+`pnpm install`.
+
 ## Consumer migration: TURBO_CONCURRENCY=N% outside a turbo run is N% of the machine (2026-12-09)
 
 A process of no turbo run (a unit, a shell, toolchain-turbo before it starts turbo) read the TURBO_CONCURRENCY it was
