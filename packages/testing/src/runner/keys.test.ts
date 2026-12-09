@@ -52,8 +52,8 @@ export const aCachedRedAnswersOnlyWhatItWasJudgedOn = property.exhaust(keyCases,
 	kills: [
 		{
 			file: "packages/testing/src/runner/affected.ts",
-			original: "\tEffect.map(jointClosureOf([searched, edited]), (joint): VerdictKey => ({\n",
-			replacement: "\tEffect.map(jointClosureOf([searched]), (joint): VerdictKey => ({\n",
+			original: "\tjointClosureOf([searched, edited])\n",
+			replacement: "\tjointClosureOf([searched])\n",
 			why: "An edit's key holds its file's bytes alone, so a kill of a file the property runs in a child process keeps its red after a module the file loads changes."
 		},
 		{

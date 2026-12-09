@@ -223,10 +223,15 @@ export const postgresStanding = Effect.gen(function* () {
 	return { digest, there: { kind: "present", changed: Option.some(changed) } } satisfies Standing
 })
 
-/** The grounds of a run's verdict keys (KeyGrounds) under `config`: the toolchain's digest and its workers' environment's. */
-export const keyGroundsOf = (config: RunnerConfig) =>
-	Effect.gen(function* () {
-		const toolchain = yield* toolchainDigest
-		const environment = yield* environmentDigestOf(config)
-		return { toolchain, environment } satisfies KeyGrounds
-	})
+/**
+ * The grounds of a command's verdict keys (KeyGrounds) under a runner config: the toolchain's digest, read once, and the
+ * config's workers' environment's, so a command that weighs several runners' properties hashes the toolchain once.
+ */
+export const keyGroundsOf = Effect.gen(function* () {
+	const toolchain = yield* toolchainDigest
+	return (config: RunnerConfig) =>
+		Effect.gen(function* () {
+			const environment = yield* environmentDigestOf(config)
+			return { toolchain, environment } satisfies KeyGrounds
+		})
+})

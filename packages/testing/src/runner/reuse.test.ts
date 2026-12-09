@@ -64,14 +64,14 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		},
 		{
 			file: "packages/testing/src/runner/grounds.ts",
-			original: "\t\tconst toolchain = yield* toolchainDigest\n",
-			replacement: "\t\tconst toolchain = yield* environmentDigestOf(config)\n",
+			original: "\tconst toolchain = yield* toolchainDigest\n",
+			replacement: "\tconst toolchain = yield* contentHashOf(new Uint8Array())\n",
 			why: "The key holds no digest of the toolchain, so a run of a toolchain moved since answers from a verdict an older toolchain judged; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/grounds.ts",
-			original: "\t\tconst environment = yield* environmentDigestOf(config)\n",
-			replacement: "\t\tconst environment = yield* toolchainDigest\n",
+			original: "\t\t\tconst environment = yield* environmentDigestOf(config)\n",
+			replacement: "\t\t\tconst environment = toolchain\n",
 			why: "The key holds no digest of its workers' environment, so a run whose workers are given another value answers from a verdict judged under the first; the property fails."
 		},
 		{

@@ -2,7 +2,7 @@ import { Effect, Option, Result } from "effect"
 import { element, finite, type FiniteSpace } from "#gen.ts"
 import { killApplied } from "#mutants.ts"
 import { type Kill, PropertyId } from "#property.ts"
-import { closuresWeighedOf, editKeyOf, runnerRootsIn } from "#runner/affected.ts"
+import { closuresWeighedOf, editedJointOf, editKeyOf, runnerRootsIn } from "#runner/affected.ts"
 import { editOf } from "#runner/cache.ts"
 import { treeOf } from "#runner/closure.fixtures.ts"
 import { contentHashOf, repoPathOf } from "#runner/closure.ts"
@@ -10,14 +10,14 @@ import type { KeyGrounds } from "#runner/grounds.ts"
 
 /**
  * Two runs of one kill's trial for keys.test.ts, the second after one change, each run's key made as the kill census
- * makes it (runner/affected.ts weighingOf): the runner's roots (runnerRootsIn), the closures of the property's module,
- * the runner config and the runner, and of the kill's file (closuresWeighedOf), the kill as its edit (cache.ts editOf),
- * and the key under it (editKeyOf). The repository is held in memory: the property's module, test/p.test.ts, loads
- * `#a`, which the package's imports map resolves to src/a.ts, or to src/a-custom.ts under the `custom` condition, and
- * src/f.ts too where the kill's file lies inside its closure (where it lies outside, the property runs it in a child
- * process or reads it); src/f.ts, the file the kill edits, loads src/g.ts; src/h.ts is loaded by nothing but
- * an edit that names it; the runner's entry modules, the CLI loading runner/search.ts; test.config.ts, loading
- * config/layer.ts.
+ * makes it (runner/affected.ts editWeighingOf): the runner's roots (runnerRootsIn), the closures of the property's
+ * module, the runner config and the runner, and of the kill's file (closuresWeighedOf), the kill as its edit (cache.ts
+ * editOf), and the key under it (editedJointOf, editKeyOf). The repository is held in memory: the property's module,
+ * test/p.test.ts, loads `#a`, which the package's imports map resolves to src/a.ts, or to src/a-custom.ts under the
+ * `custom` condition, and src/f.ts too where the kill's file lies inside its closure (where it lies outside, the
+ * property runs it in a child process or reads it); src/f.ts, the file the kill edits, loads src/g.ts; src/h.ts is
+ * loaded by nothing but an edit that names it; the runner's entry modules, the CLI loading runner/search.ts;
+ * test.config.ts, loading config/layer.ts.
  */
 
 /** Where the kill's file lies: in the property's closure (its module imports it), or outside it. */
@@ -241,7 +241,9 @@ const keyOf = (run: Run) =>
 			edit
 		}).pipe(
 			Option.map(({ searched, edited, edit: one }) =>
-				editKeyOf(PropertyId(`${MODULE}#p`), searched, edited, one, grounds)
+				Effect.map(editedJointOf(searched, edited), (joint) =>
+					editKeyOf(PropertyId(`${MODULE}#p`), joint, one, grounds)
+				)
 			),
 			Effect.transposeOption
 		)

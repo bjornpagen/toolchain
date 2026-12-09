@@ -262,6 +262,32 @@ export const runnerFilesOf = (layout: Layout): ConsumerFiles => {
 	]
 }
 
+/** The layout whose verdicts a run records: the library a workspace link, in a git repository, with a lockfile and TypeScript. */
+export const KEYED_LINK: Layout = { library: "link", git: true, lockfile: true, typescript: true }
+
+/** Which file of a sealed consumer its run cannot read: one a kill of its names, or one nothing names. */
+const SEALINGS = ["an unreadable file a kill names", "an unreadable file nothing names"] as const
+
+export type Sealing = (typeof SEALINGS)[number]
+
+export const sealings: FiniteSpace<Sealing> = finite((source) => source.draw(element(SEALINGS)))
+
+/** The file of a sealed consumer its run cannot read, by its path from the consumer's root. */
+export const SEALED = "fixtures/sealed.txt"
+
+/**
+ * A sealed consumer's files: the keyed layout's (runnerFilesOf), its survived property's kill editing SEALED where
+ * `sealing` says a kill names it (SEALED's text the kill's original) and its own module otherwise, and SEALED.
+ */
+export const sealedFilesOf = (sealing: Sealing): ConsumerFiles => [
+	...Arr.map(runnerFilesOf(KEYED_LINK), ([path, text]) =>
+		path === "test/survived.test.ts" && sealing === "an unreadable file a kill names"
+			? ([path, Str.replace('file: "test/survived.test.ts"', `file: "${SEALED}"`)(text)] as const)
+			: ([path, text] as const)
+	),
+	[SEALED, "a * 0 === 0\n"]
+]
+
 /** A library package's manifest as a consumer's install reads it: the packages it names as dependencies and as peers. */
 const Manifest = Schema.fromJsonString(
 	Schema.Struct({

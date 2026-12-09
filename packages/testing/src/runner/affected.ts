@@ -37,6 +37,7 @@ import {
 	type Closure,
 	closuresOf,
 	jointClosureOf,
+	type ModuleSyntax,
 	moduleSyntax,
 	type RepoPath,
 	repoPathOf,
@@ -202,41 +203,33 @@ export const isChanged = (changed: ReadonlySet<string>, file: string): boolean =
 	}).found
 
 /**
- * A kill as the edit it makes of its file (cache.ts Edit): none when the file is not there or the kill's original does
- * not stand once in it, so a stale kill keys nothing and the kill census judges it, and refuses it, again; none too
- * when the kill's text loads a module its file does not (cache.ts editOf), so its verdict is judged on every run.
+ * A kill as the edit it makes of its file (cache.ts Edit), the file's text as `texts` holds it (each edited file the
+ * tree holds, read once for every kill of it): none when the file is not there or the kill's original does not stand
+ * once in it, so a stale kill keys nothing and the kill census judges it, and refuses it, again; none too when the
+ * kill's text loads a module its file does not (cache.ts editOf), so its verdict is judged on every run.
  */
-const editOfKill = (tree: Files, kill: Kill) =>
+const editOfKill = (texts: ReadonlyMap<RepoPath, string>, kill: Kill) =>
 	repoPathOf(kill.file).pipe(
-		Option.map(tree.read),
-		Effect.transposeOption,
-		Effect.flatMap((read) =>
-			read.pipe(
-				Option.flatten,
-				Option.flatMap((bytes) => {
-					const own = new TextDecoder().decode(bytes)
-					return killApplied(kill, own).pipe(
-						Result.getSuccess,
-						Option.map((mutated) => editOf(kill.file, own, mutated))
-					)
-				}),
-				Effect.transposeOption,
-				Effect.map(Option.flatten)
+		Option.flatMap((path) => Option.fromUndefinedOr(texts.get(path))),
+		Option.flatMap((own) =>
+			killApplied(kill, own).pipe(
+				Result.getSuccess,
+				Option.map((mutated) => editOf(kill.file, own, mutated))
 			)
-		)
+		),
+		Effect.transposeOption,
+		Effect.map(Option.flatten)
 	)
 
 /**
- * One property as the gate weighs it: what it is, its joint closure, the key of its search's verdict and the seed of
- * its rotating stream in it, and each kill
- * with its edit (none when the kill is stale), the key of the kill's verdict.
+ * One property as a search's verdict of it is keyed: what it is, its joint closure, the key of its search's verdict
+ * and the seed of its rotating stream in it.
  */
 type Weighed = Readonly<{
 	found: Discovered
 	closure: Closure
 	key: VerdictKey
 	seed: number
-	killEdits: ReadonlyArray<readonly [Kill, Option.Option<Edit>]>
 }>
 
 /**
@@ -303,19 +296,21 @@ const groundsOf = (root: string) =>
 	})
 
 /**
- * A package weighed for the verdict cache: its repository and package root (real paths), the repository's verdict
- * cache, each property discovered with its joint closure and key, and the key of a property's witnesses under an edit
- * (editKeyOf), none when the weighing did not hash the edited file.
+ * A repository as a command weighs its packages for the verdict cache, made once a command whatever packages and
+ * runners it weighs: its root (a real path), its working tree, the closure hasher, the runner's own roots of its keys
+ * (runnerRootsOf), its cache's directory (`<toolchain-test cache>/<repository key>`) and verdict cache there, and the
+ * grounds of its keys under a runner config (grounds.ts keyGroundsOf: the toolchain's digest, read at most once a
+ * command and only by one that keys a verdict, and the config's environment's).
  */
 type Weighing = Readonly<{
 	repository: string
-	packageRoot: string
-	cache: VerdictCache
+	tree: Files
+	hashing: Context.Context<ModuleSyntax | Digest.Digest>
+	runner: ReadonlyArray<RepoPath>
+	home: string
 	verdicts: string
-	digest: Context.Service.Shape<typeof Digest.Digest>
-	notes: Notes
-	weighed: ReadonlyArray<Weighed>
-	keyUnder: (one: Weighed, edit: Edit) => Effect.Effect<Option.Option<VerdictKey>>
+	cache: VerdictCache
+	groundsUnder: (config: RunnerConfig) => Effect.Effect<KeyGrounds, never, FileSystem.FileSystem>
 }>
 
 /**
@@ -437,29 +432,51 @@ export const closuresWeighedOf = Effect.fn("closuresWeighedOf")(function* (input
 })
 
 /**
- * A package's test modules as every cached answer of the repository weighs them: the working tree, the closure
- * hasher, the repository's cache directory (`<toolchain-test cache>/<repository key>`), each module's joint closure
- * with the package's test.config.ts, its pg.config.ts where it has one (which the runner loads by path, so no import
- * names it: pg/config-file.ts specAt) and the runner's own entry modules (runnerRootsOf), and the closure of each file of
- * `edited` (paths from the repository root) the tree holds, hashed under the config's conditions and this Node's
- * version (closuresWeighedOf), so an edit to anything a module, the config, the runner or an edited file loads makes
- * its closure new.
+ * The repository at `repository` as a command weighs it (Weighing): its identity read, its cache's directory placed by
+ * its key, the closure hasher built, and the runner's roots of its keys found, once.
+ */
+const weighingOf = (repository: string) =>
+	Effect.gen(function* () {
+		const identity = yield* identityOf(repository)
+		const cacheHome = yield* toolchainTestCache
+		const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
+		const tree = yield* workingTree(repository)
+		const runner = yield* runnerRootsOf(repository)
+		const repositoryKey = yield* repositoryKeyOf(identity).pipe(Effect.provide(hashing))
+		const home = `${cacheHome}/${repositoryKey}`
+		const cache = yield* verdictCacheAt(`${home}/verdicts`).pipe(Effect.provide(hashing))
+		const grounds = yield* keyGroundsOf.pipe(Effect.provide(hashing), Effect.cached)
+		return {
+			repository,
+			tree,
+			hashing,
+			runner,
+			home,
+			verdicts: `${home}/verdicts`,
+			cache,
+			groundsUnder: (config) =>
+				Effect.flatMap(grounds, (under) => Effect.provide(under(config), hashing))
+		} satisfies Weighing
+	})
+
+/**
+ * A package's test modules as every cached answer of the repository weighs them: each module's joint closure with the
+ * package's test.config.ts, its pg.config.ts where it has one (which the runner loads by path, so no import names it:
+ * pg/config-file.ts specAt) and the runner's own entry modules (Weighing `runner`), and the closure of each file of
+ * `edited`, which the tree holds, hashed under the config's conditions and this Node's version (closuresWeighedOf), so
+ * an edit to anything a module, the config, the runner or an edited file loads makes its closure new.
  */
 const modulesWeighedOf = (
+	weighing: Weighing,
 	packageRoot: string,
-	repository: string,
 	config: RunnerConfig,
 	modules: ReadonlyArray<string>,
-	edited: ReadonlyArray<string>
+	edited: ReadonlyArray<RepoPath>
 ) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const identity = yield* identityOf(repository)
-		const cache = yield* toolchainTestCache
-		const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
-		const tree = yield* workingTree(repository)
+		const repository = weighing.repository
 		const packageFile = (path: string) => underRepository(repository, `${packageRoot}/${path}`)
-		const runnerRoots = yield* runnerRootsOf(repository)
 		const configRoot = yield* Effect.flatMap(fs.realPath(`${packageRoot}/test.config.ts`), (real) =>
 			underRepository(repository, real)
 		)
@@ -475,24 +492,16 @@ const modulesWeighedOf = (
 			Effect.map(packageFile(module), (path) => [module, path] as const)
 		)
 		const paths = new Map(pathEntries)
-		const held = yield* Effect.forEach(
-			Arr.getSomes(Arr.map(Arr.dedupe(edited), repoPathOf)),
-			(path) => Effect.map(tree.read(path), (bytes) => Option.as(bytes, path))
-		)
 		const closures = yield* closuresWeighedOf({
-			tree,
+			tree: weighing.tree,
 			conditions: config.conditions,
 			runtime: process.version,
-			runner: [...runnerRoots, configRoot, ...Option.toArray(clusterRoot)],
+			runner: [...weighing.runner, configRoot, ...Option.toArray(clusterRoot)],
 			modules: [...paths.values()],
-			edited: Arr.getSomes(held)
-		}).pipe(Effect.provide(hashing))
-		const repositoryKey = yield* repositoryKeyOf(identity).pipe(Effect.provide(hashing))
+			edited
+		}).pipe(Effect.provide(weighing.hashing))
 		return {
-			tree,
-			hashing,
-			home: `${cache}/${repositoryKey}`,
-			editedOf: (file: string) => Option.flatMap(repoPathOf(file), closures.editedOf),
+			editedOf: closures.editedOf,
 			jointOf: (module: string) =>
 				Option.fromUndefinedOr(paths.get(module)).pipe(
 					Option.flatMap(closures.jointOf),
@@ -526,83 +535,160 @@ export const searchKeyOf = (
 	})
 
 /**
- * The key of a property's witnesses run under an edit: its identity, its joint closure (`searched`, a search's) joined
- * with the closure of the edited file as the tree holds it (`edited`), the seeds of witnesses under an edit, and the
- * edit. So the key holds every module the edited program loads (those the property loads, and those the edited file
- * loads, to which an edit adds none, cache.ts editOf) whether or not the property's own closure holds the file: a check
- * that runs it in a child process, or reads it at run time, keyed by the file's bytes alone, kept a red the file's
- * imports had since taken away (grizzle's type properties and its CLI's, 58 of its 1,017 kills' files on 2026-11-23).
+ * The joint closure a property's witnesses run under an edit are keyed by (editKeyOf): its joint closure (`searched`,
+ * a search's) joined with the closure of the edited file as the tree holds it (`edited`). So the key holds every
+ * module the edited program loads (those the property loads, and those the edited file loads, to which an edit adds
+ * none, cache.ts editOf) whether or not the property's own closure holds the file: a check that runs it in a child
+ * process, or reads it at run time, keyed by the file's bytes alone, kept a red the file's imports had since taken
+ * away (grizzle's type properties and its CLI's, 58 of its 1,017 kills' files on 2026-11-23).
+ */
+export const editedJointOf = (searched: Closure, edited: Closure) =>
+	jointClosureOf([searched, edited])
+
+/**
+ * The key of a property's witnesses run under an edit: its identity, the joint closure of it and the edited file
+ * (editedJointOf), the seeds of witnesses under an edit, and the edit.
  */
 export const editKeyOf = (
 	property: PropertyId,
-	searched: Closure,
-	edited: Closure,
+	joint: Closure,
 	edit: Edit,
 	grounds: KeyGrounds
-) =>
-	Effect.map(jointClosureOf([searched, edited]), (joint): VerdictKey => ({
-		property,
-		closure: joint.hash,
-		toolchain: grounds.toolchain,
-		environment: grounds.environment,
-		seeds: EDIT_SEEDS,
-		edit: Option.some(edit)
-	}))
+): VerdictKey => ({
+	property,
+	closure: joint.hash,
+	toolchain: grounds.toolchain,
+	environment: grounds.environment,
+	seeds: EDIT_SEEDS,
+	edit: Option.some(edit)
+})
 
 /**
- * Weighs the properties `discovered` of a package of a repository: their closures, keys and the repository's cache,
- * and the closures of the files of `edited` (paths from the repository root) that edits judged under it may touch.
+ * The properties `discovered` of the package at `packageRoot` as their searches' verdicts are keyed (Weighed), in
+ * `weighing`'s repository: each one's joint closure (modulesWeighedOf, no edited file among them), the grounds of the
+ * package's runner config, and its key and seed under `seeding` (searchKeyOf).
  */
-const weighingOf = (
+const searchesOf = (
+	weighing: Weighing,
 	packageRoot: string,
-	repository: string,
 	config: RunnerConfig,
 	discovered: ReadonlyArray<Discovered>,
-	edited: ReadonlyArray<string>,
 	seeding: Seeding
 ) =>
 	Effect.gen(function* () {
-		const weighed = yield* modulesWeighedOf(
+		const modules = yield* modulesWeighedOf(
+			weighing,
 			packageRoot,
-			repository,
 			config,
 			Arr.map(discovered, (found) => found.module),
-			edited
+			[]
 		)
-		const grounds = yield* keyGroundsOf(config).pipe(Effect.provide(weighed.hashing))
-		const properties = yield* Effect.forEach(discovered, (found) =>
+		const grounds = yield* weighing.groundsUnder(config)
+		return yield* Effect.forEach(discovered, (found) =>
 			Effect.gen(function* () {
-				const closure = yield* weighed.jointOf(found.module)
-				const edits = yield* Effect.forEach(found.property.kills, (kill) =>
-					editOfKill(weighed.tree, kill)
-				).pipe(Effect.provide(weighed.hashing))
-				const killEdits = Arr.zip(found.property.kills, edits)
+				const closure = yield* modules.jointOf(found.module)
 				const { key, seed } = yield* searchKeyOf(found.id, closure, grounds, seeding).pipe(
-					Effect.provide(weighed.hashing)
+					Effect.provide(weighing.hashing)
 				)
-				return { found, closure, key, seed, killEdits } satisfies Weighed
+				return { found, closure, key, seed } satisfies Weighed
 			})
 		)
-		const verdicts = yield* verdictCacheAt(`${weighed.home}/verdicts`).pipe(
-			Effect.provide(weighed.hashing)
-		)
-		const notes = yield* notesAt(weighed.home).pipe(Effect.provide(weighed.hashing))
-		const digest = Context.get(weighed.hashing, Digest.Digest)
-		return {
-			repository,
-			packageRoot,
-			cache: verdicts,
-			verdicts: `${weighed.home}/verdicts`,
-			digest,
-			notes,
-			weighed: properties,
-			keyUnder: (one, edit) =>
-				weighed.editedOf(edit.file).pipe(
-					Option.map((file) => editKeyOf(one.found.id, one.closure, file, edit, grounds)),
-					Effect.transposeOption,
-					Effect.provide(weighed.hashing)
+	})
+
+/**
+ * A package's properties as their verdicts under edits are keyed (editKeyOf), in a weighing's repository: the cache,
+ * the key of a property's witnesses under an edit, none when the property was not weighed or the tree does not hold the
+ * edited file, and the edit a property's kill makes (editOfKill), none when it is stale.
+ */
+type EditWeighing = Readonly<{
+	cache: VerdictCache
+	keyOf: (id: PropertyId, edit: Edit) => Effect.Effect<Option.Option<VerdictKey>>
+	killEditOf: (id: PropertyId, kill: Kill) => Option.Option<Edit>
+}>
+
+/**
+ * The properties `discovered` of the package at `packageRoot` as their verdicts under edits are keyed (EditWeighing),
+ * in `weighing`'s repository: each file a kill of theirs names, and each of `mutated` (the files a command's operator
+ * mutants edit, paths from the repository root), read once and its closure hashed beside the properties' modules
+ * (modulesWeighedOf); each property's closure and its kills' edits by its id; and each joint closure of a property and
+ * an edited file joined once (editedJointOf), however many edits of the file are judged against it.
+ */
+const editWeighingOf = (
+	weighing: Weighing,
+	packageRoot: string,
+	config: RunnerConfig,
+	discovered: ReadonlyArray<Discovered>,
+	mutated: ReadonlyArray<string>
+) =>
+	Effect.gen(function* () {
+		const named = Arr.dedupe(
+			Arr.getSomes(
+				Arr.map(
+					[
+						...Arr.flatMap(discovered, (found) =>
+							Arr.map(found.property.kills, (kill) => kill.file)
+						),
+						...mutated
+					],
+					repoPathOf
 				)
-		} satisfies Weighing
+			)
+		)
+		const read = yield* Effect.forEach(named, (path) =>
+			Effect.map(
+				weighing.tree.read(path),
+				Option.map((bytes) => [path, new TextDecoder().decode(bytes)] as const)
+			)
+		)
+		const texts = new Map(Arr.getSomes(read))
+		const modules = yield* modulesWeighedOf(
+			weighing,
+			packageRoot,
+			config,
+			Arr.map(discovered, (found) => found.module),
+			[...texts.keys()]
+		)
+		const grounds = yield* weighing.groundsUnder(config)
+		const properties = yield* Effect.forEach(discovered, (found) =>
+			Effect.gen(function* () {
+				const closure = yield* modules.jointOf(found.module)
+				const edits = yield* Effect.forEach(found.property.kills, (kill) =>
+					editOfKill(texts, kill)
+				).pipe(Effect.provide(weighing.hashing))
+				return [found.id, { closure, killEdits: Arr.zip(found.property.kills, edits) }] as const
+			})
+		)
+		const weighed = new Map(properties)
+		const joints = new Map<string, Closure>()
+		const jointOf = (searched: Closure, edited: Closure) =>
+			Option.match(Option.fromUndefinedOr(joints.get(`${searched.hash}\0${edited.hash}`)), {
+				onSome: Effect.succeed,
+				onNone: () =>
+					Effect.tap(editedJointOf(searched, edited), (joint) =>
+						Effect.sync(() => joints.set(`${searched.hash}\0${edited.hash}`, joint))
+					)
+			})
+		return {
+			cache: weighing.cache,
+			keyOf: (id, edit) =>
+				Option.all({
+					one: Option.fromUndefinedOr(weighed.get(id)),
+					edited: Option.flatMap(repoPathOf(edit.file), modules.editedOf)
+				}).pipe(
+					Option.map(({ one, edited }) =>
+						Effect.map(jointOf(one.closure, edited), (joint) => editKeyOf(id, joint, edit, grounds))
+					),
+					Effect.transposeOption,
+					Effect.provide(weighing.hashing)
+				),
+			killEditOf: (id, kill) =>
+				Option.flatMap(Option.fromUndefinedOr(weighed.get(id)), (one) =>
+					Arr.findFirst(one.killEdits, ([own]) => own === kill).pipe(
+						Option.map(([, edit]) => edit),
+						Option.flatten
+					)
+				)
+		} satisfies EditWeighing
 	})
 
 /** A lookup of the cache's traces (runner/traces.ts), which weighs each read it is asked of once. */
@@ -621,7 +707,7 @@ const standsAt = (weighing: Weighing, lookup: TraceLookup, one: Weighed) =>
 			passed
 				? Effect.flatMap(verdictFileOf(weighing.verdicts, one.key), (placed) =>
 						traceStands(lookup, placed.file)
-					).pipe(Effect.provideService(Digest.Digest, weighing.digest))
+					).pipe(Effect.provide(weighing.hashing))
 				: Effect.succeed(false)
 		),
 		Effect.catchTag("VerdictCorrupt", (corrupt) =>
@@ -658,15 +744,16 @@ export const loadKeyingAt = (
 					AffectedRefused.make({ message: `${root} lies in no git repository` })
 				)
 			)
-			const weighed = yield* modulesWeighedOf(grounds.packageRoot, repository, config, modules, [])
+			const weighing = yield* weighingOf(repository)
+			const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
 			const keys = yield* Effect.forEach(modules, (module) =>
 				Effect.map(weighed.jointOf(module), (closure) => ({
 					module,
 					key: { module, closure: closure.hash }
 				}))
 			)
-			const cache = yield* loadCacheAt(`${weighed.home}/loads`).pipe(
-				Effect.provide(weighed.hashing)
+			const cache = yield* loadCacheAt(`${weighing.home}/loads`).pipe(
+				Effect.provide(weighing.hashing)
 			)
 			return { kind: "keyed", cache, keys } satisfies LoadKeying
 		})
@@ -685,8 +772,8 @@ type CachedKill = Readonly<{ property: PropertyId; kill: Kill }>
 /**
  * A package's verdicts under edits (cache.ts Edit), a kill's or an operator mutant's alike: `red` answers whether the
  * cache holds the red of a property's witnesses under an edit, at the property's closure, and `record` keeps a judged
- * one, a red as a pass of its key and anything else as a failure. With no weighing (no git repository, no lockfile, a
- * closure that would not hash) nothing is answered and nothing recorded.
+ * one, a red as a pass of its key and anything else as a failure. With no verdict key (no git repository, no lockfile,
+ * a closure that would not hash) nothing is answered and nothing recorded (noVerdicts).
  */
 export type EditVerdicts = Readonly<{
 	red: (id: PropertyId, edit: Edit) => Effect.Effect<boolean, VerdictCacheUnusable>
@@ -724,95 +811,80 @@ export const withKills = (property: Property, kills: ReadonlyArray<Kill>): Prope
 		ready: property.ready
 	})
 
-/** The verdicts under edits of a weighing, or none to keep. */
-const editVerdictsOf = (weighing: Option.Option<Weighing>): EditVerdicts => {
-	const keyOf = (id: PropertyId, edit: Edit) =>
-		Option.match(weighing, {
-			onNone: () => Effect.succeedNone,
-			onSome: (weighed) =>
-				Arr.findFirst(weighed.weighed, (one) => one.found.id === id).pipe(
-					Option.map((one) => weighed.keyUnder(one, edit)),
-					Effect.transposeOption,
-					Effect.map(Option.flatten)
-				)
-		})
-	const cache = Option.map(weighing, (weighed) => weighed.cache)
-	return {
-		red: (id, edit) =>
-			Effect.gen(function* () {
-				const key = yield* keyOf(id, edit)
-				if (Option.isNone(key) || Option.isNone(cache)) {
-					return false
-				}
-				return yield* cache.value
-					.passed(key.value)
-					.pipe(Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false)))
-			}),
-		record: (id, edit, red) =>
-			Effect.gen(function* () {
-				const key = yield* keyOf(id, edit)
-				if (Option.isSome(key) && Option.isSome(cache)) {
-					yield* cache.value.record(key.value, red ? "passed" : "failed")
-				}
+/** The verdicts under edits of an edit weighing: each read and kept under its edit's key, an edit that keys nothing neither. */
+const editVerdictsOf = (weighing: EditWeighing): EditVerdicts => ({
+	red: (id, edit) =>
+		Effect.flatMap(
+			weighing.keyOf(id, edit),
+			Option.match({
+				onNone: () => Effect.succeed(false),
+				onSome: (key) =>
+					weighing.cache
+						.passed(key)
+						.pipe(Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false)))
 			})
-	}
-}
-
-/** The kill verdicts of a weighing, each kill answered and recorded under its edit's key, or none to keep. */
-const killVerdictsOf = (weighing: Option.Option<Weighing>): KillVerdicts => {
-	const edits = editVerdictsOf(weighing)
-	const killEdit = (id: PropertyId, kill: Kill): Option.Option<Edit> =>
-		Option.flatMap(weighing, (weighed) =>
-			Option.flatMap(
-				Arr.findFirst(weighed.weighed, (one) => one.found.id === id),
-				(one) =>
-					Arr.findFirst(one.killEdits, ([own]) => own === kill).pipe(
-						Option.map(([, edit]) => edit),
-						Option.flatten
-					)
-			)
+		),
+	record: (id, edit, red) =>
+		Effect.flatMap(
+			weighing.keyOf(id, edit),
+			Option.match({
+				onNone: () => Effect.void,
+				onSome: (key) => weighing.cache.record(key, red ? "passed" : "failed")
+			})
 		)
-	return {
-		split: <S extends Readonly<{ id: PropertyId; property: Property }>>(
-			subjects: ReadonlyArray<S>
-		) =>
-			Effect.gen(function* () {
-				const fresh: Array<S> = []
-				const cached: Array<CachedKill> = []
-				for (const found of subjects) {
-					const remaining: Array<Kill> = []
-					for (const kill of found.property.kills) {
-						const edit = killEdit(found.id, kill)
-						const answered = Option.isSome(edit) && (yield* edits.red(found.id, edit.value))
-						if (answered) {
-							cached.push({ property: found.id, kill })
-						} else {
-							remaining.push(kill)
-						}
-					}
-					if (Arr.isReadonlyArrayNonEmpty(remaining)) {
-						fresh.push({ ...found, property: withKills(found.property, remaining) })
+})
+
+/**
+ * The kill verdicts of a package: each kill answered and recorded through `edits` under the edit `killEdit` says it
+ * makes, a kill that makes none (a stale one) neither.
+ */
+const killVerdictsOf = (
+	edits: EditVerdicts,
+	killEdit: (id: PropertyId, kill: Kill) => Option.Option<Edit>
+): KillVerdicts => ({
+	split: <S extends Readonly<{ id: PropertyId; property: Property }>>(subjects: ReadonlyArray<S>) =>
+		Effect.gen(function* () {
+			const fresh: Array<S> = []
+			const cached: Array<CachedKill> = []
+			for (const found of subjects) {
+				const remaining: Array<Kill> = []
+				for (const kill of found.property.kills) {
+					const edit = killEdit(found.id, kill)
+					const answered = Option.isSome(edit) && (yield* edits.red(found.id, edit.value))
+					if (answered) {
+						cached.push({ property: found.id, kill })
+					} else {
+						remaining.push(kill)
 					}
 				}
-				return { fresh, cached }
-			}),
-		record: (judged) =>
-			Effect.forEach(
-				judged,
-				(one) =>
-					Option.match(killEdit(one.property, one.kill), {
-						onNone: () => Effect.void,
-						onSome: (edit) => edits.record(one.property, edit, one.verdict.kind === "killed")
-					}),
-				{ discard: true }
-			)
-	}
+				if (Arr.isReadonlyArrayNonEmpty(remaining)) {
+					fresh.push({ ...found, property: withKills(found.property, remaining) })
+				}
+			}
+			return { fresh, cached }
+		}),
+	record: (judged) =>
+		Effect.forEach(
+			judged,
+			(one) =>
+				Option.match(killEdit(one.property, one.kill), {
+					onNone: () => Effect.void,
+					onSome: (edit) => edits.record(one.property, edit, one.verdict.kind === "killed")
+				}),
+			{ discard: true }
+		)
+})
+
+/** The verdicts under edits of a package with no verdict key: none answered, none kept. */
+const NO_EDIT_VERDICTS: EditVerdicts = {
+	red: () => Effect.succeed(false),
+	record: () => Effect.void
 }
 
 /** The verdicts of a package with no verdict key: nothing answered, nothing kept. */
 export const noVerdicts: Readonly<{ kills: KillVerdicts; edits: EditVerdicts }> = {
-	kills: killVerdictsOf(Option.none()),
-	edits: editVerdictsOf(Option.none())
+	kills: killVerdictsOf(NO_EDIT_VERDICTS, () => Option.none()),
+	edits: NO_EDIT_VERDICTS
 }
 
 /**
@@ -829,20 +901,23 @@ export const verdictsAt = (
 ) =>
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
-		const edited = [
-			...Arr.flatMap(discovered, (found) => Arr.map(found.property.kills, (kill) => kill.file)),
-			...mutated
-		]
 		const weighing = yield* Option.match(grounds.repository, {
 			onNone: () => Effect.succeedNone,
 			onSome: (repository) =>
-				Effect.option(
-					weighingOf(grounds.packageRoot, repository, config, discovered, edited, {
-						kind: "derived"
-					})
+				weighingOf(repository).pipe(
+					Effect.flatMap((weighed) =>
+						editWeighingOf(weighed, grounds.packageRoot, config, discovered, mutated)
+					),
+					Effect.option
 				)
 		})
-		return { kills: killVerdictsOf(weighing), edits: editVerdictsOf(weighing) }
+		return Option.match(weighing, {
+			onNone: () => noVerdicts,
+			onSome: (weighed) => {
+				const edits = editVerdictsOf(weighed)
+				return { kills: killVerdictsOf(edits, weighed.killEditOf), edits }
+			}
+		})
 	})
 
 /**
@@ -983,6 +1058,7 @@ const answersForItsKey = (outcome: RunOutcome, id: PropertyId): boolean =>
  */
 const recorded = (
 	weighing: Weighing,
+	notes: Notes,
 	due: ReadonlyArray<Weighed>,
 	outcome: RunOutcome,
 	began: number
@@ -990,9 +1066,7 @@ const recorded = (
 	Effect.gen(function* () {
 		const placed = yield* Effect.forEach(due, (one) =>
 			Effect.map(
-				verdictFileOf(weighing.verdicts, one.key).pipe(
-					Effect.provideService(Digest.Digest, weighing.digest)
-				),
+				verdictFileOf(weighing.verdicts, one.key).pipe(Effect.provide(weighing.hashing)),
 				(place) => ({
 					one,
 					record: place.file,
@@ -1013,7 +1087,7 @@ const recorded = (
 					: Result.failVoid
 			),
 			new Map<string, Standing>()
-		).pipe(Effect.provideService(Digest.Digest, weighing.digest))
+		).pipe(Effect.provide(weighing.hashing))
 		yield* Effect.forEach(
 			placed,
 			(each) =>
@@ -1036,7 +1110,7 @@ const recorded = (
 								weighing.cache.record(each.one.key, "failed"),
 								tracesRemoved(each.record)
 							),
-					weighing.notes.kept(
+					notes.kept(
 						each.one.found.id,
 						Arr.map(each.runs, (ran) => ran.observed)
 					)
@@ -1101,7 +1175,12 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			Effect.fromOption,
 			Effect.mapError(() => AffectedRefused.make({ message: `${root} lies in no git repository` })),
 			Effect.flatMap((repository) =>
-				weighingOf(grounds.packageRoot, repository, config, discovered, [], seeding)
+				Effect.flatMap(weighingOf(repository), (weighed) =>
+					Effect.map(
+						searchesOf(weighed, grounds.packageRoot, config, discovered, seeding),
+						(searched) => ({ weighed, searched })
+					)
+				)
 			),
 			Effect.result
 		)
@@ -1111,21 +1190,19 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 				why: Inspectable.toStringUnknown(weighing.failure, 0)
 			} satisfies RunKeying
 		}
-		const weighed = weighing.success
+		const { weighed, searched } = weighing.success
+		const notes = yield* notesAt(weighed.home).pipe(Effect.provide(weighed.hashing))
 		const began = yield* runBegan(weighed.verdicts)
 		const lookup = traceLookupOf(weighed.repository, weighed.verdicts)
-		const answered = yield* Effect.forEach(weighed.weighed, (one) =>
+		const answered = yield* Effect.forEach(searched, (one) =>
 			Effect.map(standsAt(weighed, lookup, one), (passed) => ({ one, passed }))
 		)
 		const due = Arr.filterMap(answered, ({ one, passed }) =>
 			passed ? Result.failVoid : Result.succeed(one)
 		)
-		const seeds = new Map(Arr.map(weighed.weighed, (one) => [one.found.id, one.seed] as const))
+		const seeds = new Map(Arr.map(searched, (one) => [one.found.id, one.seed] as const))
 		const conducted = yield* Effect.forEach(due, (one) =>
-			Effect.map(
-				weighed.notes.conductOf(one.found.id),
-				(conduct) => [one.found.id, conduct] as const
-			)
+			Effect.map(notes.conductOf(one.found.id), (conduct) => [one.found.id, conduct] as const)
 		)
 		const conducts = new Map(conducted)
 
@@ -1140,7 +1217,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 					() => new Error(`${id} runs with no key weighed for it`)
 				),
 			conductOf: (id) => conducts.get(id) ?? "clean",
-			record: (outcome) => recorded(weighed, due, outcome, began)
+			record: (outcome) => recorded(weighed, notes, due, outcome, began)
 		} satisfies RunKeying
 	})
 
@@ -1179,23 +1256,24 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 				`${ref} names no commit or tree`
 			)
 			const changed = yield* changedSince(repository, base)
-			const weighingAt = (runnerRoot: string) =>
+			const weighing = yield* weighingOf(repository)
+			const searchedAt = (runnerRoot: string) =>
 				Effect.flatMap(loadPackage(runnerRoot, []), ({ config, discovered }) =>
-					weighingOf(runnerRoot, repository, config, discovered, [], { kind: "derived" })
+					searchesOf(weighing, runnerRoot, config, discovered, { kind: "derived" })
 				)
-			const own = yield* weighingAt(grounds.packageRoot)
+			const own = yield* searchedAt(grounds.packageRoot)
 			const runners = yield* runnersAt(grounds.packageRoot)
 			const nested = yield* Effect.forEach(runners, (runner) =>
-				Effect.map(weighingAt(`${grounds.packageRoot}/${runner}`), (weighing) => ({
+				Effect.map(searchedAt(`${grounds.packageRoot}/${runner}`), (searched) => ({
 					runner,
-					weighing
+					searched
 				}))
 			)
-			const lookup = traceLookupOf(repository, own.verdicts)
+			const lookup = traceLookupOf(repository, weighing.verdicts)
 			const properties = [
-				...Arr.map(own.weighed, (one) => footprintOf(own, lookup, one, one.found.id)),
-				...Arr.flatMap(nested, ({ runner, weighing }) =>
-					Arr.map(weighing.weighed, (one) =>
+				...Arr.map(own, (one) => footprintOf(weighing, lookup, one, one.found.id)),
+				...Arr.flatMap(nested, ({ runner, searched }) =>
+					Arr.map(searched, (one) =>
 						footprintOf(weighing, lookup, one, PropertyId(`${runner}/${one.found.id}`))
 					)
 				)
