@@ -4,7 +4,7 @@ import { wordsOf } from "#random.ts"
 import { ClosureAnswer } from "#runner/closure-hash.ts"
 import type { Limits } from "#runner/limits.ts"
 import { RUNNER_READ_KINDS } from "#runner/strace.ts"
-import { Overrun } from "#runner/work.ts"
+import { Helper, Overrun } from "#runner/work.ts"
 import {
 	type Chooser,
 	forcedChooser,
@@ -869,7 +869,7 @@ export const ToWorker = Schema.Union([
 	Schema.Struct({
 		kind: Schema.Literal("runs"),
 		values: Schema.Array(RunValue),
-		helpers: Schema.Array(Schema.Struct({ pid: Schema.String, started: Schema.Finite }))
+		helpers: Schema.Array(Helper)
 	}),
 	Schema.Struct({
 		kind: Schema.Literal("evaluate"),

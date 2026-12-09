@@ -78,8 +78,8 @@ export const searchAllocatorIsHung = property.exhaust(finite(runaways), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst spent = now.cpu - now.runtime - (began.cpu - began.runtime)\n",
-			replacement: "\tconst spent = now.runtime - began.runtime\n",
+			original: "\tconst own = cpuMinus(main.cpu, main.runtime)\n",
+			replacement: "\tconst own = main.runtime\n",
 			why: "The CPU leg reads only the runtime's own threads, so a case's main thread spends no budget, and an allocator that keeps its collector busy beside it runs past its limit, working in every window; the allocator property fails."
 		}
 	]

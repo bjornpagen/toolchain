@@ -117,15 +117,14 @@ export const aReadyingsVerdictIsTheSameAtEveryLoad = property.exhaust(loadeds, {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\tcpu: ticks(PROC.user) + ticks(PROC.childrenUser),\n",
-			replacement:
-				"\t\tcpu:\n\t\t\tticks(PROC.user) + ticks(PROC.system) + ticks(PROC.childrenUser) + ticks(PROC.childrenSystem),\n",
+			original: "\t\tcpu: Arr.reduce(read, 0, (total, { proc }) => total + workOf(proc.stat)),\n",
+			replacement: "\t\tcpu: Arr.reduce(read, 0, (total, { moving }) => total + moving.ran),\n",
 			why: "A live descendant's budget counts what the kernel ran for it, as it did (den's slice clone at load ~600, its 31 s open over its 220 s budget): a child's kernel work under load spends the readying's budget; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\twork: field(PROC.childrenUser),\n",
-			replacement: "\twork: reapedOf(field),\n",
+			original: "\twork: stat.childrenUser,\n",
+			replacement: "\twork: reapedOf(stat),\n",
 			why: "A reaped child's work counts what the kernel ran for it, as it did: a child started synchronously whose kernel work is the machine's spends the readying's budget; the property fails."
 		}
 	]

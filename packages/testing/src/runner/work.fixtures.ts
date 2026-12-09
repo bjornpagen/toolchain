@@ -10,6 +10,7 @@ import {
 	Order,
 	String as Str
 } from "effect"
+import { type Cpu, noCpu } from "#cpu.ts"
 import { array, element, finite, type Gen, int, map } from "#gen.ts"
 import {
 	boundOver,
@@ -27,15 +28,22 @@ import { type Limits, runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { fullRun, type InnerRun } from "#runner/search.fixtures.ts"
 import {
+	BootMillis,
 	type Bound,
 	deadlineBound,
+	type Effort,
+	effortOf,
+	freshWindow,
+	helpersStated,
 	JUDGED,
+	type Moving,
 	ownCpu,
 	progressOver,
 	type Reading,
 	readingOf,
+	type StallWindow,
+	type Standing,
 	standingOf,
-	type Stir,
 	TICK_MILLIS,
 	type TreeWork
 } from "#runner/work.ts"
@@ -398,7 +406,7 @@ const wakingChild = Effect.acquireRelease(
 /**
  * A need whose open starts a child that wakes on a timer (wakingChild) and leaves it running, so the child is its
  * worker's helper (runner/opening.ts helpersStated), as an idle worker or a server a need starts is: its CPU carried, its
- * waits to run its case's stir, and its start spent outside any case. Started inside the case, its start's CPU, its
+ * waits to run its case's to take out of its windows, and its start spent outside any case. Started inside the case, its start's CPU, its
  * Node's 0.2 to 0.4 s, spent the case's whole budget of 0.1 or 0.3 s, so wakingTreeIsHung's case was hung on its CPU leg
  * and no kill of its stall leg reached it (lane TOOLCHAIN2's kill census at 0d007fc1: "its process tree spent 0.2 s of
  * CPU, its budget 0.1 s").
@@ -435,26 +443,31 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
 
 /**
  * What a work's processes did in a window beside its judged process's CPU, which spent nothing (runner/work.ts
- * queuedBetween, wroteBetween, busiestBetween, membersChanged): nothing, so the window is stalled; a child woke and
- * waited to run a little, by the least a counter moves, a stall still; a thread waited to run for the window's whole
- * progress and slept the rest, the waits of its wake-ups under load, a stall still, since a wait to run is time it could
- * not run and never a move; a child waited to run for all the window's wall time, the machine starving it, so the window
- * holds no time it could have run and is working; a child wrote the least to storage, working too; a holder carrying
- * its backend's wait worked progress, working, or a tick short of it, a stall; its runtime's own threads worked, a
- * stall; each of its forty processes moved a tick short of progress, their sum far past it, a stall, since the busiest
- * decides; a child moved progress, working; a child started or one ended, working; a process first named carrying its
- * backend's wait, whose CPU before its naming nothing read, working.
+ * queuedBetween, wroteBetween, busiestBetween, membersChanged, effortOf): nothing, so the window is stalled; a child
+ * woke and waited to run a little, by the least a counter moves, a stall still; a thread waited to run for the window's
+ * whole progress and slept the rest, the waits of its wake-ups under load, a stall still, since a wait to run is time it
+ * could not run and never a move; a child waited to run for all the window's wall time, the machine starving it, so the
+ * window holds no time it could have run and is working; each of its forty processes waited to run a thirtieth of the
+ * window, their sum past its wall time, a stall, since the longest-waiting decides; a child wrote the least to storage,
+ * working too; a holder carrying its backend's wait worked progress, working, or a tick short of it, a stall; its
+ * runtime's own threads worked, a stall, or spent twice its budget, a stall, none of it the case's; its runtime's
+ * threads ran in the kernel while its case spent its budget in user time, spent, since its budget is its user time
+ * less theirs; each of its forty processes moved a tick short of progress, their sum far past it, a stall, since the
+ * busiest decides; a child moved progress, working; a child started or one ended, working; a process first named
+ * carrying its backend's wait, whose CPU before its naming nothing read, working.
  */
 type OtherMove =
 	| "none"
 	| "a child woke and waited a little"
 	| "a thread waited to run for progress and slept the rest"
 	| "a child waited to run all the window"
+	| "each of its many processes waited to run a little"
 	| "a child wrote"
 	| "a holder of its backend's lock worked"
 	| "a holder of its backend's lock worked short of progress"
 	| "its runtime's threads worked"
 	| "its runtime's threads spent past its budget"
+	| "its runtime's threads ran in the kernel while its case spent its budget"
 	| "each of its many processes moved short of progress"
 	| "a child moved progress"
 	| "a child started"
@@ -469,11 +482,13 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"a child woke and waited a little",
 			"a thread waited to run for progress and slept the rest",
 			"a child waited to run all the window",
+			"each of its many processes waited to run a little",
 			"a child wrote",
 			"a holder of its backend's lock worked",
 			"a holder of its backend's lock worked short of progress",
 			"its runtime's threads worked",
 			"its runtime's threads spent past its budget",
+			"its runtime's threads ran in the kernel while its case spent its budget",
 			"each of its many processes moved short of progress",
 			"a child moved progress",
 			"a child started",
@@ -492,132 +507,11 @@ const WINDOW_PROGRESS = 10
 /** A drawn window's wall time: two deadlines, so a window that waited to run a little still holds a whole deadline. */
 const WINDOW_WALL = 2 * WINDOW_DEADLINE
 
-/**
- * A window of a work whose own process spent no CPU, two deadlines of wall time, its two readings, `move` the one thing
- * that moved between them: what standingOf judges at its second reading.
- */
-export const windowOf = (
-	move: OtherMove
-): Readonly<{ window: Reading; now: Reading; bound: Bound }> => {
-	const quiet: Stir = { queued: 10, written: 10 }
-	const window: Reading = {
-		wall: 0,
-		cpu: 5,
-		waited: 0,
-		holding: [],
-		stir: quiet,
-		carried: 3,
-		runtime: 0,
-		moving: new Map([
-			[JUDGED, 5],
-			[CHILD, 0],
-			[HOLDER, 3],
-			...Arr.map(MANY, (key) => [key, 0] as const)
-		]),
-		members: new Set([JUDGED, CHILD, HOLDER, ...MANY])
-	}
-	const moved = (key: string, by: number): ReadonlyMap<string, number> =>
-		new Map([...window.moving, [key, (window.moving.get(key) ?? 0) + by]])
-	const later: Reading = { ...window, wall: WINDOW_WALL }
-	const stirred = (stir: Stir): Readonly<{ window: Reading; now: Reading; bound: Bound }> => ({
-		window,
-		now: { ...later, stir },
-		bound: deadlineBound(WINDOW_DEADLINE)
-	})
-	switch (move) {
-		case "none":
-			return stirred(quiet)
-		case "a child woke and waited a little":
-			return stirred({ ...quiet, queued: quiet.queued + 1 })
-		case "a thread waited to run for progress and slept the rest":
-			return stirred({ ...quiet, queued: quiet.queued + WINDOW_PROGRESS })
-		case "a child waited to run all the window":
-			return stirred({ ...quiet, queued: quiet.queued + WINDOW_WALL })
-		case "a child wrote":
-			return stirred({ ...quiet, written: quiet.written + 1 })
-		case "a holder of its backend's lock worked":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					carried: window.carried + WINDOW_PROGRESS,
-					moving: moved(HOLDER, WINDOW_PROGRESS)
-				}
-			}
-		case "a holder of its backend's lock worked short of progress":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					carried: window.carried + WINDOW_PROGRESS - 1,
-					moving: moved(HOLDER, WINDOW_PROGRESS - 1)
-				}
-			}
-		case "its runtime's threads worked":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					cpu: window.cpu + 4 * WINDOW_PROGRESS,
-					runtime: window.runtime + 4 * WINDOW_PROGRESS,
-					moving: moved(JUDGED, 4 * WINDOW_PROGRESS)
-				}
-			}
-		case "its runtime's threads spent past its budget":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					cpu: window.cpu + 2 * WINDOW_DEADLINE,
-					runtime: window.runtime + 2 * WINDOW_DEADLINE,
-					moving: moved(JUDGED, 2 * WINDOW_DEADLINE)
-				}
-			}
-		case "each of its many processes moved short of progress":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					cpu: window.cpu + MANY.length * (WINDOW_PROGRESS - 1),
-					moving: new Map([
-						...window.moving,
-						...Arr.map(MANY, (key) => [key, WINDOW_PROGRESS - 1] as const)
-					])
-				}
-			}
-		case "a child moved progress":
-			return {
-				...stirred(quiet),
-				now: { ...later, cpu: window.cpu + WINDOW_PROGRESS, moving: moved(CHILD, WINDOW_PROGRESS) }
-			}
-		case "a child started":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					moving: new Map([...window.moving, [STARTED, 0]]),
-					members: new Set([...window.members, STARTED])
-				}
-			}
-		case "a child ended":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					members: new Set(Arr.filter(Arr.fromIterable(window.members), (key) => key !== CHILD))
-				}
-			}
-		case "a carrier of its backend's wait was first named":
-			return {
-				...stirred(quiet),
-				now: {
-					...later,
-					moving: new Map([...window.moving, [NAMED, 0]]),
-					members: new Set([...window.members, NAMED])
-				}
-			}
-	}
-}
+/** A work's judged process as a reading reads it (runner/work.ts effortOf): its CPU, its waits to run, its runtime's. */
+type Judged = Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>
+
+/** A drawn window's judged process at its first reading: a little CPU and a little wait to run, its runtime's none. */
+const QUIET_JUDGED: Judged = { cpu: { work: 5, ran: 5 }, queued: 10, runtime: noCpu }
 
 /**
  * The keys of a drawn window's processes beside its judged one: a child, a holder carrying its wait, a child started, a
@@ -630,6 +524,231 @@ const NAMED = "301@20"
 
 /** The keys of a drawn window's forty processes that each wake now and then, as forty idle event loops do. */
 const MANY: ReadonlyArray<string> = Array.from({ length: 40 }, (_, at) => `${String(400 + at)}@10`)
+
+/** No move of one process (runner/work.ts Moving). */
+const still: Moving = { ran: 0, queued: 0 }
+
+/**
+ * A drawn window's other processes at its first reading (Effort): a child, a holder carrying its backend's wait and
+ * forty processes that each wake now and then, each its count, and the bytes they wrote.
+ */
+const QUIET_OTHERS: Effort = {
+	cpu: 0,
+	written: 10,
+	carried: 3,
+	moving: new Map([
+		[CHILD, still],
+		[HOLDER, { ran: 3, queued: 0 }],
+		...Arr.map(MANY, (key) => [key, still] as const)
+	]),
+	members: new Set([CHILD, HOLDER, ...MANY])
+}
+
+/** A reading at `wall` of a work whose judged process and other processes read `judged` and `others`. */
+const windowReading = (wall: number, judged: Judged, others: Effort): Reading => ({
+	...effortOf(judged, [others]),
+	wall,
+	waited: 0,
+	holding: []
+})
+
+/**
+ * The quiet other processes (QUIET_OTHERS) with each of `keys` having moved by `by` (Moving) since the window's first
+ * reading.
+ */
+const othersMoved = (keys: ReadonlyArray<string>, by: Moving): Effort => ({
+	...QUIET_OTHERS,
+	moving: new Map([
+		...QUIET_OTHERS.moving,
+		...Arr.map(keys, (key) => {
+			const was = QUIET_OTHERS.moving.get(key) ?? still
+			return [key, { ran: was.ran + by.ran, queued: was.queued + by.queued }] as const
+		})
+	])
+})
+
+/**
+ * A window of a work whose own process spent no CPU, two deadlines of wall time, begun at its first reading (`began`,
+ * its window fresh from it), `move` the one thing that moved by its second (`now`): what standingOf judges there.
+ */
+export const windowOf = (
+	move: OtherMove
+): Readonly<{ began: Reading; window: StallWindow; now: Reading; bound: Bound }> => {
+	const began = windowReading(0, QUIET_JUDGED, QUIET_OTHERS)
+	const judgedAt = (judged: Judged, others: Effort) => ({
+		began,
+		window: freshWindow(began),
+		now: windowReading(WINDOW_WALL, judged, others),
+		bound: deadlineBound(WINDOW_DEADLINE)
+	})
+	const at = (others: Effort) => judgedAt(QUIET_JUDGED, others)
+	const ran = (caseWork: number, runtime: Cpu): Judged => ({
+		cpu: {
+			work: QUIET_JUDGED.cpu.work + caseWork + runtime.work,
+			ran: QUIET_JUDGED.cpu.ran + caseWork + runtime.ran
+		},
+		queued: QUIET_JUDGED.queued,
+		runtime
+	})
+	switch (move) {
+		case "none":
+			return at(QUIET_OTHERS)
+		case "a child woke and waited a little":
+			return at(othersMoved([CHILD], { ran: 0, queued: 1 }))
+		case "a thread waited to run for progress and slept the rest":
+			return judgedAt(
+				{ ...QUIET_JUDGED, queued: QUIET_JUDGED.queued + WINDOW_PROGRESS },
+				QUIET_OTHERS
+			)
+		case "a child waited to run all the window":
+			return at(othersMoved([CHILD], { ran: 0, queued: WINDOW_WALL }))
+		case "each of its many processes waited to run a little":
+			return at(othersMoved(MANY, { ran: 0, queued: WINDOW_WALL / 30 }))
+		case "a child wrote":
+			return at({ ...QUIET_OTHERS, written: QUIET_OTHERS.written + 1 })
+		case "a holder of its backend's lock worked":
+			return at({
+				...othersMoved([HOLDER], { ran: WINDOW_PROGRESS, queued: 0 }),
+				carried: QUIET_OTHERS.carried + WINDOW_PROGRESS
+			})
+		case "a holder of its backend's lock worked short of progress":
+			return at({
+				...othersMoved([HOLDER], { ran: WINDOW_PROGRESS - 1, queued: 0 }),
+				carried: QUIET_OTHERS.carried + WINDOW_PROGRESS - 1
+			})
+		case "its runtime's threads worked":
+			return judgedAt(ran(0, { work: 4 * WINDOW_PROGRESS, ran: 4 * WINDOW_PROGRESS }), QUIET_OTHERS)
+		case "its runtime's threads spent past its budget":
+			return judgedAt(ran(0, { work: 2 * WINDOW_DEADLINE, ran: 2 * WINDOW_DEADLINE }), QUIET_OTHERS)
+		case "its runtime's threads ran in the kernel while its case spent its budget":
+			return judgedAt(ran(WINDOW_DEADLINE, { work: 0, ran: WINDOW_DEADLINE / 2 }), QUIET_OTHERS)
+		case "each of its many processes moved short of progress":
+			return at({
+				...othersMoved(MANY, { ran: WINDOW_PROGRESS - 1, queued: 0 }),
+				cpu: MANY.length * (WINDOW_PROGRESS - 1)
+			})
+		case "a child moved progress":
+			return at({
+				...othersMoved([CHILD], { ran: WINDOW_PROGRESS, queued: 0 }),
+				cpu: WINDOW_PROGRESS
+			})
+		case "a child started":
+			return at({
+				...QUIET_OTHERS,
+				moving: new Map([...QUIET_OTHERS.moving, [STARTED, still]]),
+				members: new Set([...QUIET_OTHERS.members, STARTED])
+			})
+		case "a child ended":
+			return at({
+				...QUIET_OTHERS,
+				moving: new Map(
+					Arr.filter(Arr.fromIterable(QUIET_OTHERS.moving), ([key]) => key !== CHILD)
+				),
+				members: new Set(Arr.filter(Arr.fromIterable(QUIET_OTHERS.members), (key) => key !== CHILD))
+			})
+		case "a carrier of its backend's wait was first named":
+			return at({
+				...QUIET_OTHERS,
+				moving: new Map([...QUIET_OTHERS.moving, [NAMED, still]]),
+				members: new Set([...QUIET_OTHERS.members, NAMED])
+			})
+	}
+}
+
+/**
+ * What a guard's windows did over a few readings of a work (runner/work.ts standingOf, carrying its window from one
+ * reading to the next as a guard does): a process first counted at one reading and gone by the next, its CPU read by
+ * none, each a sign; the judged process moved progress at one reading and stood still after it; or its process waited
+ * to run all through a declared wait, so the window it carries is never less than empty.
+ */
+export type WindowStory =
+	| "a process joined the window and left it"
+	| "it moved, then stood still"
+	| "it waited to run inside a declared wait"
+
+/** Every story, one case each. */
+export const windowStories: Gen<WindowStory> = (source) =>
+	source.draw(
+		element([
+			"a process joined the window and left it",
+			"it moved, then stood still",
+			"it waited to run inside a declared wait"
+		] as const)
+	)
+
+/** A process a story's work counts beside its judged one for a reading or two. */
+const JOINED = "500@20"
+
+/**
+ * A story's readings judged one after another under a stall window of WINDOW_DEADLINE and a budget no reading reaches,
+ * each window carried to the next reading as a guard carries it: each standing's kind, a working one's stated as read
+ * again past its stall window where its next reading is further off than one.
+ */
+export const storyJudged = (story: WindowStory): ReadonlyArray<string> => {
+	const bound = boundOver(1_000_000, WINDOW_DEADLINE)
+	const reading = (
+		wall: number,
+		over: Partial<Pick<Reading, "waited" | "moving" | "members">>
+	): Reading => ({
+		cpu: 0,
+		written: 0,
+		carried: 0,
+		moving: new Map([[JUDGED, still]]),
+		members: new Set([JUDGED]),
+		wall,
+		waited: 0,
+		holding: [],
+		...over
+	})
+	const began = reading(0, {})
+	const readings = ((): ReadonlyArray<Reading> => {
+		switch (story) {
+			case "a process joined the window and left it":
+				return [
+					reading(WINDOW_DEADLINE / 2, {
+						moving: new Map([
+							[JUDGED, still],
+							[JOINED, still]
+						]),
+						members: new Set([JUDGED, JOINED])
+					}),
+					reading(1.5 * WINDOW_DEADLINE, {})
+				]
+			case "it moved, then stood still": {
+				const moved = new Map([[JUDGED, { ran: 5 * WINDOW_PROGRESS, queued: 0 }]])
+				return [
+					reading(WINDOW_DEADLINE / 2, { moving: moved }),
+					reading(WINDOW_DEADLINE, { moving: moved }),
+					reading(1.5 * WINDOW_DEADLINE, { moving: moved })
+				]
+			}
+			case "it waited to run inside a declared wait":
+				return [
+					reading(WINDOW_DEADLINE / 2, {
+						waited: WINDOW_DEADLINE / 2,
+						moving: new Map([[JUDGED, { ran: 0, queued: WINDOW_DEADLINE / 2 }]])
+					})
+				]
+		}
+	})()
+	const start: readonly [StallWindow, ReadonlyArray<string>] = [freshWindow(began), []]
+	const [, kinds] = Arr.reduce(readings, start, ([window, judged], now) => {
+		const standing: Standing = standingOf({ began, window, now, bound })
+		if (standing.kind !== "working") {
+			return [window, Arr.append(judged, standing.kind)] as const
+		}
+		return [
+			standing.window,
+			Arr.append(
+				judged,
+				standing.readAgainAt - now.wall > WINDOW_DEADLINE
+					? "working, read again past its stall window"
+					: "working"
+			)
+		] as const
+	})
+	return kinds
+}
 
 /**
  * A thread that only waits, as a stall window's readings hold it: its deadline, the wall time of its window and the part
@@ -665,37 +784,68 @@ export const waitingThreads: Gen<WaitingThread> = (source) => {
 	return { deadline, wall, waited, moved, queued, starved }
 }
 
-/** A waiting thread's window, its two readings, as standingOf judges it at its second. */
+/**
+ * A waiting thread's window, begun at its first reading (`began`, its window fresh from it), as standingOf judges it at
+ * its second (`now`).
+ */
 export const waitingWindowOf = (
 	thread: WaitingThread
-): Readonly<{ window: Reading; now: Reading; bound: Bound }> => {
-	const window: Reading = {
+): Readonly<{ began: Reading; window: StallWindow; now: Reading; bound: Bound }> => {
+	const began: Reading = {
 		wall: 0,
 		cpu: 7,
 		waited: 0,
 		holding: [],
-		stir: { queued: 3, written: 4 },
+		written: 4,
 		carried: 0,
-		runtime: 0,
-		moving: new Map([[JUDGED, 7]]),
+		moving: new Map([[JUDGED, { ran: 7, queued: 3 }]]),
 		members: new Set([JUDGED])
 	}
 	return {
-		window,
+		began,
+		window: freshWindow(began),
 		now: {
+			...began,
 			wall: thread.wall,
-			cpu: window.cpu + thread.moved,
+			cpu: began.cpu + thread.moved,
 			waited: thread.waited,
-			holding: [],
-			stir: { queued: window.stir.queued + thread.queued, written: window.stir.written },
-			carried: window.carried,
-			runtime: window.runtime,
-			moving: new Map([[JUDGED, 7 + thread.moved]]),
-			members: window.members
+			moving: new Map([[JUDGED, { ran: 7 + thread.moved, queued: 3 + thread.queued }]])
 		},
 		bound: deadlineBound(thread.deadline)
 	}
 }
+
+/**
+ * A helper a need's open stated (runner/work.ts Helper) that is no live process of the start it was stated with: gone
+ * before any reading, its pid one no process holds; or its pid held by a live process that started at another time,
+ * this process, the helper stated as started at the boot.
+ */
+export type StatedHelper = "gone" | "its pid another process's"
+
+/** Every StatedHelper, one case each. */
+export const statedHelpers: Gen<StatedHelper> = (source) =>
+	source.draw(element(["gone", "its pid another process's"] as const))
+
+/** A pid past the largest Linux hands out (/proc/sys/kernel/pid_max's ceiling, 2^22), so no process holds it. */
+const GONE_PID = "4194305"
+
+/**
+ * The keys a reading of this process's work (ownWork) counts once `helper` is stated as one of its needs' helpers
+ * (helpersStated): every key of its counts and of its members that names the helper's pid. The helper stays stated for
+ * the rest of the process, as an open's helpers do (pool.fixtures.ts): a pid no process holds, or this process's own
+ * with a start it did not have, so no reading that checks a helper's start counts it in any other case.
+ */
+export const helperKeysOf = (helper: StatedHelper): Effect.Effect<ReadonlyArray<string>> =>
+	Effect.gen(function* () {
+		const pid = helper === "gone" ? GONE_PID : String(process.pid)
+		yield* Effect.sync(() => helpersStated([{ pid, started: BootMillis.make(0) }]))
+		const work = yield* ownWorkNow
+		const effort = work.effort()
+		return Arr.filter(
+			Arr.dedupe([...effort.moving.keys(), ...effort.members]),
+			Str.startsWith(`${pid}@`)
+		)
+	})
 
 /**
  * The program of a child that writes as many bytes as its second argument says to the file its first argument names
@@ -717,7 +867,8 @@ export const storedSizes: Gen<number> = map(int(0, 1), (step) => (1 << 18) << (2
  * A directory of its own on storage, removed as the enclosing scope closes: under the account's cache
  * (`$XDG_CACHE_HOME`, else ~/.cache), never the system's temporary directory, which is a tmpfs on Ubuntu 26.04
  * (cassowary's /tmp, where the scratch resource makes its directories): what a child writes and syncs there reaches no
- * storage, and /proc/<pid>/io counts none of it, so othersStirRead read no storage work of a child that did its part.
+ * storage, and /proc/<pid>/io counts none of it, so a child's writes read as none of a child that did its part
+ * (aChildsWritesAndWaitsAreRead).
  */
 export const storageDirectory = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
@@ -728,16 +879,23 @@ export const storageDirectory = Effect.gen(function* () {
 	)
 	const parent = `${cache}/toolchain-test`
 	yield* Effect.orDie(fs.makeDirectory(parent, { recursive: true }))
-	return yield* Effect.orDie(fs.makeTempDirectoryScoped({ directory: parent, prefix: "stir-" }))
+	return yield* Effect.orDie(fs.makeTempDirectoryScoped({ directory: parent, prefix: "stored-" }))
 })
 
 /**
- * Starts a child that stores `bytes` in a file under `directory` and syncs them, and once it says so, while it is alive,
- * reads its stir as this process's guard reads a child of its work (ownWork); then ends it.
+ * What a guard of this process's work read of a child that stored its bytes, while it lived: the bytes its tree wrote to
+ * storage (Effort written), and each count it keeps under the child's pid, the child's alone, by the milliseconds the
+ * child waited to run (Effort moving).
  */
-export const childStir = (directory: string, bytes: number): Effect.Effect<Stir> =>
+type ChildCounted = Readonly<{ written: number; queued: ReadonlyArray<number> }>
+
+/**
+ * Starts a child that stores `bytes` in a file under `directory` and syncs them, and once it says so, while it is alive,
+ * reads it as this process's guard reads a child of its work (ownWork); then ends it.
+ */
+export const childCounted = (directory: string, bytes: number): Effect.Effect<ChildCounted> =>
 	Effect.flatMap(ownWorkNow, (work) =>
-		Effect.callback<Stir>((resume) => {
+		Effect.callback<ChildCounted>((resume) => {
 			const child = process
 				.getBuiltinModule("node:child_process")
 				.spawn(
@@ -753,80 +911,21 @@ export const childStir = (directory: string, bytes: number): Effect.Effect<Stir>
 				if (!Str.includes("\n")(said)) {
 					return
 				}
-				const { stir } = work.effort()
+				const effort = work.effort()
 				child.stdin.end()
-				resume(Effect.succeed(stir))
+				resume(
+					Effect.succeed({
+						written: effort.written,
+						queued: Arr.flatMap(Arr.fromIterable(effort.moving), ([key, moving]) =>
+							Str.startsWith(`${String(child.pid)}@`)(key) ? [moving.queued] : []
+						)
+					})
+				)
 			})
 			return Effect.sync(() => {
 				child.kill("SIGKILL")
 			})
 		})
-	)
-
-/**
- * A tree's processes over a few readings of it: each its own key, the reading it is first seen at (`start`), the reading
- * it is gone by (`end`, past the last for one alive at it), and what its stir gains at each reading it is alive for.
- */
-type Lives = Readonly<{
-	readings: number
-	processes: ReadonlyArray<Readonly<{ start: number; end: number; gains: ReadonlyArray<Stir> }>>
-}>
-
-/** A process's gain at one reading: a few milliseconds of runqueue wait and a few bytes written, or none. */
-const gainGen: Gen<Stir> = (source) => ({
-	queued: source.draw(int(0, 3)),
-	written: source.draw(int(0, 2))
-})
-
-/** Two to five readings of one to four processes, each seen from some reading and gone by a later one or never. */
-export const livesGen: Gen<Lives> = (source) => {
-	const readings = source.draw(int(2, 5))
-	return {
-		readings,
-		processes: source.draw(
-			array(
-				(each) => {
-					const start = each.draw(int(0, readings - 1))
-					return {
-						start,
-						end: each.draw(int(start + 1, readings)),
-						gains: each.draw(array(gainGen, { min: readings, max: readings }))
-					}
-				},
-				{ min: 1, max: 4 }
-			)
-		)
-	}
-}
-
-/** A process's stir at reading `at`, its gains summed from its start: what /proc shows of it while it lives. */
-const stirAt = (process: Lives["processes"][number], at: number): Stir =>
-	Arr.reduce(
-		Arr.take(Arr.drop(process.gains, process.start), at - process.start + 1),
-		{ queued: 0, written: 0 },
-		(total, gain) => ({
-			queued: total.queued + gain.queued,
-			written: total.written + gain.written
-		})
-	)
-
-/** The processes alive at reading `at`, each by its key with its stir then: what a reading of the tree reads. */
-export const liveAt = (lives: Lives, at: number): ReadonlyArray<readonly [string, Stir]> =>
-	Arr.flatMap(lives.processes, (process, index) =>
-		process.start <= at && at < process.end
-			? [[`p${String(index)}`, stirAt(process, at)] as const]
-			: []
-	)
-
-/** Every process seen by reading `at`, its stir at the last reading it was alive for, summed: the tree's whole stir. */
-export const lastSeenAt = (lives: Lives, at: number): Stir =>
-	Arr.reduce(
-		Arr.filter(lives.processes, (process) => process.start <= at),
-		{ queued: 0, written: 0 },
-		(total, process) => {
-			const last = stirAt(process, Math.min(at, process.end - 1))
-			return { queued: total.queued + last.queued, written: total.written + last.written }
-		}
 	)
 
 /**
@@ -1043,8 +1142,11 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
  */
 export const READING_SHARE = 1 / 20
 
-/** A reading's CPU of the work's judged process less its runtime's, as standingOf reads it (Effort moving, JUDGED). */
-const judgedOwn = (at: Reading): number => (at.moving.get(JUDGED) ?? 0) - at.runtime
+/**
+ * A reading's CPU of the work's judged process, all it ran less its runtime's threads', as standingOf reads it (Effort
+ * moving, JUDGED; effortOf).
+ */
+const judgedOwn = (at: Reading): number => at.moving.get(JUDGED)?.ran ?? 0
 
 /**
  * An idle work's readings against its unread growth: `readings` refreshes and readings of `work` back to back, the CPU
@@ -1247,19 +1349,29 @@ export const manyLoopsJudged = (
 			const now = readingOf(work, doneAt)
 			const standing = standingOf({
 				began: first,
-				window: first,
+				window: freshWindow(first),
 				now,
 				bound: boundOver(LOOP_BUDGET, LOOP_WINDOW)
 			})
+			const since = (count: (moving: Moving) => number) =>
+				Arr.map(
+					Arr.fromIterable(now.moving),
+					([key, moving]) => count(moving) - count(first.moving.get(key) ?? still)
+				)
 			const moves = Arr.sort(
-				Arr.map(Arr.fromIterable(now.moving), ([key, cpu]) => cpu - (first.moving.get(key) ?? 0)),
+				since((moving) => moving.ran),
 				Order.flip(Order.Number)
+			)
+			const queued = Arr.reduce(
+				since((moving) => moving.queued),
+				0,
+				(most, wait) => Math.max(most, wait)
 			)
 			const started = Arr.filter(Arr.fromIterable(now.members), (key) => !first.members.has(key))
 			const ended = Arr.filter(Arr.fromIterable(first.members), (key) => !now.members.has(key))
 			return {
 				standing: standing.kind,
-				measured: `wall ${String(now.wall - first.wall)} ms, queued ${(now.stir.queued - first.stir.queued).toFixed(1)} ms, written ${String(now.stir.written - first.stir.written)} bytes, busiest ${Arr.join(
+				measured: `wall ${String(now.wall - first.wall)} ms, its longest-waiting process queued ${queued.toFixed(1)} ms, written ${String(now.written - first.written)} bytes, busiest ${Arr.join(
 					Arr.map(Arr.take(moves, 3), (move) => move.toFixed(1)),
 					" "
 				)} ms, summed ${Num.sumAll(moves).toFixed(1)} ms, ${String(started.length)} started, ${String(ended.length)} ended, ${String(now.members.size)} members`

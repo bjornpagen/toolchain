@@ -28,10 +28,10 @@ import {
 	mainThreadWork,
 	ownWork,
 	processWork,
-	type Reading,
 	readingOf,
 	reapedMark,
 	reapedNow,
+	type StallWindow,
 	standingOf,
 	TICK_MILLIS,
 	type TreeWork,
@@ -848,7 +848,7 @@ export const waitingOn =
  * window the work's beginning with what its first refresh counts (runner/work.ts firstWindowOf).
  */
 export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> => {
-	const watch = (window: Reading, readAt: number): Effect.Effect<Overrun> =>
+	const watch = (window: StallWindow, readAt: number): Effect.Effect<Overrun> =>
 		liveSleepUntil(readAt).pipe(
 			Effect.andThen(Effect.andThen(work.refresh, liveMillis)),
 			Effect.flatMap((wall) => {

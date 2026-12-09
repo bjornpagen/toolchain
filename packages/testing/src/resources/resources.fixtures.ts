@@ -46,8 +46,8 @@ import { unwatched } from "#runner/observe.ts"
 import { ModuleClosure, NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
 import {
 	deadlineBound,
-	type Reading,
 	readingOf,
+	type StallWindow,
 	type Standing,
 	standingOf,
 	type TreeWork
@@ -233,7 +233,7 @@ const AN_HOUR = 3_600_000
 /** Where `work`'s first window (`window`) stands, read again and judged at two stall windows of an hour past its beginning. */
 export const windowStandingAfter = (
 	work: TreeWork,
-	window: Reading
+	window: StallWindow
 ): Effect.Effect<Standing["kind"]> =>
 	Effect.map(
 		work.refresh,

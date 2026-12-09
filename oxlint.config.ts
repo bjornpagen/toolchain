@@ -23,7 +23,7 @@ export default defineConfig(
 					{ doors: ["packages/testing/src/random.ts"], brands: ["LabelStream", "RunStream"] },
 					{ doors: ["packages/testing/src/mutate/mutated.ts"], brands: ["RealPath"] },
 					{ doors: ["packages/testing/src/mutate/checkout.ts"], brands: ["CheckoutDir"] },
-					{ doors: ["packages/testing/src/runner/work.ts"], brands: ["Overrun"] }
+					{ doors: ["packages/testing/src/runner/work.ts"], brands: ["Overrun", "BootMillis"] }
 				]
 			},
 			"import-doors": { doors: [] },

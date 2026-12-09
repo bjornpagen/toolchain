@@ -1763,9 +1763,9 @@ export const statementWorkIsTheCases = property.exhaust(finite(backendShapes), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				"\t\t\tcpu: own.cpu,\n\t\t\tstir: own.stir,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: movingPlus(own.moving, carrying.moving),\n",
+				"\t\t\tcpu: own.cpu,\n\t\t\twritten: own.written,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: movingPlus(own.moving, carrying.moving),\n",
 			replacement:
-				"\t\t\tcpu: 0,\n\t\t\tstir: noStir,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: carrying.moving,\n",
+				"\t\t\tcpu: 0,\n\t\t\twritten: 0,\n\t\t\tcarried: carrying.cpu,\n\t\t\tmoving: carrying.moving,\n",
 			why: "A backend's CPU is not counted, as no client's statement was: a statement the member works on past the deadline is the case's silence, and its guard judges a live case hung under load (RECORDS-ATTACH, 2026-11-21: 25 ms of CPU over 60 s; qti-pie's pantry run a1b, 2026-11-25: false 60 s failures); the property fails, the work judged stalled."
 		}
 	]
@@ -2126,9 +2126,9 @@ export const carriedFromItsNaming = property.exhaust(finite(int(1, 2)), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				'\t\t},\n\t\trefresh: Effect.andThen(\n\t\t\trefreshBackends("self", () => [...tree(), ...helpers()]),\n\t\t\tEffect.sync(() => {\n\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() => new Set([...backends(tree()).members, ...helping(helpers()).members])\n\t\t\t\t)\n\t\t\t\tobserversTold()\n\t\t\t\treturn counted\n\t\t\t})\n\t\t)\n',
+				'\t\t},\n\t\trefresh: Effect.andThen(\n\t\t\trefreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),\n\t\t\tEffect.sync(() => {\n\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() =>\n\t\t\t\t\t\tnew Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n\t\t\t\t)\n\t\t\t\tobserversTold()\n\t\t\t\treturn counted\n\t\t\t})\n\t\t)\n',
 			replacement:
-				'\t\t},\n\t\trefresh: Effect.as(refreshBackends("self", () => [...tree(), ...helpers()]), new Set<string>())\n',
+				'\t\t},\n\t\trefresh: Effect.as(\n\t\t\trefreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),\n\t\t\tnew Set<string>()\n\t\t)\n',
 			why: "A carrier counts only from the first reading that sees it, so a carried wait shows no progress in the window its carrier is first named in, and a case whose statement waits behind a working holder just after a reading is judged stalled; the property fails."
 		}
 	]
@@ -2318,8 +2318,8 @@ export const aProcessLeavingOrFirstCountedMovesItsWindow = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/runner/work.ts",
-				original: "\t\tmembers: new Set([...work.began.members, ...counted])\n",
-				replacement: "\t\tmembers: work.began.members\n",
+				original: "\t\t\tmembers: new Set([...work.began.members, ...counted])\n",
+				replacement: "\t\t\tmembers: work.began.members\n",
 				why: "A guard's first window holds its beginning's members alone, so each backend that served the work from before it began, a session the case opened first, reads as first counted at the window's end, and an idle case with a session is judged a whole window late; the property fails, the idle window read as working."
 			}
 		]

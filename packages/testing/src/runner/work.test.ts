@@ -18,8 +18,15 @@
  *   for it: the same wait as the deadlocked case's, declared, passes.
  * - A deadlocked case is hung though its tree holds a child that wakes on a timer: the child's wake-ups spend a little
  *   CPU and wait a little to run, short of progress, so the wait is a stall still.
- * - A wait to run is never progress: it is time the work could not run, taken out of its window, so a thread that only
- *   waits is stalled however long its wake-ups wait to run, and one the machine starves for all its window never is.
+ * - A wait to run is never progress: it is time the work could not run, taken out of its window, the longest-waiting
+ *   process's alone, so a thread that only waits is stalled however long its wake-ups wait to run, forty that each wait
+ *   a little are stalled too, and one the machine starves for all its window never is.
+ * - A stall window keeps what its readings showed: a sign at any reading begins it again, so a process counted at one
+ *   reading and gone by the next is never lost, and work that stops moving is stalled a stall window after it last
+ *   moved; a wait to run inside a declared wait leaves the window never less than empty.
+ * - A helper a need stated is counted only while a process of the start stated lives: one gone, or one whose pid another
+ *   process now holds, is none of the work.
+ * - A live child's writes to storage and its waits to run are read off /proc, its own counts.
  * - Work judged outside a run's cases (live.ts withinBound) is judged as a case is: a runaway is ended by its CPU
  *   budget, spent, and a deadlocked wait by its stall window, stalled, named with the step it stood in; work that ends
  *   in time gives its outcome, and the CPU it spent reads at least what it burned (live.ts spentOn).
@@ -42,8 +49,9 @@ import { property } from "#property.ts"
 import { searchedAt, verdictKind } from "#runner/search.fixtures.ts"
 import {
 	childBurns,
-	childStir,
+	childCounted,
 	helperBurns,
+	helperKeysOf,
 	helperSeen,
 	holdingOf,
 	storedSizes,
@@ -52,11 +60,8 @@ import {
 	deadlocks,
 	INNER_SEED,
 	innerRun,
-	lastSeenAt,
 	lateSeen,
 	lateStarts,
-	liveAt,
-	livesGen,
 	manyLoops,
 	manyLoopsJudged,
 	OUTSIDE_STEP,
@@ -75,25 +80,20 @@ import {
 	readingsBeyondIdle,
 	reapedAcross,
 	STATED_CPU_SHORTFALL_MILLIS,
+	type StatedHelper,
+	statedHelpers,
 	storageDirectory,
+	storyJudged,
 	waitingCase,
 	waitingThreads,
 	waitingWindowOf,
 	waitSteps,
 	wakingCase,
-	windowOf
+	windowOf,
+	type WindowStory,
+	windowStories
 } from "#runner/work.fixtures.ts"
-import {
-	noStirLedger,
-	enterWait,
-	leaveWait,
-	progressOver,
-	readingOf,
-	type StirLedger,
-	standingOf,
-	stirLedgerAfter,
-	stirOfLedger
-} from "#runner/work.ts"
+import { enterWait, leaveWait, progressOver, readingOf, standingOf } from "#runner/work.ts"
 
 export const slowIsNotHung = property.exhaust(finite(slowShapes), {
 	box: "a slow case's bursts of CPU and stalls on the live clock, three shapes past a 3,000 ms deadline in wall time",
@@ -115,8 +115,8 @@ export const slowIsNotHung = property.exhaust(finite(slowShapes), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole) {",
+			original: "\tconst next = progress ? freshWindow(now) : windowAfter(window, now)\n",
+			replacement: "\tconst next = windowAfter(window, now)\n",
 			why: "A case is hung once a deadline of wall time passes, as the live clock's old deadline judged it: the slow case, whose CPU moves and stays a tenth of its deadline, is hung; the slow-case property fails."
 		}
 	]
@@ -139,8 +139,8 @@ export const childWorkCounts = property.exhaust(finite(childBurns), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\t\tcpu: own.work + descendants.cpu + served.cpu,\n\t\t\t\tstir,\n",
-			replacement: "\t\t\t\tcpu: own.work + served.cpu,\n\t\t\t\tstir,\n",
+			original: "\t\t\treturn effortOf(main, [theirs, served, helped])\n",
+			replacement: "\t\t\treturn effortOf(main, [served, helped])\n",
 			why: "A live child's CPU is left out until the child is reaped, so a case that waits on a working child spends nothing of its own and is stalled after a window; the child-work property fails."
 		}
 	]
@@ -171,9 +171,9 @@ export const anEarlierChildIsNoneOfTheWork = property.exhaust(finite(lateStarts)
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst since = Option.map(bootMillisNow(), (boot) => boot - (now - wall))\n",
+			original: "\tconst since = bootMillisAgo(now - wall)\n",
 			replacement:
-				'\tconst since = Option.map(statOf("self"), (field) => field(PROC.started) + (wall - performance.timeOrigin))\n',
+				'\tconst since = Option.map(statAt("/proc/self/stat"), (stat) => BootMillis.make(stat.started + (wall - performance.timeOrigin)))\n',
 			why: "The work's beginning placed on the boot clock through the process's time origin lands as early as its Node began late, so a child started before the work counts all of its CPU as the work's; the property fails."
 		}
 	]
@@ -270,8 +270,8 @@ export const deadlockIsHung = property.exhaust(finite(deadlocks), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole && moved < 0) {",
+			original: "\tif (next.over >= bound.stall) {",
+			replacement: "\tif (next.over < 0) {",
 			why: "No window is ever stalled: a case that waits spends nothing and never reaches its CPU budget, so it waits to its end and passes; the deadlock property fails."
 		}
 	]
@@ -297,7 +297,8 @@ export const declaredWaitIsNoStall = property.exhaust(finite(deadlocks), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst waited = now.waited - window.waited\n",
+			original:
+				"\tconst waited = Num.clamp(now.waited - window.last.waited, { minimum: 0, maximum: wall })\n",
 			replacement: "\tconst waited = 0\n",
 			why: "A declared wait counted as a stall, as every wait was before (SELECTWHOLE's thirteen: a lease wait judged stalled), so the waiting case is hung; the property fails."
 		},
@@ -312,41 +313,43 @@ export const declaredWaitIsNoStall = property.exhaust(finite(deadlocks), {
 })
 
 export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
-	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU or twice its CPU budget, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended, or a holder of the lock its backend waits behind was first named carrying it",
+	box: "a window of two deadlines of a work whose CPU did not move, in which nothing else moved, a child woke and waited to run a little, a thread waited to run for progress and slept the rest, a child waited to run all the window, each of forty processes waited to run a thirtieth of it, a child wrote the least to storage, a holder of the lock its backend waits behind spent progress of CPU, or a tick short of it, its runtime's own threads (V8's garbage collector and compiler) spent four times progress of CPU or twice its CPU budget, or ran half a deadline in the kernel while its case spent its budget in user time, each of forty processes moved a tick short of progress, a child moved progress, or a child started or ended, or a holder of the lock its backend waits behind was first named carrying it",
 	needs: {},
 	situations: [],
 	check: () => (move) =>
 		Effect.sync(() => {
-			const standing = standingOf({ began: windowOf(move).window, ...windowOf(move) })
+			const standing = standingOf(windowOf(move))
 			assert.equal(
 				standing.kind,
-				move === "a child waited to run all the window" ||
-					move === "a child wrote" ||
-					move === "a holder of its backend's lock worked" ||
-					move === "a child moved progress" ||
-					move === "a child started" ||
-					move === "a child ended" ||
-					move === "a carrier of its backend's wait was first named"
-					? "working"
-					: "stalled"
+				move === "its runtime's threads ran in the kernel while its case spent its budget"
+					? "spent"
+					: move === "a child waited to run all the window" ||
+						  move === "a child wrote" ||
+						  move === "a holder of its backend's lock worked" ||
+						  move === "a child moved progress" ||
+						  move === "a child started" ||
+						  move === "a child ended" ||
+						  move === "a carrier of its backend's wait was first named"
+						? "working"
+						: "stalled"
 			)
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less its processes' waits to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, its runtime's own threads, which follow its work and are none of it, move nothing and spend none of its budget, and a window in which a process was first named carrying its backend's wait, whose CPU before its naming nothing read, is working"
+		name: "a window is stalled when a whole deadline of time the work could have run (its wall time outside declared waits, less what its longest-waiting process waited to run) passed with no counted process's CPU, its own or one carrying its backends' waits (runner/backends.ts), moving progress, no process of its tree starting or ending, and none writing to storage: one process decides, never their sum, so forty that each moved a tick short of progress are stalled, and forty that each waited to run a thirtieth of the window, their sum past its wall time, leave most of it time they could have run and are stalled; a wait to run is never a move, so a thread that waited to run for progress and slept the rest is stalled, a child starved for all the window leaves no time it could have run, so it is working, a backend behind a lock whose holder spent progress is working, its runtime's own threads, which follow its work and are none of it, move nothing and spend none of its budget, each leg less them in its own unit, so a case that spent its budget in user time while its runtime ran in the kernel has spent it, and a window in which a process was first named carrying its backend's wait, whose CPU before its naming nothing read, is working"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst spent = now.cpu - now.runtime - (began.cpu - began.runtime)\n",
-			replacement: "\tconst spent = now.cpu - began.cpu\n",
+			original: "\tconst own = cpuMinus(main.cpu, main.runtime)\n",
+			replacement: "\tconst own = { work: main.cpu.work, ran: main.cpu.ran - main.runtime.ran }\n",
 			why: "The CPU leg counts the runtime's own threads, as it did, so a work its runtime's compiles and collections spend past its budget is judged a runaway, as a deadlocked case on a cold worker was, half its 150 ms budget the runtime's (explore.test.ts searchDeadlockIsHung, 2026-11-30); the property fails on the runtime spending past the budget."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\tMath.max(busiest, movedOf(before, after, key, cpu))\n",
-			replacement: "\t\tbusiest + movedOf(before, after, key, cpu)\n",
+			original: "\t\tMath.max(busiest, moving.ran - (before.moving.get(key)?.ran ?? 0))\n",
+			replacement: "\t\tbusiest + moving.ran - (before.moving.get(key)?.ran ?? 0)\n",
 			why: "A window moves by its processes' CPU summed, as it did: forty processes each a tick short of progress read as working, so a tree of idle event loops blocked for good is never judged (metis's deadlocked next build, 34 workers); the property fails on the many processes."
 		},
 		{
@@ -357,35 +360,35 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\tcpu - (before.moving.get(key) ?? 0) - (key === JUDGED ? after.runtime - before.runtime : 0)\n",
-			replacement: "\tcpu - (before.moving.get(key) ?? 0)\n",
+			original: "\tconst own = cpuMinus(main.cpu, main.runtime)\n",
+			replacement: "\tconst own = { work: main.cpu.work - main.runtime.work, ran: main.cpu.ran }\n",
 			why: "The runtime's own threads move a case's window: a case blocked for good is read as working while V8's garbage collector runs at 1.3 ms a second under load (a kill trial of workersLeaveNoChild sat 26 minutes on toolchain 182542c0); the property fails on its runtime's threads."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst sign = membersChanged(window, now) || wroteBetween(window, now)\n",
-			replacement: "\tconst sign = membersChanged(window, now)\n",
+			original: "\t\tmembersChanged(window.from, now) ||\n\t\twroteBetween(window.from, now)\n",
+			replacement: "\t\tmembersChanged(window.from, now)\n",
 			why: "The guard reads CPU alone in its window: a child blocked on storage or swap is no move, so a wait behind it is stalled (land #4's contended red, 2026-11-20, load 230 to 330, memory pressure full near 20%); the property fails on the child that stored."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole && moved < progress && !(queued > 0) && !sign) {",
+			original: "\t\twroteBetween(window.from, now)\n",
+			replacement:
+				"\t\twroteBetween(window.from, now) ||\n\t\tqueuedBetween(window.from, now) > 0\n",
 			why: "A runqueue wait of any length counts as a move, as it did: a child that only woke and waited a little reads as working, so a case whose tree holds an idle process that wakes now and then is never hung (workersLeaveNoChild's kill trials ran for an hour and more, 2026-11-21); the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				"const wroteBetween = (before: Reading, after: Reading): boolean =>\n\tafter.stir.written > before.stir.written\n",
+				"const wroteBetween = (before: Reading, after: Reading): boolean => after.written > before.written\n",
 			replacement:
-				"const wroteBetween = (before: Reading, after: Reading): boolean =>\n\tafter.stir.written > before.stir.written + 1\n",
+				"const wroteBetween = (before: Reading, after: Reading): boolean => after.written > before.written + 1\n",
 			why: "A write counts only past a threshold, so the least a counter moves is none; the property fails on the child that wrote."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole && moved + queued < progress && !sign) {",
+			original: "\t\tmoved >= progressOver(bound.stall) ||\n",
+			replacement: "\t\tmoved + queuedBetween(window.from, now) >= progressOver(bound.stall) ||\n",
 			why: "A wait to run counts as progress, as it did: a thread whose wake-ups waited to run for progress reads as working, so the watchdog's planted thread that waits a second at a time was never ended under trunk@toolchain's load (floor case 2 of seed 0xa5b59f36, 2026-11-22); the property fails on that thread."
 		},
 		{
@@ -397,9 +400,22 @@ export const othersMoveTheWork = property.exhaust(finite(otherMoves), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst over = now.wall - window.wall - waited - queued\n",
-			replacement: "\tconst over = now.wall - window.wall - waited\n",
+			original: "\t\tover: window.over + wall - waited - queued,\n",
+			replacement: "\t\tover: window.over + wall - waited,\n",
 			why: "A wait to run is not taken out of the window's time, so a child the machine starves for all the window, which could not run at all, has a whole window that spent nothing, and is stalled; the property fails on the starved child."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\tMath.max(most, moving.queued - (before.moving.get(key)?.queued ?? 0))\n",
+			replacement: "\t\tmost + moving.queued - (before.moving.get(key)?.queued ?? 0)\n",
+			why: "A window's waits to run are its processes' summed, as they were: forty deadlocked processes that each waited to run a thirtieth of their wall time sum past it, so the window holds no time they could have run and is never whole, and a tree of them blocked for good is never judged (tc-runner1.2, 2026-12-08); the property fails on the many processes that waited."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\tconst own = cpuMinus(main.cpu, main.runtime)\n",
+			replacement:
+				"\tconst own = cpuMinus(main.cpu, { work: main.runtime.ran, ran: main.runtime.ran })\n",
+			why: "The budget's user time less all its runtime's threads ran, their kernel time among it, as it was: a case that spent its budget in user time while its runtime ran in the kernel reads as having spent less than its budget, the kernel time it never counted taken out of it (tc-runner1.2, 2026-12-08); the property fails on the runtime that ran in the kernel."
 		}
 	]
 })
@@ -418,8 +434,7 @@ export const waitingToRunIsNoProgress = property.explore(waitingThreads, {
 	] satisfies ReadonlyArray<Reached<WaitingFeature>>,
 	check: (_, c) => (thread) =>
 		Effect.sync(() => {
-			const { window, now, bound } = waitingWindowOf(thread)
-			const standing = standingOf({ began: window, window, now, bound })
+			const standing = standingOf(waitingWindowOf(thread))
 			if (thread.starved) {
 				c.note("a thread the machine starved")
 				assert.equal(
@@ -444,14 +459,14 @@ export const waitingToRunIsNoProgress = property.explore(waitingThreads, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole && moved + queued < progress && !sign) {",
+			original: "\t\tmoved >= progressOver(bound.stall) ||\n",
+			replacement: "\t\tmoved + queuedBetween(window.from, now) >= progressOver(bound.stall) ||\n",
 			why: "A wait to run counts as progress, as it did: a thread whose wake-ups waited to run for progress under load reads as working however long it only waits (blocking.test.ts#watchdog's floor case 2, its worker lost at e7f90259 and 86060d1d, 2026-11-22); the property fails on a thread that waited to run past progress."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst over = now.wall - window.wall - waited - queued\n",
-			replacement: "\tconst over = now.wall - window.wall - waited\n",
+			original: "\t\tover: window.over + wall - waited - queued,\n",
+			replacement: "\t\tover: window.over + wall - waited,\n",
 			why: "A wait to run is not taken out of the window's time, so a thread the machine starved has a whole window in which it spent nothing, and is stalled though it could not run (the starved app servers of trunk@metis's browser runs, 86 to 96 s of 95 on the run queue, 2026-11-22); the property fails on the starved thread."
 		}
 	]
@@ -477,14 +492,15 @@ export const wakingTreeIsHung = property.exhaust(finite(deadlocks), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tif (whole && moved < progress && !sign) {",
-			replacement: "\tif (whole && moved < progress && !(queued > 0) && !sign) {",
+			original: "\t\twroteBetween(window.from, now)\n",
+			replacement:
+				"\t\twroteBetween(window.from, now) ||\n\t\tqueuedBetween(window.from, now) > 0\n",
 			why: "A runqueue wait of any length counts as a move, as it did: the waking child's little waits keep every window working, so the case waits to its end and passes, as workersLeaveNoChild's kill trials waited for an hour and more (2026-11-21); the property fails."
 		}
 	]
 })
 
-export const othersStirRead = property.exhaust(finite(storedSizes), {
+export const aChildsWritesAndWaitsAreRead = property.exhaust(finite(storedSizes), {
 	box: "a child that writes a quarter of a mebibyte or a whole one and syncs it to storage, alive",
 	needs: {},
 	situations: [],
@@ -492,16 +508,19 @@ export const othersStirRead = property.exhaust(finite(storedSizes), {
 		Effect.scoped(
 			Effect.gen(function* () {
 				const directory = yield* storageDirectory
-				const stir = yield* childStir(directory, bytes)
+				const counted = yield* childCounted(directory, bytes)
 				assert.deepEqual(
-					{ written: stir.written >= bytes, queued: stir.queued >= 0 },
-					{ written: true, queued: true }
+					{
+						written: counted.written >= bytes,
+						queued: Arr.map(counted.queued, (queued) => queued >= 0)
+					},
+					{ written: true, queued: [true] }
 				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "a live process's stir reads the bytes it wrote to storage and its runqueue wait from /proc: a child that synced some bytes to storage has written them at least, and its wait to run is a count of milliseconds"
+		name: "a guard reads a live child's writes to storage and its wait to run off /proc: a child that synced some bytes to storage has written them at least, and the child is counted once, its wait to run a count of milliseconds"
 	},
 	kept: [],
 	kills: [
@@ -510,51 +529,71 @@ export const othersStirRead = property.exhaust(finite(storedSizes), {
 			original: "\t\t\t\treturn name === SCHEDSTAT.written ? total + Number(value) : total\n",
 			replacement: "\t\t\t\treturn total\n",
 			why: "A process's writes are read as none, so a child that writes is no move, and a wait behind it is stalled; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original:
+				"\t\tmoving: new Map(Arr.map(read, ({ key, moving }) => [key, moving] as const)),\n",
+			replacement: "\t\tmoving: new Map(),\n",
+			why: "A tree's processes are counted by none of their runs and waits to run, so a child the machine keeps from running takes none of that time out of its work's windows, and none of its CPU moves them; the property fails on the child counted by nothing."
 		}
 	]
 })
 
-type LedgerFeature = "a process ended between readings" | "a process started between readings"
-
-export const treeStirOnlyGrows = property.explore(livesGen, {
+export const aWindowKeepsWhatItsReadingsShowed = property.exhaust(finite(windowStories), {
+	box: "a work read a few times under a stall window of a second, a process counted at a reading half a window in and gone a window later, its judged process moving progress half a window in and still for a window after, or waiting to run all through a declared wait of half a window",
 	needs: {},
-	situations: [
-		"a process ended between readings",
-		"a process started between readings"
-	] satisfies ReadonlyArray<Reached<LedgerFeature>>,
-	check: (_, c) => (lives) =>
+	situations: [],
+	check: () => (story) =>
 		Effect.sync(() => {
-			if (Arr.some(lives.processes, (process) => process.end < lives.readings)) {
-				c.note("a process ended between readings")
+			const judgedAtEachReading: Readonly<Record<WindowStory, ReadonlyArray<string>>> = {
+				"a process joined the window and left it": ["working", "working"],
+				"it moved, then stood still": ["working", "working", "stalled"],
+				"it waited to run inside a declared wait": ["working"]
 			}
-			if (Arr.some(lives.processes, (process) => process.start > 0)) {
-				c.note("a process started between readings")
-			}
-			Arr.reduce(
-				Array.from({ length: lives.readings }, (_slot, at) => at),
-				noStirLedger,
-				(ledger: StirLedger, at) => {
-					const after = stirLedgerAfter(ledger, liveAt(lives, at))
-					assert.deepEqual(
-						stirOfLedger(after),
-						lastSeenAt(lives, at),
-						`the tree's stir at reading ${String(at)} is every process's last seen, ended ones' included`
-					)
-					return after
-				}
-			)
+			assert.deepEqual(storyJudged(story), judgedAtEachReading[story])
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a tree's runqueue wait and storage work are each process's at its last reading, summed, whether it still lives or has ended, so they only grow as /proc forgets an ended process (trunk@metis at a53810cd, 2026-11-22: level-template opens judged stalled with 40 and 68 s of CPU moved, their trees' waits read as -416 s and -216 s)"
+		name: "a sign of progress at any reading begins its window again, so a process counted at one reading and gone by the next is working at both, work that stops moving is stalled one stall window after it last moved and not before, and a wait to run inside a declared wait takes none of the window's time twice, so the window is never less than empty and its next reading never past a stall window off"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\t(total, [, stir]) => stirPlus(total, stir)\n",
-			replacement: "\t\t\t(total) => total\n",
-			why: "An ended process's stir leaves its tree's with it, as it did: a window in which a busy child ends reads a negative runqueue wait, which cancels its tree's CPU, so a need whose child ends inside its window is judged stalled though it worked (trunk@metis at a53810cd, 2026-11-22); the property fails."
+			original: "\tconst next = progress ? freshWindow(now) : windowAfter(window, now)\n",
+			replacement:
+				"\tconst next = progress && windowAfter(window, now).over >= bound.stall ? freshWindow(now) : windowAfter(window, now)\n",
+			why: "A window is begun again only once it is whole, as it was: the process counted half a window in and gone by its end is a sign its last reading cannot see, so the window is judged stalled though it held a start and an end, and work that moved half a window in is judged half a window late (tc-runner1.2, 2026-12-08); the property fails on both."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\tconst queued = Math.min(wall - waited, queuedBetween(window.last, now))\n",
+			replacement: "\tconst queued = queuedBetween(window.last, now)\n",
+			why: "A window's waits to run are taken from its wall time beside its declared waits, overlapping them, as they were: a process that waited to run all through a declared wait leaves its window less than empty, so it is read again half a window past its stall window (tc-runner1.2, 2026-12-08); the property fails on that story."
+		}
+	]
+})
+
+export const aStatedHelperCountsOnlyWhileItLives = property.exhaust(finite(statedHelpers), {
+	box: "a helper stated with a pid no process holds, or with this process's pid and a start at the boot",
+	needs: {},
+	situations: [],
+	check: () => (helper: StatedHelper) =>
+		Effect.map(helperKeysOf(helper), (keys) => {
+			assert.deepEqual(keys, [])
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a helper a need stated is counted only while a process of its pid with the start stated lives, so one gone, or whose pid another process holds, is none of the work's counts"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\t\tOption.filter((proc) => proc.stat.started === helper.started),\n",
+			replacement: "",
+			why: "A stated helper is counted by its pid alone, whatever process holds it: this process, holding the pid of a helper stated as started at the boot, is counted as that helper, its work carried for good (tc-runner1.1, 2026-12-08); the property fails on the pid another process's."
 		}
 	]
 })
@@ -654,10 +693,8 @@ export const aWorkersHelperMovesItsWatch = property.exhaust(finite(helperBurns),
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\t\t\t\t\tmovingPlus(movingPlus(new Map([[JUDGED, judged]]), theirs.moving), served.moving),\n\t\t\t\t\thelped.moving\n",
-			replacement:
-				"\t\t\t\t\tmovingPlus(new Map([[JUDGED, judged]]), theirs.moving),\n\t\t\t\t\tserved.moving\n",
+			original: "\t\t\treturn effortOf(worker(), [spawned, serving, helpedBy])\n",
+			replacement: "\t\t\treturn effortOf(worker(), [spawned, serving])\n",
 			why: "The pool's watch of a worker reads none of its needs' helpers' work, so it ends a worker whose case waits on its stage's server as silent; the property fails."
 		},
 		{
@@ -691,8 +728,8 @@ export const fortyIdleEventLoopsAreStalledAndOneBusyChildAmongThemIsNot = proper
 		kills: [
 			{
 				file: "packages/testing/src/runner/work.ts",
-				original: "\t\tMath.max(busiest, movedOf(before, after, key, cpu))\n",
-				replacement: "\t\tbusiest + movedOf(before, after, key, cpu)\n",
+				original: "\t\tMath.max(busiest, moving.ran - (before.moving.get(key)?.ran ?? 0))\n",
+				replacement: "\t\tbusiest + moving.ran - (before.moving.get(key)?.ran ?? 0)\n",
 				why: "A window moves by its processes' CPU summed, as it did: forty idle loops read as working, so a tree of them blocked for good, as metis's deadlocked next build with its 34 workers (~/.cache/metis/CONTENT-CLI/gate-stack-a389ef1b.log.run2), is never judged; the property fails on the idle loops."
 			},
 			{
@@ -755,9 +792,9 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() => new Set([...backends(tree()).members, ...helping(helpers()).members])\n\t\t\t\t)\n",
+					"\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() =>\n\t\t\t\t\t\tnew Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n\t\t\t\t)\n",
 				replacement:
-					"\t\t\t\tconst counted = new Set([...backends(tree()).members, ...helping(helpers()).members])\n",
+					"\t\t\t\tconst counted = new Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
 			}
 		]
@@ -792,8 +829,8 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\tconst own = cpuPlus(ownUsage(), reapedSince(mark))\n",
-			replacement: "\t\t\tconst own = cpuPlus(ownUsage(), reapedSince(0))\n",
+			original: "\t\t\t\tcpu: cpuPlus(ownUsage(), reapedSince(mark)),\n",
+			replacement: "\t\t\t\tcpu: cpuPlus(ownUsage(), reapedSince(0)),\n",
 			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
 		},
 		{

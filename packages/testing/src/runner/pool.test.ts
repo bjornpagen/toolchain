@@ -415,7 +415,7 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 			file: "packages/testing/src/runner/work.ts",
 			original: '\t\treturn judged({ kind: "spent", spent, budget: bound.cpu })',
 			replacement:
-				'\t\treturn judged({ kind: "stalled", moved: spent, queued: 0, over: now.wall - window.wall, waited: 0, progress: 0, window: bound.stall })',
+				'\t\treturn judged({ kind: "stalled", moved: spent, queued: 0, over: 0, waited: 0, window: bound.stall })',
 			why: "A CPU runaway reported as a stall, so the report names the wrong leg; the spinning worker's case fails."
 		},
 		{
@@ -695,7 +695,8 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst waited = now.waited - window.waited\n",
+			original:
+				"\tconst waited = Num.clamp(now.waited - window.last.waited, { minimum: 0, maximum: wall })\n",
 			replacement: "\tconst waited = 0\n",
 			why: "No guard counts a declared wait out of its stall leg, so the waiting case is hung, or its worker lost; the property fails."
 		},
@@ -1512,10 +1513,8 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\t\t\t\t\tmovingPlus(movingPlus(new Map([[JUDGED, own.ran]]), descendants.moving), served.moving),\n\t\t\t\t\thelped.moving\n",
-			replacement:
-				"\t\t\t\t\tmovingPlus(new Map([[JUDGED, own.ran]]), descendants.moving),\n\t\t\t\t\tserved.moving\n",
+			original: "\t\t\treturn effortOf(main, [theirs, served, helped])\n",
+			replacement: "\t\t\treturn effortOf(main, [theirs, served])\n",
 			why: "A case's guard reads none of its needs' helpers' work, so a case blocked on a stage's server working for it is judged stalled; the property fails."
 		}
 	]

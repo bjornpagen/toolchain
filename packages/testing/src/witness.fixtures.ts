@@ -13,7 +13,7 @@ import { finite, int } from "#gen.ts"
 import { agree, exact } from "#oracle.ts"
 import { property } from "#property.ts"
 import { caseSeed, floorSeed, fuzzSeed, rotatingSeed, steeredSeed } from "#random.ts"
-import { overrunText } from "#runner/work.ts"
+import { type BootMillis, type Helper, Overrun, overrunText } from "#runner/work.ts"
 import { notesOnly } from "#sense.ts"
 import { boundedShrink } from "#shrink.ts"
 import { sample } from "#source.ts"
@@ -23,8 +23,11 @@ import type { RunWire } from "#vitest/run.ts"
  * The type tier of the witness verdict, checked by the package's typecheck: each `accepted` entry compiles, and each
  * `refused` entry is a type error its directive names, so a change that lets a case the run's seed drew decide a
  * verdict, or a witness phase draw from the run's seed, fails here before any test runs; and a hang or a loss spelled by
- * anything but a judge of the work (runner/work.ts Overrun), so a race against the live clock cannot be reported as one;
- * and an oracle of one side (oracle.ts Sides), which compares nothing and so could never fail.
+ * anything but a judge of the work (runner/work.ts Overrun), so a race against the live clock cannot be reported as one,
+ * or a stall that measured progress, a window that showed it being no stall; a bare number taken for a moment on the
+ * boot clock (runner/work.ts BootMillis), and a helper whose start is no instant on the boot clock (runner/work.ts
+ * Helper), so a pid reused cannot read as the helper; and an oracle of one side (oracle.ts Sides), which compares
+ * nothing and so could never fail.
  */
 const floor = floorSeed("witness types")
 
@@ -128,6 +131,20 @@ export const refused = Object.freeze([
 	exploration({ kind: "none", steered: { cases: 1, sense: notesOnly } }),
 	// @ts-expect-error -- an Overrun is a judge's verdict on the work it read, minted by the judge alone, never written
 	overrunText({ kind: "spent", spent: 30_000, budget: 30_000 }),
+	{
+		kind: "stalled",
+		moved: 0,
+		queued: 0,
+		over: 2_000,
+		waited: 0,
+		window: 2_000,
+		// @ts-expect-error -- a stall is a window that showed no progress, so it carries no measure of progress beside what moved
+		progress: 1
+	} satisfies typeof Overrun.Encoded,
+	// @ts-expect-error -- a moment on the boot clock is read off /proc (BootMillis), never a number written down
+	1_000 satisfies BootMillis,
+	// @ts-expect-error -- a helper's start is the instant /proc reads since boot (BootMillis), never a bare number
+	{ pid: "1", started: 0 } satisfies Helper,
 	// @ts-expect-error -- an oracle judges every other side against its first, so one side alone is no check
 	agree([["only", 0]], exact),
 	// @ts-expect-error -- a test process's fuzz run carries the budget its fuzz time was decoded to, never text to read again
