@@ -60,7 +60,7 @@ const ENTRIES = [
 ] as const
 
 /** An entry of ENTRIES. */
-export type Entry = (typeof ENTRIES)[number]
+type Entry = (typeof ENTRIES)[number]
 
 /** Every entry of ENTRIES. */
 export const runnerEntries: FiniteSpace<Entry> = finite((source) => source.draw(element(ENTRIES)))
