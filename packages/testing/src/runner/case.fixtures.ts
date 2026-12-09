@@ -819,6 +819,91 @@ export const takingAs = (
 	}
 }
 
+/** How long a hung verdict's cleanup runs: within the hung-cleanup grace, which its case waits for, or past it. */
+const CLEANUPS = ["within the grace", "past the grace"] as const
+
+type Cleanup = (typeof CLEANUPS)[number]
+
+export const cleanups: Gen<Cleanup> = element(CLEANUPS)
+
+/** The milliseconds a hung verdict's cleanup of each length runs on the live clock. */
+const cleanupMillis = (cleanup: Cleanup): number => {
+	switch (cleanup) {
+		case "within the grace":
+			return 100
+		case "past the grace":
+			return graceMillis + 500
+	}
+}
+
+/**
+ * What a batch-holding search counted: the resources its batches took and released, the cleanups its hung verdicts
+ * ran, and the cleanups that ended with their batch's resource still held.
+ */
+type BatchHoldCounts = {
+	acquired: number
+	released: number
+	cleanups: number
+	heldThroughCleanup: number
+}
+
+/**
+ * An inner batched search over 0..9, four cases a batch, whose check takes one resource for its batch and gives its
+ * first case a verdict that never ends, whose cleanup, once the verdict is stopped as hung, runs as `cleanup` says
+ * before it reads whether the batch's resource is still held; and its counts.
+ */
+export const holdingThroughCleanup = (
+	cleanup: Cleanup
+): Readonly<{ counts: BatchHoldCounts; property: Property }> => {
+	const counts: BatchHoldCounts = { acquired: 0, released: 0, cleanups: 0, heldThroughCleanup: 0 }
+	const held: Need<Taken> = {
+		key: "held through cleanup",
+		budget: plantedBudget,
+		runNeeds: [],
+		open: Effect.succeed(
+			Effect.acquireRelease(
+				Effect.sync((): Taken => {
+					counts.acquired += 1
+					return { released: false }
+				}),
+				(taken) =>
+					Effect.sync(() => {
+						taken.released = true
+						counts.released += 1
+					})
+			)
+		)
+	}
+	const stuck = (taken: Taken): Effect.Effect<void> =>
+		Effect.onInterrupt(Effect.never, () =>
+			Duration.millis(cleanupMillis(cleanup)).pipe(
+				liveSleep,
+				Effect.andThen(
+					Effect.sync(() => {
+						counts.cleanups += 1
+						counts.heldThroughCleanup += taken.released ? 0 : 1
+					})
+				)
+			)
+		)
+	return {
+		counts,
+		property: property.batched(int(0, 9), {
+			needs: { held },
+			situations: [],
+			window: 4,
+			batches: 1,
+			checkAll: (resources) => (cases) =>
+				Effect.map(resources.held, (taken) =>
+					Arr.map(cases, (_, at) => (at === 0 ? stuck(taken) : Effect.void))
+				),
+			oracle: planted,
+			kept: [],
+			kills: []
+		})
+	}
+}
+
 /** The members of the choice an inner search of `choosing` needs. */
 export const CHOICE_MEMBERS = ["first", "second", "third"] as const
 

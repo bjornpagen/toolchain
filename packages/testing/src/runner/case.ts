@@ -1127,7 +1127,55 @@ export const batchesReadied = <S, F extends string, N extends Needs, E>(
 ): Readying =>
 	Effect.as(openAll(needs), evaluationOf(drawing, evaluateBatch(drawing, needs, checkAll)))
 
-/** Each case's run, in the batch's order: the batch's check over its drawn cases, then each case's verdict. */
+/**
+ * `effect` in a scope of its own, a batch's, which it is given as its Scope, and with a keeper of stopped cases
+ * (Stopped) of its own: the scope is closed with `effect`'s exit once `effect` has ended and every fiber its keeper
+ * holds has (closedAfter), so a batch's check or verdict stopped as hung whose cleanup outran HUNG_CLEANUP_GRACE holds
+ * the batch's resources until that cleanup ends, and the process drains the close among its stopped cases.
+ */
+const batchScoped = <A, E>(
+	effect: Effect.Effect<A, E, CaseEnv | Scope.Scope>
+): Effect.Effect<A, E, CaseEnv> =>
+	Effect.gen(function* () {
+		const stopped = yield* Stopped
+		const scope = yield* Scope.make()
+		const held: Array<Fiber.Fiber<unknown, unknown>> = []
+		return yield* effect.pipe(
+			Scope.provide(scope),
+			Effect.provideService(Stopped, {
+				keep: (fiber) => {
+					held.push(fiber)
+				},
+				drained: stopped.drained
+			}),
+			Effect.onExit((exit) => closedAfter(scope, exit, held, stopped))
+		)
+	})
+
+/**
+ * Closes `scope` with `exit` once every fiber `held` holds has ended: at once when it holds none, and otherwise on a
+ * fiber of its own, which `stopped` keeps in their place.
+ */
+const closedAfter = (
+	scope: Scope.Closeable,
+	exit: Exit.Exit<unknown, unknown>,
+	held: ReadonlyArray<Fiber.Fiber<unknown, unknown>>,
+	stopped: Context.Service.Shape<typeof Stopped>
+): Effect.Effect<void> =>
+	Arr.match(held, {
+		onEmpty: () => Scope.close(scope, exit),
+		onNonEmpty: (fibers) =>
+			Fiber.awaitAll(fibers).pipe(
+				Effect.andThen(Scope.close(scope, exit)),
+				Effect.forkDetach,
+				Effect.map((closing) => stopped.keep(closing))
+			)
+	})
+
+/**
+ * Each case's run, in the batch's order: the batch's check over its drawn cases, then each case's verdict, in the
+ * batch's scope, closed once every one of them has ended (batchScoped).
+ */
 const runsOf = <S, F extends string, N extends Needs, E>(
 	drawing: Drawing<S, F>,
 	needs: N,
@@ -1135,7 +1183,7 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 	slots: ReadonlyArray<Slot<S, F>>,
 	deadline: number
 ): Effect.Effect<ReadonlyArray<Ran>, never, CaseEnv> =>
-	Effect.scoped(
+	batchScoped(
 		Effect.gen(function* () {
 			const drawnCases = Arr.flatMap(slots, (slot) =>
 				slot.kind === "drawn" ? [[slot.drawn.value, slot.drawn.handle.c] as const] : []

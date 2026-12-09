@@ -12,6 +12,8 @@
  * - A case's cleanup has run when its search returns: every resource its cases acquired is released, the hung case's
  *   included, however long that cleanup takes, past the hung-cleanup grace too: a cleanup the grace does not wait for is
  *   awaited before the process's next case.
+ * - A batch's resources stay held until every case of it has ended: a verdict stopped as hung whose cleanup outruns the
+ *   hung-cleanup grace still holds them through that cleanup, and they are released before its search returns.
  * - A property's needs open before its first case on a process, once there, and outside every case's deadline: a need
  *   slower to open than the case deadline hangs no case.
  * - A need that does not open on a process (its open fails, or stalls past the stall window) fails its property once, with
@@ -43,6 +45,7 @@ import {
 	CHECKINGS,
 	CHOICE_MEMBERS,
 	choosing,
+	cleanups,
 	cycledReleases,
 	FAILED_CASE,
 	FAILED_OPEN,
@@ -53,6 +56,7 @@ import {
 	hanging,
 	hangingInAStep,
 	holdingHistories,
+	holdingThroughCleanup,
 	HUNG_STEP,
 	LATE_USES,
 	lateUses,
@@ -297,6 +301,63 @@ export const caseLifetimes = property.explore(
 		]
 	}
 )
+
+export const aBatchHoldsItsResourcesThroughAHungCleanup = property.exhaust(finite(cleanups), {
+	box: "a batch whose first case's verdict hangs, its cleanup within the hung-cleanup grace or past it",
+	needs: {},
+	situations: [],
+	check: () => (cleanup) =>
+		Effect.gen(function* () {
+			const inner = holdingThroughCleanup(cleanup)
+			const verdict = yield* searchedAt(inner.property, {
+				...fullRun("a batch holds its resources through a hung cleanup/inner", 0),
+				reach: "witnesses",
+				limits: { floor: 5, steered: 0, window: runnerLimits.window, deadline: 50 }
+			})
+			assert.deepEqual(
+				{
+					verdict: verdictKind(verdict),
+					cleaned: inner.counts.cleanups > 0,
+					held: inner.counts.heldThroughCleanup,
+					released: inner.counts.released
+				},
+				{
+					verdict: "hung",
+					cleaned: true,
+					held: inner.counts.cleanups,
+					released: inner.counts.acquired
+				}
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a batch's resources stay held until every case of it has ended, a hung case's cleanup past the grace among them, and are released before its search returns"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original:
+				"\t\t\tFiber.awaitAll(fibers).pipe(\n\t\t\t\tEffect.andThen(Scope.close(scope, exit)),\n",
+			replacement:
+				"\t\t\tScope.close(scope, exit).pipe(\n\t\t\t\tEffect.andThen(Fiber.awaitAll(fibers)),\n",
+			why: "A batch holding a stopped case closes its scope before that case's cleanup ends, so the cleanup runs with the batch's resources released under it; the batch-holding property fails past the grace."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original:
+				"\t\t\tEffect.provideService(Stopped, {\n\t\t\t\tkeep: (fiber) => {\n\t\t\t\t\theld.push(fiber)\n\t\t\t\t},\n\t\t\t\tdrained: stopped.drained\n\t\t\t}),\n",
+			replacement: "",
+			why: "A batch's stopped cases are kept by the process, not the batch, so the batch holds none and closes its scope at once, under a hung verdict's cleanup still running (the batch scope closed beneath a kept fiber, as Effect.scoped did); the batch-holding property fails past the grace."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "\t\t\t\tEffect.map((closing) => stopped.keep(closing))\n",
+			replacement: "\t\t\t\tEffect.map(() => undefined)\n",
+			why: "A batch's close after its stopped cases is let go, never kept for the process to drain, so its search returns before the hung verdict's cleanup and the batch's release have run; the batch-holding property fails past the grace."
+		}
+	]
+})
 
 export const opensOutsideTheCase = property.explore(slowOpens, {
 	needs: {},
@@ -567,8 +628,8 @@ export const aCaseHoldsWhatItTakes = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original: "\t\t\tScope.provide(scope),\n",
-				replacement: "",
+				original: "\t\t\tScope.provide(scope),\n\t\t\tDeferred.into(taken),\n",
+				replacement: "\t\t\tDeferred.into(taken),\n",
 				why: "A take runs in whatever scope encloses its first yield, as `once` took it (neon tc-runner2.1 #3), so a check that first takes a resource inside a scope of its own releases it there and goes on with a released resource; this property fails."
 			},
 			{
