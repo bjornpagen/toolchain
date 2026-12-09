@@ -275,3 +275,58 @@ const fileInodes = (
 /** How many distinct regular files the trees' home holds. */
 export const filesHeld = (home: string) =>
 	Effect.map(fileInodes(home), (inodes) => new Set(inodes).size)
+
+/** What the second of two tree images holds of its own: a mutant of the first image's file, of another file, or none. */
+const SECONDS = ["the same file", "another file", "no mutant"] as const
+
+type Second = (typeof SECONDS)[number]
+
+/** When the second image is opened: while the first is open, or once its scope has closed. */
+const OPENINGS = ["beside", "after"] as const
+
+type Opening = (typeof OPENINGS)[number]
+
+/** Two tree images of one run, lent one after the other. */
+type Lending = Readonly<{ second: Second; opening: Opening }>
+
+/** Every lending: each second image, opened beside the first and after it. */
+export const lendingSpace: Gen<Lending> = (source) => ({
+	second: source.draw(element(SECONDS)),
+	opening: source.draw(element(OPENINGS))
+})
+
+/** The lendings' checkout: two files, by their paths from it, with their own texts. */
+export const LENT_FILES = [
+	["a.ts", "export const a = 1\n"],
+	["b.ts", "export const b = 1\n"]
+] as const
+
+/** The first image's mutant, of a.ts. */
+export const FIRST_MUTANT = { file: "a.ts", text: "export const a = 2\n" } as const
+
+/** The second image's mutant, by what it holds; none for no mutant. */
+export const SECOND_MUTANTS: Readonly<
+	Record<Second, Option.Option<Readonly<{ file: string; text: string }>>>
+> = {
+	"the same file": Option.some({ file: "a.ts", text: "export const a = 3\n" }),
+	"another file": Option.some({ file: "b.ts", text: "export const b = 2\n" }),
+	"no mutant": Option.none()
+}
+
+/** The texts a tree holds of the lendings' files with `mutant` in place, and the checkout's own text elsewhere. */
+const textsWith = (mutant: Option.Option<Readonly<{ file: string; text: string }>>) =>
+	Arr.map(LENT_FILES, ([file, own]) =>
+		Option.match(mutant, {
+			onNone: () => own,
+			onSome: (held) => (held.file === file ? held.text : own)
+		})
+	)
+
+/**
+ * What a lending must find: each image's tree holds its own mutant and the checkout's text of every other file,
+ * whether it was opened beside the first or after it, and a plain image opened after both holds the checkout's text.
+ */
+export const lentExpected = (lending: Lending) => ({
+	during: [textsWith(Option.some(FIRST_MUTANT)), textsWith(SECOND_MUTANTS[lending.second])],
+	after: textsWith(Option.none())
+})

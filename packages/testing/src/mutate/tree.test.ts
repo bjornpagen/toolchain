@@ -12,19 +12,32 @@
  * the regular files under the trees' home are the checkout's shown files and the mutants in place, however many trees
  * there are; and no tree's file can be written in place, so a tree's process that tries is refused, and the checkout,
  * the base and every other tree keep their text.
+ *
+ * And a run's tree image (mutate/image.ts) holds its mutant for its own scope alone: an image opened beside it is lent
+ * another tree, and an image opened after it, its tree perhaps the same, holds the checkout's text of every file but
+ * its own mutant's, whatever mutant the first held, so no stage of a run judges one mutant with another in place.
  */
-import { Array as Arr, Effect, FileSystem, Path, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Option, Path, String as Str } from "effect"
 import { assert } from "#assert.ts"
+import { finite } from "#gen.ts"
+import { imagesOf } from "#mutate/image.ts"
 import { realPathOf } from "#mutate/mutated.ts"
+import type { WorkerImage } from "#mutate/pool.ts"
+import { shell } from "#mutate/processes.fixtures.ts"
 import {
 	BINS,
 	binPrints,
 	checkoutGen,
+	FIRST_MUTANT,
 	filesHeld,
 	filesIn,
 	INSTALLS,
 	installedAt,
+	LENT_FILES,
+	lendingSpace,
+	lentExpected,
 	made,
+	SECOND_MUTANTS,
 	STATES,
 	SUBMODULES,
 	WORKSPACE_LINKS
@@ -211,6 +224,79 @@ export const workerTree = property.explore(checkoutGen, {
 				"held.has(inTree) ? path.normalize(path.relative(path.dirname(at), inTree)) : target",
 			replacement: "target",
 			why: "Every link of a tree resolves to the checkout's target, so its workspace packages are the checkout's, without the mutant."
+		}
+	]
+})
+
+export const treeImage = property.exhaust(finite(lendingSpace), {
+	box: "a tree image with a mutant of one file, and a second opened beside it or after it with a mutant of that file, of another or none",
+	needs: {},
+	situations: [],
+	check: () => (lending) =>
+		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
+			const path = yield* Path.Path
+			const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-image-test-" })
+			const checkout = yield* realPathOf(scratch)
+			yield* Effect.forEach(LENT_FILES, ([file, text]) =>
+				fs.writeFileString(path.join(checkout, file), text)
+			)
+			yield* shell(
+				checkout,
+				"git init -q && git add . && git -c user.name=t -c user.email=t@t commit -qm checkout"
+			)
+			const trees = yield* treesOf(checkout)
+			const images = yield* imagesOf(checkout, trees)
+			const mutantOf = (held: Option.Option<Readonly<{ file: string; text: string }>>) =>
+				Option.match(held, {
+					onNone: () => Effect.succeedNone,
+					onSome: ({ file, text }) =>
+						Effect.map(realPathOf(path.join(checkout, file)), (target) =>
+							Option.some({ target, text })
+						)
+				})
+			const textsIn = (image: WorkerImage) =>
+				Effect.forEach(LENT_FILES, ([file]) => fs.readFileString(path.join(image.root, file)))
+			const firstMutant = yield* mutantOf(Option.some(FIRST_MUTANT))
+			const secondMutant = yield* mutantOf(SECOND_MUTANTS[lending.second])
+			const first = images.open("tree", firstMutant)
+			const second = images.open("tree", secondMutant)
+			const during = yield* lending.opening === "beside"
+				? Effect.all([first, second]).pipe(
+						Effect.flatMap((both) => Effect.forEach(both, textsIn)),
+						Effect.scoped
+					)
+				: Effect.forEach([first, second], (image) =>
+						image.pipe(Effect.flatMap(textsIn), Effect.scoped)
+					)
+			const after = yield* images
+				.open("tree", Option.none())
+				.pipe(Effect.flatMap(textsIn), Effect.scoped)
+			assert.deepEqual({ during, after }, lentExpected(lending))
+		}),
+	oracle: {
+		kind: "specification",
+		name: "each tree image holds its own mutant and the checkout's text of every other file, opened beside another image or after it, and a plain image after both holds the checkout's text"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/mutate/image.ts",
+			original: "const tree = yield* trees.take",
+			replacement: "const tree = yield* Effect.scoped(trees.take)",
+			why: "An image's tree is lent again as soon as it is taken, so an image opened beside it writes its mutant into the same tree; the beside cases fail."
+		},
+		{
+			file: "packages/testing/src/mutate/image.ts",
+			original: "yield* mutantIn(tree, mutant.value).pipe(",
+			replacement: "yield* Effect.scoped(mutantIn(tree, mutant.value)).pipe(",
+			why: "An image's mutant is taken out of its tree as soon as it is written, so its workers load the checkout's text; every case fails."
+		},
+		{
+			file: "packages/testing/src/mutate/tree.ts",
+			original: "() => fs.remove(place).pipe(Effect.andThen(fs.link(own, place)), Effect.orDie)",
+			replacement: "() => Effect.void",
+			why: "A tree keeps its image's mutant after the image's scope closes, as it did while the image provided its run's context, Scope and all, to the mutant (the kill gate's on-disk baseline found the kill it had just written); the plain image after both fails."
 		}
 	]
 })

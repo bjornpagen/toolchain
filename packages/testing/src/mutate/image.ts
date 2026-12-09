@@ -42,7 +42,8 @@ export type Images = Readonly<{
  * The images of a run over the checkout at `checkout`, whose worker trees are `trees`. A mutant loaded in process is
  * served by the module hook (pool.ts Served), its text in a file of the run's directory for the enclosing scope; in a
  * tree, it is written into a tree lent for the enclosing scope (Trees.take), and the tree's own text is back when the
- * scope closes. A coverage pass's image is the checkout as it is, with NODE_V8_COVERAGE naming the directory its dumps
+ * scope closes, before the tree is lent again: the image provides the file system and paths alone to what it holds,
+ * never a context taken before its scope, whose Scope would hold the mutant to the run's end. A coverage pass's image is the checkout as it is, with NODE_V8_COVERAGE naming the directory its dumps
  * go to, which every child process a check starts inherits, and each worker marked as it starts
  * (startedMark).
  */
@@ -52,7 +53,6 @@ export const imagesOf = Effect.fn("testing.mutate.imagesOf")(function* (
 ) {
 	const fs = yield* FileSystem.FileSystem
 	const path = yield* Path.Path
-	const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
 	const texts = yield* processScratch({ prefix: "toolchain-mutants-" })
 	const written = yield* Ref.make(0)
 	const textFile = (text: string) =>
@@ -88,7 +88,10 @@ export const imagesOf = Effect.fn("testing.mutate.imagesOf")(function* (
 				return Effect.gen(function* () {
 					const tree = yield* trees.take
 					if (Option.isSome(mutant)) {
-						yield* Effect.provideContext(mutantIn(tree, mutant.value), services)
+						yield* mutantIn(tree, mutant.value).pipe(
+							Effect.provideService(FileSystem.FileSystem, fs),
+							Effect.provideService(Path.Path, path)
+						)
 					}
 					const image: WorkerImage = {
 						root: tree.root,
