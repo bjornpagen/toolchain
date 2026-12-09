@@ -48,7 +48,7 @@ export const shortBackendsAreCounted = property.exhaust(
 							cases,
 							counted: "every backend's CPU",
 							casesPart: "every backend's CPU",
-							budgetLines: overLinesOf(recorded, { run: 0, import: 0 })
+							budgetLines: overLinesOf(recorded, { run: 0, modules: 0 })
 						},
 						`the run counted ${String(backends)} ms of its backends' CPU, its cases' backends ${String(own)} ms, run again ${String(all - own)} ms more`
 					)

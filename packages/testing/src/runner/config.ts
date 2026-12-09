@@ -115,13 +115,18 @@ export type MutationLoad = () => Promise<Mutation>
 export const noMutation: MutationLoad = () => Promise.resolve({ families: [], equivalent: [] })
 
 /**
- * What a run of the package may spend, in ms of CPU, in two parts no width of the run changes, past either of which
- * `toolchain-test run` fails, naming it: `run`, the CPU of the run's parent outside its run needs' opens and of its
- * cases, their children's and the PostgreSQL backends' their sessions served among it (usage.ts UsageReport run); and
- * `import`, the most one worker may spend importing one property's module (usage.ts PropertyUsage imports). Each worker
- * readies every property it runs, importing its module and opening its needs, so a run on more workers readies more:
- * each open is held by its need's budget and each import by `import`, and neither part grows with the run's width, as
- * one number over the whole run's CPU did. A worker's start is the toolchain's own work, which its own suite holds. A
+ * What a run of the package may spend, in two parts no width of the run changes, past either of which
+ * `toolchain-test run` fails, naming it: `run`, in ms of CPU, the CPU of the run's parent outside its run needs' opens
+ * and of its cases, their children's and the PostgreSQL backends' their sessions served among it (usage.ts UsageReport
+ * run); and `modules`, the import budget, the most modules one import of a property's module may load on a worker,
+ * itself and every module it reaches but Node's builtins (usage.ts PropertyUsage modules, runner/resolutions.ts
+ * modulesLoadedBy). The import part counts the code, never the machine: an import's CPU grows with the machine's load,
+ * so a budget of milliseconds failed a package whose code had not changed on a loaded machine (metis's
+ * @metis/deployment and data-infrastructure at load about 850, 2026-12-09), where the modules an import loads are the
+ * same however loaded the machine is; its CPU is printed beside, as information. Each worker readies every property it
+ * runs, importing its module and opening its needs, so a run on more workers readies more: each open is held by its
+ * need's budget and each import by `modules`, and neither part grows with the run's width, as one number over the
+ * whole run's CPU did. A worker's start is the toolchain's own work, which its own suite holds. A
  * package states both as measured limits (the indefensible-numbers skill): twice what a whole run's report states,
  * every property run and none answered from the verdict cache, so a change that makes its suite spend more fails the
  * run that pays for it. The margin holds what the run part still moves with the width, none of it the runner's: the
@@ -135,7 +140,7 @@ export const noMutation: MutationLoad = () => Promise.resolve({ families: [], eq
  * well inside the twice. Every runner states one, a nested runner's (load.ts runnersAt) as its package's own: every
  * gate that runs the package runs it.
  */
-export type RunBudget = Readonly<{ run: number; import: number }>
+export type RunBudget = Readonly<{ run: number; modules: number }>
 
 /**
  * What a package states in its test.config.ts: its run's CPU budget, its test modules, those that run on a small stack instead, its export
@@ -157,7 +162,7 @@ const servicesFailed = <E>(cause: Cause.Cause<E>) =>
 	RunnerServicesFailed.make({ message: failureText(cause) })
 
 /**
- * A package's runner config: `export default defineRunner({ budget: { run, import }, include:
+ * A package's runner config: `export default defineRunner({ budget: { run, modules }, include:
  * ["src/**\/*.test.ts"], smallStack: [], conditions: [], environment: [], layer, mutation: noMutation })`, where `layer` provides the RunnerServices the repository declares
  * (Layer.empty when it declares none). There is no worker, width or timeout option: a run is testWorkers wide, a worker for every two CPUs of its allowance, a
  * case's budgets are the runner's Limits, and the run's is its CPU budget.

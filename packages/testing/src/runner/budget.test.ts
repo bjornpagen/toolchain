@@ -7,6 +7,10 @@ import {
 	budgetedRun,
 	budgetEndOf,
 	budgets,
+	burnedCpuOf,
+	burnedImportRun,
+	importBurns,
+	modulesOf,
 	readyingBurns,
 	readyingRun,
 	RUN_NEED_STEP,
@@ -26,13 +30,13 @@ import {
  * A run spends at most both parts of its runner config's CPU budget (runner/config.ts RunBudget): the consumer's
  * `toolchain-test run` under its measured budget passes and says nothing of it; under a run budget of none, 0 ms, it
  * fails in one line naming the CPU its own JSON record says it spent beyond its workers' starts and readyings
- * (usage.ts UsageReport run) and the run part; under an import budget of none, in a line for each property naming the
- * most its module took to import on a worker and the import part. Each case writes the consumer from the checkout's own
+ * (usage.ts UsageReport run) and the run part; under an import budget of none, 0 modules, in a line for each property
+ * naming the most modules its module loads as a worker imports it and the import part. Each case writes the consumer from the checkout's own
  * library (Checkout.dir, so a kill's mutant is in it) and runs it in a child process. Oracle: the specification, stated
  * per case (budget.fixtures.ts budgetEndOf), over the run's own record of what it spent.
  */
 export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
-	box: "a consumer's toolchain-test run of two passing properties under its measured CPU budget, under a run budget of 0 ms, and under an import budget of 0 ms",
+	box: "a consumer's toolchain-test run of two passing properties under its measured budget, under a run budget of 0 ms, and under an import budget of 0 modules",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -71,9 +75,9 @@ export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
 		},
 		{
 			file: "packages/testing/src/runner/usage.ts",
-			original: "\t\t\treturn most > budget.import\n",
+			original: "\t\t\treturn most > budget.modules\n",
 			replacement: "\t\t\treturn most < 0\n",
-			why: "An import past the import part passes, so a module that grew to cost a whole worker's readying more passes its gate; the property fails."
+			why: "An import past the import part passes, so a module whose imports grew past what it was measured to load passes its gate; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/cli.ts",
@@ -86,6 +90,85 @@ export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
 			original: "\t\t\tfor (const one of stated ? [] : refusedOf(failure)) {\n",
 			replacement: "\t\t\tfor (const one of [] as ReadonlyArray<string>) {\n",
 			why: "A recorded process's worker thread that states no arguments of its own is started with every one of its process's, the per-process ones among them, as it was: Node refuses it, the consumer's workers die and its run exits 1; the property fails."
+		}
+	]
+})
+
+/**
+ * An import is judged by the modules it loads, never by its CPU: the consumer's run under its measured budget with its
+ * sums module's top level spending none, and two or four seconds of its worker's CPU as it is imported, end alike, as
+ * the specification says (budget.fixtures.ts budgetEndOf), the same modules recorded for each property's imports, and
+ * those the modules a fresh process's import of the module loads, counted as it resolves them (budget.fixtures.ts
+ * burnedImportRun's second count). The burn stands in for a loaded machine, where an import's CPU grows (metis's
+ * @metis/deployment and data-infrastructure failed their import budgets of milliseconds at load about 850,
+ * 2026-12-09), and no load moves what an import loads. Each run writes the consumer from the checkout's own library
+ * (Checkout.dir). Oracle: the specification, and a second count of each import's modules.
+ */
+export const anImportIsJudgedByTheModulesItLoads = property.exhaust(importBurns, {
+	box: "a consumer's toolchain-test run of two passing properties under its measured budget, its sums module's top level spending no CPU, and 2 or 4 s, as a worker imports it",
+	needs: { free: Scratch.dir, burned: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ free, burned, checkout }) =>
+		(burn) =>
+			Effect.gen(function* () {
+				const library = yield* checkout
+				const freeDirectory = yield* free
+				const burnedDirectory = yield* burned
+				const none = yield* burnedImportRun(freeDirectory, library, 0)
+				const some = yield* burnedImportRun(burnedDirectory, library, burn)
+				const grown = burnedCpuOf(some.spent) - burnedCpuOf(none.spent)
+				assert.deepEqual(
+					{
+						free: none.ended,
+						burned: some.ended,
+						modules: modulesOf(some.spent),
+						counted: modulesOf(none.spent),
+						burnt:
+							grown >= burn / 2
+								? "its import's CPU grown by the burn"
+								: `${String(burnedCpuOf(none.spent))} ms free, ${String(burnedCpuOf(some.spent))} ms burned`
+					},
+					{
+						free: budgetEndOf("its measured budget", none.spent),
+						burned: none.ended,
+						modules: modulesOf(none.spent),
+						counted: none.counted,
+						burnt: "its import's CPU grown by the burn"
+					}
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "an import within its import budget's modules passes whatever CPU it took, its modules a fresh process's import loads"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\t\t\t\t\t\t\t\t\tmodules: [received.importedModules],\n",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\tmodules: [received.importedCpu],\n",
+			why: "An import is judged by its CPU again, as it was: the burned import goes past its budget where the free one passes, so a loaded machine fails a package whose code is as it was; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original: "\t\t\t\tpending.push(url)\n",
+			replacement: "",
+			why: "An import counts only the module and what it names itself, not what those load in turn, so a module that grows by what its imports import passes its budget; the property fails, its count below a fresh process's."
+		},
+		{
+			file: "packages/testing/src/runner/worker-entry.ts",
+			original:
+				'handedFrom(0)\nresolveKnown()\nconst { guardInstalled } = await import("#runner/observe.ts")\n',
+			replacement:
+				'handedFrom(0)\nconst { guardInstalled } = await import("#runner/observe.ts")\nresolveKnown()\n',
+			why: "The guard's modules, Effect's among them, resolve before the worker's resolutions are in place, as they did while the guard was a static import: their resolutions are not kept, so an import's count stops at each module the guard loaded (41 of the consumer's 305) and a module that grows past its budget there passes; the property fails, its count below a fresh process's."
+		},
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original: 'import { registerHooks } from "node:module"\n',
+			replacement: 'import { registerHooks } from "node:module"\nimport "arkregex"\n',
+			why: "The hooks' module loads a package of its own again, as it loaded arkregex: the package's modules resolve before the hooks are in place, so the graph misses what its entry names, and every import that reaches it counts one module fewer than a fresh process's (304 of 305); the property fails."
 		}
 	]
 })

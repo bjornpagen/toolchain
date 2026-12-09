@@ -356,7 +356,7 @@ const burningRoot = (directory: string, checkout: string) =>
 				[
 					`import { Layer } from "${import.meta.resolve("effect")}"`,
 					`import { defineRunner, noMutation } from "${source("runner/config.ts")}"`,
-					`export default defineRunner({ budget: { run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} }, include: ["burns.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })`,
+					`export default defineRunner({ budget: { run: ${String(UNRUN_BUDGET)}, modules: ${String(UNRUN_BUDGET)} }, include: ["burns.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })`,
 					""
 				],
 				"\n"

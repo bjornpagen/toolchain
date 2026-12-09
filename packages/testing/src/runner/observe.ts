@@ -69,16 +69,16 @@ import { CHILD_PREFIX, traceBoundText } from "#runner/trace-reading.ts"
  * guardWindow) an act is that unit's; outside any window (the worker's start, its runner config's modules evaluated, a
  * property's work that outlives its window) a keyable read joins the process's reads all the same, which every later
  * trace of the worker takes, and an observation is the next window's first, so its property and every later one of the
- * worker are unclean. The guard is installed as a worker's first act (runner/worker-entry.ts), before any other module
- * loads, so every module of the process takes the wrapped functions, whenever it reads them; the runner's own acts in a
+ * worker are unclean. The guard is installed as a worker's first act once its resolutions are (runner/worker-entry.ts),
+ * after only its coverage's modules, its resolutions' and its own (the runner's and Effect's) load, so every module of
+ * the process takes the wrapped functions, whenever it reads them; the runner's own acts in a
  * window are no property's: its modules use Node's functions as they were before the guard (unwatched: live.ts's
  * watchdog thread, runner/work.ts's and usage.ts's reads of /proc, live.ts processWorkNow's of a child's tree among them, resources/scratch.ts's remover), and the toolchain
  * digest keys them, as are the acts of a fiber doing the runner's own work (runner/infrastructure.ts: a worker's
  * services built, a cluster's members held, brought up and settled, its sessions opened), which the worker tells the
  * guard of (guardRunnerOwn). A connection to one of the run's own servers (guardServers: its cluster's members) is a
  * keyable read of the PostgreSQL that serves it, the runner's or a property's alike, never an observation: the server's
- * state is the run's own, clones of templates its closures declare. This module loads only Node's own and arkregex, so
- * it is in place before any other loads.
+ * state is the run's own, clones of templates its closures declare.
  *
  * A process that observed once is unclean for the rest of its life, so every property it runs a unit of after is
  * unclean too, and every keyable read it made is in the trace of every property it runs a unit of after: a module may

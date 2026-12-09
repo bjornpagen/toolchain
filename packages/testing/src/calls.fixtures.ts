@@ -138,7 +138,7 @@ export const routedRunRoot = (
 					`import { Layer } from "${import.meta.resolve("effect")}"`,
 					`import { defineRunner, noMutation } from "${import.meta.resolve("#runner/config.ts")}"`,
 					"export default defineRunner({",
-					`\tbudget: { run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} },`,
+					`\tbudget: { run: ${String(UNRUN_BUDGET)}, modules: ${String(UNRUN_BUDGET)} },`,
 					`\tinclude: [${Arr.join(
 						Arr.map(routed, (module) => `"${module}.test.ts"`),
 						", "

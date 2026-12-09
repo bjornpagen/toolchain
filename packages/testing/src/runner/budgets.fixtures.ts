@@ -1,5 +1,5 @@
 /**
- * Both parts of the CPU budget (runner/config.ts RunBudget run and import) of every fixture runner config no
+ * Both parts of the run budget (runner/config.ts RunBudget run and modules) of every fixture runner config no
  * `toolchain-test run` reaches: none. Each
  * is loaded alone (by a property that reads its include, its conditions or its mutation, as `load`, `kills` and
  * `mutate` do), run by runPackage in a worker's own process, whose run no budget judges, or refused before any run (its
@@ -7,7 +7,8 @@
  * would fail at once, naming what it spent, and be measured then.
  * @limitKind measured
  * @owner the testing library's fixtures
- * @unit milliseconds of CPU, each of a run budget's parts (runner/config.ts RunBudget run and import)
+ * @unit each of a run budget's parts: milliseconds of CPU (RunBudget run) and modules (RunBudget modules, a count since
+ *   2026-12-09, none still none)
  * @scope a `toolchain-test run` of each fixture runner config that states it
  * @evidence ~/.cache/metis/METIS-DBOPT/runs/budget/measure4.jsonl in lane METIS-DBOPT's tree: one line per runPackage
  *   of any runner config during a whole run of the testing package, written by instrument.patch over runner/run.ts, the
@@ -20,7 +21,7 @@
  * @result no `toolchain-test run` of any config that states this: pool.fixtures.ts' held root ran twice and
  *   runs.fixtures.ts' counted root three times, each by runPackage in a worker's process (whose report holds that
  *   process's whole CPU, so it measures nothing of the fixture); the rest never ran
- * @decision none, 0 ms: twice nothing
+ * @decision none, 0 ms and 0 modules: twice nothing
  * @revalidate a property that runs one of these configs through `toolchain-test run`
  */
 export const UNRUN_BUDGET = 0

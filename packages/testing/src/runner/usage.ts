@@ -81,8 +81,9 @@ export const childrenSince = (before: Option.Option<number>): ChildrenCpu =>
 /**
  * One property's run on a pool as the report counts it: its label, its cases, their CPU, its readyings' CPU, the CPU of
  * the children its cases and readyings ran, the wall time its units and its readyings held the pool's workers (ms), the
- * CPU of each of its imports (a worker's own CPU in importing its module as it readied it, what the run's import budget
- * bounds), and the CPU of the backends its worker's
+ * CPU of each of its imports (a worker's own CPU in importing its module as it readied it, printed and never judged:
+ * it moves with the machine's load) and the modules each loads (runner/resolutions.ts modulesLoadedBy, what the run's
+ * import budget bounds), and the CPU of the backends its worker's
  * sessions opened, as the worker counted them (runner/work.ts sessionsSpent); and of its cases alone, their children's
  * and their backends' as the worker counted them as each unit ended, what the run part holds beside its cases' CPU
  * (ms); and its search's rounds (each a call of the evaluator), their longest units' spans on the workers summed (its
@@ -97,6 +98,7 @@ export type PropertyUsage = Readonly<{
 	casesWall: number
 	readyingWall: number
 	imports: ReadonlyArray<number>
+	modules: ReadonlyArray<number>
 	backends: number
 	casesChildrenCpu: number
 	casesBackends: number
@@ -115,6 +117,7 @@ export const unused = (label: string): PropertyUsage => ({
 	casesWall: 0,
 	readyingWall: 0,
 	imports: [],
+	modules: [],
 	backends: 0,
 	casesChildrenCpu: 0,
 	casesBackends: 0,
@@ -133,6 +136,7 @@ export const summed = (before: PropertyUsage, cost: PropertyUsage): PropertyUsag
 	casesWall: before.casesWall + cost.casesWall,
 	readyingWall: before.readyingWall + cost.readyingWall,
 	imports: [...before.imports, ...cost.imports],
+	modules: [...before.modules, ...cost.modules],
 	backends: before.backends + cost.backends,
 	casesChildrenCpu: before.casesChildrenCpu + cost.casesChildrenCpu,
 	casesBackends: before.casesBackends + cost.casesBackends,
@@ -202,7 +206,7 @@ export type RunUsage = Readonly<{ parent: number; runNeeds: number; pooled: numb
 
 /**
  * One line of the report, every time in ms: a property's label and cases; its CPU (its cases', its readyings' and
- * their children's) and its cases' CPU per case; its imports' CPU and its session backends' CPU (runner/work.ts sessionsSpent); its wall time on the workers (its units' and its readyings'), its
+ * their children's) and its cases' CPU per case; its imports' CPU and the modules each loads; its session backends' CPU (runner/work.ts sessionsSpent); its wall time on the workers (its units' and its readyings'), its
  * units' wall time per case, its share of every property's wall time on the workers and the share of every line before
  * it too; and the rest of its timeline (Timeline): its time queued, its rounds and its chain's critical path.
  */
@@ -215,6 +219,7 @@ const UsageRow = Schema.Struct({
 	childrenCpu: Schema.Finite,
 	cpuPerCase: Schema.Finite,
 	imports: Schema.Array(Schema.Finite),
+	modules: Schema.Array(Schema.Finite),
 	backends: Schema.Finite,
 	casesChildrenCpu: Schema.Finite,
 	casesBackends: Schema.Finite,
@@ -330,6 +335,7 @@ export const reportOf = (usage: RunUsage, landed: ReadonlyArray<Landed>): UsageR
 				childrenCpu: one.childrenCpu,
 				cpuPerCase: per(one.casesCpu, one.cases),
 				imports: one.imports,
+				modules: one.modules,
 				backends: one.backends,
 				casesChildrenCpu: one.casesChildrenCpu,
 				casesBackends: one.casesBackends,
@@ -419,7 +425,8 @@ type Spent =
 /**
  * Whether the run stays within both parts of `budget`, its test.config.ts's: its CPU beyond its workers' starts and
  * readyings and its run needs' opens (`run`) within the run part, and every import of every property's module within
- * the import part, a line for the run part past it and one for each property whose most costly import went past.
+ * the import part, the modules it loads counted (structural, so the same import is judged alike whatever the machine's
+ * load); a line for the run part past it and one for each property whose largest import went past, its CPU stated beside.
  */
 export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 	const lines = [
@@ -429,10 +436,11 @@ export const spentOf = (report: UsageReport, budget: RunBudget): Spent => {
 				]
 			: []),
 		...Arr.flatMap(report.rows, (row) => {
-			const most = Arr.reduce(row.imports, 0, (larger, one) => Math.max(larger, one))
-			return most > budget.import
+			const most = Arr.reduce(row.modules, 0, (larger, one) => Math.max(larger, one))
+			const cpu = Arr.reduce(row.imports, 0, (larger, one) => Math.max(larger, one))
+			return most > budget.modules
 				? [
-						`over its import budget: ${row.label}'s module took ${seconds(most)} of CPU to import on a worker, its test.config.ts's import budget ${seconds(budget.import)}`
+						`over its import budget: ${row.label}'s module loads ${String(most)} modules as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(cpu)} of CPU)`
 					]
 				: []
 		})

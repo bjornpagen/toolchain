@@ -301,7 +301,7 @@ export const plantedAloneRoot = (directory: string, planted: Planted) =>
 					`import { Layer } from "${effect}"`,
 					`import { defineRunner, noMutation } from "${import.meta.resolve("#runner/config.ts")}"`,
 					"export default defineRunner({",
-					`\tbudget: { run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} },`,
+					`\tbudget: { run: ${String(UNRUN_BUDGET)}, modules: ${String(UNRUN_BUDGET)} },`,
 					'\tinclude: ["planted.test.ts"],',
 					"\tsmallStack: [],",
 					"\tconditions: [],",

@@ -35,7 +35,7 @@ export const edits = finite((source): Edited =>
 
 /** A runner config of the consumer's budget (consumer.fixtures.ts CONSUMER_BUDGET) over `include`. */
 const configOf = (include: ReadonlyArray<string>) =>
-	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(CONSUMER_BUDGET.run)}, import: ${String(CONSUMER_BUDGET.import)} }, include: [${Arr.join(
+	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(CONSUMER_BUDGET.run)}, modules: ${String(CONSUMER_BUDGET.modules)} }, include: [${Arr.join(
 		Arr.map(include, (glob) => `"${glob}"`),
 		", "
 	)}], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`

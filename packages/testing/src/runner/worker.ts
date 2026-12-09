@@ -32,7 +32,7 @@ import { askedClosuresOf } from "#runner/closure-requests.ts"
 import { collectingNow } from "#runner/collected.ts"
 import { asInfrastructure, inInfrastructure } from "#runner/infrastructure.ts"
 import { needStallMillis } from "#runner/limits.ts"
-import { configOf, propertyAt } from "#runner/load.ts"
+import { configOf, pointedOf, propertyAt } from "#runner/load.ts"
 import {
 	guardChildren,
 	guardCollecting,
@@ -56,6 +56,7 @@ import {
 	type Work,
 	workOf
 } from "#runner/protocol.ts"
+import { modulesLoadedBy } from "#runner/resolutions.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { uncut } from "#runner/series.ts"
 import { providedOf, RunValues } from "#runner/services.ts"
@@ -219,28 +220,38 @@ const main = Effect.gen(function* () {
 	const firsts = new Map<string, First>()
 
 	/**
-	 * A property readied here for `unit`, its module imported (this process's own CPU in it, `importedCpu`, the
-	 * observer's left out), then the parent told the budget of the needs it opens now and those needs opened at once,
+	 * A property readied here for `unit`, its module imported (the modules that import loads, `importedModules`, what the
+	 * run's import budget bounds, runner/resolutions.ts modulesLoadedBy; and this process's own CPU in it, `importedCpu`,
+	 * the observer's left out, information the run prints), then the parent told the budget of the needs it opens now and those needs opened at once,
 	 * before any case of it; its needs' keys are held for it until it retires.
 	 */
 	const ready = (
 		label: string,
 		unit: number
-	): Effect.Effect<Readonly<{ readied: Readied; imported: number; importedCpu: number }>> =>
+	): Effect.Effect<
+		Readonly<{ readied: Readied; imported: number; importedCpu: number; importedModules: number }>
+	> =>
 		Effect.gen(function* () {
 			const before = ownCpu()
-			const [importing, loaded] = yield* propertyAt(root, runOfLabel(label).id).pipe(
-				Effect.result,
-				Effect.timed
-			)
+			const id = runOfLabel(label).id
+			const [importing, loaded] = yield* propertyAt(root, id).pipe(Effect.result, Effect.timed)
 			const imported = Duration.toMillis(importing)
 			const importedCpu = ownCpu() - before
+			const importedModules = Option.match(pointedOf(id), {
+				onNone: () => 0,
+				onSome: (pointed) =>
+					modulesLoadedBy(
+						process
+							.getBuiltinModule("node:url")
+							.pathToFileURL(process.getBuiltinModule("node:path").join(root, pointed.module)).href
+					)
+			})
 			if (Result.isFailure(loaded)) {
 				const refused: Readied = {
 					kind: "refused",
 					result: lostResult(loaded.failure.message, lostOtherwise)
 				}
-				return { readied: refused, imported, importedCpu }
+				return { readied: refused, imported, importedCpu, importedModules }
 			}
 			holdings.readied(label, needKeysOf(loaded.success.needs))
 			yield* send({
@@ -251,7 +262,7 @@ const main = Effect.gen(function* () {
 			const opened = yield* readiedOf(loaded.success.ready).pipe(
 				Effect.provideService(NeedCache, cache)
 			)
-			return { readied: opened, imported, importedCpu }
+			return { readied: opened, imported, importedCpu, importedModules }
 		}).pipe(Effect.provideContext(platform))
 
 	/**
@@ -362,6 +373,7 @@ const main = Effect.gen(function* () {
 						millis: Duration.toMillis(took),
 						imported: made.imported,
 						importedCpu: made.importedCpu,
+						importedModules: made.importedModules,
 						cpu: millisOf(process.cpuUsage(cpu)),
 						children: childrenSince(children),
 						backends: sessionsSpent(),

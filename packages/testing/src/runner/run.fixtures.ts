@@ -66,7 +66,7 @@ export const plantedReplayRoot = (directory: string) =>
 					`import { defineRunner, noMutation } from "${import.meta.resolve("#runner/config.ts")}"`,
 					'writeFileSync(import.meta.dirname + "/loaded-" + String(process.pid), "")',
 					"export default defineRunner({",
-					`\tbudget: { run: ${String(UNRUN_BUDGET)}, import: ${String(UNRUN_BUDGET)} },`,
+					`\tbudget: { run: ${String(UNRUN_BUDGET)}, modules: ${String(UNRUN_BUDGET)} },`,
 					'\tinclude: ["planted.test.ts"],',
 					"\tsmallStack: [],",
 					"\tconditions: [],",

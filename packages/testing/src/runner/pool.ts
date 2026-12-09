@@ -1254,6 +1254,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 											childrenCpu: childrenMillis(received.children),
 											readyingWall: received.millis,
 											imports: [received.importedCpu],
+											modules: [received.importedModules],
 											backends: received.backends
 										})
 										afterFinished(scheduler, view, apply, worker.index, unit.module)

@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, FileSystem, Schema, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Record as Rec, Schema, String as Str } from "effect"
 import { element, finite, int } from "#gen.ts"
 import type { RunBudget } from "#runner/config.ts"
 import {
@@ -14,8 +14,8 @@ import { allowanceVariable } from "#workers.ts"
 
 /**
  * What the budget property (budget.test.ts) runs: the consumer's `toolchain-test run` under its runner config's measured
- * budget; under a run budget of none, 0 ms, beside its measured import budget; and under an import budget of none beside
- * its measured run budget. Every run spends past a part of none.
+ * budget; under a run budget of none, 0 ms, beside its measured import budget; and under an import budget of none, 0
+ * modules, beside its measured run budget. Every run spends past a part of none.
  */
 const BUDGETS = ["its measured budget", "a run budget of none", "an import budget of none"] as const
 
@@ -31,7 +31,7 @@ const layout: Layout = { library: "link", git: false, lockfile: false, typescrip
 /**
  * What a run's JSON record says it spent (runner/usage.ts UsageRecord), in ms: beyond its workers' starts and readyings
  * and its run needs' opens (`run`), its parent's while its pools ran (`pooled`), each worker's start, and each
- * property's imports on its workers, its rows in the record's order.
+ * property's imports on its workers, their CPU and the modules each loaded, its rows in the record's order.
  */
 const Recorded = Schema.fromJsonString(
 	Schema.Struct({
@@ -40,7 +40,11 @@ const Recorded = Schema.fromJsonString(
 			pooled: Schema.Finite,
 			workerStarts: Schema.Array(Schema.Finite),
 			rows: Schema.Array(
-				Schema.Struct({ label: Schema.String, imports: Schema.Array(Schema.Finite) })
+				Schema.Struct({
+					label: Schema.String,
+					imports: Schema.Array(Schema.Finite),
+					modules: Schema.Array(Schema.Finite)
+				})
 			)
 		})
 	})
@@ -57,21 +61,24 @@ const budgetOf = (budgeted: Budgeted): RunBudget => {
 		case "a run budget of none":
 			return { ...CONSUMER_BUDGET, run: 0 }
 		case "an import budget of none":
-			return { ...CONSUMER_BUDGET, import: 0 }
+			return { ...CONSUMER_BUDGET, modules: 0 }
 	}
 }
 
 /** Seconds from milliseconds, as the run prints them. */
 const seconds = (millis: number) => `${(millis / 1000).toFixed(1)} s`
 
-/** The most a property's module took to import on any worker, none for a property no worker imported. */
+/**
+ * The most of a property's imports on any worker, the CPU one took or the modules one loaded; none for a property no
+ * worker imported.
+ */
 const mostOf = (imports: ReadonlyArray<number>): number =>
 	Arr.reduce(imports, 0, (larger, one) => Math.max(larger, one))
 
 /**
  * The lines a run that spent `spent` ends with under `budget`, by the specification: one naming its CPU beyond its
- * readyings where that passed the run part, then one for each property, in its record's order, whose most costly import
- * passed the import part.
+ * readyings where that passed the run part, then one for each property, in its record's order, whose largest import
+ * loaded more modules than the import part, the CPU of its most costly import stated beside.
  */
 export const overLinesOf = (
 	spent: Pick<Spent, "run" | "rows">,
@@ -83,9 +90,9 @@ export const overLinesOf = (
 			]
 		: []),
 	...Arr.flatMap(spent.rows, (row) =>
-		mostOf(row.imports) > budget.import
+		mostOf(row.modules) > budget.modules
 			? [
-					`over its import budget: ${row.label}'s module took ${seconds(mostOf(row.imports))} of CPU to import on a worker, its test.config.ts's import budget ${seconds(budget.import)}`
+					`over its import budget: ${row.label}'s module loads ${String(mostOf(row.modules))} modules as a worker imports it, its test.config.ts's import budget ${String(budget.modules)} (its import took ${seconds(mostOf(row.imports))} of CPU)`
 				]
 			: []
 	)
@@ -128,18 +135,11 @@ const recordIn = (directory: string) =>
 	)
 
 /**
- * Writes the consumer into `directory` from the library at `library`, its runner config at the budget `budgeted` names,
- * runs `toolchain-test run` in a child process, and answers how it ended and what its JSON record says it spent.
+ * Runs `toolchain-test run` in the consumer at `consumer` in a child process, its cache under `directory`, and answers
+ * how it ended and what its JSON record says it spent.
  */
-export const budgetedRun = (directory: string, library: string, budgeted: Budgeted) =>
+const endedIn = (directory: string, consumer: string) =>
 	Effect.gen(function* () {
-		const consumer = `${directory}/consumer`
-		const files = Arr.map(runnerFilesOf(layout), ([path, text]) =>
-			path === "test.config.ts"
-				? ([path, runnerConfigOf(budgetOf(budgeted))] as const)
-				: ([path, text] as const)
-		)
-		yield* consumerIn(consumer, layout, library, files)
 		const [exitCode, stdout, stderr] = yield* ran(
 			consumer,
 			runCommand[0],
@@ -154,12 +154,105 @@ export const budgetedRun = (directory: string, library: string, budgeted: Budget
 		return { ended, spent: (yield* recordIn(directory)).report }
 	})
 
+/**
+ * Writes the consumer into `directory` from the library at `library`, its runner config at the budget `budgeted` names,
+ * and runs it (endedIn).
+ */
+export const budgetedRun = (directory: string, library: string, budgeted: Budgeted) =>
+	Effect.gen(function* () {
+		const consumer = `${directory}/consumer`
+		const files = Arr.map(runnerFilesOf(layout), ([path, text]) =>
+			path === "test.config.ts"
+				? ([path, runnerConfigOf(budgetOf(budgeted))] as const)
+				: ([path, text] as const)
+		)
+		yield* consumerIn(consumer, layout, library, files)
+		return yield* endedIn(directory, consumer)
+	})
+
 /** A program's text that spends `millis` of this process's work (cpu.ts Cpu), then goes on. */
 const burnText = (millis: number): string =>
 	`{ const cpu = () => process.cpuUsage().user / 1000; const until = cpu() + ${String(millis)}; while (cpu() < until) {} }`
 
+/** The CPU the burning consumer's sums module spends at its top level as a worker imports it: two or four seconds. */
+export const importBurns = finite((source) => 2000 * source.draw(int(1, 2)))
+
+/** The consumer's test module whose top level burns (burnedImportRun). */
+const BURNED_MODULE = "test/sums.test.ts"
+
+/**
+ * A program that prints how many modules an import of the module at the path its argument names loads in a fresh Node
+ * process: every URL a resolution made while it imports resolved to, Node's builtins left out, the module's own among
+ * them. A second count beside runner/resolutions.ts modulesLoadedBy's walk of its graph, from a process that loaded
+ * nothing of it before.
+ */
+const COUNT_PROGRAM = `import { registerHooks } from "node:module"\nimport { pathToFileURL } from "node:url"\n\nconst seen = new Set()\nregisterHooks({ resolve: (specifier, context, nextResolve) => { const resolved = nextResolve(specifier, context); if (!resolved.url.startsWith("node:")) seen.add(resolved.url); return resolved } })\nawait import(pathToFileURL(process.argv[2]).href)\nprocess.stdout.write(String(seen.size))\n`
+
+/** What the count program printed: the modules an import loads. */
+const Counted = Schema.fromJsonString(Schema.Finite)
+
+/**
+ * Writes the consumer into `directory` from the library at `library` under its measured budget (CONSUMER_BUDGET), its
+ * sums module spending `burn` ms of its worker's CPU at its top level (burnText), so its import takes that much more CPU
+ * and loads the same modules, as an import on a loaded machine takes more CPU than at rest; runs it (endedIn); and
+ * answers how it ended, what its record says it spent, and how many modules a fresh process's import of each of its
+ * test modules loads (COUNT_PROGRAM), by its path.
+ */
+export const burnedImportRun = (directory: string, library: string, burn: number) =>
+	Effect.gen(function* () {
+		const consumer = `${directory}/consumer`
+		const files = Arr.map(runnerFilesOf(layout), ([path, text]) =>
+			path === BURNED_MODULE
+				? ([
+						path,
+						Str.replace("export const sums", `${burnText(burn)}\n\nexport const sums`)(text)
+					] as const)
+				: ([path, text] as const)
+		)
+		yield* consumerIn(consumer, layout, library, [...files, ["count.mjs", COUNT_PROGRAM] as const])
+		const run = yield* endedIn(directory, consumer)
+		const tested = Arr.filter(files, ([path]) => Str.startsWith("test/")(path))
+		const counts = yield* Effect.forEach(tested, ([path]) =>
+			Effect.flatMap(
+				ran(
+					consumer,
+					process.execPath,
+					["--disable-warning=ExperimentalWarning", "count.mjs", path],
+					{}
+				),
+				([exitCode, stdout, stderr]) =>
+					exitCode === 0
+						? Effect.map(Schema.decodeEffect(Counted)(stdout), (count) => [path, count] as const)
+						: Effect.die(
+								`the count of ${path}'s modules exited ${String(exitCode)}: ${stdout}${stderr}`
+							)
+			)
+		)
+		const counted: Readonly<Record<string, number>> = Rec.fromEntries(counts)
+		return { ...run, counted }
+	})
+
+/** The module a row's label names: its property's id, `<module>#<name>` (runner/stack.ts labelOf), its module. */
+const moduleOfLabel = (label: string): string => Arr.headNonEmpty(Str.split("#")(label))
+
+/**
+ * What a run's record says each test module's imports loaded, by its path: the most modules any worker's import of it
+ * loaded, for any property of it.
+ */
+export const modulesOf = (spent: Spent): Readonly<Record<string, number>> =>
+	Arr.reduce(spent.rows, {}, (by: Readonly<Record<string, number>>, row) => {
+		const module = moduleOfLabel(row.label)
+		return { ...by, [module]: Math.max(by[module] ?? 0, mostOf(row.modules)) }
+	})
+
+/** The most CPU any worker's import of the burned module took, by a run's record. */
+export const burnedCpuOf = (spent: Spent): number =>
+	Arr.reduce(spent.rows, 0, (larger, row) =>
+		moduleOfLabel(row.label) === BURNED_MODULE ? Math.max(larger, mostOf(row.imports)) : larger
+	)
+
 /** A consumer's runner config under budget parts of none: a property that reads what its record says, not how it ends. */
-const unjudgedConfig = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: 0, import: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
+const unjudgedConfig = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: 0, modules: 0 }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
 
 /** The CPU the readying property's costly need spends opening, on each worker that opens it: two or four seconds. */
 export const readyingBurns = finite((source) => 2000 * source.draw(int(1, 2)))

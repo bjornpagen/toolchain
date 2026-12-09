@@ -234,37 +234,36 @@ export const manifestOf = (layout: Layout): string =>
 const CONSUMER_RUN_BUDGET = 5_228
 
 /**
- * The CPU one worker of a run of the consumer may spend importing one property's module (runner/config.ts RunBudget
- * import).
+ * The most modules one import of a property's module may load on a worker of a run of the consumer
+ * (runner/config.ts RunBudget modules).
  * @limitKind measured
  * @owner the testing library's fixtures
- * @unit milliseconds of CPU, a worker's own (runner/usage.ts PropertyUsage imports)
+ * @unit modules, a test module's import on a worker: itself and every module it reaches but Node's builtins
+ *   (runner/usage.ts PropertyUsage modules, runner/resolutions.ts modulesLoadedBy)
  * @scope each import of the consumer's test modules on a worker of its `toolchain-test run`
- * @evidence ~/.cache/metis/METIS-DBOPT/runs/budget/3b/dbopt-3b-measure.jsonl in lane METIS-DBOPT's tree: one line per
- *   runPackage of any runner config during a whole run of the testing package (instrument3b.patch.py over runner/run.ts,
- *   read by budget-measure3b.py, beside it), each with its config's placeholder budget and its report's parts
- * @observed 2026-11-27 13:30 to 14:42 UTC
- * @environment cassowary, Ubuntu 26.04 (Linux 7.0.0-1018-aws) on AWS Graviton3, 64 arm64 CPUs, 247 GiB, load 340 to
- *   480 from other sessions; Node 26.13.1; the toolchain at 24300eac with the change that states this budget
- * @workload every property of the testing package, 284, at 4 workers (CPUQuota 800%), none answered from a verdict
- *   cache (a fresh XDG_CACHE_HOME); each run of this config one the properties make in a consumer of their own
- * @result 11 imports, the most 4 ms
- * @decision the consumer's own most, 4 ms, is a small module's import beside a worker that holds the library already, and
- *   the reuse property's plain consumer, a module of the same size, took up to 52 ms in this run; twice that, 104 ms,
- *   so a small module's import that a collection or a compile lands in is no regression
- * @revalidate a change to the consumer's properties, to the runner's own work in a run, or another machine
+ * @evidence ~/.cache/toolchain/N-TC-RUNNER-tmp/modules-2026-12-09.jsonl in lane N-TC-RUNNER's tree: one line per package or
+ *   consumer, what measure.mjs beside it printed, every test module its config includes imported in one Node process
+ *   under runner/resolutions.ts's hooks and the modules each import loads (modulesLoadedBy) counted; the consumer's test
+ *   modules (mcons/ beside it) its own, the library and effect resolved as its layout resolves them
+ * @observed 2026-12-09 07:58 UTC
+ * @environment metis-box, Ubuntu 26.04.1 (Linux 7.0.0-1021-aws) on AWS Graviton (Neoverse-V3), 64 arm64 CPUs, 494 GiB;
+ *   Node 26.13.1; the toolchain at b023cb36 with the change that states this budget (a count, the same at any load)
+ * @workload the consumer's two test modules (runnerFilesOf), each imported once
+ * @result 305 each, effect's and the library's gen and property entries' modules among them
+ * @decision twice the most, 610
+ * @revalidate a change to the consumer's test modules, or to what the library's entries they import import
  */
-const CONSUMER_IMPORT_BUDGET = 104
+const CONSUMER_IMPORT_BUDGET = 610
 
 /** The consumer's budget: both parts, measured. */
 export const CONSUMER_BUDGET: RunBudget = {
 	run: CONSUMER_RUN_BUDGET,
-	import: CONSUMER_IMPORT_BUDGET
+	modules: CONSUMER_IMPORT_BUDGET
 }
 
 /** The consumer's runner config: its test modules, nothing beyond the runner's own, and `budget`. */
 export const runnerConfigOf = (budget: RunBudget): string =>
-	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(budget.run)}, import: ${String(budget.import)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
+	`import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(budget.run)}, modules: ${String(budget.modules)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: [], layer: Layer.empty, mutation: noMutation })\n`
 
 /**
  * The consumer's files: its manifest, runner config, a passing property, a passing property whose kill survives (its

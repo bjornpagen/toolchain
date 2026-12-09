@@ -1,5 +1,4 @@
 import { registerHooks } from "node:module"
-import { regex } from "arkregex"
 
 /**
  * What a runner process resolved, and how a worker starts from its parent's: every module specifier a process resolves
@@ -16,8 +15,11 @@ import { regex } from "arkregex"
  * which its parent hands every later one (runner/loads.ts), since a load's parent imports no test module. An answer is Node's
  * own for that key, given earlier in the same run over the same files: a run never changes the files a resolution
  * reads (a mutant rewrites a module's text, never its path or a package.json), so a handed answer is the one Node
- * would give again. This module loads only Node's own and arkregex (two modules), so it is in place before Effect's
- * modules resolve.
+ * would give again. This module loads only Node's own, so its hooks are in place before any other module resolves: what
+ * it loaded itself would resolve before them, its resolutions neither kept nor in the graph (named). It loaded arkregex,
+ * whose entry names a chunk of its own: every import whose modules reach arkregex counted one module fewer than a fresh
+ * process's (the budget consumer's sums module 304 of 305, 2026-12-09). So it reads its texts with a scanner of its own,
+ * a character or a byte at a time, as Effect's String is no more its to load than arkregex.
  */
 
 /** What Node answered for a resolution: the module's URL, and its format, empty when Node named none. */
@@ -33,16 +35,87 @@ const conditionsOf = (conditions: ReadonlyArray<string>): string => {
 }
 
 /**
- * A text that cannot stand in a line of resolutionsText, holding a tab or a line break: a specifier holding one (a
+ * Whether a text cannot stand in a line of resolutionsText, holding a tab or a line break: a specifier holding one (a
  * data: URL written over several lines) is resolved by Node each time, never kept.
  */
-const UNPLAIN = regex("[\t\n]")
+const isUnplain = (text: string): boolean => {
+	for (let at = 0; at < text.length; at += 1) {
+		if (text[at] === "\t" || text[at] === "\n") {
+			return true
+		}
+	}
+	return false
+}
+
+/** Whether `text` begins with `start`, compared a character at a time. */
+const beginsWith = (text: string, start: string): boolean => {
+	if (text.length < start.length) {
+		return false
+	}
+	for (let at = 0; at < start.length; at += 1) {
+		if (text[at] !== start[at]) {
+			return false
+		}
+	}
+	return true
+}
 
 /** Every resolution this process holds: those it was handed, and those Node answered here since. */
 const known = new Map<string, Answer>()
 
 /** The resolutions Node answered in this process, each in `known` too: what a load's process hands back. */
 const answered = new Map<string, Answer>()
+
+/**
+ * The modules each module this process resolved from names, by its URL: every URL a specifier of it resolved to, Node's
+ * builtins (`node:`) left out, so what a module loads is read off the graph whatever this process loaded before it.
+ */
+const named = new Map<string, Set<string>>()
+
+/** The URL each `file:` specifier this process resolved resolved to: where an import by URL lands in `named`. */
+const landed = new Map<string, string>()
+
+/** A resolution of `specifier` from `parent` to `url`, kept in the graph (named, landed). */
+const noted = (parent: string, specifier: string, url: string): void => {
+	if (beginsWith(url, "node:")) {
+		return
+	}
+	if (beginsWith(specifier, "file:")) {
+		landed.set(specifier, url)
+	}
+	const names = named.get(parent)
+	if (names === undefined) {
+		named.set(parent, new Set([url]))
+	} else {
+		names.add(url)
+	}
+}
+
+/**
+ * How many modules an import of the URL `href` loads, by the graph of this process's resolutions (named): the module
+ * itself and every module it reaches, each once, Node's builtins left out. A count of the code alone: each resolution is
+ * made once whatever the machine's load and whichever module loaded first, so the same import counts the same in a
+ * process that loaded nothing before it and in one that loaded most of it (a module's lazy import, made only as a case
+ * runs, counts where that case ran before the import), where the process installed its hooks before any module of the
+ * import's graph resolved (runner/worker-entry.ts, runner/cli-entry.ts). None for a URL this process never resolved.
+ */
+export const modulesLoadedBy = (href: string): number => {
+	const root = landed.get(href)
+	if (root === undefined) {
+		return 0
+	}
+	const seen = new Set([root])
+	const pending = [root]
+	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+		for (const url of named.get(next) ?? []) {
+			if (!seen.has(url)) {
+				seen.add(url)
+				pending.push(url)
+			}
+		}
+	}
+	return seen.size
+}
 
 /**
  * Answers each resolution of this process from what it holds, and keeps each answer Node gives it. Installed once, as a
@@ -56,6 +129,7 @@ export const resolveKnown = (): void => {
 			const key = `${parent}\t${specifier}\t${conditions}`
 			const held = known.get(key)
 			if (held !== undefined) {
+				noted(parent, specifier, held.url)
 				return {
 					url: held.url,
 					format: held.format === "" ? undefined : held.format,
@@ -64,8 +138,9 @@ export const resolveKnown = (): void => {
 			}
 			const resolved = nextResolve(specifier, context)
 			const answer: Answer = { url: resolved.url, format: resolved.format ?? "" }
+			noted(parent, specifier, resolved.url)
 			const fields = `${parent}${specifier}${conditions}${answer.url}${answer.format}`
-			if (!UNPLAIN.test(fields)) {
+			if (!isUnplain(fields)) {
 				known.set(key, answer)
 				answered.set(key, answer)
 			}
@@ -83,24 +158,43 @@ const resolutionsText = (resolutions: ReadonlyMap<string, Answer>): string => {
 	return text
 }
 
+/** The bytes resolutionsText ends a field and a line with: a tab, a line break. */
+const TAB = 9
+const LINE_BREAK = 10
+
+/** Where the first tab of `bytes` at or after `from` and before `stop` stands; -1 where none does. */
+const tabAt = (bytes: Uint8Array, from: number, stop: number): number => {
+	const at = bytes.indexOf(TAB, from)
+	return at === -1 || at >= stop ? -1 : at
+}
+
 /**
- * Takes the resolutions of a chunk's deflated text (resolutionsText) for this process to answer from, and answers those
- * it did not hold before.
+ * Takes the resolutions of a chunk's deflated text (resolutionsText) for this process to answer from, a line each of
+ * exactly five fields, and answers those it did not hold before.
  */
 const handed = (deflated: Uint8Array): ReadonlyMap<string, Answer> => {
-	const text = process.getBuiltinModule("node:zlib").inflateRawSync(deflated).toString("utf8")
-	const lines = regex(
-		"^(?<key>[^\t\n]*\t[^\t\n]*\t[^\t\n]*)\t(?<url>[^\t\n]*)\t(?<format>[^\t\n]*)$",
-		"gm"
-	)
+	const bytes = process.getBuiltinModule("node:zlib").inflateRawSync(deflated)
 	const fresh = new Map<string, Answer>()
-	for (let line = lines.exec(text); line !== null; line = lines.exec(text)) {
-		if (known.has(line.groups.key)) {
-			continue
+	let start = 0
+	while (start < bytes.length) {
+		const ended = bytes.indexOf(LINE_BREAK, start)
+		const stop = ended === -1 ? bytes.length : ended
+		const first = tabAt(bytes, start, stop)
+		const second = first === -1 ? -1 : tabAt(bytes, first + 1, stop)
+		const third = second === -1 ? -1 : tabAt(bytes, second + 1, stop)
+		const fourth = third === -1 ? -1 : tabAt(bytes, third + 1, stop)
+		if (fourth !== -1 && tabAt(bytes, fourth + 1, stop) === -1) {
+			const key = bytes.toString("utf8", start, third)
+			if (!known.has(key)) {
+				const answer = {
+					url: bytes.toString("utf8", third + 1, fourth),
+					format: bytes.toString("utf8", fourth + 1, stop)
+				}
+				known.set(key, answer)
+				fresh.set(key, answer)
+			}
 		}
-		const answer = { url: line.groups.url, format: line.groups.format }
-		known.set(line.groups.key, answer)
-		fresh.set(line.groups.key, answer)
+		start = stop + 1
 	}
 	return fresh
 }

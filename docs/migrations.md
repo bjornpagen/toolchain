@@ -2,6 +2,24 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: the import budget counts modules, never CPU (2026-12-09)
+
+A run budget's second part is `modules`, a count: the most modules one import of a property's module may load on a
+worker, the module itself and every module it reaches but Node's builtins. It was `import`, milliseconds of the
+worker's CPU, and an import's CPU grows with the machine's load: at load about 850 metis's @metis/deployment and
+data-infrastructure failed their import budgets with no change to their code. The modules an import loads are the same
+at any load. A run past the part says, for each property past it, `over its import
+budget: <label>'s module loads <n> modules as a worker imports it, its test.config.ts's import budget <m> (its import
+took <s> of CPU)`, the CPU stated beside as information; the run's JSON record (the path its report prints) holds each
+property's `modules` beside its imports' CPU.
+
+Before you move `vendor/toolchain` past this section, in every `test.config.ts` (a nested runner's too):
+
+1. **Rename `import` to `modules`** in `budget: { run, import }`; the old number, milliseconds, does not carry over.
+2. **Restate it as a measured count**: twice the most modules one of the package's test modules loads. A run with
+   `modules: 0` names each property's count in its `over its import budget` lines; or read the `modules` of each row of
+   the run's JSON record. The testing package's most is 514 (budget 1,028), the dev tools' 605 (1,210).
+
 ## Consumer migration: TOOLCHAIN_SUBMODULES in turbo.json's globalEnv (2026-12-09)
 
 toolchain-turbo now hands every turbo run TOOLCHAIN_SUBMODULES, the submodules' key: JSON of every submodule the index

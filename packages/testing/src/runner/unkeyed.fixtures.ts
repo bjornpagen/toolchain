@@ -16,7 +16,7 @@ export const unkeyedPlaces = finite((source) =>
 
 /** A runner config of no module and no service, as a package's test.config.ts states its own; no run of it is judged. */
 export const bareRunner: RunnerConfig = defineRunner({
-	budget: { run: 0, import: 0 },
+	budget: { run: 0, modules: 0 },
 	include: [],
 	smallStack: [],
 	conditions: [],
