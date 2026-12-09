@@ -78,6 +78,7 @@ export default defineRunner({
 		"src/runner/norun.test.ts",
 		"src/vitest/timeouts.test.ts",
 		"src/runner/reuse.test.ts",
+		"src/runner/affected.test.ts",
 		"src/runner/observe.test.ts",
 		"src/runner/strace.test.ts",
 		"src/runner/trace-reader.test.ts",

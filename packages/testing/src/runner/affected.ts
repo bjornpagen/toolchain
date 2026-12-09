@@ -97,15 +97,21 @@ const runSeedsOf = (seed: Seed): SeedPolicy =>
 export type Seeding = Readonly<{ kind: "given"; seed: Seed }> | Readonly<{ kind: "derived" }>
 
 /**
+ * A search's key but its seeds and its edit (a search's is none): its property, joint closure, toolchain and
+ * environment, what a run derives the property's seed from (derivedSeedOf).
+ */
+type KeyCore = Omit<VerdictKey, "seeds" | "edit">
+
+/**
  * The seed a key's rest derives: the first 32 bits of the SHA-256 of its record with its seeds unnamed, so a property
  * whose closure, toolchain or environment moved draws a new rotating stream, and one whose key stands draws the same.
  * What lies only in a pass's trace (a fixture, the PostgreSQL that serves it) moves no seed: a pass whose trace no
  * longer reads alike runs again at the same stream.
  */
-const derivedSeedOf = (unseeded: VerdictKey) =>
+const derivedSeedOf = (core: KeyCore) =>
 	Effect.gen(function* () {
 		const digest = yield* Digest.Digest
-		const record = yield* recordOf({ ...unseeded, seeds: SeedPolicy("derived") })
+		const record = yield* recordOf({ ...core, seeds: SeedPolicy("derived"), edit: Option.none() })
 		const hex = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(record))
 		return Seed.make(Number.parseInt(Str.slice(0, 8)(hex), 16))
 	})
@@ -151,18 +157,29 @@ export const gitOf = (cwd: string, args: ReadonlyArray<string>) =>
 
 /** The files the repository at `repository` holds, paths from its root: a submodule's files are another repository's. */
 export const trackedIn = (repository: string) =>
-	Effect.map(
-		required(repository, ["ls-files", "-z"], `git ls-files failed in ${repository}`),
-		(text): ReadonlySet<string> => new Set(Arr.filter(Str.split("\0")(text), Str.isNonEmpty))
-	)
+	gitPaths(repository, ["ls-files", "-z"], `git ls-files failed in ${repository}`)
 
-/** A git answer that must exist, or the refusal `why` states, with how git failed. */
+/** A git answer that must exist, as git wrote it, or the refusal `why` states, with how git failed. */
 const required = (cwd: string, args: ReadonlyArray<string>, why: string) =>
 	Effect.flatMap(gitOf(cwd, args), (answer) =>
 		Result.match(answer, {
 			onFailure: (failed) => Effect.fail(AffectedRefused.make({ message: `${why}: ${failed}` })),
-			onSuccess: (text) => Effect.succeed(Str.trim(text))
+			onSuccess: Effect.succeed
 		})
+	)
+
+/** A git answer of one line (a commit, a directory), its line without the white space git ends it with. */
+const gitLine = (cwd: string, args: ReadonlyArray<string>, why: string) =>
+	Effect.map(required(cwd, args, why), Str.trim)
+
+/**
+ * A git answer that lists paths, each ended by NUL (`-z`), as the set of them, each path as git wrote it: a path may
+ * begin or end with white space.
+ */
+const gitPaths = (cwd: string, args: ReadonlyArray<string>, why: string) =>
+	Effect.map(
+		required(cwd, args, why),
+		(text): ReadonlySet<string> => new Set(Arr.filter(Str.split("\0")(text), Str.isNonEmpty))
 	)
 
 /** A path under the repository as a RepoPath, or the refusal that it lies outside. */
@@ -179,21 +196,18 @@ const underRepository = (repository: string, path: string) =>
 		)
 	)
 
-/** The files that differ between `base` and the working tree, untracked ones among them, NUL-separated from git. */
+/** The files that differ between `base` and the working tree, untracked ones among them. */
 const changedSince = (repository: string, base: string) =>
 	Effect.map(
 		Effect.all([
-			required(repository, ["diff", "--name-only", "-z", base], `git diff against ${base} failed`),
-			required(
+			gitPaths(repository, ["diff", "--name-only", "-z", base], `git diff against ${base} failed`),
+			gitPaths(
 				repository,
 				["ls-files", "--others", "--exclude-standard", "-z"],
 				"git ls-files failed"
 			)
 		]),
-		([tracked, untracked]): ReadonlySet<string> =>
-			new Set(
-				Arr.filter([...Str.split("\0")(tracked), ...Str.split("\0")(untracked)], Str.isNonEmpty)
-			)
+		([tracked, untracked]): ReadonlySet<string> => new Set([...tracked, ...untracked])
 	)
 
 /** Whether a file, or a directory above it (a submodule's gitlink), is among the changed. */
@@ -296,6 +310,13 @@ const groundsOf = (root: string) =>
 		return { packageRoot, repository } satisfies Grounds
 	})
 
+/** The repository `grounds` lie in, or the refusal that the package at `root` lies in none. */
+const repositoryIn = (root: string, grounds: Grounds) =>
+	grounds.repository.pipe(
+		Effect.fromOption,
+		Effect.mapError(() => AffectedRefused.make({ message: `${root} lies in no git repository` }))
+	)
+
 /**
  * A repository as a command weighs its packages for the verdict cache, made once a command whatever packages and
  * runners it weighs: its root (a real path), its working tree, the closure hasher, the runner's own roots of its keys
@@ -374,7 +395,7 @@ const identityOf = (repository: string) =>
 			Option.match({
 				onSome: Effect.succeed,
 				onNone: () =>
-					required(
+					gitLine(
 						repository,
 						["rev-parse", "--path-format=absolute", "--git-common-dir"],
 						"the repository has no git directory"
@@ -523,16 +544,17 @@ export const searchKeyOf = (
 	seeding: Seeding
 ) =>
 	Effect.gen(function* () {
-		const unseeded: VerdictKey = {
+		const core: KeyCore = {
 			property,
 			closure: searched.hash,
 			toolchain: grounds.toolchain,
-			environment: grounds.environment,
-			seeds: SeedPolicy(""),
-			edit: Option.none()
+			environment: grounds.environment
 		}
-		const seed = seeding.kind === "given" ? seeding.seed : yield* derivedSeedOf(unseeded)
-		return { key: { ...unseeded, seeds: runSeedsOf(seed) } satisfies VerdictKey, seed }
+		const seed = seeding.kind === "given" ? seeding.seed : yield* derivedSeedOf(core)
+		return {
+			key: { ...core, seeds: runSeedsOf(seed), edit: Option.none() } satisfies VerdictKey,
+			seed
+		}
 	})
 
 /**
@@ -739,12 +761,7 @@ export const loadKeyingAt = (
 	Effect.scoped(
 		Effect.gen(function* () {
 			const grounds = yield* groundsOf(root)
-			const repository = yield* grounds.repository.pipe(
-				Effect.fromOption,
-				Effect.mapError(() =>
-					AffectedRefused.make({ message: `${root} lies in no git repository` })
-				)
-			)
+			const repository = yield* repositoryIn(root, grounds)
 			const weighing = yield* weighingOf(repository)
 			const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
 			const keys = yield* Effect.forEach(modules, (module) =>
@@ -1193,9 +1210,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
 		const { config, discovered } = yield* loadPackage(root, selected)
-		const weighing = yield* grounds.repository.pipe(
-			Effect.fromOption,
-			Effect.mapError(() => AffectedRefused.make({ message: `${root} lies in no git repository` })),
+		const weighing = yield* repositoryIn(root, grounds).pipe(
 			Effect.flatMap((repository) =>
 				Effect.flatMap(weighingOf(repository), (weighed) =>
 					Effect.map(
@@ -1273,13 +1288,8 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 				})
 			}
 			const grounds = yield* groundsOf(root)
-			const repository = yield* grounds.repository.pipe(
-				Effect.fromOption,
-				Effect.mapError(() =>
-					AffectedRefused.make({ message: `${root} lies in no git repository` })
-				)
-			)
-			const base = yield* required(
+			const repository = yield* repositoryIn(root, grounds)
+			const base = yield* gitLine(
 				repository,
 				["rev-parse", "--verify", "--quiet", `${ref}^{tree}`],
 				`${ref} names no commit or tree`
@@ -1334,12 +1344,7 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 	Effect.scoped(
 		Effect.gen(function* () {
 			const grounds = yield* groundsOf(root)
-			const repository = yield* grounds.repository.pipe(
-				Effect.fromOption,
-				Effect.mapError(() =>
-					AffectedRefused.make({ message: `${root} lies in no git repository` })
-				)
-			)
+			const repository = yield* repositoryIn(root, grounds)
 			const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 			const tree = yield* workingTree(repository)
 			const paths = yield* Effect.forEach(modules, (module) =>

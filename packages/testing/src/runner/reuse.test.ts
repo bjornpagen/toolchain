@@ -76,8 +76,8 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original:
-				'\t\tconst seed = seeding.kind === "given" ? seeding.seed : yield* derivedSeedOf(unseeded)\n',
-			replacement: "\t\tconst seed = yield* derivedSeedOf(unseeded)\n",
+				'\t\tconst seed = seeding.kind === "given" ? seeding.seed : yield* derivedSeedOf(core)\n',
+			replacement: "\t\tconst seed = yield* derivedSeedOf(core)\n",
 			why: "A key ignores TEST_SEED, so a run told to draw another rotating stream answers from the verdict of the key's own; the property fails."
 		},
 		{
