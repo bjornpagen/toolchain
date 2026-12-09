@@ -4,6 +4,7 @@ import { replayOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { lostOtherwise, type Printed, type Replayable, type Verdict } from "#runner/protocol.ts"
 import { replayToken } from "#runner/run.ts"
+import { labelOf, runOfLabel } from "#runner/stack.ts"
 
 /** How a judgedAlone case's search ended: a failure of each kind a token names, one whose case has none, a stale token, a pass. */
 const SEARCHED = [
@@ -341,11 +342,12 @@ export const plantedAloneRoot = (directory: string, planted: Planted) =>
 const replayedOf = (root: string, token: string) =>
 	replayOf(token).pipe(
 		Effect.orDie,
-		Effect.flatMap((named) =>
-			Effect.map(replayToken(root, named.suite, token), ({ verdict }) =>
+		Effect.flatMap((named) => {
+			const { id, stack } = runOfLabel(named.suite)
+			return Effect.map(replayToken(root, labelOf(id, stack), token), ({ verdict }) =>
 				verdict.kind === "failed" ? verdict.finding.kind : verdict.kind
 			)
-		)
+		})
 	)
 
 /**

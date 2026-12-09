@@ -41,10 +41,10 @@ export const aReplayHoldsNothingPastItsAnswer = property.exhaust(replayedTokens,
 				c.note(replayed)
 				const planted = yield* directory
 				const root = yield* plantedReplayRoot(planted)
-				const { id, token } = tokenOf(replayed)
+				const { label, token } = tokenOf(replayed)
 				const left = yield* Effect.scoped(
 					Effect.gen(function* () {
-						const { verdict } = yield* replayToken(root, id, token)
+						const { verdict } = yield* replayToken(root, label, token)
 						return {
 							verdict: verdict.kind === "failed" ? verdict.finding.kind : verdict.kind,
 							...(yield* leftOf(root))
@@ -61,9 +61,10 @@ export const aReplayHoldsNothingPastItsAnswer = property.exhaust(replayedTokens,
 	kills: [
 		{
 			file: "packages/testing/src/runner/run.ts",
-			original: "\t\t}).pipe(Effect.scoped)\n\t\treturn { id, oracle: property.oracle, verdict }\n",
+			original:
+				"\t\t}).pipe(Effect.scoped)\n\t\treturn { label, oracle: property.oracle, verdict }\n",
 			replacement:
-				"\t\t}).pipe(Effect.orDie)\n\t\treturn { id, oracle: property.oracle, verdict }\n",
+				"\t\t}).pipe(Effect.orDie)\n\t\treturn { label, oracle: property.oracle, verdict }\n",
 			why: "The replay's pool is forked in its caller's scope, so its worker still runs as the replay answers, until that scope closes; the property fails."
 		},
 		{

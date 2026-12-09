@@ -4,6 +4,7 @@ import { element, type FiniteSpace, finite } from "#gen.ts"
 import { replayTokenOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { givenSeed, runPackage, Seed } from "#runner/run.ts"
+import { labelOf, type RunLabel } from "#runner/stack.ts"
 
 /**
  * Each token a replay (`toolchain-test replay`, runner/run.ts replayToken) is given in the planted package: one naming
@@ -24,8 +25,8 @@ export const replayedTokens: FiniteSpace<Replayed> = finite((source) =>
 	source.draw(element(REPLAYED))
 )
 
-/** The label each token names in the planted package. */
-const labelOf = (replayed: Replayed): string => {
+/** The identity each token names in the planted package, a property's or none, its run on the default stack. */
+const identityOf = (replayed: Replayed): string => {
 	switch (replayed) {
 		case "names its property":
 			return "planted.test.ts#planted"
@@ -37,11 +38,11 @@ const labelOf = (replayed: Replayed): string => {
 }
 
 /** The token each names: its label's, over a tape of one value, drawn unsteered. */
-export const tokenOf = (replayed: Replayed): Readonly<{ id: string; token: string }> => {
-	const id = labelOf(replayed)
+export const tokenOf = (replayed: Replayed): Readonly<{ label: RunLabel; token: string }> => {
+	const label = labelOf(identityOf(replayed), "default")
 	return {
-		id,
-		token: replayTokenOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [0] })
+		label,
+		token: replayTokenOf(label, { kind: "tape", drawn: { kind: "unsteered" }, values: [0] })
 	}
 }
 

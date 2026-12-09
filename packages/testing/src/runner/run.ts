@@ -47,12 +47,13 @@ import {
 	type PoolSpec,
 	placesOf,
 	placesShared,
-	poolOf
+	poolOf,
+	type WorkerRun
 } from "#runner/pool.ts"
 import { type Reach, type Verdict, verdictPassed } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
-import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
+import { labelOf, type RunLabel, runOfLabel, type Stack } from "#runner/stack.ts"
 import { type RunUsage, type Timeline, timelineText } from "#runner/usage.ts"
 import { runWorkers, widthOf } from "#workers.ts"
 
@@ -63,16 +64,15 @@ import { runWorkers, widthOf } from "#workers.ts"
  */
 
 /**
- * One property's run: its identity, the stack it ran on and the label that names both (`<id>`, or `<id>@small-stack`),
- * its module, its kind, its oracle, its verdict, its timeline (runner/usage.ts Timeline: its time queued, on the
- * workers, its CPU and its chain, its own and never its place in the run), and what it observed past its verdict's key
- * as its pools saw it (runner/pool.ts Observed): whether its verdict depends on something its key does not hold, and
- * what the property itself does.
+ * One property's run: its identity and the stack it ran on (runner/stack.ts labelOf names both, `<id>` or
+ * `<id>@small-stack`), its module, its kind, its oracle, its verdict, its timeline (runner/usage.ts Timeline: its time
+ * queued, on the workers, its CPU and its chain, its own and never its place in the run), and what it observed past its
+ * verdict's key as its pools saw it (runner/pool.ts Observed): whether its verdict depends on something its key does
+ * not hold, and what the property itself does.
  */
 type PropertyRun = Readonly<{
 	id: PropertyId
 	stack: Stack
-	label: string
 	module: string
 	kind: PropertyKind
 	oracle: Oracle
@@ -82,15 +82,14 @@ type PropertyRun = Readonly<{
 }>
 
 /**
- * A whole run: each property's run in discovery order, the run's wall time, how many cases each worker ran, how many
- * test modules each worker held (readied a property of), and what the run cost in CPU, the parent's and its workers'
- * (runner/usage.ts).
+ * A whole run: each property's run in discovery order, the run's wall time, each worker's place's run, every pool's
+ * (runner/pool.ts WorkerRun: the cases finished there, the test modules the worker there holds), and what the run cost
+ * in CPU, the parent's and each worker process's (runner/usage.ts).
  */
 export type RunOutcome = Readonly<{
 	properties: ReadonlyArray<PropertyRun>
 	millis: number
-	workers: ReadonlyArray<number>
-	held: ReadonlyArray<number>
+	workers: ReadonlyArray<WorkerRun>
 	usage: RunUsage
 }>
 
@@ -99,7 +98,6 @@ export const emptyOutcome: RunOutcome = {
 	properties: [],
 	millis: 0,
 	workers: [],
-	held: [],
 	usage: { parent: 0, runNeeds: 0, pooled: 0, properties: [], workers: [], children: "stated" }
 }
 
@@ -576,7 +574,6 @@ export const runPackage = (
 						return {
 							id: found.id,
 							stack,
-							label,
 							module: found.module,
 							kind: found.property.kind,
 							oracle: found.property.oracle,
@@ -587,24 +584,23 @@ export const runPackage = (
 					}),
 				{ concurrency: "unbounded" }
 			)
-			const counted = yield* Effect.forEach(pools, ({ pool }) => pool.cases)
-			const held = yield* Effect.forEach(pools, ({ pool }) => pool.held)
-			const usages = yield* Effect.forEach(pools, ({ pool }) => pool.usage)
+			const ended = yield* Effect.forEach(pools, ({ pool }) =>
+				Effect.all({ workers: pool.workers, usage: pool.usage })
+			)
 			const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
 			const parent = yield* Effect.sync(() => process.cpuUsage())
 			const ran = yield* runTimed.elapsed
 			return {
 				properties,
 				millis: ran,
-				workers: Arr.flatten(counted),
-				held: Arr.flatten(held),
+				workers: Arr.flatMap(ended, (pool) => pool.workers),
 				usage: {
 					parent: cpuOf(parent).work,
 					runNeeds: cpuOf(opened).work,
 					pooled: cpuOf(pooled).work,
-					properties: Arr.flatMap(usages, (usage) => usage.properties),
-					workers: Arr.flatMap(usages, (usage) => usage.workers),
-					children: Arr.every(usages, (usage) => usage.children === "stated")
+					properties: Arr.flatMap(ended, (pool) => pool.usage.properties),
+					workers: Arr.flatMap(ended, (pool) => pool.usage.workers),
+					children: Arr.every(ended, (pool) => pool.usage.children === "stated")
 						? ("stated" as const)
 						: ("unstated" as const)
 				}
@@ -612,23 +608,24 @@ export const runPackage = (
 		}).pipe(Effect.scoped, collectedAround(config, request.root, declares))
 	})
 
-/** A token's replay: the id it names, its property's oracle (none stated for a stale token), and its verdict. */
-type Replayed = Readonly<{ id: string; oracle: Oracle; verdict: Verdict }>
+/** A token's replay: the label it names, its property's oracle (none stated for a stale token), and its verdict. */
+type Replayed = Readonly<{ label: RunLabel; oracle: Oracle; verdict: Verdict }>
 
 /**
  * Replays one token on a pool of one worker, closed before it answers: the case it names, as it ran, under the run's
- * flags and services. A token whose label is no property identity (load.ts pointedOf), or names a property its module
- * does not hold, is stale, and loads no module or opens nothing for it.
+ * flags and services, on the stack its label names (runner/stack.ts RunLabel, read off the token where it is given). A
+ * token whose label is no property identity (load.ts pointedOf), or names a property its module does not hold, is
+ * stale, and loads no module or opens nothing for it.
  */
 export const replayToken = (
 	root: string,
-	id: string,
+	label: RunLabel,
 	token: string
 ): Effect.Effect<Replayed, LoadFailed | PoolFailed, NodeServices> =>
 	Effect.gen(function* () {
-		const named = runOfLabel(id)
+		const named = runOfLabel(label)
 		const stale = (why: string): Replayed => ({
-			id,
+			label,
 			oracle: { kind: "unstated" },
 			verdict: {
 				kind: "failed",
@@ -637,12 +634,12 @@ export const replayToken = (
 		})
 		const pointed = pointedOf(named.id)
 		if (Option.isNone(pointed)) {
-			return stale(`${id} is no property identity`)
+			return stale(`${label} is no property identity`)
 		}
 		const loaded = yield* discover(root, [pointed.value.module])
 		const found = Arr.findFirst(loaded, (discovered) => discovered.id === named.id)
 		if (Option.isNone(found)) {
-			return stale(`${id} names no property of ${pointed.value.module}`)
+			return stale(`${label} names no property of ${pointed.value.module}`)
 		}
 		const { property } = found.value
 		const config = yield* configOf(root)
@@ -654,15 +651,15 @@ export const replayToken = (
 			})
 			return yield* property.replay(
 				{
-					id,
+					id: label,
 					seed: 0,
 					limits: runnerLimits,
 					evaluator: pool.evaluator,
 					reach: "full",
-					bestSoFar: (best) => Console.log(bestSoFarLineOf(id, best))
+					bestSoFar: (best) => Console.log(bestSoFarLineOf(label, best))
 				},
 				token
 			)
 		}).pipe(Effect.scoped)
-		return { id, oracle: property.oracle, verdict }
+		return { label, oracle: property.oracle, verdict }
 	})

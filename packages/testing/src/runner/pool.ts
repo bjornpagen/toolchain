@@ -324,14 +324,21 @@ export type PoolSpec = Readonly<{
 type Bounding = "summed" | "per case"
 
 /**
+ * One worker's place in a pool as the pool's run stands (Pool workers): how many cases its workers finished there, the
+ * one there now and each it replaced, and how many test modules the one there holds (readied a property of). What a
+ * worker spent of its CPU is its process's (runner/usage.ts PoolUsage workers, one a process), never its place's.
+ */
+export type WorkerRun = Readonly<{ cases: number; held: number }>
+
+/**
  * The pool as a run uses it: the evaluator every search shares; `retire`, which tells every worker a property's search
  * ended and waits until each that ran a case of it has answered or ended, a worker running the first evaluation it ran
  * of the property again warm, so the property's readying there holds what its first case spent cold beyond that
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
  * worker that ended while it ran it again, the workers it tells those ready when it runs, whenever it was built (a run
- * builds it before its search, runner/alone.ts searchedAlone's `ended`); how many cases each worker finished, how many
- * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); a
- * property's timeline (runner/usage.ts Timeline) and what it observed (runner/observe.ts), each by its label (Observed);
+ * builds it before its search, runner/alone.ts searchedAlone's `ended`); each worker's place's run (WorkerRun), and what
+ * its workers measured of their CPU (runner/usage.ts); a property's timeline (runner/usage.ts Timeline) and what it
+ * observed (runner/observe.ts), each by its label (Observed);
  * and `cut`, which ends its run's sample (its fuzz budget spent, runner/fuzz.ts): from then on no case of it starts
  * (protocol.ts sampledSeries), as every worker, those forked later too, is told (ToWorker `cut`), so each series of it
  * running stops before its next case, its summary through the cases it ran, and every one it is sent and has not
@@ -342,8 +349,7 @@ type Pool = Readonly<{
 	evaluator: Evaluator
 	cut: Effect.Effect<void>
 	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>
-	cases: Effect.Effect<ReadonlyArray<number>>
-	held: Effect.Effect<ReadonlyArray<number>>
+	workers: Effect.Effect<ReadonlyArray<WorkerRun>>
 	usage: Effect.Effect<PoolUsage>
 	timeline: (label: string) => Effect.Effect<Timeline>
 	observed: (label: string) => Effect.Effect<Observed>
@@ -1589,8 +1595,12 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						(waits) => Effect.map(Effect.forEach(Arr.getSomes(waits), Deferred.await), Arr.getSomes)
 					)
 				),
-			cases: Effect.sync(() => Arr.take(counts, workers.length)),
-			held: Effect.sync(() => Arr.take(scheduler.held(), workers.length)),
+			workers: Effect.sync(() =>
+				Arr.take(
+					Arr.zipWith(counts, scheduler.held(), (cases, held): WorkerRun => ({ cases, held })),
+					workers.length
+				)
+			),
 			usage: Effect.sync(usageNow),
 			timeline: (label) => Effect.sync(() => timelineOf(properties.get(label) ?? unused(label))),
 			observed: (label) =>

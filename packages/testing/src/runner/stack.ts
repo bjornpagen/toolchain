@@ -1,4 +1,4 @@
-import { String as Str } from "effect"
+import { Brand, String as Str } from "effect"
 
 /**
  * The stack a property's run has: the runtime's default, or the small stack (config.ts SMALL_STACK) a package's
@@ -10,13 +10,22 @@ export type Stack = "default" | "small"
 
 const SMALL_SUFFIX = "@small-stack"
 
+/**
+ * A run's label (labelOf), which names a property's run and the stack it is on at once: what a run prints its verdict
+ * under, a token carries and a replay (runner/run.ts replayToken) is given. Only labelOf makes one, so a property's
+ * bare identity is no label of its small-stack run.
+ */
+export type RunLabel = string & Brand.Brand<"RunLabel">
+
+const runLabel = Brand.nominal<RunLabel>()
+
 /** A run's label: its property's identity, marked when the run is on the small stack. */
-export const labelOf = (id: string, stack: Stack): string => {
+export const labelOf = (id: string, stack: Stack): RunLabel => {
 	switch (stack) {
 		case "default":
-			return id
+			return runLabel(id)
 		case "small":
-			return `${id}${SMALL_SUFFIX}`
+			return runLabel(`${id}${SMALL_SUFFIX}`)
 	}
 }
 

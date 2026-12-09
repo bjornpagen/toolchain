@@ -30,6 +30,7 @@ import {
 	runPackage
 } from "#runner/run.ts"
 import { affectedModule } from "#runner/settle.ts"
+import { labelOf, runOfLabel } from "#runner/stack.ts"
 import { reportOf, spentOf, type UsageReport, usageJson, usageLines } from "#runner/usage.ts"
 
 /**
@@ -180,7 +181,11 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 			yield* Console.log(
 				Arr.join(
 					[
-						...Arr.flatMap(failed, (ran) => ["", `${ran.label}:`, ...failureLines(ran.verdict)]),
+						...Arr.flatMap(failed, (ran) => [
+							"",
+							`${labelOf(ran.id, ran.stack)}:`,
+							...failureLines(ran.verdict)
+						]),
 						"",
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
@@ -230,10 +235,14 @@ const replay = (args: ReadonlyArray<string>) =>
 			)
 		)
 		const named = yield* Effect.mapError(replayOf(token), (unreadable) => unreadable.message)
-		const replayed = yield* replayToken(root, named.suite, token)
+		const { id, stack } = runOfLabel(named.suite)
+		const replayed = yield* replayToken(root, labelOf(id, stack), token)
 		yield* Console.log(
 			Arr.join(
-				[lineOf(replayed.id, replayed.oracle, replayed.verdict), ...failureLines(replayed.verdict)],
+				[
+					lineOf(replayed.label, replayed.oracle, replayed.verdict),
+					...failureLines(replayed.verdict)
+				],
 				"\n"
 			)
 		)

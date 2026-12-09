@@ -2,6 +2,7 @@ import { Array as Arr, Option, Order, Result, Schema, String as Str } from "effe
 import type { RunBudget } from "#runner/config.ts"
 import { unwatched } from "#runner/observe.ts"
 import type { ChildrenCpu } from "#runner/protocol.ts"
+import { labelOf, type Stack } from "#runner/stack.ts"
 
 /**
  * What a run cost, as `toolchain-test run` reports it after its verdicts: in CPU and in wall time.
@@ -166,8 +167,11 @@ export const timelineOf = (usage: PropertyUsage): Timeline => ({
 	chain: usage.chainWall
 })
 
-/** A property's run as the report reads it beside its usage: its label (`<id>`, or `<id>@small-stack`). */
-type Landed = Readonly<{ label: string }>
+/**
+ * A property's run as the report reads it beside its usage: its identity and its stack, which its label names
+ * (runner/stack.ts labelOf, `<id>` or `<id>@small-stack`).
+ */
+type Landed = Readonly<{ id: string; stack: Stack }>
 
 /** One worker process: the CPU it took to start (ms), and its CPU when it last reported (ms). */
 type WorkerUsage = Readonly<{ started: number; reported: number }>
@@ -281,7 +285,10 @@ const usageOf = (
 	for (const one of pooled) {
 		byLabel.set(one.label, summed(byLabel.get(one.label) ?? unused(one.label), one))
 	}
-	return Arr.map(landed, (ran) => byLabel.get(ran.label) ?? unused(ran.label))
+	return Arr.map(landed, (ran) => {
+		const label = labelOf(ran.id, ran.stack)
+		return byLabel.get(label) ?? unused(label)
+	})
 }
 
 /** A property's wall time on the workers beside its label, as the report sorts them. */
