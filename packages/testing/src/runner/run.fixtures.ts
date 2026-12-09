@@ -177,13 +177,13 @@ export const SEED_TEXTS = [
 ] as const
 
 /** A TEST_SEED a run is given (SEED_TEXTS). */
-type SeedText = (typeof SEED_TEXTS)[number]
+export type SeedText = (typeof SEED_TEXTS)[number]
 
 /** Every TEST_SEED a run is given, none the simplest. */
 export const seedTexts: FiniteSpace<SeedText> = finite((source) => source.draw(element(SEED_TEXTS)))
 
 /** What a run reads of a TEST_SEED: no seed, the seed it names, or that it is refused. */
-type SeedRead =
+export type SeedRead =
 	| Readonly<{ kind: "unset" }>
 	| Readonly<{ kind: "seed"; seed: number }>
 	| Readonly<{ kind: "refused" }>

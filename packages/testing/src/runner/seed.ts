@@ -10,9 +10,10 @@ export type Seed = typeof Seed.Type
 
 /**
  * A run seed as a person writes it, decimal or hexadecimal after `0x`, decoded into the seed it names; a decimal past
- * 32 bits (4294967296 to 9999999999) is refused, as a text outside the grammar is, never read as another seed.
+ * 32 bits (4294967296 to 9999999999) is refused, as a text outside the grammar is, never read as another seed. TEST_SEED
+ * reads it (givenSeed), and so does the mutator's `--seed`, which draws a `--sample` (mutate/commands.ts).
  */
-const SeedText = Schema.String.check(
+export const SeedText = Schema.String.check(
 	Schema.isPattern(regex("^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$"))
 ).pipe(
 	Schema.decodeTo(Seed, { decode: SchemaGetter.transform(Number), encode: SchemaGetter.String() })

@@ -37,6 +37,7 @@ import { workerEnvironmentOf } from "#runner/environment.ts"
 import { runnerLimits } from "#runner/limits.ts"
 import { type Discovered, statedConfigOf } from "#runner/load.ts"
 import { loadPackage } from "#runner/run.ts"
+import { SeedText } from "#runner/seed.ts"
 import { productOf } from "#scope.ts"
 
 /**
@@ -212,15 +213,13 @@ type MutateArgs = Readonly<{
 
 const Count = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0))
 
-const Seed = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))
-
 const refusedWith = (message: string) => () => MutatorRefused.make({ message })
 
 /**
  * `mutate <file | directory>... [--against <path | id>]... [--operator <name>]... [--sample <n> --seed <s> | --mutant <id>...]`,
  * the files and source directories from the package root.
  */
-const mutateArgsOf = (args: ReadonlyArray<string>) =>
+export const mutateArgsOf = (args: ReadonlyArray<string>) =>
 	Effect.gen(function* () {
 		const usage =
 			"mutate <file | directory>... [--against <path | id>]... [--operator <name>]... [--sample <n> --seed <s> | --mutant <id>...]"
@@ -273,8 +272,10 @@ const mutateArgsOf = (args: ReadonlyArray<string>) =>
 						refusedWith(`--sample takes a whole number above zero, not ${count}`)
 					)
 					const decodedSeed = yield* Effect.mapError(
-						Schema.decodeEffect(Seed)(given),
-						refusedWith(`--seed takes a whole number, not ${given}`)
+						Schema.decodeEffect(SeedText)(given),
+						refusedWith(
+							`--seed takes a seed, a 32-bit word in decimal or in hexadecimal after 0x, not ${given}`
+						)
 					)
 					const sampled: Choice = { kind: "sample", count: decodedCount, seed: decodedSeed }
 					return sampled

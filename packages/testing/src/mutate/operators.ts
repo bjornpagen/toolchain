@@ -45,6 +45,7 @@ import { mutantCheckerOf } from "#mutate/verdict.ts"
 import type { PropertyId } from "#property.ts"
 import { fnv1a32, mix } from "#random.ts"
 import { processScratch } from "#resources/scratch.ts"
+import type { Seed } from "#runner/seed.ts"
 import type { SyntaxUnread } from "#syntax.ts"
 
 /**
@@ -76,12 +77,12 @@ export type MutantVerdict =
 export type MutantJudged<O extends string> = Readonly<{ mutant: Mutant<O>; verdict: MutantVerdict }>
 
 /**
- * Which of the chosen operators' mutants a run judges: every one, `count` drawn by `seed`, or those whose ids are named
- * (a survivor rechecked).
+ * Which of the chosen operators' mutants a run judges: every one, `count` drawn by `seed` (a 32-bit word, which chosenOf
+ * mixes as itself), or those whose ids are named (a survivor rechecked).
  */
 export type Choice =
 	| Readonly<{ kind: "every" }>
-	| Readonly<{ kind: "sample"; count: number; seed: number }>
+	| Readonly<{ kind: "sample"; count: number; seed: Seed }>
 	| Readonly<{ kind: "named"; ids: ReadonlySet<string> }>
 
 /**
