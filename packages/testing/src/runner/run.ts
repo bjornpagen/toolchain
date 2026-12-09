@@ -52,7 +52,6 @@ import {
 import type { Reach, SearchRun, Verdict } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
-import type { Translation } from "#runner/search.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
 import {
 	type RunUsage,
@@ -667,25 +666,5 @@ export const replayToken = (
 					oracle: property.oracle,
 					verdict
 				}))
-		})
-	)
-
-/**
- * Migrates one kept token on a pool of one worker (search.ts translate): the case it names, run on its values written
- * before a weighted decision recorded its option, read as they were meant, kept as a case records them now.
- */
-export const translateToken = (
-	root: string,
-	id: string,
-	token: string
-): Effect.Effect<Translation, LoadFailed | PoolFailed, Scope.Scope | NodeServices> =>
-	Effect.flatMap(tokenPropertyOf(root, id), ({ module, found }) =>
-		Option.match(found, {
-			onNone: () =>
-				Effect.succeed<Translation>({
-					kind: "untranslated",
-					why: `${id} names no property of ${module}`
-				}),
-			onSome: ({ property, run }) => property.translate(run, token)
 		})
 	)

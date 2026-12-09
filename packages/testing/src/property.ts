@@ -51,9 +51,7 @@ import {
 	exploreSearch,
 	oneByOne,
 	replay,
-	type Searched,
-	type Translation,
-	translate
+	type Searched
 } from "#runner/search.ts"
 import { type ModuleClosure, NeedFailed, RunValues, type WorkerIndex } from "#runner/services.ts"
 
@@ -521,7 +519,6 @@ type Made = Readonly<{
 	kills: ReadonlyArray<Kill>
 	search: (run: SearchRun) => Effect.Effect<Verdict>
 	replay: (run: SearchRun, token: string) => Effect.Effect<Verdict>
-	translate: (run: SearchRun, token: string) => Effect.Effect<Translation>
 	keep: (target: unknown) => Keeping
 	exhaustible: () => Option.Option<Exhaustible>
 	ready: Readying
@@ -562,7 +559,6 @@ export class Property {
 	readonly kills: ReadonlyArray<Kill>
 	readonly search: Made["search"]
 	readonly replay: Made["replay"]
-	readonly translate: Made["translate"]
 	readonly keep: Made["keep"]
 	readonly exhaustible: Made["exhaustible"]
 	readonly ready: Made["ready"]
@@ -577,7 +573,6 @@ export class Property {
 		this.kills = made.kills
 		this.search = made.search
 		this.replay = made.replay
-		this.translate = made.translate
 		this.keep = made.keep
 		this.exhaustible = made.exhaustible
 		this.ready = made.ready
@@ -691,21 +686,20 @@ const citedIn =
 	})
 
 /**
- * A property's search, replay and kept tokens' migration, each run under the limits it cites, and each telling its
+ * A property's search and replay, each run under the limits it cites, and each telling its
  * evaluator it ended however it ends (protocol.ts Evaluator `ended`), so no worker keeps to a search with no round left.
  */
 const boundedBy = (
 	cited: Cited,
 	search: Made["search"],
 	searched: Searched
-): Pick<Made, "search" | "replay" | "translate"> => {
+): Pick<Made, "search" | "replay"> => {
 	const under = citedIn(cited)
 	const ending = <A, E, R>(run: SearchRun, ran: Effect.Effect<A, E, R>) =>
 		Effect.ensuring(ran, run.evaluator.ended(run.id))
 	return {
 		search: (run) => ending(run, search(under(run))),
-		replay: (run, token) => ending(run, replay(searched)(under(run), token)),
-		translate: (run, token) => ending(run, translate(searched)(under(run), token))
+		replay: (run, token) => ending(run, replay(searched)(under(run), token))
 	}
 }
 

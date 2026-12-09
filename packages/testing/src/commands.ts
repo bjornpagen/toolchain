@@ -174,8 +174,7 @@ const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
  * One of weighted commands, drawn in proportion to their weights, in the order given: one weighted decision
  * (Source.weigh), which an enumeration meets once a command, so no two of its values name the same command. One
  * command with weight is no choice and draws nothing. The weights are taken over their greatest common divisor, the
- * same shares: before a weighted decision recorded its option (toolchain 71eb30f), a pick recorded a unit of the
- * divided total, which a kept token's migration reads against these weights (source.ts translatedChooser).
+ * same shares.
  */
 const pickOf = <K>(
 	source: Source,

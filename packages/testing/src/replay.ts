@@ -144,9 +144,8 @@ const chooserFromText = (text: string): Option.Option<TokenChooser> => {
 /**
  * A token is `<suite>:<steering>:<tape>`, the tape the values every decision recorded (tape.ts tokenOf), and a kept token
  * is a literal in a consumer's test module, so a change to what a decision records (a decision added, dropped or read
- * otherwise) changes the case every kept token names. Such a change ships with its migration in the same commit: a
- * chooser that reads the old values as they were meant (source.ts translatedChooser, for 71eb30f's weighted decisions),
- * run by `toolchain-test kept migrate` (runner/search.ts translate), and a consumer line saying to run it.
+ * otherwise) changes the case every kept token names. No token is converted: such a change ships with a consumer line
+ * saying its kept tokens are stale, each refused by its replay, and are recorded again from fresh failures.
  */
 
 /** A replay request: the suite whose streams give way to one case, and that case. */

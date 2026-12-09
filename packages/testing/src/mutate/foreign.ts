@@ -85,8 +85,6 @@ export const foreignSubject = (module: string): Subject => ({
 		exhaustible: () => Option.none(),
 		replay: () =>
 			Effect.succeed({ kind: "exhausted", cases: 1, box: "the module's run", measures: [] }),
-		translate: () =>
-			Effect.succeed({ kind: "untranslated", why: "a foreign module keeps no token" }),
 		ready: Effect.succeed({
 			cases: () => Effect.succeed([]),
 			series: () =>
