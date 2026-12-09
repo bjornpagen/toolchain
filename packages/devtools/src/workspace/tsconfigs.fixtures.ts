@@ -207,12 +207,27 @@ export const directoriesOf = (workspace: Workspace): ReadonlyArray<Directory> =>
 const WrittenTsconfig = Schema.fromJsonString(
 	Schema.Struct({
 		extends: Schema.optionalKey(Schema.String),
+		files: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+		include: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+		exclude: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+		references: Schema.Struct({ path: Schema.String }).pipe(Schema.Array, Schema.optionalKey),
 		compilerOptions: Schema.optionalKey(
 			Schema.Struct({
 				plugins: Schema.Array(
 					Schema.Struct({
 						name: Schema.String,
-						diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+						diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+						diagnostics: Schema.optionalKey(Schema.Boolean),
+						ignoreEffectErrorsInTscExitCode: Schema.optionalKey(Schema.Boolean),
+						ignoreEffectWarningsInTscExitCode: Schema.optionalKey(Schema.Boolean),
+						ignoreEffectSuggestionsInTscExitCode: Schema.optionalKey(Schema.Boolean),
+						includeSuggestionsInTsc: Schema.optionalKey(Schema.Boolean),
+						overrides: Schema.Struct({
+							include: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+							options: Schema.Struct({
+								diagnosticSeverity: Schema.Record(Schema.String, Schema.String)
+							})
+						}).pipe(Schema.Array, Schema.optionalKey)
 					})
 				)
 			})
@@ -415,36 +430,106 @@ const PLACES = [
 
 type Place = (typeof PLACES)[number]
 
-/** A tsconfig of the standard property's workspace that restates the Effect plugin: where it lies, and whether it sets
- * a diagnostic the standard sets to error off. */
-type Restatement = Readonly<{ place: Place; off: boolean }>
+/**
+ * How a restatement departs from the standard: not at all; a diagnostic the standard sets to error set off; the
+ * plugin's errors kept out of the exit status, or its diagnostics turned off as a whole; or a per-file override of a
+ * diagnostic whose include names the restating tsconfig's own file (a file of the repository's own, as an override
+ * names its files), a glob, its directory, a file that is not there, or nothing.
+ */
+const CHANGES = [
+	"none",
+	"a diagnostic off",
+	"errors out of the exit status",
+	"diagnostics off",
+	"an override of its own file",
+	"an override of a glob",
+	"an override of its directory",
+	"an override of a file not there",
+	"an override of no file"
+] as const
 
-/** Every place a restatement lies at, setting the standard's severities or one diagnostic off. */
+type Change = (typeof CHANGES)[number]
+
+/** A tsconfig of the standard property's workspace that restates the Effect plugin: where it lies, and how it departs
+ * from the standard. */
+type Restatement = Readonly<{ place: Place; change: Change }>
+
+/** Every place a restatement lies at, with every way it departs from the standard. */
 export const restatements = finite((source): Restatement => ({
 	place: source.draw(element(PLACES)),
-	off: source.draw(boolean)
+	change: source.draw(element(CHANGES))
 }))
+
+/** An override that sets HELD_DIAGNOSTIC off where its include, if any, says. */
+const overrideOf = (include: Option.Option<ReadonlyArray<string>>) => ({
+	...Option.match(include, { onNone: () => ({}), onSome: (files) => ({ include: files }) }),
+	options: { diagnosticSeverity: { [HELD_DIAGNOSTIC]: "off" } }
+})
+
+/** The options a restatement at `place` states beside its severities, as its change says. */
+const changedOptions = (place: Place, change: Change) => {
+	switch (change) {
+		case "none":
+		case "a diagnostic off":
+			return {}
+		case "errors out of the exit status":
+			return { ignoreEffectErrorsInTscExitCode: true }
+		case "diagnostics off":
+			return { diagnostics: false }
+		case "an override of its own file":
+			return { overrides: [overrideOf(Option.some([Arr.lastNonEmpty(Str.split("/")(place))]))] }
+		case "an override of a glob":
+			return { overrides: [overrideOf(Option.some(["**/*.json"]))] }
+		case "an override of its directory":
+			return { overrides: [overrideOf(Option.some(["."]))] }
+		case "an override of a file not there":
+			return { overrides: [overrideOf(Option.some(["gone.ts"]))] }
+		case "an override of no file":
+			return { overrides: [overrideOf(Option.none())] }
+	}
+}
 
 /** A diagnostic the shared base sets to error, which no repository's toolchain drops. */
 const HELD_DIAGNOSTIC = "floatingEffect"
 
-/** The severities the shared base's Effect plugin sets, by diagnostic: the standard of a repository that rejects
- * none. */
-const standardSeverities = Effect.gen(function* () {
+/** The shared base's Effect plugin block as a restatement states it: its severities, by diagnostic, and the options that
+ * decide its verdict, as the base states them. */
+const standardBlock = Effect.gen(function* () {
 	const path = yield* Path.Path
 	const base = yield* readTsconfig(path.resolve(DEVTOOLS, "tsconfig.base.json"))
-	return Arr.reduce(
-		Arr.filter(
-			base.config.compilerOptions?.plugins ?? [],
-			(plugin) => plugin.name === EFFECT_PLUGIN
-		),
-		{},
-		(severities: Readonly<Record<string, string>>, plugin) => ({
-			...severities,
-			...plugin.diagnosticSeverity
-		})
+	const plugins = Arr.filter(
+		base.config.compilerOptions?.plugins ?? [],
+		(plugin) => plugin.name === EFFECT_PLUGIN
 	)
+	return {
+		...Arr.reduce(plugins, {}, (options, plugin) => ({
+			...options,
+			...Record.filter(
+				{
+					diagnostics: plugin.diagnostics,
+					ignoreEffectErrorsInTscExitCode: plugin.ignoreEffectErrorsInTscExitCode,
+					ignoreEffectWarningsInTscExitCode: plugin.ignoreEffectWarningsInTscExitCode,
+					ignoreEffectSuggestionsInTscExitCode: plugin.ignoreEffectSuggestionsInTscExitCode,
+					includeSuggestionsInTsc: plugin.includeSuggestionsInTsc
+				},
+				(value) => value !== undefined
+			)
+		})),
+		name: EFFECT_PLUGIN,
+		diagnosticSeverity: Arr.reduce(
+			plugins,
+			{},
+			(severities: Readonly<Record<string, string>>, plugin) => ({
+				...severities,
+				...plugin.diagnosticSeverity
+			})
+		)
+	}
 })
+
+/** The severities the shared base's Effect plugin sets, by diagnostic: the standard of a repository that rejects
+ * none. */
+const standardSeverities = Effect.map(standardBlock, (block) => block.diagnosticSeverity)
 
 /**
  * Writes the standard property's workspace under `scratch` and answers the gate's rejected-diagnostics findings at each
@@ -458,8 +543,10 @@ export const standardCounts = Effect.fn("standardCounts")(function* (
 	restatement: Restatement
 ) {
 	const path = yield* Path.Path
-	const standard = yield* standardSeverities
-	const severities = restatement.off ? { ...standard, [HELD_DIAGNOSTIC]: "off" } : standard
+	const block = yield* standardBlock
+	const standard = block.diagnosticSeverity
+	const severities =
+		restatement.change === "a diagnostic off" ? { ...standard, [HELD_DIAGNOSTIC]: "off" } : standard
 	const at = (place: Place, extended: Option.Option<string>): WrittenTsconfig => ({
 		...Option.match(extended, { onNone: () => ({}), onSome: (named) => ({ extends: named }) }),
 		...(place === restatement.place || place === "tsconfig.json"
@@ -467,8 +554,9 @@ export const standardCounts = Effect.fn("standardCounts")(function* (
 					compilerOptions: {
 						plugins: [
 							{
-								name: EFFECT_PLUGIN,
-								diagnosticSeverity: place === restatement.place ? severities : standard
+								...block,
+								diagnosticSeverity: place === restatement.place ? severities : standard,
+								...(place === restatement.place ? changedOptions(place, restatement.change) : {})
 							}
 						]
 					}
@@ -497,9 +585,15 @@ export const standardCounts = Effect.fn("standardCounts")(function* (
 })
 
 /** The rejected-diagnostics findings the contract gives the standard property's workspace at each place, and last at
- * none: one at a restatement that sets a diagnostic off, none anywhere else. */
+ * none: one at a restatement that departs from the standard but by an override of its own file, none anywhere else. */
 export const expectedStandardCounts = (restatement: Restatement) => [
-	...Arr.map(PLACES, (place) => (restatement.off && place === restatement.place ? 1 : 0)),
+	...Arr.map(PLACES, (place) =>
+		place === restatement.place &&
+		restatement.change !== "none" &&
+		restatement.change !== "an override of its own file"
+			? 1
+			: 0
+	),
 	0
 ]
 
@@ -600,5 +694,192 @@ export const expectedReadingOf = (listing: Listing): RosterReading => {
 		case "not at all":
 		case "by its exact name beside an unknown name":
 			return { findings: 1, spelled: false }
+	}
+}
+
+/** Where the role property's tsconfig lies: beside the root's tsconfig.json, deeper in a directory that is no package,
+ * or deeper in a package's. */
+const ROLE_PLACES = [
+	"tsconfig.v.json",
+	"tools/x/tsconfig.json",
+	"packages/p/src/tsconfig.json"
+] as const
+
+type RolePlace = (typeof ROLE_PLACES)[number]
+
+/** What the role property's tsconfig extends: the root's tsconfig.json, the shared base, or nothing. */
+const ROLE_EXTENDS = ["the root", "the shared base", "nothing"] as const
+
+type RoleExtends = (typeof ROLE_EXTENDS)[number]
+
+/** A tsconfig of the role property's workspace: where it lies, what it extends, and whether the root tsconfig.json's
+ * chain reaches it (the root extends it, so it is the root's base), which it may only where it extends no root. */
+type Roled = Readonly<{ place: RolePlace; extended: RoleExtends; reached: boolean }>
+
+/** Every place, extends and reach. */
+export const roles = finite((source): Roled => ({
+	place: source.draw(element(ROLE_PLACES)),
+	extended: source.draw(element(ROLE_EXTENDS)),
+	reached: source.draw(boolean)
+}))
+
+/** The path from a place's directory to the root. */
+const upTo = (place: string): string =>
+	Arr.join(
+		Arr.map(Arr.dropRight(Str.split("/")(place), 1), () => ".."),
+		"/"
+	) || "."
+
+/**
+ * Writes the role property's workspace under `scratch` and answers the effect-plugin-block and effect-free-packages
+ * findings at the drawn tsconfig: the root tsconfig.json declares the Effect plugin with the standard's severities (and
+ * extends the drawn one where it reaches it), package p's tsconfig.json extends the root, and the drawn tsconfig
+ * extends what it is drawn to.
+ */
+export const roleCounts = Effect.fn("roleCounts")(function* (scratch: string, roled: Roled) {
+	const fs = yield* FileSystem.FileSystem
+	const path = yield* Path.Path
+	const standard = yield* standardSeverities
+	const root = yield* workspaceRoot(scratch)
+	yield* writeTsconfigs(root, [
+		[
+			"tsconfig.json",
+			{
+				...(roled.reached ? { extends: `./${roled.place}` } : {}),
+				compilerOptions: { plugins: [{ name: EFFECT_PLUGIN, diagnosticSeverity: standard }] }
+			}
+		]
+	])
+	const leaf = yield* writePackage(root, "packages/p", [
+		["tsconfig.json", { extends: "../../tsconfig.json" }]
+	])
+	const up = upTo(roled.place)
+	const drawn: WrittenTsconfig =
+		roled.extended === "the root"
+			? { extends: `${up}/tsconfig.json` }
+			: roled.extended === "the shared base"
+				? { extends: "@bjornpagen/devtools/tsconfig.base.json" }
+				: {}
+	yield* fs.makeDirectory(path.join(root, path.dirname(roled.place)), { recursive: true })
+	yield* Effect.flatMap(tsconfigText(drawn), (text) =>
+		fs.writeFileString(path.join(root, roled.place), text)
+	)
+	const tsconfigs = yield* directoryTsconfigs({ root, packages: [leaf], effectFree: [] })
+	const findings = yield* tsconfigFindings(tsconfigs, [])
+	return Arr.filter(
+		findings,
+		(finding) =>
+			(finding.rule === "effect-plugin-block" || finding.rule === "effect-free-packages") &&
+			finding.file === path.join(root, roled.place)
+	).length
+})
+
+/** The findings the contract gives the drawn tsconfig: none for a base the root's chain reaches, which the root's block
+ * replaces, but one that extends the root in turn, a chain that never ends; none for a project that extends the root;
+ * one for a project that takes its plugins from elsewhere. */
+export const expectedRoleCount = (roled: Roled): number =>
+	roled.reached === (roled.extended === "the root") ? 1 : 0
+
+/** How the project property's package tsconfig says what it roots, beside the package's two files, src/a.ts and
+ * .hidden/b.ts: by TypeScript's default (its own directory), an include of src, of a directory with no file, of a
+ * pattern ending in `**` (which TypeScript reads as none), of `*` before b.ts (which never matches a name that begins
+ * with a dot), files naming src/a.ts, an empty files with references, an include of src whose exclude drops src/a.ts,
+ * or an include it inherits from a base beside it that names a directory with no file. */
+const ROOTINGS = [
+	"by default",
+	"an include of src",
+	"an include of a directory with no file",
+	"an include ending in **",
+	"an include of * before a dotted directory",
+	"files naming its file",
+	"no files, and references",
+	"an exclude of its file",
+	"an inherited include of a directory with no file"
+] as const
+
+type Rooting = (typeof ROOTINGS)[number]
+
+export const rootings = finite((source): Rooting => source.draw(element(ROOTINGS)))
+
+/** The package tsconfig a rooting writes, beside the base it extends where it inherits. */
+const rootingTsconfigs = (rooting: Rooting): ReadonlyArray<readonly [string, WrittenTsconfig]> => {
+	const inherits = { extends: "../../tsconfig.json" }
+	switch (rooting) {
+		case "by default":
+			return [["tsconfig.json", inherits]]
+		case "an include of src":
+			return [["tsconfig.json", { ...inherits, include: ["src"] }]]
+		case "an include of a directory with no file":
+			return [["tsconfig.json", { ...inherits, include: ["lib"] }]]
+		case "an include ending in **":
+			return [["tsconfig.json", { ...inherits, include: ["src/**"] }]]
+		case "an include of * before a dotted directory":
+			return [["tsconfig.json", { ...inherits, include: ["*/b.ts"] }]]
+		case "files naming its file":
+			return [["tsconfig.json", { ...inherits, files: ["src/a.ts"] }]]
+		case "no files, and references":
+			return [["tsconfig.json", { ...inherits, files: [], references: [{ path: "../q" }] }]]
+		case "an exclude of its file":
+			return [["tsconfig.json", { ...inherits, include: ["src"], exclude: ["src/a.ts"] }]]
+		case "an inherited include of a directory with no file":
+			return [
+				["tsconfig.json", { extends: "./tsconfig.base.json" }],
+				["tsconfig.base.json", { ...inherits, include: ["lib"] }]
+			]
+	}
+}
+
+/**
+ * Writes the project property's workspace under `scratch` and answers the project-roots findings at package p's
+ * tsconfig.json and at the root's: the root tsconfig.json declares the Effect plugin and states no include, so it roots
+ * every file and a package's tsconfig inherits none, and package p holds src/a.ts and .hidden/b.ts beside the tsconfigs
+ * its rooting writes.
+ */
+export const projectRootCounts = Effect.fn("projectRootCounts")(function* (
+	scratch: string,
+	rooting: Rooting
+) {
+	const fs = yield* FileSystem.FileSystem
+	const path = yield* Path.Path
+	const standard = yield* standardSeverities
+	const root = yield* workspaceRoot(scratch)
+	yield* writeTsconfigs(root, [
+		[
+			"tsconfig.json",
+			{ compilerOptions: { plugins: [{ name: EFFECT_PLUGIN, diagnosticSeverity: standard }] } }
+		]
+	])
+	const leaf = yield* writePackage(root, "packages/p", rootingTsconfigs(rooting))
+	yield* Effect.forEach(["src/a.ts", ".hidden/b.ts"], (file) =>
+		Effect.andThen(
+			fs.makeDirectory(path.join(leaf, path.dirname(file)), { recursive: true }),
+			fs.writeFileString(path.join(leaf, file), "export {}\n")
+		)
+	)
+	const tsconfigs = yield* directoryTsconfigs({ root, packages: [leaf], effectFree: [] })
+	const findings = yield* tsconfigFindings(tsconfigs, [])
+	return Arr.map(
+		[path.join(leaf, "tsconfig.json"), path.join(root, "tsconfig.json")],
+		(file) =>
+			Arr.filter(findings, (finding) => finding.rule === "project-roots" && finding.file === file)
+				.length
+	)
+})
+
+/** The project-roots findings the contract gives the package's tsconfig.json, and the root's (none): one where its
+ * rooting roots neither src/a.ts nor .hidden/b.ts. */
+export const expectedProjectRootCounts = (rooting: Rooting): ReadonlyArray<number> => {
+	switch (rooting) {
+		case "by default":
+		case "an include of src":
+		case "files naming its file":
+			return [0, 0]
+		case "an include of a directory with no file":
+		case "an include ending in **":
+		case "an include of * before a dotted directory":
+		case "no files, and references":
+		case "an exclude of its file":
+		case "an inherited include of a directory with no file":
+			return [1, 0]
 	}
 }

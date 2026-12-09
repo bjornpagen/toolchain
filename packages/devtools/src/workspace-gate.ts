@@ -31,6 +31,7 @@ import {
 import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
 import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
+	excludeOf,
 	loadedTsconfigs,
 	tsconfigFindings,
 	workspaceFixtureMismatches
@@ -184,6 +185,7 @@ const checkRepository = Effect.gen(function* () {
 		files,
 		packages: Arr.map(packages, relativeTo(root)),
 		include: yield* rootIncludeIn(tsconfigs.rootTsconfig),
+		exclude: excludeOf(root, tsconfigs.rootTsconfig),
 		tsconfig: tsconfigs.rootTsconfig.text,
 		manifest
 	})

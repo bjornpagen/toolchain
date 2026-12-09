@@ -2,6 +2,47 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every tsconfig of the tree held by its role, its plugin block whole, each project rooting a file (2026-12-09)
+
+The tsconfig gate holds every tsconfig.json and `tsconfig.<name>.json` of the repository's own files, at any depth, not
+only those at the root and at package roots, and tells what each is from the extends graph: one the root
+tsconfig.json's chain reaches is its base (held to declaring no plugin and to a chain that ends), and every other is a
+project, held to the root's plugin block (none, in a package `effectFree` lists) like a package's tsconfig. So a root
+`tsconfig.<name>.json` that is no base of the root's draws `effect-free-packages` unless it extends the root.
+
+It reads the Effect plugin block whole. Each block that declares the plugin states the options that decide whether its
+diagnostics reach a verdict (`diagnostics`, `ignoreEffectErrorsInTscExitCode`, `ignoreEffectWarningsInTscExitCode`,
+`ignoreEffectSuggestionsInTscExitCode`, `includeSuggestionsInTsc`) as the shared base does, a missing one read at
+@effect/tsgo's schema default (`ignoreEffectSuggestionsInTscExitCode` defaults to true, where the base states false);
+and each per-file override's include names files of the repository's own, each by its path from the tsconfig's
+directory: an override with no include, or an entry that is a pattern, a directory or a file that is gone, draws
+`rejected-diagnostics`.
+
+A new tsconfig rule, `project-roots`, holds every project (the root tsconfig.json and each project above) to rooting a
+TypeScript file of the repository's own, as TypeScript reads its `files`, `include` and `exclude` through its chain
+(each inherited from the nearest config that states it, relative to that config, a project of neither including its
+own directory; `**` walks no directory whose name begins with a dot or is node_modules, a pattern's `*` or `?` never
+begins a name with a dot, and an include ending in `**` matches nothing): a solution-style tsconfig of `files: []` and
+`references` checks nothing and passes, so it draws a finding. And root-files counts a root file read only where the
+include's paths reach it and the root's exclude (its chain's) keeps it.
+
+Before you move `vendor/toolchain` past this section:
+
+- **grizzle**: the root tsconfig.json's plugin overrides name five files that are gone (override 5:
+  `packages/grizzle/src/adapter/db/ops.ts`, `page/edges.ts`, `page/request.ts`, `reader/executor.ts`; override 8:
+  `packages/grizzle/src/adapter/wire/naming.ts`): delete those entries.
+- **metis**: `tools/metis-cli/cli/tsconfig.json` and `tsconfig.build.json`, the generated CLI's own, are held now and
+  take no plugins from the root: extend the root's tsconfig.json, or excuse `effect-free-packages` on
+  `tools/metis-cli/cli/` beside its root-files exception.
+- **edullm**: `packages/content/lesson-art/scripts/vector-art/editors/remotion/tsconfig.json` takes no plugins from the
+  root: extend it, or excuse it.
+- **qti-pie** (its own gate): the nested `packages/plate/src/tsconfig.json`, `packages/specimen/src/alpha/tsconfig.json`,
+  `packages/specimen/src/ui/tsconfig.json` and `packages/afa-pnp/src/test/consumer/tsconfig.{node20,player,strict}.json`
+  are held now.
+- A repository whose root states a verdict option other than the base's, or an override by glob or directory, restates
+  it as the base does and names each file. No consumer's project roots nothing, and no consumer's root exclude drops a
+  root file.
+
 ## Consumer migration: turbo's one configuration is the root's turbo.json (2026-12-09)
 
 turbo reads a root `turbo.jsonc` where no `turbo.json` is, while the workspace gate's root-tasks and pass-through rules

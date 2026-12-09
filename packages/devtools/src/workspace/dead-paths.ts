@@ -61,11 +61,14 @@ const expanded = (glob: string): ReadonlyArray<string> =>
 	)
 
 /** The counts a wildcard may consume of `available` items: none up to all of them. */
-const takings = (available: number): ReadonlyArray<number> =>
+export const takings = (available: number): ReadonlyArray<number> =>
 	Array.from({ length: available + 1 }, (_, taken) => taken)
 
 /** Whether a segment matches a glob segment of literal characters, `*` and `?`. */
-const segmentMatches = (pattern: ReadonlyArray<string>, text: ReadonlyArray<string>): boolean => {
+export const segmentMatches = (
+	pattern: ReadonlyArray<string>,
+	text: ReadonlyArray<string>
+): boolean => {
 	const [first, ...rest] = pattern
 	if (first === undefined) {
 		return text.length === 0

@@ -17,12 +17,13 @@ export const TEST_SYSTEM_RULES = [
 export type TestSystemRule = (typeof TEST_SYSTEM_RULES)[number]
 
 /** The tsconfig gate's rules (workspace/tsconfigs.ts): the Effect diagnostics every tsconfig sets, the shared base's
- * roster, the one plugin block, the Effect-free packages' tsconfigs and manifests. */
+ * roster, the one plugin block, the Effect-free packages' tsconfigs and manifests, and the files each project roots. */
 const TSCONFIG_RULES = [
 	"rejected-diagnostics",
 	"diagnostic-roster",
 	"effect-plugin-block",
-	"effect-free-packages"
+	"effect-free-packages",
+	"project-roots"
 ] as const
 
 export type TsconfigRule = (typeof TSCONFIG_RULES)[number]

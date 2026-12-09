@@ -1,5 +1,5 @@
 import { array, boolean, element, type Gen } from "@bjornpagen/testing/gen"
-import { Array as Arr, Effect, Option, Order, String as Str } from "effect"
+import { Array as Arr, Effect, Option, Order, Result, String as Str } from "effect"
 import { LINT_SCRIPT, ROOT_LINT, ROOT_TSCONFIG, rootFileFindings } from "#workspace/root-files.ts"
 import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
 
@@ -17,6 +17,7 @@ import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
 type Feature =
 	| "a root file the include names"
 	| "a root file it does not name"
+	| "a root file the exclude drops"
 	| "a package's file"
 	| "a file of another kind"
 	| "a glob in the include"
@@ -30,8 +31,8 @@ const PACKAGES = ["packages/a", "packages/b/c"] as const
 /** A file no rule of the root reads: its path, and what it is. */
 type File = Readonly<{ path: string; kind: "package" | "other" }>
 
-/** How the include names a root file. */
-type Naming = "path" | "directory" | "above" | "dotted" | "slashed" | "none"
+/** How the include names a root file, or that it names the file's directory and the exclude the file. */
+type Naming = "path" | "directory" | "above" | "dotted" | "slashed" | "none" | "excluded"
 
 /** The root files a repository draws: at the root, under a root directory, beside a package's directory by a name it
  * only begins like, and declarations. */
@@ -88,7 +89,8 @@ const namingGen: Gen<Naming> = element([
 	"above",
 	"dotted",
 	"slashed",
-	"none"
+	"none",
+	"excluded"
 ] as const)
 
 export const repositories: Gen<Repository> = (source) => {
@@ -139,8 +141,21 @@ const ENTRIES: Readonly<Record<Naming, (path: string) => ReadonlyArray<string>>>
 	above: (path) => [topOf(path)],
 	dotted: (path) => [`./${path}`],
 	slashed: (path) => [`${directoryOf(path)}/`],
-	none: () => []
+	none: () => [],
+	excluded: (path) => [directoryOf(path)]
 }
+
+/** The exclude: the path of each root file drawn as one it drops. */
+const excludeOf = (repository: Repository): ReadonlyArray<string> =>
+	Arr.filterMap(repository.roots, (named) =>
+		named.naming === "excluded" ? Result.succeed(named.path) : Result.failVoid
+	)
+
+/** Whether the contract has the root's checks both read a root file: an include entry names it and the exclude keeps
+ * it. */
+const readBoth = (repository: Repository, path: string): boolean =>
+	Arr.some(includeOf(repository), (entry) => names(entry, path)) &&
+	!Arr.contains(excludeOf(repository), path)
 
 /** The include, its entries in drawing order. */
 const includeOf = (repository: Repository): ReadonlyArray<string> =>
@@ -200,6 +215,7 @@ export const outcomeOf = (repository: Repository) => {
 			],
 			packages: Arr.map(repository.packages, (directory) => `./${directory}/`),
 			include,
+			exclude: excludeOf(repository),
 			tsconfig,
 			manifest: manifestOf(repository.script)
 		}),
@@ -225,7 +241,7 @@ const lineOf = (text: string, needle: string): number =>
 /** The manifest's finding, at a line. */
 const scriptSeen = (line: number): Seen => ["root-files", ROOT_MANIFEST, line]
 
-/** The findings the contract gives a repository: each root file no entry names, each glob at its line in the
+/** The findings the contract gives a repository: each root file no entry names or the exclude drops, each glob at its line in the
  * tsconfig, and the manifest's script when the root holds a file and the script is not the root lint. */
 export const expectedOf = (repository: Repository): ReadonlyArray<Seen> => {
 	const include = includeOf(repository)
@@ -234,9 +250,7 @@ export const expectedOf = (repository: Repository): ReadonlyArray<Seen> => {
 	return Arr.sort(
 		[
 			...Arr.flatMap(repository.roots, (named): ReadonlyArray<Seen> =>
-				Arr.some(include, (entry) => names(entry, named.path))
-					? []
-					: [["root-files", named.path, 1]]
+				readBoth(repository, named.path) ? [] : [["root-files", named.path, 1]]
 			),
 			...Arr.map(repository.globs, (glob): Seen => [
 				"root-files",
@@ -261,18 +275,17 @@ const SCRIPT_FEATURES: Readonly<Record<Script, Feature>> = {
 }
 
 /** The situations a repository reaches. */
-export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => {
-	const include = includeOf(repository)
-	return [
-		...Arr.map(repository.roots, (named): Feature =>
-			Arr.some(include, (entry) => names(entry, named.path))
-				? "a root file the include names"
+export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
+	...Arr.map(repository.roots, (named): Feature =>
+		readBoth(repository, named.path)
+			? "a root file the include names"
+			: named.naming === "excluded"
+				? "a root file the exclude drops"
 				: "a root file it does not name"
-		),
-		...Arr.map(repository.others, (file): Feature =>
-			file.kind === "package" ? "a package's file" : "a file of another kind"
-		),
-		...Arr.map(repository.globs, (): Feature => "a glob in the include"),
-		SCRIPT_FEATURES[repository.script]
-	]
-}
+	),
+	...Arr.map(repository.others, (file): Feature =>
+		file.kind === "package" ? "a package's file" : "a file of another kind"
+	),
+	...Arr.map(repository.globs, (): Feature => "a glob in the include"),
+	SCRIPT_FEATURES[repository.script]
+]

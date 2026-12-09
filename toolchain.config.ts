@@ -108,7 +108,12 @@ export default toolchain({
 			unstableApiUsage: "Effect's whole Node platform layer is marked unstable"
 		}
 	},
-	exceptions: [],
+	exceptions: [
+		{ rule: "rejected-diagnostics", files: ["packages/devtools/src/workspace/fixtures/"] },
+		{ rule: "effect-plugin-block", files: ["packages/devtools/src/workspace/fixtures/"] },
+		{ rule: "effect-free-packages", files: ["packages/devtools/src/workspace/fixtures/"] },
+		{ rule: "project-roots", files: ["packages/devtools/src/workspace/fixtures/"] }
+	],
 	effectFree: [],
 	packs: { grizzle: true, properties: true },
 	bannedPackages: []

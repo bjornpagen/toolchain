@@ -2,16 +2,17 @@ import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "eff
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
 import type { WorkspaceFinding } from "#workspace/rules.ts"
-import { readTsconfig } from "#workspace/tsconfigs.ts"
+import { reaches, readTsconfig, TYPESCRIPT_EXTENSIONS } from "#workspace/tsconfigs.ts"
 
 /**
  * The root's files: the TypeScript files under no workspace package, the root's own (its configuration, and in
  * grizzle its test, bench and script trees). The root tsconfig.json's include names them once, and both of the root's
- * checks read that one list: the root's typecheck is the program the include roots, and the root's lint is
- * `toolchain-oxlint-root`, oxlint over the include's paths. So a root file the include names is typechecked and linted,
- * and one it does not name is neither. The gate holds the three together: every root file lies at or under a path the
- * include names, each include entry is a path (a file or a directory, which oxlint reads as it is, never a glob), and
- * the root's oxlint script runs the root lint. Before this rule each repository listed its root lint's paths by hand
+ * checks read that one list: the root's typecheck is the program the include roots, less what its exclude drops, and
+ * the root's lint is `toolchain-oxlint-root`, oxlint over the include's paths. So a root file the include names and the
+ * exclude keeps is typechecked and linted, and any other is not both. The gate holds the three together: every root file
+ * is one the include's paths reach as TypeScript reads them and no exclude pattern matches, each include entry is a
+ * path (a file or a directory, which oxlint reads as it is, never a glob), and the root's oxlint script runs the root
+ * lint. Before this rule each repository listed its root lint's paths by hand
  * beside its include, and the lists drifted: toolchain.config.ts was typechecked and never linted in five repositories.
  */
 
@@ -23,10 +24,6 @@ export const LINT_SCRIPT = "oxlint"
 
 /** The command of the root's lint: oxlint over the root tsconfig's include (src/oxlint-root.ts). */
 export const ROOT_LINT = "toolchain-oxlint-root"
-
-/** The extensions of the files the root's checks read: the TypeScript a repository holds (ts-only-extensions refuses
- * every other code extension). */
-const TYPESCRIPT_EXTENSIONS: ReadonlyArray<string> = [".ts", ".tsx"]
 
 /** The characters that make an include entry a glob, which oxlint would read as a literal path. */
 const WILDCARDS: ReadonlyArray<string> = ["*", "?", "{", "["]
@@ -82,9 +79,10 @@ const wordsOf = (command: string): ReadonlyArray<string> =>
 
 /**
  * The root files' findings, over the repository's file list (paths from the root), its workspace packages' directories
- * (from the root), the root tsconfig's include and text, and the root manifest's text: a root file no include entry
- * names, at the file; an include entry that is a glob, at its line; and, when the root holds any file, an oxlint
- * script that is not the root lint or none at all, at the manifest.
+ * (from the root), the root tsconfig's include, the exclude its chain gives it (patterns from the root), its text, and
+ * the root manifest's text: a root file no path of the include reaches, or one the exclude drops, at the file; an
+ * include entry that is a glob, at its line; and, when the root holds any file, an oxlint script that is not the root
+ * lint or none at all, at the manifest.
  */
 export const rootFileFindings = (
 	input: Readonly<{
@@ -92,6 +90,7 @@ export const rootFileFindings = (
 		files: ReadonlyArray<string>
 		packages: ReadonlyArray<string>
 		include: ReadonlyArray<string>
+		exclude: ReadonlyArray<string>
 		tsconfig: string
 		manifest: string
 	}>
@@ -102,7 +101,12 @@ export const rootFileFindings = (
 				DevtoolFailure.make({ detail: `${ROOT_MANIFEST} is not a manifest the gate reads`, cause })
 			)
 		)
-		const entries = Arr.map(input.include, normal)
+		const isGlob = (entry: string): boolean =>
+			Arr.some(WILDCARDS, (wildcard) => Str.includes(wildcard)(entry))
+		const reach = {
+			include: Arr.filter(input.include, (entry) => !isGlob(entry)),
+			exclude: input.exclude
+		}
 		const packages = Arr.map(input.packages, normal)
 		const rootFiles = Arr.filter(
 			input.files,
@@ -113,21 +117,21 @@ export const rootFileFindings = (
 		const unnamed = Arr.filterMap(
 			rootFiles,
 			(file): Result.Result<WorkspaceFinding<"root-files">, void> =>
-				Arr.some(entries, (entry) => under(entry, file))
+				reaches(reach, file)
 					? Result.failVoid
 					: Result.succeed({
 							file: `${input.root}/${file}`,
 							line: 1,
 							column: 1,
 							rule: "root-files",
-							message: `${file} is a root file, in no workspace package, and the root tsconfig's include names neither it nor a directory above it, so neither the root's typecheck nor its lint reads it.`,
-							suggestion: `Add "${file}", or the directory that holds it, to ${ROOT_TSCONFIG}'s include.`
+							message: `${file} is a root file, in no workspace package, and the root tsconfig's include names neither it nor a directory above it, or its exclude drops it, so the root's typecheck and its lint do not both read it.`,
+							suggestion: `Add "${file}", or the directory that holds it, to ${ROOT_TSCONFIG}'s include, and keep it out of its exclude.`
 						})
 		)
 		const globs = Arr.filterMap(
 			input.include,
 			(entry): Result.Result<WorkspaceFinding<"root-files">, void> =>
-				Arr.some(WILDCARDS, (wildcard) => Str.includes(wildcard)(entry))
+				isGlob(entry)
 					? Result.succeed({
 							file: `${input.root}/${ROOT_TSCONFIG}`,
 							line: lineHolding(input.tsconfig, `"${entry}"`),
