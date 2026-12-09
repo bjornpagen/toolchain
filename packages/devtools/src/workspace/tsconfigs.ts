@@ -38,7 +38,7 @@ const PRIMARY = "tsconfig.json"
  * the severity each sets per diagnostic. */
 const Tsconfig = Schema.Struct({
 	extends: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-	include: Schema.optionalKey(Schema.Array(Schema.String)),
+	include: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 	compilerOptions: Schema.optionalKey(
 		Schema.Struct({
 			plugins: Schema.Struct({

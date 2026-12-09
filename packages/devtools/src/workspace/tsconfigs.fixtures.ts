@@ -163,7 +163,10 @@ const directoryOf = (
 	primary: Readonly<{ findings: number; kind: Feature }>,
 	variant: Option.Option<Config>
 ): Directory => {
-	const variants = Arr.map(Option.toArray(variant), (config) => configOf(config, VARIANT_FEATURES))
+	const variants = variant.pipe(
+		Option.toArray,
+		Arr.map((config) => configOf(config, VARIANT_FEATURES))
+	)
 	return {
 		directory,
 		findings: primary.findings + Arr.reduce(variants, 0, (total, one) => total + one.findings),
@@ -279,16 +282,18 @@ const packageTsconfigs = (one: Package): ReadonlyArray<readonly [string, Written
 					})
 				] as const
 			]),
-	...Arr.map(
-		Option.toArray(one.variant),
-		(config) =>
-			[
-				"tsconfig.v.json",
-				writtenOf(config, {
-					inherits: one.config.kind === "absent" ? "../../tsconfig.json" : "./tsconfig.json",
-					based: "@bjornpagen/devtools/tsconfig.effect-free.json"
-				})
-			] as const
+	...one.variant.pipe(
+		Option.toArray,
+		Arr.map(
+			(config) =>
+				[
+					"tsconfig.v.json",
+					writtenOf(config, {
+						inherits: one.config.kind === "absent" ? "../../tsconfig.json" : "./tsconfig.json",
+						based: "@bjornpagen/devtools/tsconfig.effect-free.json"
+					})
+				] as const
+		)
 	)
 ]
 
@@ -345,16 +350,18 @@ export const written = Effect.fn("written")(function* (scratch: string, workspac
 	const root = yield* workspaceRoot(scratch)
 	yield* writeTsconfigs(root, [
 		["tsconfig.json", tsconfigOf(Option.none(), workspace.root)],
-		...Arr.map(
-			Option.toArray(workspace.rootVariant),
-			(config) =>
-				[
-					"tsconfig.v.json",
-					writtenOf(config, {
-						inherits: "./tsconfig.json",
-						based: "@bjornpagen/devtools/tsconfig.base.json"
-					})
-				] as const
+		...workspace.rootVariant.pipe(
+			Option.toArray,
+			Arr.map(
+				(config) =>
+					[
+						"tsconfig.v.json",
+						writtenOf(config, {
+							inherits: "./tsconfig.json",
+							based: "@bjornpagen/devtools/tsconfig.base.json"
+						})
+					] as const
+			)
 		)
 	])
 	yield* Effect.forEach(workspace.packages, (one, index) =>

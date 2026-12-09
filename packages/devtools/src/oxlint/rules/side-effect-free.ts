@@ -735,9 +735,11 @@ const frozenLiteralOf = (
 	call: NodeOf<"CallExpression">
 ): Option.Option<AnyNode> =>
 	isBuiltinBy(context, call, "freezeLiteral")
-		? Option.filter(
-				Option.map(Option.fromUndefinedOr(call.arguments[0]), unwrapped),
-				(literal) => literal.type === "ObjectExpression" || literal.type === "ArrayExpression"
+		? Option.fromUndefinedOr(call.arguments[0]).pipe(
+				Option.map(unwrapped),
+				Option.filter(
+					(literal) => literal.type === "ObjectExpression" || literal.type === "ArrayExpression"
+				)
 			)
 		: Option.none()
 
@@ -804,8 +806,9 @@ const holdsDataAlone = (context: Context, node: AnyNode): boolean => {
 	}
 	return (
 		value.type !== "CallExpression" ||
-		Arr.every(Option.toArray(frozenLiteralOf(context, value)), (literal) =>
-			holdsDataAlone(context, literal)
+		frozenLiteralOf(context, value).pipe(
+			Option.toArray,
+			Arr.every((literal) => holdsDataAlone(context, literal))
 		)
 	)
 }
@@ -947,11 +950,9 @@ export const sideEffectFree = configured(Options, (context, options) => {
 			}
 			/** The proof of a variable: a marked function of this module's, or a listed function it imports by name. */
 			const variableProof = (variable: Variable): Option.Option<FunctionProof> =>
-				Option.orElse(
-					Option.map(Option.fromUndefinedOr(markedByVariable.get(variable)), (node) =>
-						proofOfNode(node)
-					),
-					() => Option.flatMap(importOf(variable), importedProof)
+				Option.fromUndefinedOr(markedByVariable.get(variable)).pipe(
+					Option.map((node) => proofOfNode(node)),
+					Option.orElse(() => Option.flatMap(importOf(variable), importedProof))
 				)
 			/** The proof of the function an expression names: a proven binding, or a namespace import's listed member. */
 			const proofAt = (expression: AnyNode): Option.Option<FunctionProof> => {
@@ -1172,13 +1173,15 @@ export const sideEffectFree = configured(Options, (context, options) => {
 			const isUnprovenRead = (identifier: AnyNode, variable: Variable): boolean =>
 				!isConstant(variable) &&
 				Option.isNone(variableProof(variable)) &&
-				!Option.exists(
-					Option.flatMap(importOf(variable), (imported) =>
+				!importOf(variable).pipe(
+					Option.flatMap((imported) =>
 						imported.kind === "namespace"
 							? namespaceMemberOf(wrapperOf(identifier).parent)
 							: Option.none()
 					),
-					({ name, listing }) => listing.functions.has(name) || listing.constants.has(name)
+					Option.exists(
+						({ name, listing }) => listing.functions.has(name) || listing.constants.has(name)
+					)
 				)
 			const prove = (root: FunctionNode, marks: boolean): void => {
 				for (const reference of context.sourceCode.getScope(root).through) {
@@ -1326,8 +1329,9 @@ export const sideEffectFree = configured(Options, (context, options) => {
 							checkUse(use, variable.name, invokes)
 						}
 					} else {
-						for (const listing of Option.toArray(
-							Option.filter(listingOf(imported), callsCallbacks)
+						for (const listing of listingOf(imported).pipe(
+							Option.filter(callsCallbacks),
+							Option.toArray
 						)) {
 							for (const use of usesOf(variable)) {
 								checkNamespaceUse(variable.name, listing, use)

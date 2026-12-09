@@ -188,8 +188,8 @@ export const markedFunctionRefusals = property.explore(programs, {
 		},
 		{
 			file: "packages/devtools/src/oxlint/rules/side-effect-free.ts",
-			original: "Option.map(Option.fromUndefinedOr(call.arguments[0]), unwrapped),",
-			replacement: "Option.fromUndefinedOr(call.arguments[0]),",
+			original: "\t\t\t\tOption.map(unwrapped),\n",
+			replacement: "",
 			why: "A literal frozen under `as const` is read as a value the call does not build; the marked-function property fails."
 		},
 		{

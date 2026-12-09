@@ -517,7 +517,10 @@ export const outcomeOf = (repository: Repository): Effect.Effect<Outcome> => {
 			root: ROOT,
 			files: paths,
 			read: (path) =>
-				Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(texts.get(path)), () => ""))
+				Option.fromUndefinedOr(texts.get(path)).pipe(
+					Option.getOrElse(() => ""),
+					Effect.succeed
+				)
 		})
 	).pipe(
 		Effect.map(
