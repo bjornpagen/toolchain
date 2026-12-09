@@ -1,11 +1,12 @@
 /**
- * The census (mutate/census.ts) end to end on real worker images: each check of a checkout is a property, and the census
- * says whether it caught a bug. A kill of product source the check goes red under shows it, and else an operator mutant
- * of the product at a place the check ran; a kill of test scope (the harness), a kill that edits nothing and a kept case
- * show nothing, so a check that runs the product without asserting it never caught a bug, whatever its other kills and
- * kept cases; a check red with no mutant, or one that runs the product where its mutants never reach (a child process
- * of a worker that loads the code in process, whose probe survives it), cannot be judged. The checks start processes
- * that load the hook (hook.ts), so the property needs Checkout.dir.
+ * The census (mutate/census.ts) end to end on real worker images: each check of a checkout is a property, and the
+ * census says whether it caught a bug. A kill of product source the check goes red under shows it, and else an operator
+ * mutant of the product at a place the check ran; a kill of test scope (the harness), a kill that edits nothing and a
+ * kept case show nothing, so a check that runs the product without asserting it never caught a bug, whatever its other
+ * kills and kept cases, and so does one whose run alone a kill or mutant of the product turns red (a case its pool
+ * ended), since a red by its run is no check of the code; a check red with no mutant, or one that runs the product
+ * where its mutants never reach (a child process of a worker that loads the code in process, whose probe survives it),
+ * cannot be judged. The checks start processes that load the hook (hook.ts), so the property needs Checkout.dir.
  */
 import { Array as Arr, Effect } from "effect"
 import { Digest } from "effect/crypto"
@@ -52,7 +53,8 @@ export const censusOfChecks = property.explore(
 			"never-caught",
 			"unjudged",
 			"a harness kill that caught nothing",
-			"a kept case that caught nothing"
+			"a kept case that caught nothing",
+			"an ended check that caught nothing"
 		],
 		check:
 			({ hashing: services }, c) =>
@@ -105,6 +107,9 @@ export const censusOfChecks = property.explore(
 						if (report === "never-caught" && check.kept > 0) {
 							c.note("a kept case that caught nothing")
 						}
+						if (report === "never-caught" && check.product === "ended") {
+							c.note("an ended check that caught nothing")
+						}
 					}
 					assert.deepEqual(
 						reported,
@@ -113,7 +118,7 @@ export const censusOfChecks = property.explore(
 				}),
 		oracle: {
 			kind: "specification",
-			name: "unjudged when red with no mutant or run where no mutant reaches; caught by its kill when a product kill turns it red; else by a mutant when it pins the product; else never-caught, whatever its harness kills and kept cases"
+			name: "unjudged when red with no mutant or run where no mutant reaches; caught by its kill when a product kill turns its checks red; else by a mutant when it pins the product; else never-caught, whatever its harness kills, kept cases and reds by its run"
 		},
 		kept: [],
 		kills: [
@@ -141,6 +146,18 @@ export const censusOfChecks = property.explore(
 				original: 'verdict.kind === "green" ? [probe] : []',
 				replacement: "[]",
 				why: "The probes are not read, so a check that runs the product in a child process its mutants never reach is counted as never having caught a bug rather than unjudged."
+			},
+			{
+				file: "packages/testing/src/mutate/census.ts",
+				original: 'verdict?.kind !== "red" || verdict.red.kind !== "checked"',
+				replacement: 'verdict?.kind !== "red"',
+				why: "A mutant that turns a check red by its run alone, a case its pool ended, counts as its catch, so a check that ends where the product answers wrong, and never asserts it, is kept as one that caught a bug."
+			},
+			{
+				file: "packages/testing/src/mutate/kills.ts",
+				original: '\t\t: { kind: "unjudged", red, why: "red by its run" }',
+				replacement: '\t\t: { kind: "killed", red }',
+				why: "A kill that turns a check red by its run alone, a case its pool ended, is killed, so a check that ends where the product answers wrong, and never asserts it, is counted as caught by its kill."
 			},
 			{
 				file: "packages/testing/src/mutate/operators.ts",
@@ -214,8 +231,8 @@ export const censusOfForeignModules = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/mutate/foreign.ts",
-				original: "return answered(code === 0, Str.slice(-2000)(printed))",
-				replacement: "return answered(true, Str.slice(-2000)(printed))",
+				original: "code === 0 ? passedWhole : failedWhole(Str.slice(-2000)(printed))",
+				replacement: "passedWhole",
 				why: "A foreign module's exit code is not read, so every run of it is green: one that pins the product survives every mutant and one red with no mutant is judged, both read as never having caught a bug."
 			},
 			{

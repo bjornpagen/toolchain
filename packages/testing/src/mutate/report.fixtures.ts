@@ -88,6 +88,11 @@ const VERDICTS: Readonly<Record<Kind, MutantVerdict>> = {
 	killed: {
 		kind: "killed",
 		property: PropertyId("p#killer"),
+		red: { kind: "checked", finding: { kind: "rejected", where: "p#killer", report: "red" } }
+	},
+	unjudged: {
+		kind: "unjudged",
+		property: PropertyId("p#ended"),
 		red: { kind: "unstarted", message: "no worker started" }
 	},
 	survived: { kind: "survived", faced: [PropertyId("p#one"), PropertyId("p#two")] },
@@ -124,7 +129,14 @@ export const runs: Gen<ReadonlyArray<MutantJudged<string>>> = (source) =>
 						inner.draw(element(["src/b.ts", "src/a.ts", "lib/c.ts"] as const)),
 						inner.draw(element(["negate", "remove"] as const)),
 						inner.draw(
-							element(["killed", "survived", "invalid", "uncovered", "equivalent"] as const)
+							element([
+								"killed",
+								"unjudged",
+								"survived",
+								"invalid",
+								"uncovered",
+								"equivalent"
+							] as const)
 						)
 					] as const,
 				{ min: 0, max: 12 }
@@ -132,6 +144,13 @@ export const runs: Gen<ReadonlyArray<MutantJudged<string>>> = (source) =>
 		),
 		([file, operator, kind], at) => judgedAt(file, operator, kind, at)
 	)
+
+/** The situation a listed kind's mutants make, where a run holds one. */
+export const LISTED_SITUATIONS = {
+	survived: "a survivor",
+	uncovered: "an uncovered mutant",
+	unjudged: "an unjudged mutant"
+} as const
 
 /** A report's section: the file its header line names (`  <file>: <count>`), its count, and the ids listed under it. */
 type Section = Readonly<{ file: string; count: string; ids: ReadonlyArray<string> }>

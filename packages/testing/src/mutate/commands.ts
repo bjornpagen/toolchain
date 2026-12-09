@@ -20,13 +20,13 @@ import { type Catch, type Counted, censusOf, type Reading, type Standing } from 
 import { loadingOf } from "#mutate/checkout.ts"
 import { foreignPool, foreignSubject } from "#mutate/foreign.ts"
 import { imagesOf } from "#mutate/image.ts"
-import { type Judged, killsOf, redText } from "#mutate/kills.ts"
+import { type Judged, killsOf } from "#mutate/kills.ts"
 import { mutatorPool } from "#mutate/lease.ts"
 import { realPathOf } from "#mutate/mutated.ts"
 import { type Choice, type MutantJudged, mutationOf } from "#mutate/operators.ts"
 import type { MutantPool } from "#mutate/pool.ts"
 import { isMutable, listedReport, namedFiles } from "#mutate/report.ts"
-import type { Subject } from "#mutate/schedule.ts"
+import { redText, type Subject } from "#mutate/schedule.ts"
 import { treesOf } from "#mutate/tree.ts"
 import { unjudgedText } from "#mutate/verdict.ts"
 import { importClosuresAt, noVerdicts, trackedIn, verdictsAt } from "#runner/affected.ts"
@@ -314,10 +314,11 @@ const operatorsLine = (
  * families, but for the mutants it judges equivalent (its Mutation, loadedMutation), against the properties
  * `--against` names (every property of the package when it names none), on the pool (mutate/operators.ts), each kill
  * recorded in the verdict cache under its edit (runner/affected.ts EditVerdicts), which the census reads. A
- * measurement: it prints its counts, its score, its mutants by operator, and its survivors and its uncovered mutants
- * (those no property it ran against ran), each by file and operator (report.ts listedReport), and
- * answers 0 whatever it measured; a refusal (an equivalent judgment gone stale, a property red with no mutant, a probe a
- * property survived, a package that does not typecheck) is the command's failure.
+ * measurement: it prints its counts, its score, its mutants by operator, and its survivors, its uncovered mutants
+ * (those no property it ran against ran) and its unjudged ones (those only a property's run turned red, a case its
+ * pool ended, which the score leaves out), each by file and operator (report.ts
+ * listedReport), and answers 0 whatever it measured; a refusal (an equivalent judgment gone stale, a property red with
+ * no mutant, a probe a property survived, a package that does not typecheck) is the command's failure.
  */
 export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -407,13 +408,16 @@ export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 			yield* Console.log(
 				Arr.join(
 					[
-						`mutate: ${String(judged.length)} mutants of ${Arr.join(files, ", ")} against ${String(subjects.length)} properties: ${String(killed)} killed, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${String(pool.width)} workers`,
+						`mutate: ${String(judged.length)} mutants of ${Arr.join(files, ", ")} against ${String(subjects.length)} properties: ${String(killed)} killed, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("unjudged"))} unjudged, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${String(pool.width)} workers`,
 						operatorsLine(Arr.dedupe(operators), judged),
 						...(survived > 0
 							? ["survivors, by file and operator:", ...listedReport(judged, "survived")]
 							: []),
 						...(count("uncovered") > 0
 							? ["uncovered, by file and operator:", ...listedReport(judged, "uncovered")]
+							: []),
+						...(count("unjudged") > 0
+							? ["unjudged, by file and operator:", ...listedReport(judged, "unjudged")]
 							: [])
 					],
 					"\n"

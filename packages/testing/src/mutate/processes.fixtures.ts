@@ -1,26 +1,10 @@
 import { Array as Arr, Effect, Option, Stream, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
+import { failedWhole, lostWhole, passedWhole, wholeFindingOf } from "#mutate/foreign.ts"
 import { type MutantPool, servedArgv } from "#mutate/pool.ts"
 import { type Kept, type Kill, Property } from "#property.ts"
-import { type Batch, type CaseResult, lostOtherwise } from "#runner/protocol.ts"
+import type { Batch, CaseResult, Verdict } from "#runner/protocol.ts"
 import { widthOf } from "#workers.ts"
-
-/** A case that passed, as a worker answers it. */
-export const passed: CaseResult = {
-	drew: { kind: "complete", decisions: 0 },
-	notes: [],
-	measures: [],
-	trace: [],
-	outcome: { kind: "passed", kept: { kind: "nothing" }, shown: { kind: "unshown" } },
-	millis: 0,
-	cpu: 0
-}
-
-/** A case whose worker answered it red, with what it printed. */
-export const lost = (report: string): CaseResult => ({
-	...passed,
-	outcome: { kind: "lost", by: lostOtherwise, report }
-})
 
 /** One case of property `id`, as a search orders it. */
 export const oneCase = (id: string, deadline: number): Batch => [
@@ -36,8 +20,9 @@ export const oneCase = (id: string, deadline: number): Batch => [
 ]
 
 /**
- * A property whose search is one case under its identity, run on the search's evaluator: red when the case did not
- * pass. A process pool (processPool) runs the case as a process of the property's own check.
+ * A property whose search is one case under its identity, run on the search's evaluator: red as that case found, run
+ * whole (mutate/foreign.ts wholeFindingOf). A process pool (processPool) runs the case as a process of the property's
+ * own check.
  */
 export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Kept>): Property =>
 	new Property({
@@ -51,19 +36,15 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 			Effect.map(
 				run.evaluator.evaluate([oneCase(run.id, run.limits.deadline)], () => true, 0),
 				(results) =>
-					Arr.every(Arr.flatten(results), (result) => result.outcome.kind === "passed")
-						? { kind: "exhausted", cases: 1, box: "the check", measures: [] }
-						: {
-								kind: "failed",
-								finding: {
-									kind: "lost",
-									phase: "floor",
-									where: run.id,
-									by: lostOtherwise,
-									report: "red",
-									witness: { kind: "unnamed", why: "a planted property draws no case" }
-								}
-							}
+					Option.match(wholeFindingOf(run.id, Arr.flatten(results)), {
+						onNone: (): Verdict => ({
+							kind: "exhausted",
+							cases: 1,
+							box: "the check",
+							measures: []
+						}),
+						onSome: (finding): Verdict => ({ kind: "failed", finding })
+					})
 			),
 		keep: () => ({ kind: "unfound", why: "a fixture keeps nothing" }),
 		exhaustible: () => Option.none(),
@@ -88,7 +69,8 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 
 /**
  * A pool whose workers are processes started from their image, its flags, root and environment: a case of property
- * `<name>` runs `<name>.ts` in the image's root, and passes when it prints green.
+ * `<name>` runs `<name>.ts` in the image's root, run whole, and passes when it prints green, is lost with its worker
+ * when it prints ended, as a case its pool ends for time is, and fails otherwise.
  */
 export const processPool = Effect.map(
 	Effect.context<ChildProcessSpawner.ChildProcessSpawner>(),
@@ -117,7 +99,7 @@ export const processPool = Effect.map(
 										],
 										{ concurrency: "unbounded" }
 									)
-									return Str.trim(printed) === "green" ? passed : lost(printed)
+									return ANSWERS[Str.trim(printed)] ?? failedWhole(printed)
 								})
 							).pipe(Effect.orDie, Effect.provideContext(services))
 						)
@@ -129,6 +111,12 @@ export const processPool = Effect.map(
 			})
 	})
 )
+
+/** What a process pool's case answers by what its check printed, failed for anything else. */
+const ANSWERS: Readonly<Record<string, CaseResult>> = {
+	green: passedWhole,
+	ended: lostWhole("its pool ended it")
+}
 
 /** Runs a shell command in `directory` to its end: the fixtures' git setup. */
 export const shell = (directory: string, command: string) =>

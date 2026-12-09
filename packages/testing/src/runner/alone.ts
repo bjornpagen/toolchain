@@ -35,6 +35,7 @@ const replayOf = (
 			return finding.witness.kind === "token"
 				? Option.some({ finding, token: finding.witness.token })
 				: Option.none()
+		case "rejected":
 		case "unopened":
 		case "unreached":
 		case "stale":

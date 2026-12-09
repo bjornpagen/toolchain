@@ -2,23 +2,25 @@
  * Operator mutation (mutate/operators.ts) end to end on real worker images: a checkout's file is mutated by the
  * library's operators, each mutant typed by the package's own tsconfig (the one with a type error invalid), each valid
  * one run against the properties whose coverage pass ran its function, in a process started from the mutant's image:
- * killed by a check that asserts what the function returns, survived when only checks that call it without asserting
- * ran it, uncovered when no check ran it; a mutant the run's judgments call equivalent is neither typed nor run; and
- * the run refuses when a check runs the file in a child process without a worker tree, where the file's probe never
+ * killed by a check that asserts what the function returns, unjudged when only a check whose run ends where the
+ * function answers wrong (a case its pool ended) went red, survived when only checks that call it without asserting ran
+ * it, uncovered when no check ran it; a mutant the run's judgments call equivalent is neither typed nor run; and the
+ * run refuses when a check runs the file in a child process without a worker tree, where the file's probe never
  * reaches, or when a judgment of the mutated file names none of its mutants, while a judgment of a file the run does
  * not mutate is never read. The checks start processes that load the hook (hook.ts), so the property needs
  * Checkout.dir.
  */
 import { Array as Arr, Effect, Schema } from "effect"
 import { assert } from "#assert.ts"
-import { array, element } from "#gen.ts"
+import { element } from "#gen.ts"
 import { assertThat, multisetOf } from "#matcher.ts"
 import { noFamilies, OPERATORS } from "#mutants.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { imagesOf } from "#mutate/image.ts"
 import {
-	checkGen,
+	checksGen,
 	checkoutOf,
+	endedBeforeStrict,
 	equivalentOf,
 	expectedOf,
 	judgedGen,
@@ -36,7 +38,7 @@ import { runnerLimits } from "#runner/limits.ts"
 
 export const operatorMutation = property.explore(
 	(source): Run => ({
-		checks: Arr.prepend(source.draw(array(checkGen, { min: 0, max: 1 })), source.draw(checkGen)),
+		checks: source.draw(checksGen),
 		loading: source.draw(element(["in-process", "tree"])),
 		judged: source.draw(judgedGen)
 	}),
@@ -44,6 +46,8 @@ export const operatorMutation = property.explore(
 		needs: { checkout: Checkout.dir },
 		situations: [
 			"killed",
+			"killed after an ended check",
+			"unjudged",
 			"survived",
 			"uncovered",
 			"invalid",
@@ -102,6 +106,9 @@ export const operatorMutation = property.explore(
 				if (run.judged.stale === "another file") {
 					c.note("another file's judgment unread")
 				}
+				if (endedBeforeStrict(run)) {
+					c.note("killed after an ended check")
+				}
 				assertThat(
 					Arr.map(judged, ({ mutant }) => `${mutant.fn} ${mutant.operator}`),
 					multisetOf(POPULATION),
@@ -114,10 +121,22 @@ export const operatorMutation = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "equivalent when judged so, else invalid when mistyped, uncovered when no check calls its function, killed when a strict one does, survived otherwise; refused when a check runs the file in a child without a tree or a judgment of the file names none of its mutants"
+			name: "equivalent when judged so, else invalid when mistyped, uncovered when no check calls its function, killed when a strict one does, unjudged when only one that ends where it answers wrong does, survived otherwise; refused when a check runs the file in a child without a tree or a judgment of the file names none of its mutants"
 		},
 		kept: [],
 		kills: [
+			{
+				file: "packages/testing/src/mutate/operators.ts",
+				original: ': verdict.red.kind === "checked"',
+				replacement: ": true",
+				why: "A mutant only a check's run turned red, a case its pool ended, is killed, so a check that ends where its function answers wrong, and never asserts it, kills every mutant it ran."
+			},
+			{
+				file: "packages/testing/src/mutate/schedule.ts",
+				original: 'verdict.kind === "red" && verdict.red.kind === "checked"',
+				replacement: 'verdict.kind === "red"',
+				why: "A red by its run stops its trial, so a strict check after an ended one never runs on the mutant, and a mutant it kills is reported unjudged."
+			},
 			{
 				file: "packages/testing/src/mutate/operators.ts",
 				original: "const covering = map.covering(source.target, mutant.start)",

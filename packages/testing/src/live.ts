@@ -981,8 +981,8 @@ export const overranText = (overran: Overran): string =>
  * `effect` judged as this process's work from now under `bound` (overrun of runner/work.ts ownWork, which counts none
  * of the wall time its declared waits on work hold it): its own outcome when it ends first, else what ended it, the leg
  * of the guard that fired and the span it stood in, as a hung case's report names them (Overran), `effect`
- * interrupted. The guard a caller outside a run's cases judges its own work by: a consumer's kill trials run so, their
- * overruns judged as the kill gate's are (mutate/verdict.ts verdictOfRed).
+ * interrupted. The guard a caller outside a run's cases judges its own work by: a consumer's kill trials run so, an
+ * overrun the code's, as a case its guard judges hung is the kill gate's (mutate/verdict.ts RedVerdict).
  */
 export const withinBound = <A, E, R>(
 	bound: Bound,

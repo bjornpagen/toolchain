@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, FileSystem, Path } from "effect"
+import { Array as Arr, Effect, FileSystem, Option, Path } from "effect"
 import { array, element, type Gen } from "#gen.ts"
 import { type Equivalent, mutantsOf, noFamilies } from "#mutants.ts"
 import type { Loading } from "#mutate/checkout.ts"
@@ -40,8 +40,16 @@ export const POPULATION: ReadonlyArray<string> = [
 	"h fallback"
 ]
 
-/** A check: whether it asserts what it calls, what it calls, and whether it runs the file in a child process. */
-type Check = Readonly<{ strict: boolean; calls: ReadonlyArray<Fn>; child: boolean }>
+/**
+ * A check: how it holds what it calls (asserts it, calls it alone, or `ended`: calls it, and where one answers wrong
+ * its run ends as a case its pool ends for time does, its checks never red), what it calls, and whether it runs the
+ * file in a child process.
+ */
+type Check = Readonly<{
+	asserts: "strict" | "loose" | "ended"
+	calls: ReadonlyArray<Fn>
+	child: boolean
+}>
 
 /**
  * Which of the file's mutants a case judges equivalent: every mutant of each function named. And a judgment besides
@@ -60,11 +68,31 @@ export type Run = Readonly<{
 	judged: Judged
 }>
 
-export const checkGen: Gen<Check> = (source) => ({
-	strict: source.draw(element([true, false])),
+const checkGen: Gen<Check> = (source) => ({
+	asserts: source.draw(element(["strict", "loose", "ended"] as const)),
 	calls: Arr.dedupe(source.draw(array(element(FUNCTIONS), { min: 0, max: 3 }))),
 	child: source.draw(element([false, true]))
 })
+
+/**
+ * A case's checks, each a property run in order: one, two drawn apart, or an ended check and then a strict one calling
+ * what it calls, so a mutant of a function both call is red by its run before its checks catch it (endedBeforeStrict),
+ * a story two checks drawn apart tell once in about a hundred cases.
+ */
+export const checksGen: Gen<Arr.NonEmptyReadonlyArray<Check>> = (source) => {
+	const first = source.draw(checkGen)
+	switch (source.draw(element(["one", "two", "ended, then strict"] as const))) {
+		case "one":
+			return [first]
+		case "two":
+			return [first, source.draw(checkGen)]
+		case "ended, then strict":
+			return [
+				{ ...first, asserts: "ended" },
+				{ ...source.draw(checkGen), asserts: "strict", calls: first.calls }
+			]
+	}
+}
 
 export const judgedGen: Gen<Judged> = (source) => ({
 	functions: Arr.dedupe(source.draw(array(element(FUNCTIONS), { min: 0, max: 3 }))),
@@ -102,12 +130,16 @@ export const equivalentOf = (judged: Judged) =>
 		]
 	)
 
-/** The code that calls a check's functions and prints green when every assertion holds. */
-const callsOf = (check: Check) =>
-	`import { f, g, h } from "./src/f.ts"\nconst held = [${Arr.join(
-		Arr.map(check.calls, (fn) => (check.strict ? ASSERTED[fn] : `${ASSERTED[fn]} || true`)),
-		", "
-	)}]\nconsole.log(held.every((x) => x) && [f, g, h].length === 3 ? "green" : "red")\n`
+/**
+ * The code that calls a check's functions and prints green when every assertion holds, red when one does not, and
+ * ended when an ended check's call answers wrong.
+ */
+const callsOf = (check: Check) => {
+	const calls = Arr.map(check.calls, (fn) => ASSERTED[fn])
+	const held = check.asserts === "strict" ? calls : Arr.map(calls, (call) => `${call} || true`)
+	const ending = check.asserts === "ended" ? `![${Arr.join(calls, ", ")}].every((x) => x)` : "false"
+	return `import { f, g, h } from "./src/f.ts"\nconst held = [${Arr.join(held, ", ")}]\nconst ended = ${ending}\nconsole.log(ended ? "ended" : held.every((x) => x) && [f, g, h].length === 3 ? "green" : "red")\n`
+}
 
 /** The files of check `index`: itself, and the file its child runs when it runs one. */
 const checkFiles = (check: Check, index: number): ReadonlyArray<readonly [string, string]> =>
@@ -127,7 +159,8 @@ export const reportOf = ({ mutant, verdict }: MutantJudged<string>) =>
 
 /**
  * What the measurement must say of a mutant, by whether the case judges its function's mutants equivalent, its
- * function, its operator and which checks call the function.
+ * function, its operator and which checks call the function: killed when a strict one does, whichever check before it
+ * ended; else unjudged when an ended one does, its run alone red; else survived.
  */
 export const expectedOf = (run: Run, { mutant }: MutantJudged<string>) => {
 	const said = `${mutant.fn} ${mutant.operator} ${mutant.original} -> ${mutant.replacement}`
@@ -141,8 +174,29 @@ export const expectedOf = (run: Run, { mutant }: MutantJudged<string>) => {
 	if (!Arr.isReadonlyArrayNonEmpty(calling)) {
 		return `${said}: uncovered`
 	}
-	return `${said}: ${Arr.some(calling, (check) => check.strict) ? "killed" : "survived"}`
+	const asserts = Arr.map(calling, (check) => check.asserts)
+	if (Arr.contains(asserts, "strict")) {
+		return `${said}: killed`
+	}
+	return `${said}: ${Arr.contains(asserts, "ended") ? "unjudged" : "survived"}`
 }
+
+/**
+ * Whether a case's checks call a function no judgment calls equivalent first in an ended check and then in a strict
+ * one, so each mutant of it is red by its run before its checks catch it: a trial runs on past the ended check and is
+ * killed by the strict one.
+ */
+export const endedBeforeStrict = (run: Run) =>
+	Arr.some(FUNCTIONS, (fn) => {
+		const asserts = Arr.flatMap(run.checks, (check) =>
+			Arr.contains(check.calls, fn) ? [check.asserts] : []
+		)
+		return (
+			!Arr.contains(run.judged.functions, fn) &&
+			Arr.head(asserts).pipe(Option.exists((first) => first === "ended")) &&
+			Arr.contains(asserts, "strict")
+		)
+	})
 
 /**
  * Whether a run must refuse: a judgment of the mutated file names none of its mutants, or a check runs the file in a

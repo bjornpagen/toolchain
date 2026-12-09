@@ -4,7 +4,13 @@ import type { MutantPool } from "#mutate/pool.ts"
 import type { Subject } from "#mutate/schedule.ts"
 import { Property, PropertyId } from "#property.ts"
 import { runnerLimits } from "#runner/limits.ts"
-import { type Batch, type CaseResult, lostOtherwise } from "#runner/protocol.ts"
+import {
+	type Batch,
+	type CaseResult,
+	type Finding,
+	lostOtherwise,
+	type Verdict
+} from "#runner/protocol.ts"
 import { testWorkers } from "#workers.ts"
 
 /**
@@ -13,25 +19,78 @@ import { testWorkers } from "#workers.ts"
  * of its own. Its witness is the command run whole with the module's path appended, in the package's directory of a
  * fresh image, a worker tree for a mutant (so the other runner reads the mutant from disk, as it reads every file) and
  * the checkout for its coverage pass (NODE_V8_COVERAGE, which every process the command starts inherits): green when the
- * command exits 0, red otherwise. It states no kill and no kept case, so only an operator mutant shows it caught a bug,
- * and a module red with no mutant is unjudged, as any property is.
+ * command exits 0, red by its check otherwise, and lost when the command cannot run. It states no kill and no kept
+ * case, so only an operator mutant shows it caught a bug, and a module red with no mutant is unjudged, as any property
+ * is.
  */
 
 /** A foreign test command: its argument vector, run from `directory` (a path from the checkout's root). */
 type Foreign = Readonly<{ argv: Arr.NonEmptyReadonlyArray<string>; directory: string }>
 
-/** A case that passed or was lost, as a worker would answer it. */
-const answered = (green: boolean, report: string): CaseResult => ({
+/** A run whole that passed, as a worker answers a case. */
+export const passedWhole: CaseResult = {
 	drew: { kind: "complete", decisions: 0 },
 	notes: [],
 	measures: [],
 	trace: [],
-	outcome: green
-		? { kind: "passed", kept: { kind: "nothing" }, shown: { kind: "unshown" } }
-		: { kind: "lost", by: lostOtherwise, report },
+	outcome: { kind: "passed", kept: { kind: "nothing" }, shown: { kind: "unshown" } },
 	millis: 0,
 	cpu: 0
+}
+
+/**
+ * A run whole whose check said red, with what it printed (`report`), as a worker answers a failed case: one that drew
+ * nothing, its tape empty.
+ */
+export const failedWhole = (report: string): CaseResult => ({
+	...passedWhole,
+	outcome: {
+		kind: "failed",
+		failure: report,
+		tape: {
+			length: 0,
+			values: new Float64Array(0),
+			lo: new Float64Array(0),
+			hi: new Float64Array(0),
+			spanStart: new Int32Array(0),
+			spanEnd: new Int32Array(0),
+			spanDepth: new Int32Array(0),
+			spanLabel: [],
+			status: "complete"
+		},
+		printed: { kind: "undrawn", why: "a check run whole draws nothing" }
+	}
 })
+
+/** A run whole that could not run, with why (`report`), as a worker answers a case lost with its process. */
+export const lostWhole = (report: string): CaseResult => ({
+	...passedWhole,
+	outcome: { kind: "lost", by: lostOtherwise, report }
+})
+
+/**
+ * What runs whole found (a foreign module's command, foreignPool's answers): none when each passed; else the first that
+ * did not, red by its check when it failed (`rejected`, with what it printed), and lost otherwise, a run that could not
+ * run or an answer no run whole gives, its pool's (protocol.ts LostBy other).
+ */
+export const wholeFindingOf = (
+	where: string,
+	results: ReadonlyArray<CaseResult>
+): Option.Option<Finding> =>
+	Option.map(
+		Arr.findFirst(results, (result) => result.outcome.kind !== "passed"),
+		({ outcome }): Finding =>
+			outcome.kind === "failed"
+				? { kind: "rejected", where, report: outcome.failure }
+				: {
+						kind: "lost",
+						phase: "floor",
+						where,
+						by: lostOtherwise,
+						report: outcome.kind === "lost" ? outcome.report : `its pool answered ${outcome.kind}`,
+						witness: { kind: "unnamed", why: "a check run whole draws no case a token could name" }
+					}
+	)
 
 /** One case of property `id`, as its search orders it: the module's one run. */
 const oneRun = (id: string): Batch => [
@@ -48,7 +107,7 @@ const oneRun = (id: string): Batch => [
 
 /**
  * A module of a foreign command as the census judges it: a subject whose search is the module's one run on the search's
- * evaluator (foreignPool's), red when it did not pass, loaded from a worker tree.
+ * evaluator (foreignPool's), red as that run found (wholeFindingOf), loaded from a worker tree.
  */
 export const foreignSubject = (module: string): Subject => ({
 	id: PropertyId(module),
@@ -64,22 +123,15 @@ export const foreignSubject = (module: string): Subject => ({
 			Effect.map(
 				run.evaluator.evaluate([oneRun(run.id)], () => true, 0),
 				(results) =>
-					Arr.every(Arr.flatten(results), (result) => result.outcome.kind === "passed")
-						? { kind: "exhausted", cases: 1, box: "the module's run", measures: [] }
-						: {
-								kind: "failed",
-								finding: {
-									kind: "lost",
-									phase: "floor",
-									where: run.id,
-									by: lostOtherwise,
-									report: "red",
-									witness: {
-										kind: "unnamed",
-										why: "a foreign module runs as one command, and draws no case a token could name"
-									}
-								}
-							}
+					Option.match(wholeFindingOf(run.id, Arr.flatten(results)), {
+						onNone: (): Verdict => ({
+							kind: "exhausted",
+							cases: 1,
+							box: "the module's run",
+							measures: []
+						}),
+						onSome: (finding): Verdict => ({ kind: "failed", finding })
+					})
 			),
 		keep: () => ({ kind: "unfound", why: "a foreign module keeps nothing" }),
 		exhaustible: () => Option.none(),
@@ -107,7 +159,8 @@ export const foreignSubject = (module: string): Subject => ({
 /**
  * The pool a foreign command's modules are judged on, the machine's width: a lease's evaluator runs each case's module
  * as the command with the module's path appended, in the command's directory of the lease's image, with the image's
- * environment (its coverage directory), green when it exits 0.
+ * environment (its coverage directory): passed when it exits 0, failed otherwise, with the tail of what it printed, and
+ * lost when it cannot run.
  */
 export const foreignPool = (
 	foreign: Foreign,
@@ -139,11 +192,11 @@ export const foreignPool = (
 									],
 									{ concurrency: "unbounded" }
 								)
-								return answered(code === 0, Str.slice(-2000)(printed))
+								return code === 0 ? passedWhole : failedWhole(Str.slice(-2000)(printed))
 							})
 						).pipe(
 							Effect.provideContext(services),
-							Effect.catch((cause) => Effect.succeed(answered(false, String(cause))))
+							Effect.catch((cause) => Effect.succeed(lostWhole(String(cause))))
 						)
 					)
 				),

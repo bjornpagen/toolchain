@@ -1,11 +1,20 @@
-import { Array as Arr, Effect, FileSystem, Path, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	FileSystem,
+	Number as Num,
+	Option,
+	Path,
+	Ref,
+	String as Str
+} from "effect"
 import type { Loading } from "#mutate/checkout.ts"
-import { type Judged, redText } from "#mutate/kills.ts"
+import type { Judged } from "#mutate/kills.ts"
 import { type RealPath, realPathOf } from "#mutate/mutated.ts"
-import { OVERRUN_FILE, type Whose } from "#mutate/overrun.fixtures.ts"
+import { LOAD_FILE, OVERRUN_FILE, type Whose } from "#mutate/overrun.fixtures.ts"
 import type { MutantPool } from "#mutate/pool.ts"
 import { shell } from "#mutate/processes.fixtures.ts"
-import type { Red } from "#mutate/schedule.ts"
+import { type Red, redText } from "#mutate/schedule.ts"
 import type { Kill } from "#property.ts"
 import { SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 
@@ -47,10 +56,11 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 /**
  * How a property's check runs the file: in its own process; in a child process it starts; in its own process for what
  * it shows and in a child for what it asserts, so its workers load the file and its assertion never sees what they
- * load; or in a child, reading a file git ignores, which a worker tree lacks. Or a check that goes red with no mutant
+ * load; the same with the child's red ending its case, as its pool ends one for time, a red by its run and not its
+ * checks; or in a child, reading a file git ignores, which a worker tree lacks. Or a check that goes red with no mutant
  * at all (a property the run cannot judge, as one whose need the run's width cannot serve).
  */
-export const CHECKS = ["direct", "child", "both", "ignored", "broken"] as const
+export const CHECKS = ["direct", "child", "both", "ended", "ignored", "broken"] as const
 
 type CheckKind = (typeof CHECKS)[number]
 
@@ -65,8 +75,9 @@ export type Gate = Readonly<{
 }>
 
 /**
- * Where a bug meets a check: each check under each loading, a situation of the gate's property, reached by a case with
- * a bug among its kills, so each verdict expectedOf gives a kill that applies and changes what f returns is a witness's.
+ * Where a bug meets a check: each check under each loading, a situation of the gate's property, reached by a case
+ * with a bug among its kills, so each verdict expectedOf gives a kill that applies and changes what f returns is a
+ * witness's.
  */
 export const PLACES = Arr.flatMap(CHECKS, (check) =>
 	Arr.map(LOADINGS, (loading) => `a bug, ${check}, ${loading}` as const)
@@ -76,8 +87,14 @@ export const PLACES = Arr.flatMap(CHECKS, (check) =>
 export const placesMet = (gate: Gate) =>
 	Arr.contains(gate.kills, "a bug") ? [`a bug, ${gate.check}, ${gate.loading}` as const] : []
 
-/** A check's lines that run the file in a child process and print green when it printed f(1). */
-const CHILD = `import { spawnSync } from "node:child_process"\nconst ran = spawnSync(process.execPath, ["src/run-f.ts"], { encoding: "utf8" })\nconsole.log(ran.status === 0 && ran.stdout.trim() === "2" ? "green" : "red")\n`
+/**
+ * A check's lines that run the file in a child process and print green when it printed f(1), else `red`: red, a check
+ * that fails, or ended, a case its pool ends (processes.fixtures.ts processPool).
+ */
+const childOf = (red: "red" | "ended") =>
+	`import { spawnSync } from "node:child_process"\nconst ran = spawnSync(process.execPath, ["src/run-f.ts"], { encoding: "utf8" })\nconsole.log(ran.status === 0 && ran.stdout.trim() === "2" ? "green" : "${red}")\n`
+
+const CHILD = childOf("red")
 
 /**
  * The checkout: the target, a check of each kind (CHECKS), and a file git ignores (local.txt), which its committed
@@ -93,6 +110,7 @@ const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	["broken.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 3 ? "green" : "red")\n`],
 	["child.ts", CHILD],
 	["both.ts", `import { f } from "./src/f.ts"\nconsole.error(f(1))\n${CHILD}`],
+	["ended.ts", `import { f } from "./src/f.ts"\nconsole.error(f(1))\n${childOf("ended")}`],
 	["ignored.ts", `import { readFileSync } from "node:fs"\nreadFileSync("local.txt")\n${CHILD}`]
 ]
 
@@ -115,7 +133,9 @@ export const reportOf = (judged: Judged) => {
 /**
  * What the gate must say of a kill: by the count of its original in its file, whether the check passes with no mutant
  * where it runs, and where it runs the file. A check that reads the ignored file passes in its checkout and fails in a
- * tree, so with workers in process its kills pass and go red written on disk, as its baseline does there.
+ * tree, so with workers in process its kills pass and go red written on disk, as its baseline does there. A check whose
+ * child's red ends its case goes red by its run wherever it sees the bug, in process only written on disk, so its kill
+ * is unjudged, never outside.
  */
 export const expectedOf = (gate: Gate, name: KillName) => {
 	const kill = KILLS[name]
@@ -131,6 +151,9 @@ export const expectedOf = (gate: Gate, name: KillName) => {
 	}
 	if (name !== "a bug") {
 		return `${kill.why}: survived`
+	}
+	if (gate.check === "ended") {
+		return `${kill.why}: unjudged, red by its run`
 	}
 	return gate.check === "direct" || gate.loading === "tree"
 		? `${kill.why}: killed`
@@ -161,43 +184,76 @@ export const checkoutOf = Effect.gen(function* () {
 export const OVERRUN_DEADLINE = 2000
 
 /** The original each kill of the overrun property's subject replaces: the subject's case, run while not loaded. */
-const OVERRUN_ORIGINAL = 'load ? frozen("its own") : Effect.void'
+const OVERRUN_ORIGINAL = "load ? starved : Effect.void"
+
+/** A kill of the overrun property's subject that changes nothing it does, an equivalent mutant. */
+const EQUIVALENT = "!load ? Effect.void : starved"
 
 /**
- * The kills of the overrun property's subject (overrun.fixtures.ts), by whose overrun each makes: each freezes the
- * subject's case for ever, the machine's loading the machine first.
+ * The kills of the overrun property's subject (overrun.fixtures.ts), by whose overrun each meets: its own freezes the
+ * subject's case for ever, run alone too; the machine's changes nothing, and meets a machine loaded for its lease until
+ * the subject's first case there lifts the load (LOADED).
  */
 export const OVERRUN_KILLS: Readonly<Record<Whose, Kill>> = {
 	"its own": {
 		file: OVERRUN_FILE,
 		original: OVERRUN_ORIGINAL,
-		replacement: 'frozen("its own")',
+		replacement: "frozen",
 		why: "its own overrun"
 	},
 	"the machine's": {
 		file: OVERRUN_FILE,
 		original: OVERRUN_ORIGINAL,
-		replacement: 'frozen("the machine\'s")',
+		replacement: EQUIVALENT,
 		why: "the machine's overrun"
 	}
 }
 
-/** A mutant pool whose leases' workers find `env` in their environment beside their image's. */
-export const withEnv = <E>(
-	pool: MutantPool<E>,
-	env: Readonly<Record<string, string>>
-): MutantPool<E> => ({
-	width: pool.width,
-	lease: (image, workers, serves) =>
-		pool.lease({ ...image, env: { ...image.env, ...env } }, workers, serves)
-})
+/**
+ * The lease of a kill's judging the machine is loaded from the start of, until the subject's first case there lifts
+ * the load (overrun.fixtures.ts starved), by whose overrun the kill meets, counted from the first, its subject's
+ * baseline: the second, the kill applied. None for its own.
+ */
+export const LOADED: Readonly<Record<Whose, Option.Option<number>>> = {
+	"its own": Option.none(),
+	"the machine's": Option.some(2)
+}
+
+/**
+ * A mutant pool whose leases' workers find `load`, the load file, named in their environment (LOAD_FILE), and whose
+ * lease `loaded` (the first is 1) has the load file written as it starts and gone by its end, the subject's starved
+ * case lifting it first (overrun.fixtures.ts): the machine loaded for that lease's first unit alone, as a starved pool
+ * holds one unit past its bound and lets the next pass.
+ */
+export const loadedFor = <E>(pool: MutantPool<E>, load: string, loaded: Option.Option<number>) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const leases = yield* Ref.make(0)
+		const starved: MutantPool<E> = {
+			width: pool.width,
+			lease: (image, workers, serves) =>
+				Ref.updateAndGet(leases, Num.increment).pipe(
+					Effect.flatMap((count) =>
+						Effect.andThen(
+							Option.contains(loaded, count)
+								? Effect.acquireRelease(Effect.orDie(fs.writeFileString(load, "")), () =>
+										Effect.orDie(fs.remove(load, { force: true }))
+									)
+								: Effect.void,
+							pool.lease({ ...image, env: { ...image.env, [LOAD_FILE]: load } }, workers, serves)
+						)
+					)
+				)
+		}
+		return starved
+	})
 
 /**
  * How a red's worker ended, as the overrun property reads it: by its pool past its bound, with the leg of its watch
  * that fired and, a stall, its stall window; or how else the property went red.
  */
 const endedOf = (red: Red): string => {
-	if (red.kind === "unstarted" || red.finding.kind !== "lost") {
+	if (red.kind !== "unchecked" || red.finding.kind !== "lost") {
 		return redText(red)
 	}
 	const by = red.finding.by
@@ -229,16 +285,10 @@ export const overranOf = (judged: Judged): string => {
 }
 
 /**
- * What the overrun property must find of the kill making `whose` overrun: its worker ended by the pool past one case's
- * deadline and the grace, a stall, and killed when the overrun is its own, unjudged when the machine's.
+ * What the overrun property must find of the kill meeting `whose` overrun: its worker ended by the pool past one case's
+ * deadline and the grace, a stall, the machine's in its unit of both cases and its own in its case run alone (runner/
+ * search.ts isolated), and the kill unjudged, red by its run, whoever's the overrun is, since the gate cannot tell a
+ * mutant that freezes its case from a machine that starves it.
  */
-export const overranExpected = (whose: Whose): string => {
-	const ended = `ended by its pool, stalled over a window of ${String(OVERRUN_DEADLINE + SILENCE_GRACE_MILLIS)} ms`
-	const why = OVERRUN_KILLS[whose].why
-	switch (whose) {
-		case "its own":
-			return `${why}: killed, ${ended}`
-		case "the machine's":
-			return `${why}: unjudged, the baseline overran too, ${ended}`
-	}
-}
+export const overranExpected = (whose: Whose): string =>
+	`${OVERRUN_KILLS[whose].why}: unjudged, red by its run, ended by its pool, stalled over a window of ${String(OVERRUN_DEADLINE + SILENCE_GRACE_MILLIS)} ms`

@@ -34,12 +34,13 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 }
 
 /**
- * How a check runs: what it asserts of the product (`f(1) === 2`, the call alone, or no call), whether it asserts the
- * harness (`h(1) === 2`), whether it runs its calls in a child process, whether it goes red with no mutant at all, its
- * kills and how many kept cases it states.
+ * How a check runs: what it asserts of the product (`f(1) === 2`, the call alone, no call, or `ended`: the call, and
+ * where it answers wrong its run ends as a case its pool ends for time does, its checks never red), whether it asserts
+ * the harness (`h(1) === 2`), whether it runs its calls in a child process, whether it goes red with no mutant at all,
+ * its kills and how many kept cases it states.
  */
 type Check = Readonly<{
-	product: "strict" | "loose" | "none"
+	product: "strict" | "loose" | "ended" | "none"
 	harness: boolean
 	child: boolean
 	broken: boolean
@@ -51,7 +52,7 @@ type Check = Readonly<{
 export type Census = Readonly<{ checks: Arr.NonEmptyReadonlyArray<Check>; loading: Loading }>
 
 export const checkGen: Gen<Check> = (source) => ({
-	product: source.draw(element(["strict", "loose", "none"] as const)),
+	product: source.draw(element(["strict", "loose", "ended", "none"] as const)),
 	harness: source.draw(boolean),
 	child: source.draw(boolean),
 	broken: source.draw(
@@ -64,7 +65,10 @@ export const checkGen: Gen<Check> = (source) => ({
 	kept: source.draw(element([0, 1]))
 })
 
-/** The code that runs a check's calls and prints green when every assertion holds. */
+/**
+ * The code that runs a check's calls and prints green when every assertion holds, red when one does not, and ended,
+ * exiting 0, when an ended check's call answers wrong.
+ */
 const callsOf = (check: Check) => {
 	const asserted = [
 		...(check.product === "strict" ? ["f(1) === 2"] : []),
@@ -72,7 +76,8 @@ const callsOf = (check: Check) => {
 		...(check.harness ? ["h(1) === 2"] : []),
 		...(check.broken ? ["false"] : [])
 	]
-	return `import { f } from "./src/f.ts"\nimport { h } from "./test/support/h.ts"\nconst held = [${Arr.join(asserted, ", ")}]\nconst ok = held.every((x) => x) && [f, h].length === 2\nconsole.log(ok ? "green" : "red")\nprocess.exitCode = ok ? 0 : 1\n`
+	const ending = check.product === "ended" ? "f(1) !== 2" : "false"
+	return `import { f } from "./src/f.ts"\nimport { h } from "./test/support/h.ts"\nconst held = [${Arr.join(asserted, ", ")}]\nconst ended = ${ending}\nconst ok = held.every((x) => x) && [f, h].length === 2\nconsole.log(ended ? "ended" : ok ? "green" : "red")\nprocess.exitCode = ended || ok ? 0 : 1\n`
 }
 
 /** The files of check `index`: itself, and the file its child runs when it runs one. */
@@ -107,8 +112,9 @@ export const reportOf = (counted: Counted): Report => {
  * What the census must say of a check: unjudged when it goes red with no mutant; caught by its kill when it holds the
  * product bug and runs the product strictly where the kill reaches it (in its own process, or from a tree); else caught
  * by a mutant when it runs the product strictly where mutants reach; else unjudged when it runs the product where no
- * mutant reaches (a child process of a worker that loads it in process), whose probe survives; else never-caught. A
- * harness kill, an edit of nothing and a kept case change none of it.
+ * mutant reaches (a child process of a worker that loads it in process), whose probe survives; else never-caught. An
+ * ended check, which every kill and mutant of the product turns red by its run alone, catches nothing, as a loose one;
+ * a harness kill, an edit of nothing and a kept case change none of it.
  */
 export const expectedOf = (census: Census, check: Check): Report => {
 	if (check.broken) {

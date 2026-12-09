@@ -143,8 +143,8 @@ export type Printed = typeof Printed.Type
  * grace, by the leg of its watch that fired (`bound`, runner/pool.ts, with what that leg measured), which a case that
  * never ends reaches, and so may a machine loaded past telling a case's progress from none; or anything else
  * (`other`): a crash, a signal its pool did not send (its own watchdog's), a message its pool's protocol does not read,
- * a worker that could not start or answered amiss. The mutator tells a mutant's overrun from the machine's load by the
- * first alone (mutate/kills.ts).
+ * a worker that could not start or answered amiss. Neither is a check of the property, so the mutator never counts a
+ * red either brings about as a mutant's (mutate/schedule.ts Red).
  */
 const LostBy = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("bound"), overrun: Overrun }),
@@ -748,8 +748,10 @@ export type Witness =
 
 /**
  * Why a property failed: a case failed (shrunk as far as it went), hung, used its case after it ended, or was lost
- * with its process (by its pool's bound or otherwise, LostBy); a need of the property did not open on a process or failed a case there, so no case of it was
- * judged (`unopened`, borne by no case, printed once, never shrunk); a required situation no witness reached; a kept or replayed token that no longer runs as it
+ * with its process (by its pool's bound or otherwise, LostBy); a check run whole as one process, which draws no case,
+ * said red (`rejected`: a foreign module's command, mutate/foreign.ts, with what it printed); a need of the property did
+ * not open on a process or failed a case there, so no case of it was judged (`unopened`, borne by no case, printed
+ * once, never shrunk); a required situation no witness reached; a kept or replayed token that no longer runs as it
  * says (`stale`); or an exhaustion's space too large to count within the case deadline. Every case-borne finding names
  * where its case came from and prints it as it ran, with its replay token: a failed or hung case's by its tape, a stale
  * one's as it was given, and a misused or lost case's as its Witness names it. A run names a token as a failure's
@@ -792,6 +794,7 @@ export type Finding =
 			report: string
 			witness: Witness
 	  }>
+	| Readonly<{ kind: "rejected"; where: string; report: string }>
 	| Readonly<{ kind: "unopened"; need: string; message: string }>
 	| Readonly<{
 			kind: "unreached"

@@ -381,6 +381,7 @@ export const judgedRunOf = (root: string, verdict: Verdict) =>
 			case "unreached":
 			case "stale":
 			case "uncountable":
+			case "rejected":
 				return { kind: finding.kind }
 		}
 	})

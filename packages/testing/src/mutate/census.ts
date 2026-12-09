@@ -21,11 +21,17 @@ import {
 import type { Loading } from "#mutate/checkout.ts"
 import { type CoverageMap, coverageMapOf, type DumpUnread, type Ran } from "#mutate/coverage.ts"
 import type { Images } from "#mutate/image.ts"
-import { type Judged, killsOf, redText } from "#mutate/kills.ts"
+import { type Judged, killsOf } from "#mutate/kills.ts"
 import { type MutatedFile, probeOf, type RealPath, realPathOf } from "#mutate/mutated.ts"
 import { type Covered, coveragePass, trialOf } from "#mutate/operators.ts"
 import type { MutantPool } from "#mutate/pool.ts"
-import { type Subject, type TrialVerdict, trialsOn, type WitnessRun } from "#mutate/schedule.ts"
+import {
+	redText,
+	type Subject,
+	type TrialVerdict,
+	trialsOn,
+	type WitnessRun
+} from "#mutate/schedule.ts"
 import type { TreeFailed } from "#mutate/tree.ts"
 import { typecheckerOf } from "#mutate/typecheck.ts"
 import { type Kill, type PropertyId, withKills } from "#property.ts"
@@ -37,14 +43,15 @@ import type { Product } from "#scope.ts"
 
 /**
  * The census: which properties have caught a bug (Bjorn, 2026-11-16: "all tests that have never caught a bug need to be
- * hard deleted. no conditions."). A property has caught one when an edit of product source turns its witnesses red:
- * one of its kills (judged here, or a verdict the cache holds at its closure), or an operator mutant at a place of
- * product source its witnesses ran. Product source is a file the repository itself holds outside test scope (scope.ts):
- * a kill or a mutant of support, a harness or an oracle shows nothing, and neither does a file another repository holds
- * (a submodule's). A kept case shows nothing on its own: the defect it pins counts as the kill that writes it back.
- * Every other property never caught a bug, but one the census cannot judge: red with no mutant, its coverage lost, a
- * product file it ran whose mutants its workers never load (the file's probe survives it), or a file whose mutants the
- * package cannot type.
+ * hard deleted. no conditions."). A property has caught one when an edit of product source turns its checks red (a red
+ * by its run, a case lost with its worker, catches nothing: mutate/schedule.ts Red): one of its
+ * kills (judged here, or a verdict the cache holds at its closure), or an operator mutant at a place of product source
+ * its witnesses ran. Product source is a file the repository itself holds outside test scope (scope.ts): a kill or a
+ * mutant of support, a harness or an oracle shows nothing, and neither does a file another repository holds (a
+ * submodule's). A kept case shows nothing on its own: the defect it pins counts as the kill that writes it back. Every
+ * other property never caught a bug, but one the census cannot judge: red with no mutant, its coverage lost, a product
+ * file it ran whose mutants its workers never load (the file's probe survives it), or a file whose mutants the package
+ * cannot type.
  */
 
 /** What showed that a property caught a bug: a kill of product source, or an operator mutant of it. */
@@ -174,13 +181,14 @@ const nextOf = (pursuits: ReadonlyArray<Pursuit>): Option.Option<readonly [Pursu
  * The census of `run.subjects`, in their order: first each property's kills of product source, those the cache answers
  * left alone and the rest judged (mutate/kills.ts killsOf), each verdict recorded; then, for each property no kill of
  * product source turned red, a coverage pass of its witnesses over the product files (which a property red with no
- * mutant fails, unjudged, as it fails its kills' baseline), and the operator mutants at the
- * places it ran, each tried against it alone on a worker of its own until one turns it red that the package types (one
- * with a type error is no mutant anyone could commit, so a red one shows nothing; only a red mutant is typed, since a
- * survivor shows nothing either way, which keeps the one typing session off the trials' path), every property still looking sharing the pool's width,
- * each verdict recorded and a verdict the cache holds tried no more; last, for each property no mutant turned red, the
- * probe of every product file it faced a mutant of, which must turn it red, or its mutants never reached it. A file it
- * ran with no mutant at a place it ran (a module it imports and never calls) is no file it could catch a bug in.
+ * mutant fails, unjudged, as it fails its kills' baseline), and the operator mutants at the places it ran, each tried
+ * against it alone on a worker of its own until one turns its checks red that the package types (one with a type error
+ * is no mutant anyone could commit, so a red one shows nothing; only a red mutant is typed, since a survivor shows
+ * nothing either way, which keeps the one typing session off the trials' path), every property still looking sharing
+ * the pool's width, each verdict recorded and a verdict the cache holds tried no more; last, for each property no
+ * mutant turned red, the probe of every product file it faced a mutant of, which must turn it red, or its mutants never
+ * reached it. A file it ran with no mutant at a place it ran (a module it imports and never calls) is no file it could
+ * catch a bug in.
  */
 export const censusOf = <E, O extends string>(
 	pool: MutantPool<E>,
@@ -387,7 +395,7 @@ export const censusOf = <E, O extends string>(
 					"one each"
 				)
 				pursuit.tried += 1
-				if (verdict?.kind !== "red") {
+				if (verdict?.kind !== "red" || verdict.red.kind !== "checked") {
 					return
 				}
 				const typed = yield* Effect.result(mistyped(faced.mutated))

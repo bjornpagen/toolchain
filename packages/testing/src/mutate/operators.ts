@@ -29,7 +29,15 @@ import {
 import type { Images } from "#mutate/image.ts"
 import { type MutatedFile, probeOf, type RealPath, realPathOf } from "#mutate/mutated.ts"
 import type { MutantPool } from "#mutate/pool.ts"
-import { type Red, type Subject, type Trial, trialsOn, type WitnessRun } from "#mutate/schedule.ts"
+import {
+	type Checked,
+	type Red,
+	type Subject,
+	type Trial,
+	trialsOn,
+	type Unchecked,
+	type WitnessRun
+} from "#mutate/schedule.ts"
 import type { TreeFailed } from "#mutate/tree.ts"
 import { type TypecheckRefused, typecheckerOf } from "#mutate/typecheck.ts"
 import type { PropertyId } from "#property.ts"
@@ -46,9 +54,16 @@ export class MutationRefused extends Schema.TaggedError<
 	{ readonly brand: unique symbol }
 >()("MutationRefused", { message: Schema.String }) {}
 
-/** What one operator mutant's trial decided; operator mutation is a measurement, so no verdict fails anything. */
+/**
+ * What one operator mutant's trial decided; operator mutation is a measurement, so no verdict fails anything. A mutant
+ * is killed only by a property's checks (Checked), a need that did not open under it among them, the property's
+ * coverage pass having opened it on the run (mutate/schedule.ts Runs); a trial red only by a property's run (a case
+ * lost with its worker, workers that would not start) leaves it unjudged, since the machine's load brings each about
+ * as well as a mutant (mutate/verdict.ts).
+ */
 export type MutantVerdict =
-	| Readonly<{ kind: "killed"; property: PropertyId; red: Red }>
+	| Readonly<{ kind: "killed"; property: PropertyId; red: Checked }>
+	| Readonly<{ kind: "unjudged"; property: PropertyId; red: Unchecked }>
 	| Readonly<{ kind: "survived"; faced: Arr.NonEmptyReadonlyArray<PropertyId> }>
 	| Readonly<{ kind: "invalid" }>
 	| Readonly<{ kind: "uncovered" }>
@@ -111,6 +126,7 @@ export const trialOf = (
 			const { loading } = Arr.headNonEmpty(group)
 			return {
 				image: images.open(loading, Option.some(mutated)),
+				runs: "trial",
 				properties: group,
 				label: loading
 			}
@@ -156,6 +172,7 @@ export const coveragePass = <E>(
 			Arr.map(passes, ({ subject, directory }): Trial<E, "coverage"> => [
 				{
 					image: Effect.succeed(images.covered(directory)),
+					runs: "control",
 					properties: [subject],
 					label: "coverage"
 				}
@@ -325,14 +342,15 @@ const staleOf = <O extends string>(
 }
 
 /**
- * Operator mutation, a measurement: every chosen mutant of the run's files, typed by the package's own tsconfig
- * through TypeScript 7's native compiler in one session that ends before any trial starts (a mutant with a type error
- * is invalid and runs nowhere), and each valid one run against the properties whose witnesses ran its place (the
- * coverage map), in order until one goes red, each mutant on workers of its own and every mutant at once across the
- * pool. A mutant no property ran is uncovered; a mutant the run's judgments call equivalent is neither typed nor run.
- * Before any mutant, a judgment of a file the run mutates must name one of its current mutants, the coverage pass
- * refuses a property red with no mutant, and each file's probe must go red against every property that ran the file.
- * The verdicts are in the files' and their mutants' order.
+ * Operator mutation, a measurement: every chosen mutant of the run's files, typed by the package's own tsconfig through
+ * TypeScript 7's native compiler in one session that ends before any trial starts (a mutant with a type error is
+ * invalid and runs nowhere), and each valid one run against the properties whose witnesses ran its place (the coverage
+ * map), in order until one's checks go red, each mutant on workers of its own and every mutant at once across the pool.
+ * A mutant no property ran is uncovered; a mutant the run's judgments call equivalent is neither typed nor run; a
+ * mutant only a property's run turned red is unjudged (MutantVerdict). Before any mutant, a judgment of a file the run
+ * mutates must name one of its current mutants, the coverage pass refuses a property red with no mutant, and each
+ * file's probe must go red against every property that ran the file. The verdicts are in the files' and their mutants'
+ * order.
  */
 export const mutationOf = <E, O extends string>(
 	pool: MutantPool<E>,
@@ -440,9 +458,11 @@ export const mutationOf = <E, O extends string>(
 				{
 					mutant,
 					verdict:
-						verdict.kind === "red"
-							? { kind: "killed", property: verdict.property, red: verdict.red }
-							: { kind: "survived", faced: Arr.map(covering, (subject) => subject.id) }
+						verdict.kind === "green"
+							? { kind: "survived", faced: Arr.map(covering, (subject) => subject.id) }
+							: verdict.red.kind === "checked"
+								? { kind: "killed", property: verdict.property, red: verdict.red }
+								: { kind: "unjudged", property: verdict.property, red: verdict.red }
 				}
 			]
 		)

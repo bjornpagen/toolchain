@@ -130,6 +130,8 @@ export const headlineOf = (finding: Finding): string => {
 			return `used its case after the case ended, on ${finding.where}`
 		case "lost":
 			return `lost its worker on ${finding.where}`
+		case "rejected":
+			return `red by its check run whole, on ${finding.where}`
 		case "unopened":
 			return `its need ${finding.need} failed on a worker (its open, or a case's take of it), so no case of it was judged`
 		case "stale":
@@ -206,6 +208,11 @@ export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 					onSome: (token) =>
 						`the smallest case its shrink held that fails so alone: ${replayText(token)}`
 				})
+			]
+		case "rejected":
+			return [
+				finding.report,
+				"no replay token: its check runs whole, as one process, and draws no case a token could name"
 			]
 		case "unopened":
 			return [finding.message]

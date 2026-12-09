@@ -1,11 +1,12 @@
 import { Array as Arr, Order, Result, String as Str } from "effect"
 import type { MutantJudged } from "#mutate/operators.ts"
+import { redText } from "#mutate/schedule.ts"
 import type { Product } from "#scope.ts"
 
 /**
  * What a mutation run names and what it reports (mutate/commands.ts mutateCommand, `toolchain-test mutate`, a
  * measurement in every repository): the source files its paths name, a file or a source directory each, and its judged
- * mutants of a kind, survived or uncovered, by file and then operator.
+ * mutants of a kind, survived, uncovered or unjudged, by file and then operator.
  */
 
 /** Whether a file is TypeScript the mutator mutates: a module, never a declaration file. */
@@ -47,10 +48,16 @@ export const namedFiles = (
 			)
 }
 
-/** A kind of judged mutant a run lists one by one: those that survived every property that ran them, and those none ran. */
-type Listed = "survived" | "uncovered"
+/**
+ * A kind of judged mutant a run lists one by one: those that survived every property that ran them, those none ran, and
+ * those only a property's run turned red.
+ */
+type Listed = "survived" | "uncovered" | "unjudged"
 
-/** A listed mutant's lines: its id, place, function and edit, and for a survivor the properties it faced. */
+/**
+ * A listed mutant's lines: its id, place, function and edit; for a survivor the properties it faced, and for an
+ * unjudged one the property whose run went red and how.
+ */
 const listedLines = ({ mutant, verdict }: MutantJudged<string>): ReadonlyArray<string> => {
 	const edit = `      ${mutant.id} ${String(mutant.line)}:${String(mutant.column)} in ${mutant.fn}: ${Str.replaceAll("\n", " ")(mutant.original)} -> ${Str.replaceAll("\n", " ")(mutant.replacement)}`
 	switch (verdict.kind) {
@@ -58,6 +65,8 @@ const listedLines = ({ mutant, verdict }: MutantJudged<string>): ReadonlyArray<s
 			return [edit, `        faced ${Arr.join(verdict.faced, ", ")}`]
 		case "uncovered":
 			return [edit]
+		case "unjudged":
+			return [edit, `        ${verdict.property}: ${redText(verdict.red)}`]
 		case "killed":
 		case "invalid":
 		case "equivalent":

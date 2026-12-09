@@ -2,13 +2,21 @@
  * What a mutation run names and reports (mutate/report.ts, `toolchain-test mutate`'s measurement in every repository).
  * The files a run's paths name in a drawn repository: a held file itself, a source directory every mutable file of
  * product source below it (no test module, no support module, no declaration file, no other file), and a path that
- * names none refused, every such path given back. The report of a drawn run's judged mutants: for survivors and for
- * the uncovered, a section a file in order, headed by its count, listing each of its mutants of that kind once and no
- * mutant of another kind. Oracle: the specification, stated in report.fixtures.ts (specifiedFiles) and in the checks.
+ * names none refused, every such path given back. The report of a drawn run's judged mutants: for survivors, the
+ * uncovered and the unjudged, a section a file in order, headed by its count, listing each of its mutants of that kind
+ * once and no mutant of another kind. Oracle: the specification, stated in report.fixtures.ts (specifiedFiles) and in
+ * the checks.
  */
 import { Array as Arr, Effect, Order, Result } from "effect"
 import { assert } from "#assert.ts"
-import { namings, productIn, runs, sectionsOf, specifiedFiles } from "#mutate/report.fixtures.ts"
+import {
+	LISTED_SITUATIONS,
+	namings,
+	productIn,
+	runs,
+	sectionsOf,
+	specifiedFiles
+} from "#mutate/report.fixtures.ts"
 import { listedReport, namedFiles } from "#mutate/report.ts"
 import { property } from "#property.ts"
 
@@ -63,13 +71,13 @@ export const namedSourceFiles = property.explore(namings, {
 
 export const listedByFileAndOperator = property.explore(runs, {
 	needs: {},
-	situations: ["a survivor", "an uncovered mutant"],
+	situations: ["a survivor", "an uncovered mutant", "an unjudged mutant"],
 	check: (_resources, c) => (judged) =>
 		Effect.sync(() => {
-			for (const kind of ["survived", "uncovered"] as const) {
+			for (const kind of ["survived", "uncovered", "unjudged"] as const) {
 				const these = Arr.filter(judged, ({ verdict }) => verdict.kind === kind)
 				if (Arr.isReadonlyArrayNonEmpty(these)) {
-					c.note(kind === "survived" ? "a survivor" : "an uncovered mutant")
+					c.note(LISTED_SITUATIONS[kind])
 				}
 				const files = Arr.sort(
 					Arr.dedupe(Arr.map(these, ({ mutant }) => mutant.file)),
@@ -91,7 +99,7 @@ export const listedByFileAndOperator = property.explore(runs, {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "for survivors and for the uncovered, a section a file in order, headed by its count, listing each of its mutants of that kind once and none of another"
+		name: "for survivors, the uncovered and the unjudged, a section a file in order, headed by its count, listing each of its mutants of that kind once and none of another"
 	},
 	kept: [],
 	kills: [
@@ -100,6 +108,12 @@ export const listedByFileAndOperator = property.explore(runs, {
 			original: '\t\tcase "uncovered":\n\t\t\treturn [edit]',
 			replacement: '\t\tcase "uncovered":\n\t\t\treturn []',
 			why: "The uncovered mutants are counted and never named, as `mutate` printed them before, so no one can tell which code no property runs; the property fails."
+		},
+		{
+			file: "packages/testing/src/mutate/report.ts",
+			original: '\t\tcase "unjudged":\n\t\t\treturn [edit, ',
+			replacement: '\t\tcase "unjudged":\n\t\t\treturn []\n\t\t\treturn [edit, ',
+			why: "The unjudged mutants are counted and never named, so no one can tell which mutants only a property's run turned red, a case its pool ended, to judge them again; the property fails."
 		},
 		{
 			file: "packages/testing/src/mutate/report.ts",
