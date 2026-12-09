@@ -67,14 +67,16 @@ export const resolvedAsHanded = property.exhaust(finite(kindSets), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/resolutions.ts",
-			original: "if (!UNPLAIN.test(fields)) {",
-			replacement: "if (!UNPLAIN.test(key)) {",
+			original: "if (!isUnplain(fields)) {",
+			replacement: "if (!isUnplain(key)) {",
 			why: "A resolution is kept only when its key, tabs and all, holds no tab, so none is: a run's parent hands its workers nothing and every worker resolves every module again by Node's resolver (this lane's first cut did so, unseen until an edullm run counted 0 hits); this property fails."
 		},
 		{
 			file: "packages/testing/src/runner/resolutions.ts",
-			original: "const answer = { url: line.groups.url, format: line.groups.format }",
-			replacement: "const answer = { url: line.groups.format, format: line.groups.url }",
+			original:
+				'url: bytes.toString("utf8", third + 1, fourth),\n\t\t\t\t\tformat: bytes.toString("utf8", fourth + 1, stop)\n',
+			replacement:
+				'url: bytes.toString("utf8", fourth + 1, stop),\n\t\t\t\t\tformat: bytes.toString("utf8", third + 1, fourth)\n',
 			why: "A handed resolution is read with its URL and format swapped, so a worker resolves a module to its format's name and cannot load it; this property fails."
 		}
 	]
@@ -118,8 +120,8 @@ export const handedOnce = property.exhaust(finite(kindSets), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/resolutions.ts",
-			original: "\t\tif (known.has(line.groups.key)) {\n",
-			replacement: "\t\tif (line.groups.key.length === 0) {\n",
+			original: "\t\t\tif (!known.has(key)) {\n",
+			replacement: "\t\t\tif (key.length > 0) {\n",
 			why: "A load's parent keeps every resolution its processes hand back, each copy, so a later process is handed what its earlier ones resolved together once for each of them; the property fails."
 		}
 	]
