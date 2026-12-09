@@ -1,6 +1,6 @@
 #!/usr/bin/env -S node
 
-import { Array as Arr, Console, Effect, FileSystem, Option, Record, String as Str } from "effect"
+import { Array as Arr, Console, Effect, FileSystem, Option, Record } from "effect"
 import { packNamesOf } from "#config.ts"
 import { BANNED_PACKAGES, STANDARD_GLOBS } from "#preset.ts"
 import { invocationOf } from "#shared/arguments.ts"
@@ -19,6 +19,7 @@ import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/
 import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
 import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
 import { deadPathFindings, listedPathsOf } from "#workspace/dead-paths.ts"
+import { exceptedFindings } from "#workspace/exceptions.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeIn } from "#workspace/root-files.ts"
@@ -28,7 +29,6 @@ import {
 	TURBO_CONFIG,
 	turboConfigFindings
 } from "#workspace/root-tasks.ts"
-import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
 import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
 	excludeOf,
@@ -47,7 +47,8 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * plugin block every package inherits (effect-plugin-block), each Effect-free package's tsconfig and manifest to
  * carrying no Effect (effect-free-packages), every file git shows to a TypeScript extension, but a JSON file's loader
  * and its declaration, each holding its code alone (ts-only-extensions, workspace/extensions.ts), every oxlint override
- * glob, exception path and side-effect-free listing to naming a file (dead-paths), every root script named as a generic
+ * glob and side-effect-free listing to naming a file and every exception to excusing a finding (dead-paths, which no
+ * exception excuses), every root script named as a generic
  * turbo task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks),
  * turbo.json, the one configuration of turbo's at the root, no turbo.jsonc beside or instead of it (turbo-config),
  * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs
@@ -70,35 +71,9 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees and their manifest, and each
  * vendored tree the tree its entry records, which no exception excuses either. The repository's decisions come from its
  * toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions, which excuse the files
- * they list from one of these rules and name no other. `--fixtures` runs the tsconfig gate against its fixture
+ * they list, each by its plain path as written, from one of these rules and name no other (workspace/exceptions.ts). `--fixtures` runs the tsconfig gate against its fixture
  * workspaces instead. Exit status 1 means findings, 2 that the gate itself failed.
  */
-
-/** A path with its `.` segments dropped, so a root package's `<root>/./package.json` is `<root>/package.json`. */
-const withoutDots = (path: string): string =>
-	Arr.join(
-		Arr.filter(Str.split("/")(path), (segment) => segment !== "."),
-		"/"
-	)
-
-/** Whether an exception's path, relative to `root`, names the file or a directory above it: a path that ends in "/"
- * names a directory, any other one file, compared case-insensitively. */
-const isAt =
-	(root: string, file: string) =>
-	(path: string): boolean => {
-		const folded = Str.toLowerCase(withoutDots(file))
-		const named = Str.toLowerCase(withoutDots(`${root}/${path}`))
-		return Str.endsWith("/")(path) ? Str.startsWith(named)(folded) : folded === named
-	}
-
-/** Whether the repository's exceptions excuse a finding: one names its rule and a path at or above its file. An
- * exception names an exemptable rule alone (Exceptions), so none excuses a mandatory rule's finding. */
-const isExcepted = (exceptions: Exceptions, root: string, finding: WorkspaceFinding): boolean =>
-	Arr.some(
-		exceptions,
-		(exception) =>
-			exception.rule === finding.rule && Arr.some(exception.files, isAt(root, finding.file))
-	)
 
 /** The fixture workspaces against the tsconfig gate, directory for directory. */
 const checkFixtures = Effect.gen(function* () {
@@ -170,7 +145,6 @@ const checkRepository = Effect.gen(function* () {
 		root,
 		files,
 		lint: { path: LINT_CONFIG_FILE, text: lintText, globs, listed },
-		toolchain: { path: CONFIG_FILE, text: toolchainText, exceptions: config.exceptions },
 		standard: STANDARD_GLOBS
 	})
 	const manifest = yield* read(ROOT_MANIFEST)
@@ -194,10 +168,9 @@ const checkRepository = Effect.gen(function* () {
 			fs.exists(`${root}/${path}`).pipe(Effect.mapError(failureFrom(`${path} could not be read`))),
 			(present) => (present ? Effect.asSome(read(path)) : Effect.succeed(Option.none<string>()))
 		)
-	const manifestPaths = Arr.dedupe([
-		ROOT_MANIFEST,
-		...Arr.map(packages, (directory) => `${relativeTo(root)(directory)}/${ROOT_MANIFEST}`)
-	])
+	const manifestPaths = Arr.dedupe(
+		Arr.map([root, ...packages], (directory) => relativeTo(root)(`${directory}/${ROOT_MANIFEST}`))
+	)
 	const manifests = yield* Effect.forEach(manifestPaths, (path) =>
 		Effect.map(read(path), (text) => ({ path, text }))
 	)
@@ -222,8 +195,10 @@ const checkRepository = Effect.gen(function* () {
 	const components = yield* installedComponents
 	const coreLint = yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])
 	const vendoring = yield* vendoringFindings(root, files)
-	const findings = Arr.filter(
-		[
+	const findings = exceptedFindings({
+		root,
+		toolchain: { path: CONFIG_FILE, text: toolchainText, exceptions: config.exceptions },
+		findings: [
 			...tsconfigGate,
 			...extensions,
 			...testSystem,
@@ -237,9 +212,8 @@ const checkRepository = Effect.gen(function* () {
 			...tsgoComponentFindings(components),
 			...coreLint,
 			...vendoring
-		],
-		(finding: WorkspaceFinding) => !isExcepted(config.exceptions, root, finding)
-	)
+		]
+	})
 	yield* Console.log(renderFindings({ tool: "workspace-gate", root, findings }))
 	return statusOf(findings)
 })

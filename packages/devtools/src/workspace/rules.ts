@@ -1,5 +1,6 @@
-import { Schema } from "effect"
+import { Schema, String as Str } from "effect"
 import type { Finding } from "#shared/finding.ts"
+import { isPlainPath } from "#shared/vendored.ts"
 
 /**
  * The test system's gates (workspace/test-system.ts): another runner's configuration or an override that holds a test
@@ -36,8 +37,7 @@ export type PassThroughRule = (typeof PASS_THROUGH_RULES)[number]
 
 /**
  * The workspace gate rules an exception may excuse: the tsconfig gate's, the TypeScript-only extensions, the test
- * system's gates, the dead paths (an oxlint override's glob, an exception's path or a side-effect-free listing's file
- * that names no file of the repository's own), the root's tasks (a root script turbo would pass over), turbo's
+ * system's gates, the root's tasks (a root script turbo would pass over), turbo's
  * pass-through of the compile cache and of pnpm's verified install into its tasks, and the root's files (each named by
  * the root tsconfig's include, which the root's typecheck and lint both read). They are the only rules
  * toolchain.config.ts's exceptions name: a lint rule's exception is an override block in oxlint.config.ts, and a style
@@ -46,7 +46,6 @@ export type PassThroughRule = (typeof PASS_THROUGH_RULES)[number]
 const EXEMPTABLE_WORKSPACE_RULES = [
 	...TSCONFIG_RULES,
 	"ts-only-extensions",
-	"dead-paths",
 	"root-tasks",
 	"root-files",
 	...PASS_THROUGH_RULES,
@@ -56,13 +55,17 @@ const EXEMPTABLE_WORKSPACE_RULES = [
 type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
 
 /**
- * The workspace gate rules no exception excuses: the core lint set (workspace/core-lint.ts), the banned-packages law
+ * The workspace gate rules no exception excuses: the dead paths (an oxlint override's glob or a side-effect-free
+ * listing's file that names no file of the repository's own, and an exception that excuses no finding:
+ * workspace/dead-paths.ts, workspace/exceptions.ts), which judge the exceptions themselves, the core lint set
+ * (workspace/core-lint.ts), the banned-packages law
  * (workspace/banned-packages.ts), the catalog agreement (workspace/catalog-agreement.ts), the components law
  * (workspace/tsgo-components.ts), the vendoring rule (workspace/vendoring.ts) and turbo's one configuration, turbo.json
  * at the root, the file the root-tasks and pass-through rules read (workspace/root-tasks.ts turboConfigFindings). No exception names one, since
  * Exceptions reads EXEMPTABLE_WORKSPACE_RULES alone.
  */
 const MANDATORY_WORKSPACE_RULES = [
+	"dead-paths",
 	"core-lint",
 	"banned-packages",
 	"catalog-agreement",
@@ -80,8 +83,24 @@ type WorkspaceRule = ExemptableWorkspaceRule | MandatoryWorkspaceRule
  * roster holds fails the typecheck where it names it. */
 export type WorkspaceFinding<Rule extends WorkspaceRule = WorkspaceRule> = Finding<Rule>
 
-/** Repository-relative paths: one ending in "/" names a directory and every file beneath it, any other one file. */
-const Paths = Schema.Array(Schema.String)
+/**
+ * An exception's path, repository-relative and plain, as the gate's findings name their files: one ending in "/" names a
+ * directory and every file beneath it, any other one file, each compared as written. A path with a `.`, `..` or empty
+ * segment, or a leading "/", is refused when the toolchain is read, since it would name no file as written ("./" a
+ * prefix of every file once its dots were dropped).
+ */
+const ExceptionPath = Schema.String.check(
+	Schema.makeFilter(
+		(path: string) => isPlainPath(Str.endsWith("/")(path) ? Str.slice(0, -1)(path) : path),
+		{
+			expected:
+				'a plain repository-relative path, as packages/a/src/b.ts, or a directory ending in "/", as packages/a/'
+		}
+	)
+)
+
+/** Exception paths, each an ExceptionPath. */
+const Paths = Schema.Array(ExceptionPath)
 
 /** The repository's exceptions: files a workspace gate rule does not hold, by its id. Exceptions live in the
  * repository's toolchain.config.ts, never inline, and naming a rule the gate does not run, or one no exception

@@ -71,6 +71,7 @@ export default defineRunner({
 		"src/workspace/banned-packages.test.ts",
 		"src/workspace/catalog-agreement.test.ts",
 		"src/workspace/dead-paths.test.ts",
+		"src/workspace/exceptions.test.ts",
 		"src/workspace/extensions.test.ts",
 		"src/workspace/pass-through.test.ts",
 		"src/workspace/root-files.test.ts",

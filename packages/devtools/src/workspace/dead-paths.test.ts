@@ -1,6 +1,6 @@
 /**
  * The dead-paths gate (src/workspace/dead-paths.ts), searched over repositories drawn from a grammar of its contract: a
- * tree of files, and the globs of its oxlint overrides, the paths of its exceptions and the files its side-effect-free
+ * tree of files, and the globs of its oxlint overrides and the files its side-effect-free
  * options list modules at, each built from a file of the tree (live: the file itself, a directory above it with `**`,
  * its name under `**`, a star for one segment's part, a `?` for one character, a choice of `{a,b}`; a listing at the
  * file itself, at the top of the configuration, in an override or in both) or from a path no file holds (dead: a file
@@ -12,7 +12,7 @@
  * exactly that many.
  *
  * Oracle: the specification, the gate's JSDoc: every path a repository states about its files names one. Features: a
- * live glob, a dead glob, an unreadable glob, a standard glob, a live exception, a dead exception, a live listing, a
+ * live glob, a dead glob, an unreadable glob, a standard glob, a live listing, a
  * dead listing, one in an override, one twice, and side-effect-free's entries with options beside its first, which it
  * does not read; and, for the glob forms alone, each way a live glob is built from its file.
  */
@@ -28,7 +28,7 @@ import {
 } from "#workspace/dead-paths.fixtures.ts"
 import { globMatches } from "#workspace/dead-paths.ts"
 
-/** Finds exactly the globs, exception paths and side-effect-free listings that name no file. */
+/** Finds exactly the globs and side-effect-free listings that name no file. */
 export const deadPathsFound = property.explore(repositories, {
 	needs: {},
 	situations: [
@@ -36,8 +36,6 @@ export const deadPathsFound = property.explore(repositories, {
 		"a dead glob",
 		"an unreadable glob",
 		"a standard glob",
-		"a live exception",
-		"a dead exception",
 		"a live listing",
 		"a dead listing",
 		"a dead listing in an override",
@@ -57,8 +55,8 @@ export const deadPathsFound = property.explore(repositories, {
 	kills: [
 		{
 			file: "packages/devtools/src/workspace/dead-paths.ts",
-			original: "\treturn [...deadGlobs, ...deadExceptions, ...deadListings]\n",
-			replacement: "\treturn [...deadGlobs, ...deadExceptions]\n",
+			original: "\treturn [...deadGlobs, ...deadListings]\n",
+			replacement: "\treturn [...deadGlobs]\n",
 			why: "A side-effect-free listing at no file draws no finding, as before, so grizzle's listing of vendor/toolchain/packages/limit/src/limit.ts, a file the toolchain deleted, proves its four functions to every file importing @bjornpagen/limit and is checked nowhere; the property fails at every dead listing."
 		},
 		{

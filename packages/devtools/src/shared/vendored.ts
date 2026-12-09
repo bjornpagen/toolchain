@@ -16,7 +16,7 @@ export const VENDORED_MANIFEST = "vendor/VENDORED.json"
 
 /** Whether a path is repository-relative and plain: one segment or more, none empty, `.` or `..`, so it has no
  * leading, trailing or doubled "/", and no backslash. */
-const isPlainPath = (path: string): boolean =>
+export const isPlainPath = (path: string): boolean =>
 	!Str.includes("\\")(path) &&
 	Arr.every(
 		Str.split("/")(path),

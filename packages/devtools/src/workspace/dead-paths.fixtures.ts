@@ -13,7 +13,7 @@ import { deadPathFindings, LISTING_RULE, listedPathsOf } from "#workspace/dead-p
 
 /**
  * The repositories the dead-paths properties draw (dead-paths.test.ts), from a grammar of the gate's contract: a tree
- * of files, and the globs of its oxlint overrides, the paths of its exceptions and the files its side-effect-free
+ * of files, and the globs of its oxlint overrides and the files its side-effect-free
  * options list modules at, at the top of its configuration, in an override or both, each built from a file of the tree
  * (live) or from a path no file holds (dead), beside globs the gate cannot read and the preset's own globs; and what
  * the gate finds in one.
@@ -25,8 +25,6 @@ type Feature =
 	| "a dead glob"
 	| "an unreadable glob"
 	| "a standard glob"
-	| "a live exception"
-	| "a dead exception"
 	| "a live listing"
 	| "a dead listing"
 	| "a dead listing in an override"
@@ -132,7 +130,6 @@ type Place = "top" | "override"
 /** One statement of a repository about its files, the findings the contract gives it, and what it is. */
 type Stated =
 	| Readonly<{ kind: "glob"; glob: string; findings: number; feature: Feature }>
-	| Readonly<{ kind: "exception"; path: string; findings: number; feature: Feature }>
 	| Readonly<{
 			kind: "listing"
 			path: string
@@ -188,33 +185,6 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 		],
 		[
 			2,
-			(source): Stated => {
-				const file = source.draw(element(files))
-				const directories = Arr.dropRight(Str.split("/")(file), 1)
-				return {
-					kind: "exception",
-					path:
-						source.draw(boolean) && Arr.isReadonlyArrayNonEmpty(directories)
-							? `${Arr.join(directories, "/")}/`
-							: file,
-					findings: 0,
-					feature: "a live exception"
-				}
-			}
-		],
-		[
-			2,
-			(source): Stated => ({
-				kind: "exception",
-				path: source.draw(
-					element([`${DEAD_ROOT}/`, `${DEAD_ROOT}/x.ts`, `src/${DEAD_ROOT}.ts`] as const)
-				),
-				findings: 1,
-				feature: "a dead exception"
-			})
-		],
-		[
-			2,
 			(source): Stated => ({
 				kind: "listing",
 				path: source.draw(element(files)),
@@ -257,7 +227,7 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 		]
 	])
 
-/** What a statement states: a glob, an exception's path or a listing's, which the gate holds apart. */
+/** What a statement states: a glob or a listing's path, which the gate holds apart. */
 const statedKey = (one: Stated): string =>
 	one.kind === "glob" ? `glob ${one.glob}` : `${one.kind} ${one.path}`
 
@@ -317,18 +287,6 @@ export const findingsOf = (repository: Repository): number =>
 				one.kind === "glob" ? Result.succeed(one.glob) : Result.failVoid
 			),
 			listed: listedPathsOf([rulesAt(repository, "top"), rulesAt(repository, "override")])
-		},
-		toolchain: {
-			path: "toolchain.config.ts",
-			text: "",
-			exceptions: [
-				{
-					rule: "ts-only-extensions",
-					files: Arr.filterMap(repository.stated, (one) =>
-						one.kind === "exception" ? Result.succeed(one.path) : Result.failVoid
-					)
-				}
-			]
 		},
 		standard: STANDARD_GLOBS
 	}).length

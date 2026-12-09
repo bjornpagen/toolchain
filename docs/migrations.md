@@ -2,6 +2,22 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: an exception is a plain path, judged by use, and dead-paths excuses nothing (2026-12-09)
+
+An exception's path in toolchain.config.ts is read as written: a plain repository-relative path (`packages/a/b.ts`) or
+a directory ending in "/" (`packages/a/`), compared exactly, with no case folding and no `.` dropped. A path with a
+`.`, `..` or empty segment, a leading "/" or a backslash fails the read of the toolchain (exit 2): "./", whose dots
+dropped once made it a prefix of every file, so `{ rule, files: ["./"] }` turned that rule off repository-wide. Each
+path of each exception must excuse a finding of its rule: one that excuses none is a dead-paths finding at its line,
+where before a path was held only to naming some file, so a stale exception outlived its finding and excused the next
+one at its path unseen. dead-paths is now a rule no exception excuses, as it judges the exceptions.
+
+Before you move `vendor/toolchain` past this section: delete every exception path the gate reports as excusing no
+finding, and write each path as its finding's file is named, in its own case. qti-pie and edullm state no exception.
+metis's three (root-files at `tools/metis-cli/cli/`, ts-only-extensions at its two served-migration directories) and
+grizzle's two (ts-only-extensions at its upstream repro, effect-plugin-block at `packages/experiments/`) each hold while
+they excuse a finding.
+
 ## Consumer migration: every tsconfig of the tree held by its role, its plugin block whole, each project rooting a file (2026-12-09)
 
 The tsconfig gate holds every tsconfig.json and `tsconfig.<name>.json` of the repository's own files, at any depth, not

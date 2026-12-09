@@ -1,16 +1,17 @@
 import { Array as Arr, Option, Result, Schema, String as Str } from "effect"
 import plugin from "#oxlint-plugin.ts"
 import { listedFilesOf, sideEffectFree } from "#oxlint/rules/side-effect-free.ts"
-import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The dead-paths gate: every path a repository states about its files names one. An oxlint override whose globs match
- * no file lints nothing and says nothing true, an exception whose path names no file excuses nothing, and a module
+ * no file lints nothing and says nothing true, and a module
  * side-effect-free's options list at a path that is none of the repository's own files (gitFilesUnder's: a submodule's
  * and a vendored tree's are another repository's, linted by its own gate and never under this listing) is checked
  * nowhere, while every file importing it reads its claims as proven; all outlive the files they were written for. The
  * globs the preset scopes its own blocks by (test modules, test scope) are the standard's definitions, which a
- * repository's files need not all match, and are left alone.
+ * repository's files need not all match, and are left alone. An exception is judged by use, not by its path
+ * (workspace/exceptions.ts): one that excuses no finding is a dead-paths finding too.
  */
 
 /** The rule whose options list modules at files of the repository, as a configuration names it. */
@@ -107,13 +108,6 @@ export const globMatches = (glob: string, path: string): boolean =>
 		segmentsMatch(Str.split("/")(alternative), Str.split("/")(path))
 	)
 
-/** Whether an exception's path names a file: a path ending in "/" names a directory with a file beneath it, any other
- * path one file. */
-const exceptionNames = (path: string, files: ReadonlyArray<string>): boolean =>
-	Str.endsWith("/")(path)
-		? Arr.some(files, (file) => Str.startsWith(Str.toLowerCase(path))(Str.toLowerCase(file)))
-		: Arr.some(files, (file) => Str.toLowerCase(file) === Str.toLowerCase(path))
-
 /** The 1-based line of a text that first holds `needle` in quotes, else the first. */
 const lineOf = (text: string, needle: string): number =>
 	Option.getOrElse(
@@ -122,8 +116,8 @@ const lineOf = (text: string, needle: string): number =>
 	) + 1
 
 /** What the dead-paths gate reads: the repository's root and files (by their path from the root), the globs of its
- * oxlint configuration's overrides beside the preset's own, the paths its side-effect-free options list modules at, its
- * exceptions, and the two configuration files' texts and paths, which a finding points into. */
+ * oxlint configuration's overrides beside the preset's own, the paths its side-effect-free options list modules at, and
+ * the configuration's text and path, which a finding points into. */
 type Stated = Readonly<{
 	root: string
 	files: ReadonlyArray<string>
@@ -133,11 +127,10 @@ type Stated = Readonly<{
 		globs: ReadonlyArray<string>
 		listed: ReadonlyArray<string>
 	}>
-	toolchain: Readonly<{ path: string; text: string; exceptions: Exceptions }>
 	standard: ReadonlyArray<string>
 }>
 
-/** Every glob of an override, every path of an exception and every side-effect-free listing that names no file. */
+/** Every glob of an override and every side-effect-free listing that names no file. */
 export const deadPathFindings = (stated: Stated): ReadonlyArray<WorkspaceFinding<"dead-paths">> => {
 	const globs = Arr.dedupe(
 		Arr.filter(stated.lint.globs, (glob) => !Arr.contains(stated.standard, glob))
@@ -165,19 +158,6 @@ export const deadPathFindings = (stated: Stated): ReadonlyArray<WorkspaceFinding
 					})
 		}
 	)
-	const deadExceptions = Arr.flatMap(stated.toolchain.exceptions, (exception) =>
-		Arr.filterMap(exception.files, (path): Result.Result<WorkspaceFinding<"dead-paths">, void> =>
-			exceptionNames(path, stated.files)
-				? Result.failVoid
-				: Result.succeed({
-						file: `${stated.root}/${stated.toolchain.path}`,
-						line: lineOf(stated.toolchain.text, path),
-						column: 1,
-						rule: "dead-paths",
-						message: `The ${exception.rule} exception's path ${path} names no file of the repository: it excuses nothing. Delete it.`
-					})
-		)
-	)
 	const deadListings = Arr.map(
 		Arr.filter(stated.lint.listed, (path) => !Arr.contains(stated.files, path)),
 		(path): WorkspaceFinding<"dead-paths"> => ({
@@ -188,5 +168,5 @@ export const deadPathFindings = (stated: Stated): ReadonlyArray<WorkspaceFinding
 			message: `side-effect-free lists a module at ${path}, which names no file of the repository's own (a submodule's or a vendored tree's files are another repository's, which this configuration never lints): no claim listed for it is checked, and every file importing it reads them as proven. Delete the listing, or list the module at its file's path from the root.`
 		})
 	)
-	return [...deadGlobs, ...deadExceptions, ...deadListings]
+	return [...deadGlobs, ...deadListings]
 }
