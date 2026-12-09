@@ -138,9 +138,15 @@ const checkRepository = Effect.gen(function* () {
 	const textOf = (path: string) => Option.fromUndefinedOr(texts.get(path))
 	const extensions = tsOnlyExtensionFindings({ root, files, textOf })
 	const lint = yield* repositoryLint
-	const testFiles = yield* readFilesOf({ root, files, read })
+	const { read: testFiles, runs } = yield* readFilesOf({ root, files, read })
 	const testSystem = testSystemFindings(
-		{ root, files, read: testFiles, lint: { path: LINT_CONFIG_FILE, overrides: lint.overrides } },
+		{
+			root,
+			files,
+			read: testFiles,
+			runs,
+			lint: { path: LINT_CONFIG_FILE, overrides: lint.overrides }
+		},
 		packNamesOf(config.packs)
 	)
 	const lintText = yield* read(LINT_CONFIG_FILE)

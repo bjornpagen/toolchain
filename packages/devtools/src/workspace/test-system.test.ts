@@ -23,20 +23,45 @@
  * an element that is no string literal, an undeclared or self-naming name, a getter, none, a glob beyond `*` and `**`),
  * beside test modules at the root, under src/ and test/, a `.test.tsx`, two in packages/a, one under node_modules and a
  * fixtures module: each test module no runner config's include reaches, by the runner nearest above it and its path
- * from that runner's directory, is a finding where the repository states a runner config, and none is where it states
- * none.
+ * from that runner's directory, is a finding, every one of a repository that states no runner config. And
+ * repositories of one Vitest run a package script starts (vitestRepositories), at the root or in packages/a: Vitest by
+ * its name, a path to its binary or its entry handed to node, after an environment variable, pnpm's exec or commands
+ * before it, two of them Vitest's that start no run and one whose `-r` is rm's; `run`, `watch` or no command, a flag
+ * the gate skips, a `--config` after a space, after `=` or as `-c`, and a filter (a directory's name, a name in
+ * another case, a path from the root, a name ended by `/`); or a command that starts no run (a benchmark, a listing, a
+ * flag that merges reports or clears the cache), or one the gate cannot read (a flag that places what a run reaches
+ * elsewhere, in any spelling, a `--config` of no configuration or of none, a root moved by `cd`, `pushd` or a package
+ * manager's flag); its configuration none, one Vitest finds in its root by each name it looks for, Vitest's own beside
+ * Vite's, one its script names in its root or another directory, or one outside its root, in each shape the gate reads
+ * (an include in its test block, beside an exclude, in a declared block, none, the testing library's lists, a Vite
+ * configuration with no test block, a block over a spread one, a function's return) or one it fails on (an include
+ * that is a call, projects, a root, a test directory, a builder of no name it knows, a conditional, a glob beyond `*`
+ * and `**`, a spread of an import, no default export, a function of two returns); beside test modules under src/, at
+ * the root, in packages/a and packages/b and one whose path names Vitest's commands that start no run: each module the
+ * run reaches not is a finding, each configuration one of no-vitest-config at its name or its first mark, and a script
+ * the gate cannot read, or a configuration it cannot read that the run takes, fails the gate on its file. And each of
+ * those runs' parts varied alone (loneVitestRepositories), every case a witness of every kill: `vitest run` of an
+ * include in its test block that Vitest finds as vitest.config.ts, at the root and in packages/a, its globs three that
+ * reach apart, each part of its command varied beside that configuration or none, every command the gate cannot read,
+ * every shape, and every layout by every spelling of its `--config`.
  *
  * Oracle: the specification, the gates' JSDoc read over the flags, directories and scripts the module exports
- * (WORKER_FLAGS, WORKER_FLAG_PREFIXES, PLANTS_DIRECTORY, TEST_PLANTS, PLANT_SCRIPT) and the preset's MODULE_RULES; and
- * the runner's include grammar and nested runners (runner/include.ts, runner/load.ts globbed), each glob's matches
- * written by hand. Features: a plant, a shard, a Vitest configuration by its name, a Vite configuration Vitest's, a
- * Vite configuration left alone, a worker flag, a kebab-case worker flag, a flag against punctuation, a file written
- * with CRLF, a script named before its manifest's scripts, a malformed manifest, an override below error, an override
- * at error, a file the gates leave alone, a repository with the properties pack, a repository without it; a test module
- * its runner includes, a test module its runner's include misses, a test module under a nested runner, a test module
- * under no runner, a test module under node_modules, a repository with no runner config, an include read through a
- * name or a spread, an include stated twice, an include the gate cannot read, an include glob the runner refuses, a
- * file that is no test module.
+ * (WORKER_FLAGS, WORKER_FLAG_PREFIXES, PLANTS_DIRECTORY, TEST_PLANTS, PLANT_SCRIPT) and the preset's MODULE_RULES; the
+ * runner's include grammar and nested runners (runner/include.ts, runner/load.ts globbed), each glob's matches written
+ * by hand; and Vitest's own placing of a run (cli-api.js resolveConfig, globTestFiles, filterTestFiles) and its
+ * configuration names (constants.js configFiles), each glob's and filter's matches written by hand. Features: a plant,
+ * a shard, a Vitest configuration by its name, a Vite configuration Vitest's, a Vite configuration left alone, a worker
+ * flag, a kebab-case worker flag, a flag against punctuation, a file written with CRLF, a script named before its
+ * manifest's scripts, a malformed manifest, an override below error, an override at error, a file the gates leave
+ * alone, a repository with the properties pack, a repository without it; a test module its runner includes, a test
+ * module its runner's include misses, a test module under a nested runner, a test module under no runner, a test
+ * module under node_modules, a repository with no runner config, an include read through a name or a spread, an
+ * include stated twice, an include the gate cannot read, an include glob the runner refuses, a file that is no test
+ * module; a test module a Vitest run reaches, a test module no Vitest run reaches, a run at the repository's root, a
+ * run in a package, a run of Vitest's binary by a path or its entry, a run of Vitest's defaults, a configuration Vitest
+ * finds in its root, a configuration its script names, a configuration outside the run's root, a run narrowed by a
+ * filter, a command that starts no run, a run the gate cannot read, a configuration the gate cannot read, a
+ * configuration of the testing library.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { property } from "@bjornpagen/testing/property"
@@ -44,11 +69,13 @@ import { Effect } from "effect"
 import {
 	expectedOf,
 	featuresOf,
+	fileFeaturesOf,
 	loneRepositories,
+	loneVitestRepositories,
 	outcomeOf,
 	repositories,
-	runnerFeaturesOf,
-	runnerRepositories
+	runnerRepositories,
+	vitestRepositories
 } from "#workspace/test-system.fixtures.ts"
 
 /** Give each repository exactly the findings its files and overrides draw, or fail it on its malformed manifest. */
@@ -132,9 +159,9 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: '\treturn word === "" ? words : [...words, word]\n',
-			replacement: "\treturn words\n",
-			why: "A command's last word is dropped: a flag ending a command is never read."
+			original: '\treturn part === "" ? parts : [...parts, part]\n',
+			replacement: "\treturn parts\n",
+			why: "A text's last part is dropped: a flag ending a command is never read."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
@@ -198,20 +225,22 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: '\t(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "test"\n',
-			replacement: '\tts.isIdentifier(name) && name.text === "test"\n',
+			original: "\t\t(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === text\n",
+			replacement: "\t\tts.isIdentifier(name) && name.text === text\n",
 			why: "A member named by a string literal is no `test` member: `\"test\": {}` and `'test': {}` pass."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\t\tts.isSpreadAssignment(member) ? of(member.expression) : [member]\n",
-			replacement: "\t\t\tts.isSpreadAssignment(member) ? [] : [member]\n",
+			original:
+				"\t\t\t\tts.isSpreadAssignment(member) ? of(member.expression) : saidMembers([member])\n",
+			replacement:
+				"\t\t\t\tts.isSpreadAssignment(member) ? saidMembers([]) : saidMembers([member])\n",
 			why: "A spread object's members are not read: a configuration that spreads a shared one holding `test` passes."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\treturn Arr.flatMap(node.arguments, of)\n",
-			replacement: "\t\treturn Arr.flatMap(Arr.take(node.arguments, 1), of)\n",
+			original: "\t\tconst read = Arr.map(node.arguments, of)\n",
+			replacement: "\t\tconst read = Arr.map(Arr.take(node.arguments, 1), of)\n",
 			why: "Only a call's first argument is read: `mergeConfig(base, { test })` passes."
 		},
 		{
@@ -224,7 +253,7 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
 			original:
-				"\t\t\tonSome: (body) => (ts.isBlock(body) ? Arr.flatMap(returnsOf(body), of) : of(body))\n",
+				"\t\t\tonSome: (body) => (ts.isBlock(body) ? returnedOf(Arr.map(returnsOf(body), of)) : of(body))\n",
 			replacement: "\t\t\tonSome: (body) => of(body)\n",
 			why: "A function's block body is read as an expression: what its `return` statements return is never read."
 		},
@@ -244,7 +273,7 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
 			original: "\t\tonSome: ([held, names]) => membersOf(declared, names, held)\n",
-			replacement: "\t\tonSome: () => []\n",
+			replacement: "\t\tonSome: () => saidMembers([])\n",
 			why: "What a declared name holds is not read: `export default config` and `defineConfig({ test })` of a declared `test` pass."
 		},
 		{
@@ -307,9 +336,9 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 })
 
 /** Give each repository of runner configs and test modules a finding at each test module that no runner config stands
- * above or whose nearest runner config's include holds no glob matching it from the config's directory, where it
- * states one, and none where it states none; or fail it on a runner config whose include the gate cannot read as the
- * runner does. */
+ * above, every one of a repository that states none, or whose nearest runner config's include holds no glob matching
+ * it from the config's directory; or fail it on a runner config whose include the gate cannot read as the runner
+ * does. */
 export const orphanFindings = property.explore(runnerRepositories, {
 	needs: {},
 	situations: [
@@ -329,7 +358,7 @@ export const orphanFindings = property.explore(runnerRepositories, {
 	],
 	check: (_resources, c) => (repository) =>
 		Effect.gen(function* () {
-			c.noteAll(runnerFeaturesOf(repository))
+			c.noteAll(fileFeaturesOf(repository))
 			const outcome = yield* outcomeOf(repository)
 			assert.deepEqual(outcome, expectedOf(repository))
 		}),
@@ -362,13 +391,7 @@ export const orphanFindings = property.explore(runnerRepositories, {
 			original: "\t\t\tconst modules = Arr.filter(tree.files, isTestModule)\n",
 			replacement:
 				"\t\t\tconst modules = Arr.filter(tree.files, (path) => isTestModule(path) && Option.isSome(runnerOf(runners, path)))\n",
-			why: "A test module no runner config stands above is no finding: a module outside packages/a, where only packages/a states a runner, passes."
-		},
-		{
-			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\t\treturn runners.size === 0\n",
-			replacement: "\t\t\treturn false\n",
-			why: "A repository that states no runner config is judged as one: each test module of a repository whose tests another runner runs is a finding."
+			why: "A test module no runner config stands above is no finding: a module outside packages/a, where only packages/a states a runner, and every module of a repository that states none, pass."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
@@ -390,26 +413,19 @@ export const orphanFindings = property.explore(runnerRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original:
-				'\t(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "include"\n',
-			replacement: '\tts.isIdentifier(name) && name.text === "include"\n',
-			why: 'A string-keyed `"include"` is no include: the gate fails a runner config that states its include so.'
-		},
-		{
-			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\tArr.findLast(members, (member) => isIncludeName(member.name)),\n",
-			replacement: "\t\tArr.findFirst(members, (member) => isIncludeName(member.name)),\n",
+			original: "\tArr.findLast(members, (member) => isNamed(name)(member.name))\n",
+			replacement: "\tArr.findFirst(members, (member) => isNamed(name)(member.name))\n",
 			why: "The first of two includes is read: a configuration that spreads a later include over an earlier is judged by the one it overrides."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\t\t\t\t? globsOf(declared, new Set(), member.name)\n",
-			replacement: '\t\t\t\t\t? Result.fail("a shorthand")\n',
+			original: "\t\t? Result.succeed(member.name)\n",
+			replacement: '\t\t? Result.fail("a shorthand")\n',
 			why: "A shorthand `include` is no include the gate reads: the gate fails a runner config that declares its globs by that name."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\tonSome: ([held, names]) => globsOf(declared, names, held)\n",
+			original: "\t\tonSome: ([held, names]) => globsOf(declared, names, held, name)\n",
 			replacement: '\t\tonSome: () => Result.fail("a name")\n',
 			why: "What a name declared at the module's top holds is not read: `include: modules` and a declared configuration fail the gate."
 		},
@@ -435,7 +451,7 @@ export const orphanFindings = property.explore(runnerRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: '\t\t\t\t\t\t: Result.fail("an element of its include is no string literal")\n',
+			original: `\t\t\t\t\t\t: Result.fail(\`an element of its \${name} is no string literal\`)\n`,
 			replacement: "\t\t\t\t\t\t: Result.succeed([])\n",
 			why: "An element that is no string literal is dropped: an include of a glob and a number, or of a concatenation, reads as its literal globs, where only running the module knows what the runner takes."
 		},
@@ -448,9 +464,382 @@ export const orphanFindings = property.explore(runnerRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\tOption.match(Arr.findFirst(globs, isUnsupportedGlob), {\n",
-			replacement: "\t\tOption.match(Arr.findFirst(globs, () => false), {\n",
+			original: "\tOption.match(Arr.findFirst(globs, isUnsupportedGlob), {\n",
+			replacement: "\tOption.match(Arr.findFirst(globs, () => false), {\n",
 			why: "A glob the runner refuses is read as one: `src/**/*.test.{ts,tsx}` matches no module, and each is a finding where the runner fails its load."
+		}
+	]
+})
+
+/** Give each repository of one Vitest run a package script starts a finding at each test module the run reaches not,
+ * as Vitest places it (its manifest's directory its root, the configuration its `--config` names or the first of
+ * Vitest's names its root holds, its include and exclude, its filters), and one at each configuration it holds by its
+ * name or its first mark; or fail it on the manifest whose script the gate cannot read, or on the configuration the
+ * run takes where the gate cannot read what it reaches. */
+export const vitestFindings = property.explore(vitestRepositories, {
+	needs: {},
+	situations: [
+		"a test module a Vitest run reaches",
+		"a test module no Vitest run reaches",
+		"a run at the repository's root",
+		"a run in a package",
+		"a run of Vitest's binary by a path or its entry",
+		"a run of Vitest's defaults",
+		"a configuration Vitest finds in its root",
+		"a configuration its script names",
+		"a configuration outside the run's root",
+		"a run narrowed by a filter",
+		"a command that starts no run",
+		"a run the gate cannot read",
+		"a configuration the gate cannot read",
+		"a configuration of the testing library",
+		"a repository with the properties pack",
+		"a repository without it"
+	],
+	check: (_resources, c) => (repository) =>
+		Effect.gen(function* () {
+			c.noteAll(fileFeaturesOf(repository))
+			const outcome = yield* outcomeOf(repository)
+			assert.deepEqual(outcome, expectedOf(repository))
+		}),
+	oracle: {
+		kind: "specification",
+		name: "Vitest's own placing of a run (cli-api.js resolveConfig, globTestFiles, filterTestFiles) and its configuration names, each glob's and filter's matches written by hand"
+	},
+	kept: [],
+	kills: []
+})
+
+/** Give each Vitest repository of one part varied alone the findings its run draws, or fail it on the file the gate
+ * cannot read, as vitestFindings does: every case is a witness of every kill. */
+export const loneVitestFindings = property.exhaust(loneVitestRepositories, {
+	box: "one Vitest run at the repository's root and one in packages/a, in a repository that runs the properties pack, its configuration's globs three that reach apart: `vitest run` of an include in its test block Vitest finds as vitest.config.ts, each part of its command varied alone (every prefix, binary, flag, command, filter and command that starts no run) beside that configuration or none; every command the gate cannot read; every shape, found so; and every layout, by every spelling of the `--config` its script states",
+	needs: {},
+	situations: [],
+	check: () => (repository) =>
+		Effect.gen(function* () {
+			const outcome = yield* outcomeOf(repository)
+			assert.deepEqual(outcome, expectedOf(repository))
+		}),
+	oracle: {
+		kind: "specification",
+		name: "Vitest's own placing of a run (cli-api.js resolveConfig, globTestFiles, filterTestFiles) and its configuration names, each glob's and filter's matches written by hand"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\tword === "vitest" || Str.endsWith("/.bin/vitest")(word) || baseNameOf(word) === "vitest.mjs"\n',
+			replacement:
+				'\tfalse || Str.endsWith("/.bin/vitest")(word) || baseNameOf(word) === "vitest.mjs"\n',
+			why: "A bare `vitest` runs no Vitest: a script's `vitest run` reaches nothing, and each module it reaches is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\tword === "vitest" || Str.endsWith("/.bin/vitest")(word) || baseNameOf(word) === "vitest.mjs"\n',
+			replacement: '\tword === "vitest" || false || baseNameOf(word) === "vitest.mjs"\n',
+			why: "A path to Vitest's binary runs no Vitest: `node_modules/.bin/vitest run` reaches nothing."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\tword === "vitest" || Str.endsWith("/.bin/vitest")(word) || baseNameOf(word) === "vitest.mjs"\n',
+			replacement: '\tword === "vitest" || Str.endsWith("/.bin/vitest")(word) || false\n',
+			why: "Vitest's entry handed to node runs no Vitest: `node node_modules/vitest/vitest.mjs run` reaches nothing."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: 'const COMMAND_ENDS: ReadonlySet<string> = new Set([";", "|", "&", "\\n"])\n',
+			replacement: 'const COMMAND_ENDS: ReadonlySet<string> = new Set(["\\n"])\n',
+			why: "A script's simple commands are one: `vitest list; vitest run` reads as one command that starts no run, and `rm -r w && vitest run` as one whose `-r` moves its root."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: 'const RUN_COMMANDS: ReadonlyArray<string> = ["run", "watch", "dev"]\n',
+			replacement: 'const RUN_COMMANDS: ReadonlyArray<string> = ["dev"]\n',
+			why: "`run` and `watch` are filters: `vitest run` reaches only the modules whose path holds `run`, none."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'const NO_RUN_COMMANDS: ReadonlyArray<string> = ["bench", "list", "related", "init"]\n',
+			replacement: 'const NO_RUN_COMMANDS: ReadonlyArray<string> = ["init"]\n',
+			why: "`bench` and `list` start a run: `vitest list` reaches bench/list.test.ts, its filter's match."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'const isNoRunVitestFlag = isFlagOf(["--mergeReports", "--listTags", "--clearCache"])\n',
+			replacement: "const isNoRunVitestFlag = isFlagOf([])\n",
+			why: "A flag that merges reports or clears the cache starts a run: `vitest --clearCache` reaches every module Vitest's defaults reach."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'const isUnreadVitestFlag = isFlagOf([\n\t"--root",\n\t"-r",\n\t"--dir",\n\t"--project",\n\t"--exclude",\n\t"--shard",\n\t"--changed",\n\t"--sinceLastRun",\n\t"--lastFailed",\n\t"--typecheck.only",\n\t"--standalone"\n])\n',
+			replacement: "const isUnreadVitestFlag = isFlagOf([])\n",
+			why: "A flag that places what a run reaches elsewhere is skipped as any other: `vitest run --project parallel` and `--shard=1/2` pass, judged by an include the run narrows."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"const flagKeyOf = (word: string): string => Option.getOrElse(flagNameOf(word), () => flagOf(word))\n",
+			replacement: "const flagKeyOf = (word: string): string => flagOf(word)\n",
+			why: "A flag's kebab-case spelling is another flag: `--last-failed` and `--merge-reports` read as flags the gate skips."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: 'const DIRECTORY_MOVES: ReadonlyArray<string> = ["cd", "pushd"]\n',
+			replacement: "const DIRECTORY_MOVES: ReadonlyArray<string> = []\n",
+			why: "`cd` and `pushd` move no directory: `cd w && vitest run` is judged from its manifest's directory, which it runs in not."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\t\t\t\t\t\tArr.findFirst([...Arr.flatten(Arr.take(commands, at)), ...before], (word) =>\n",
+			replacement: "\t\t\t\t\t\t\tArr.findFirst(before, (word) =>\n",
+			why: "A command before Vitest's moves no directory: `cd w && vitest run` and `pushd w; vitest run` are judged from their manifest's directory."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t\t\t() => Arr.findFirst(before, isElsewhereFlag)\n",
+			replacement:
+				"\t\t\t\t\t\t\t() => Arr.findFirst([...Arr.flatten(Arr.take(commands, at)), ...before], isElsewhereFlag)\n",
+			why: "A flag of a command before Vitest's is a package manager's: `rm -r w && vitest run` fails the gate as one whose root moves."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'const isElsewhereFlag = isFlagOf([\n\t"-C",\n\t"--dir",\n\t"-r",\n\t"--recursive",\n\t"--filter",\n\t"-F",\n\t"-w",\n\t"--workspace-root",\n\t"--prefix",\n\t"--workspace",\n\t"--cwd"\n])\n',
+			replacement: "const isElsewhereFlag = isFlagOf([])\n",
+			why: "A package manager's flags move no directory: `pnpm -C w exec vitest run` and `yarn --cwd w vitest run` are judged from their manifest's directory."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\t\t\t\t: argumentsOf(rest, { ...read, config: Option.some(Str.slice(flag.length + 1)(word)) })\n",
+			replacement: "\t\t\t\t\t: argumentsOf(rest, read)\n",
+			why: "A `--config=` names no configuration: `vitest run --config=vitest.unit.config.ts` is judged by what its root holds."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\t\t\t\t\t\t\targumentsOf(Arr.drop(rest, 1), { ...read, config: Option.some(config) })\n",
+			replacement: "\t\t\t\t\t\t\t\targumentsOf(Arr.drop(rest, 1), read)\n",
+			why: "A `--config` before its file names no configuration: `vitest run --config vitest.unit.config.ts` is judged by what its root holds."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\tif (flag === "--config" || flag === "-c") {\n',
+			replacement: '\t\t\tif (flag === "--config") {\n',
+			why: "`-c` is no `--config`: `vitest run -c vitest.unit.config.ts` reads its file as a filter."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\t\t\t\t\t\t\tonNone: () => Result.fail(\`its \${flag} names no file\`),\n`,
+			replacement: "\t\t\t\t\t\t\tonNone: () => Result.succeed(Option.some(read)),\n",
+			why: "A `--config` that names no file is read as none: `vitest run --config`, which Vitest refuses, is judged by Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\t\t\t\t\t\t\t\t\t\tonNone: () =>\n\t\t\t\t\t\t\t\t\t\t\tResult.fail(\n\t\t\t\t\t\t\t\t\t\t\t\t\`its --config \${file} names no Vitest or Vite configuration of the repository\`\n\t\t\t\t\t\t\t\t\t\t\t),\n`,
+			replacement: "\t\t\t\t\t\t\t\t\t\tonNone: () => Result.succeed(Option.none()),\n",
+			why: "A `--config` of no configuration of the repository is read as none: `vitest run --config missing.config.ts` is judged by Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t\t\t\t\t\t\tResult.mapError(reach, (why) =>\n",
+			replacement:
+				"\t\t\t\t\t\t\t\t\t\t\tResult.mapError(Result.orElse(reach, () => Result.succeed(DEFAULT_REACH)), (why) =>\n",
+			why: "A configuration the gate cannot read reaches Vitest's defaults: a run that takes one whose include is a call passes."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t\t\t\t\t\tonNone: () => Result.succeed(DEFAULT_REACH),\n",
+			replacement:
+				"\t\t\t\t\t\t\t\t\t\tonNone: () => Result.succeed({ include: [], exclude: [] }),\n",
+			why: "A run that takes no configuration reaches nothing: each module Vitest's defaults reach is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t["vitest.config", "vite.config"],\n',
+			replacement: '\t["vite.config", "vitest.config"],\n',
+			why: "Vite's configuration is found before Vitest's: a root holding vitest.config.ts and vite.config.ts is judged by the Vite configuration, which states no test block."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\t\tArr.map([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"], (extension) => \`\${name}\${extension}\`)\n`,
+			replacement: `\t\tArr.map([".ts", ".cts", ".js", ".mjs", ".cjs"], (extension) => \`\${name}\${extension}\`)\n`,
+			why: "vitest.config.mts is no configuration Vitest finds: a run beside it is judged by Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\tOption.flatMap(joinedOf(root, file), (path) =>\n",
+			replacement: '\t\tOption.flatMap(joinedOf("", file), (path) =>\n',
+			why: "A run's configuration is looked for from the repository's root, not its own: a package's run finds no vitest.config.ts beside its manifest."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\t\t\t\t\treturn Arr.isReadonlyArrayNonEmpty(held)\n\t\t\t\t\t\t\t? Option.some(Arr.dropRight(held, 1))\n\t\t\t\t\t\t\t: Option.none()\n",
+			replacement: "\t\t\t\t\t\treturn Option.some(held)\n",
+			why: "A path's `..` is dropped: packages/a's `--config ../../vitest.nested.config.ts` names packages/a/vitest.nested.config.ts, which the repository holds not."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\tconst root = directoryOf(manifest)\n",
+			replacement: '\tconst root = ""\n',
+			why: "Every run stands at the repository's root: a package's run is judged from there, its globs matching paths from the root."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t["vitest-config", isVitestConfigName],\n',
+			replacement: "",
+			why: "Vitest's own configurations are not read: a run that finds vitest.config.ts is judged by Vitest's defaults, and one whose --config names vitest.unit.config.ts fails the gate."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\t\t\tfile.kind === "vite-config" || file.kind === "vitest-config"\n',
+			replacement: '\t\t\t\t\tfile.kind === "vitest-config"\n',
+			why: "A Vite configuration is none a run takes: a run that finds vite.config.ts is judged by Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\tinclude: Arr.map(TEST_SUFFIXES, (suffix) => \`**/*\${suffix}\`),\n`,
+			replacement: '\tinclude: ["**/*.test.ts"],\n',
+			why: "Vitest's default include reaches no `.test.tsx`: src/e.test.tsx, which a run of Vitest's defaults reaches, is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\tlistOf(declared, block, "include", DEFAULT_REACH.include),\n',
+			replacement: '\t\t\tlistOf(declared, block, "include", []),\n',
+			why: "A test block that states no include reaches nothing: `test: { globals: true }` leaves each module Vitest's defaults reach a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\tlistOf(declared, block, "exclude", [])\n',
+			replacement: "\t\t\tResult.succeed<ReadonlyArray<string>>([])\n",
+			why: 'A test block\'s exclude is not read: `exclude: ["**/deep/**"]` leaves src/deep/b.test.ts reached.'
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t!Arr.some(run.reach.exclude, (glob) => includes(glob, relative)) &&\n",
+			replacement: "",
+			why: "A run's exclude is not applied: src/deep/b.test.ts, which its configuration excludes, is reached."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\tlistOf(declared, top, "guided", []),\n',
+			replacement: "\t\t\tResult.succeed<ReadonlyArray<string>>([]),\n",
+			why: "The testing library's guided files are not reached: a module only its guided list matches is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\tlistOf(declared, top, "smallStack", [])\n',
+			replacement: "\t\t\tResult.succeed<ReadonlyArray<string>>([])\n",
+			why: "The testing library's small-stack files are not reached: a module only its smallStack list matches is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t\t: Result.succeed(DEFAULT_REACH)\n",
+			replacement: "\t\t\t\t\t\t: Result.succeed({ include: [], exclude: [] })\n",
+			why: "A configuration with no test block reaches nothing: a Vite configuration of plugins alone leaves each module Vitest's defaults reach a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\tResult.flatMap((top) => unplacedOf(top, "at its top")),\n',
+			replacement: "",
+			why: "A configuration's `root` is not read: one whose root is src is judged by its include from the run's root."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\t\t\t\tResult.flatMap((block) => unplacedOf(block, "in its test block")),\n',
+			replacement: "",
+			why: "A test block's `projects` and `dir` are not read: each is judged by the block's include alone."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\treturn ts.isIdentifier(node.expression) && Arr.contains(BUILDERS, node.expression.text)\n",
+			replacement: "\t\treturn true\n",
+			why: "Every call builds a configuration: `wrap({ test })` is read as its argument, where only running it knows what it builds."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t\treturn unsaidMembers("a conditional chooses it", [of(node.whenTrue), of(node.whenFalse)])\n',
+			replacement: "\t\treturn joinedMembers([of(node.whenTrue), of(node.whenFalse)])\n",
+			why: "Both branches of a conditional are the configuration: `process.env.CI ? { test } : {}` is read as its test block."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\treturned.length === 1\n",
+			replacement: "\treturned.length > 0\n",
+			why: "A function of several returns is read as all of them: one returning a test block under a condition is read as its last."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t\tonNone: () => unsaidMembers("a name the module\'s top declares not holds it", []),\n',
+			replacement: "\t\tonNone: () => saidMembers([]),\n",
+			why: "A name the module's top declares not holds no members: `{ ...shared }` of an imported configuration is read as Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\tonNone: () => Result.fail("it has no default export"),\n',
+			replacement: "\t\tonNone: () => Result.succeed([]),\n",
+			why: "A module with no default export is a configuration of no members: `export const config` is read as Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t(Arr.isReadonlyArrayEmpty(run.filters) ||\n",
+			replacement: "\t\t(false ||\n",
+			why: "A run of no filter runs nothing: a script's `vitest run` leaves every module a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t(form) => Str.includes(Str.toLowerCase(form))(Str.toLowerCase(relative))\n",
+			replacement: "\t\t(form) => Str.includes(form)(relative)\n",
+			why: "A filter is matched in its own case: `Deep` reaches no src/deep/b.test.ts."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\t\t\t...joinedOf("", filter).pipe(\n\t\t\t\tOption.map((named) => (Str.endsWith("/")(filter) ? \`\${named}/\` : named)),\n\t\t\t\tOption.toArray\n\t\t\t)\n`,
+			replacement: "",
+			why: "A filter's path from the root is not read: `./src` reaches nothing."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: `\t\t\t\tOption.map((named) => (Str.endsWith("/")(filter) ? \`\${named}/\` : named)),\n`,
+			replacement: "\t\t\t\tOption.map((named) => named),\n",
+			why: "A filter's trailing `/` is dropped from the path it names: `a/` reaches every module whose path holds an `a`."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\tif (!Arr.contains(directoriesOf(path), run.root)) {\n",
+			replacement: "\tif (false) {\n",
+			why: "A run reaches modules outside its root: a package's run matches packages/b/h.test.ts by its path past packages/a's length."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\tconst relative = pathFrom(run.root, path)\n",
+			replacement: "\tconst relative = path\n",
+			why: "A module is matched by its path from the repository's root, not the run's: a package's `src/**/*.test.ts` misses packages/a/src/f.test.ts."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\tif (Arr.some(runs, (run) => reachedBy(run, path))) {\n",
+			replacement: "\tif (false) {\n",
+			why: "No Vitest run reaches a module: each module a package script's run reaches is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t\t\t\tStr.startsWith("-")(word) ? read : { ...read, positionals: [...read.positionals, word] }\n',
+			replacement: "\t\t\t\tfalse ? read : { ...read, positionals: [...read.positionals, word] }\n",
+			why: "A flag is a filter: `--reporter=dot` narrows a run to the modules whose path holds it, none."
 		}
 	]
 })

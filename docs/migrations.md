@@ -2,6 +2,38 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every test module a runner config's include or a Vitest run reaches (2026-12-09)
+
+no-orphan-test-modules now counts the Vitest runs a repository's package scripts start, and holds every repository: a
+test module is a finding unless its runner config's include reaches it, as before, or a Vitest run some package script
+starts reaches it, and in a repository that states no runner config every test module no such run reaches is a finding,
+where the rule held nothing before. The gate parts each script into its simple commands (at `;`, `|`, `&` and a line's
+end) and places each that runs Vitest (`vitest`, a path to its binary, or `vitest.mjs` handed to node) as Vitest does:
+its root the script's manifest's directory; its configuration the file its `--config` or `-c` names from there, else the
+first of `vitest.config.*` and `vite.config.*` (by .ts, .mts, .cts, .js, .mjs and .cjs) its root holds, else none; what
+the configuration reaches, its test block's include (Vitest's default include where it states none) less its exclude,
+or a testing-library configuration's include, guided and smallStack; and its filters, the positional words after `run`,
+`watch` or `dev`, matched as Vitest's filterTestFiles matches them. A command of `bench`, `list`, `related` or `init`,
+or one holding `--mergeReports`, `--listTags` or `--clearCache`, starts no run. A script the gate cannot read so fails
+the workspace gate (exit 2) naming its manifest: a flag that places what a run reaches where the gate reads not
+(`--root`, `-r`, `--dir`, `--project`, `--exclude`, `--shard`, `--changed`, `--sinceLastRun`, `--lastFailed`,
+`--typecheck.only`, `--standalone`, in any spelling), a `--config` that names no Vitest or Vite configuration of the
+repository or no file, or a root moved by `cd` or `pushd` before Vitest or by a package manager's flag before Vitest's
+word (pnpm's `-C`, `--dir`, `-r`, `--recursive`, `--filter`, `-F`, `-w`, `--workspace-root`, npm's `--prefix` and
+`--workspace`, yarn's `--cwd`); a configuration a run takes whose reach its syntax states not (an include that is a
+call, a conditional, a builder of no name the gate knows, `projects`, `root` or `dir`, a glob beyond `*` and `**`)
+fails it too, naming the configuration. Two readings to know: a flag the gate skips that takes its value after a space
+reads that value as a filter (write `--reporter=dot`), and an absolute filter reaches a module only by its own text.
+
+Before you move `vendor/toolchain` past this section: nothing to do in grizzle (1 runner config, no Vitest run, 1476
+test modules, each reached), metis (60 runner configs, no Vitest run, 521 test modules, each reached) or edullm (6
+Vitest runs, each read, 22 test modules, each reached). qti-pie's gate fails on `packages/pantry/vite.config.ts`, whose
+test block states `projects` and whose database project's include is computed (`globSync` over the tree), so no syntax
+says which modules its run reaches: state pantry's runs so their include is read (a configuration and script for each
+project, its include an array of globs), or move pantry to a runner config. Read as its two projects' union
+(`src/**/*.test.ts`), qti-pie's 12 runs reach all of its 310 test modules; without pantry's run its 114 test modules
+are findings.
+
 ## Consumer migration: the catalog states ranges, with @effect/tsgo 0.76.0, fallow 3.54.0 and pnpm 12.28.0 (2026-12-09)
 
 The toolchain's catalog states each entry as `>=` its latest release a day old (the workspace's minimumReleaseAge),

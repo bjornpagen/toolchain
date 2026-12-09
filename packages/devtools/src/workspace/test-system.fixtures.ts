@@ -63,6 +63,9 @@ const PACKED: ReadonlyArray<TestSystemRule> = ["no-vitest-config", "no-test-shar
 /** A finding the contract gives a file: its line and its rule. */
 type Expected = Readonly<{ line: number; rule: TestSystemRule }>
 
+/** The finding a test module no runner runs draws: one at its first line. */
+const ORPHAN: ReadonlyArray<Expected> = [{ line: 1, rule: "no-orphan-test-modules" }]
+
 /** One file: its path (`$` its own suffix), its text, the findings the contract gives it, whether the gate fails on it,
  * and what it is. */
 type File<F extends string = Feature> = Readonly<{
@@ -169,7 +172,7 @@ const plants: Gen<File> = (source) => ({
 const shards: Gen<File> = (source) => ({
 	path: `test/oracle$-${source.draw(element(["0", "1", "15"] as const))}.test.${source.draw(element(["ts", "tsx"] as const))}`,
 	text: "",
-	findings: [{ line: 1, rule: "no-test-shards" }],
+	findings: [{ line: 1, rule: "no-test-shards" }, ...ORPHAN],
 	malformed: false,
 	features: ["a shard"]
 })
@@ -399,28 +402,33 @@ const commandFiles: Gen<File> = (source) =>
 		crlf: source.draw(boolean)
 	})
 
-/** Files the gates leave alone. */
-const alone: Gen<File> = (source) => ({
-	path: source.draw(
-		element([
-			"patches/@scope__package@1.0.0-$.patch",
-			"scripts/pg/patches/fix$.patch",
-			`${PLANTS_DIRECTORY}/notes$.md`,
-			`src/${PLANTS_DIRECTORY}$.ts`,
-			"test/plant/x$.patch",
-			"test/oracle$-v2.test.ts",
-			"test/es2015$.test.ts",
-			"test/oracle$-.test.ts",
-			"src/vitest$.ts",
-			"packages/a/vitest.setup$.ts",
-			"packages/a/vitest-config$.ts"
-		])
-	),
-	text: "",
-	findings: [],
-	malformed: false,
-	features: ["a file the gates leave alone"]
-})
+/** Files the plant, shard and Vitest gates leave alone, and whether each is a test module, which no runner runs in a
+ * repository of this grammar, since it states no runner config and its manifests' Vitest runs stand in packages/a<n>:
+ * an orphan. */
+const ALONE = nonEmpty<readonly [path: string, module: boolean]>([
+	["patches/@scope__package@1.0.0-$.patch", false],
+	["scripts/pg/patches/fix$.patch", false],
+	[`${PLANTS_DIRECTORY}/notes$.md`, false],
+	[`src/${PLANTS_DIRECTORY}$.ts`, false],
+	["test/plant/x$.patch", false],
+	["test/oracle$-v2.test.ts", true],
+	["test/es2015$.test.ts", true],
+	["test/oracle$-.test.ts", true],
+	["src/vitest$.ts", false],
+	["packages/a/vitest.setup$.ts", false],
+	["packages/a/vitest-config$.ts", false]
+])
+
+const alone: Gen<File> = (source) => {
+	const [path, module] = source.draw(element(ALONE))
+	return {
+		path,
+		text: "",
+		findings: module ? ORPHAN : [],
+		malformed: false,
+		features: ["a file the gates leave alone"]
+	}
+}
 
 const files: Gen<File> = weighted([
 	[2, plants],
@@ -734,9 +742,9 @@ const someConfig = (
 	return (source) => (source.draw(boolean) ? Option.some(source.draw(config)) : Option.none())
 }
 
-/** A placed file as the contract judges it: a test module no runner walks, or no test module, alone; in a repository
- * that states no runner config, alone; else a finding where the runner nearest above it (packages/a's for a module
- * there, where one stands, else the root's) includes it not, or where none stands above it. */
+/** A placed file as the contract judges it: a test module no runner walks, or no test module, alone; else a finding
+ * where the runner nearest above it (packages/a's for a module there, where one stands, else the root's) includes it
+ * not, or where none stands above it, a repository that states no runner config among them. */
 const placedFileOf = (
 	name: Placed,
 	root: Option.Option<Config>,
@@ -753,26 +761,26 @@ const placedFileOf = (
 		malformed: false,
 		features
 	})
-	const orphan: ReadonlyArray<Expected> = [{ line: 1, rule: "no-orphan-test-modules" }]
 	if (!Arr.contains(RUN, name)) {
 		return judged(
 			[],
 			[name === "h" ? "a test module under node_modules" : "a file that is no test module"]
 		)
 	}
-	if (Option.isNone(root) && Option.isNone(nested)) {
-		return judged([], ["a repository with no runner config"])
-	}
 	const underNested = Arr.contains(NESTED, name) && Option.isSome(nested)
 	return Option.match(underNested ? nested : root, {
-		onNone: () => judged(orphan, ["a test module under no runner"]),
+		onNone: () =>
+			judged(ORPHAN, [
+				"a test module under no runner",
+				...(Option.isNone(nested) ? (["a repository with no runner config"] as const) : [])
+			]),
 		onSome: (config) => {
 			const where: ReadonlyArray<RunnerFeature> = underNested
 				? ["a test module under a nested runner"]
 				: []
 			return Arr.contains(config.matches, name)
 				? judged([], [...where, "a test module its runner includes"])
-				: judged(orphan, [...where, "a test module its runner's include misses"])
+				: judged(ORPHAN, [...where, "a test module its runner's include misses"])
 		}
 	})
 }
@@ -795,6 +803,696 @@ export const runnerRepositories: Gen<Repository<RunnerFeature>> = (source) => {
 		properties: source.draw(boolean)
 	}
 }
+
+/** What a file or a repository of the Vitest grammar is, as vitestFindings names its situations. */
+type VitestFeature =
+	| "a test module a Vitest run reaches"
+	| "a test module no Vitest run reaches"
+	| "a run at the repository's root"
+	| "a run in a package"
+	| "a run of Vitest's binary by a path or its entry"
+	| "a run of Vitest's defaults"
+	| "a configuration Vitest finds in its root"
+	| "a configuration its script names"
+	| "a configuration outside the run's root"
+	| "a run narrowed by a filter"
+	| "a command that starts no run"
+	| "a run the gate cannot read"
+	| "a configuration the gate cannot read"
+	| "a configuration of the testing library"
+	| PackFeature
+
+/** The test modules the Vitest grammar places, by name: three under src/, one of them deeper and one a `.test.tsx`, one
+ * at the root, two in packages/a, where a package's run stands, one in packages/b beside it, and one whose path names
+ * the commands that start no run. */
+const VITEST_PLACED = {
+	a: "src/a.test.ts",
+	b: "src/deep/b.test.ts",
+	d: "d.test.ts",
+	e: "src/e.test.tsx",
+	f: "packages/a/src/f.test.ts",
+	g: "packages/a/g.test.ts",
+	h: "packages/b/h.test.ts",
+	j: "bench/list.test.ts"
+} as const
+
+type VitestPlaced = keyof typeof VITEST_PLACED
+
+/** A glob a Vitest configuration may state, and the placed modules it matches from its run's root, matched by hand. */
+type VitestGlob = readonly [glob: string, matches: ReadonlyArray<VitestPlaced>]
+
+/** The filters a run may be narrowed by: none, a directory's name, a name in another case, a path from the root, and a
+ * directory's name ended by `/`. */
+const FILTERS = ["", "src", "Deep", "./src", "a/"] as const
+
+type Filter = (typeof FILTERS)[number]
+
+/**
+ * Where a Vitest run stands, and what it reaches from there, by hand: its root, its manifest and what it is; the globs
+ * a configuration may state; the globs a lone repository's configuration states (loneVitestRepositories), three that
+ * each reach apart and together less than Vitest's defaults; what Vitest's defaults reach; what each filter reaches,
+ * as filterTestFiles matches one (lowercased, or the path it names from the root, within the module's path from the
+ * root); a configuration a script names in another directory, as its argument and its path; and a configuration
+ * outside the root, which Vitest finds not.
+ */
+type Place = Readonly<{
+	root: string
+	manifest: string
+	feature: VitestFeature
+	globs: Arr.NonEmptyReadonlyArray<VitestGlob>
+	lone: Arr.NonEmptyReadonlyArray<VitestGlob>
+	defaults: ReadonlyArray<VitestPlaced>
+	filters: { readonly [F in Filter]: ReadonlyArray<VitestPlaced> }
+	elsewhere: readonly [argument: string, path: string]
+	outside: string
+}>
+
+const PLACES = nonEmpty<Place>([
+	{
+		root: "",
+		manifest: "package.json",
+		feature: "a run at the repository's root",
+		globs: nonEmpty<VitestGlob>([
+			["src/**/*.test.ts", ["a", "b"]],
+			["**/*.test.ts", ["a", "b", "d", "f", "g", "h", "j"]],
+			["*.test.ts", ["d"]],
+			["**/*.test.tsx", ["e"]],
+			["packages/a/**/*.test.ts", ["f", "g"]],
+			["bench/*.test.ts", ["j"]],
+			["lib/**/*.test.ts", []]
+		]),
+		lone: nonEmpty<VitestGlob>([
+			["src/**/*.test.ts", ["a", "b"]],
+			["*.test.ts", ["d"]],
+			["bench/*.test.ts", ["j"]]
+		]),
+		defaults: ["a", "b", "d", "e", "f", "g", "h", "j"],
+		filters: {
+			"": ["a", "b", "d", "e", "f", "g", "h", "j"],
+			src: ["a", "b", "e", "f"],
+			Deep: ["b"],
+			"./src": ["a", "b", "e", "f"],
+			"a/": ["f", "g"]
+		},
+		elsewhere: ["test/vitest.config.ts", "test/vitest.config.ts"],
+		outside: "packages/a/vitest.config.cts"
+	},
+	{
+		root: "packages/a",
+		manifest: "packages/a/package.json",
+		feature: "a run in a package",
+		globs: nonEmpty<VitestGlob>([
+			["src/**/*.test.ts", ["f"]],
+			["**/*.test.ts", ["f", "g"]],
+			["*.test.ts", ["g"]],
+			["**/*.test.tsx", []],
+			["packages/a/**/*.test.ts", []],
+			["lib/**/*.test.ts", []]
+		]),
+		lone: nonEmpty<VitestGlob>([
+			["src/**/*.test.ts", ["f"]],
+			["**/*.test.tsx", []],
+			["lib/**/*.test.ts", []]
+		]),
+		defaults: ["f", "g"],
+		filters: { "": ["f", "g"], src: ["f"], Deep: [], "./src": ["f"], "a/": [] },
+		elsewhere: ["../../vitest.nested.config.ts", "vitest.nested.config.ts"],
+		outside: "vitest.config.cts"
+	}
+])
+
+/** What a run that takes a configuration reaches: the matches of the globs it states, those less the module under a
+ * deep/ directory where it excludes them, or Vitest's defaults; or nothing the gate reads, which fails the gate. */
+type ShapeReach = "globs" | "excluded" | "defaults" | "unreadable"
+
+/** A Vitest configuration's shape: its text over the globs drawn, the line of the first mark that makes a Vite
+ * configuration of it Vitest's, none where nothing does, what a run that takes it reaches, and whether it is the
+ * testing library's. */
+type Shape = Readonly<{
+	text: (globs: ReadonlyArray<string>) => string
+	mark: Option.Option<number>
+	reach: ShapeReach
+	library: boolean
+}>
+
+/** Configurations the gate cannot read as Vitest does, each with its first mark's line: an include that is a call, a
+ * test block with projects, a root at its top, a test directory, a builder of no name the gate knows, a conditional, a
+ * glob beyond `*` and `**`, a spread of an imported configuration, a small-stack glob the runner's grammar refuses, no
+ * default export, and a function of two returns. */
+const UNREADABLE_VITEST = nonEmpty<readonly [text: string, mark: Option.Option<number>]>([
+	["export default defineConfig({ test: { include: globs() } })", Option.some(1)],
+	['export default defineConfig({ test: { projects: ["packages/*"] } })', Option.some(1)],
+	[
+		'export default defineConfig({ root: "src", test: { include: ["**/*.test.ts"] } })',
+		Option.some(1)
+	],
+	[
+		'export default defineConfig({ test: { dir: "src", include: ["**/*.test.ts"] } })',
+		Option.some(1)
+	],
+	['export default wrap({ test: { include: ["**/*.test.ts"] } })', Option.some(1)],
+	[
+		'export default process.env.CI ? { test: { include: ["src/**/*.test.ts"] } } : {}',
+		Option.some(1)
+	],
+	[
+		'export default defineConfig({ test: { include: ["src/**/*.test.{ts,tsx}"] } })',
+		Option.some(1)
+	],
+	[
+		'import { shared } from "./shared.ts"\nexport default defineConfig({ ...shared })',
+		Option.none()
+	],
+	[
+		'export default defineTestConfig({ include: ["src/**/*.test.ts"], smallStack: ["!src/a.test.ts"] })',
+		Option.none()
+	],
+	["export const config = defineConfig({ test: {} })", Option.none()],
+	[
+		'export default defineConfig(() => {\n\tif (process.env.CI) {\n\t\treturn { test: { include: ["src/**/*.test.ts"] } }\n\t}\n\treturn { test: {} }\n})',
+		Option.some(3)
+	]
+])
+
+/** A configuration of an include in its test block, which reaches its globs' matches: the shape every lone repository
+ * but one of a shape varied states. */
+const INCLUDED: Shape = {
+	text: (globs) =>
+		`import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: [${quoted(globs)}] } })`,
+	mark: Option.some(1),
+	reach: "globs",
+	library: false
+}
+
+/** The shapes a Vitest configuration takes: its include in its test block (INCLUDED), beside an exclude, in a declared
+ * test block, none, the testing library's lists, a Vite configuration with no test block, a test block stated over a
+ * spread one, and a function's return; and every configuration the gate cannot read. */
+const SHAPES = nonEmpty<Shape>([
+	INCLUDED,
+	{
+		text: (globs) =>
+			`import { defineConfig } from "vite"\nexport default defineConfig({\n\tplugins: [],\n\ttest: {\n\t\tinclude: [${quoted(globs)}],\n\t\texclude: ["**/deep/**"]\n\t}\n})`,
+		mark: Option.some(4),
+		reach: "excluded",
+		library: false
+	},
+	{
+		text: (globs) =>
+			`const test = { include: [${quoted(globs)}] }\nexport default defineConfig({ test })`,
+		mark: Option.some(2),
+		reach: "globs",
+		library: false
+	},
+	{
+		text: () => "export default defineConfig({ test: { globals: true } })",
+		mark: Option.some(1),
+		reach: "defaults",
+		library: false
+	},
+	{
+		text: (globs) =>
+			`import { defineTestConfig } from "@bjornpagen/testing/vitest/config"\nexport default defineTestConfig({\n\tinclude: [${quoted(Arr.take(globs, 1))}],\n\tguided: [${quoted(Arr.take(Arr.drop(globs, 1), 1))}],\n\tsmallStack: [${quoted(Arr.drop(globs, 2))}]\n})`,
+		mark: Option.none(),
+		reach: "globs",
+		library: true
+	},
+	{
+		text: () => 'import { defineConfig } from "vite"\nexport default defineConfig({ plugins: [] })',
+		mark: Option.none(),
+		reach: "defaults",
+		library: false
+	},
+	{
+		text: (globs) =>
+			`import { defineConfig } from "vitest/config"\nconst shared = { test: { include: ["lib/**/*.test.ts"] } }\nexport default defineConfig({ ...shared, test: { include: [${quoted(globs)}] } })`,
+		mark: Option.some(1),
+		reach: "globs",
+		library: false
+	},
+	{
+		text: (globs) =>
+			`export default defineConfig(() => {\n\treturn { test: { include: [${quoted(globs)}] } }\n})`,
+		mark: Option.some(2),
+		reach: "globs",
+		library: false
+	},
+	...Arr.map(UNREADABLE_VITEST, ([text, mark]): Shape => ({
+		text: () => text,
+		mark,
+		reach: "unreadable",
+		library: false
+	}))
+])
+
+/** A Vite configuration that is no Vitest's, beside Vitest's own in a run's root. */
+const VITE_ONLY =
+	'import { defineConfig } from "vite"\nexport default defineConfig({ plugins: [] })'
+
+/** A configuration outside a run's root, whose include matches none of the placed modules. */
+const OUTSIDE = 'export default defineConfig({ test: { include: ["lib/**/*.test.ts"] } })'
+
+/** A configuration file the grammar writes: its path from the repository's root, its text, the line of its first mark
+ * where it is a Vite configuration Vitest's, and whether it is the configuration a run takes. */
+type ConfigFile = Readonly<{
+	path: string
+	text: string
+	mark: Option.Option<number>
+	taken: boolean
+}>
+
+/** How a run's configuration stands: its files, the path its script's `--config` names, if any, and what it is. */
+type Layout = Readonly<{
+	files: ReadonlyArray<ConfigFile>
+	argument: Option.Option<string>
+	features: ReadonlyArray<VitestFeature>
+}>
+
+/** The names Vitest looks for a configuration by in its root that the grammar writes: its own, by two extensions, and
+ * Vite's. */
+const FOUND_NAMES = ["vitest.config.ts", "vitest.config.mts", "vite.config.ts"] as const
+
+/** A file of a place's root, by its name. */
+const inRootOf = (place: Place, name: string): string =>
+	place.root === "" ? name : `${place.root}/${name}`
+
+/** A run's configuration standing nowhere: a run of Vitest's defaults. */
+const DEFAULTS_LAYOUT: Layout = {
+	files: [],
+	argument: Option.none(),
+	features: ["a run of Vitest's defaults"]
+}
+
+/** No configuration for a script whose run the gate cannot read, which takes none. */
+const NO_LAYOUT: Layout = { files: [], argument: Option.none(), features: [] }
+
+/** A configuration of the text and mark given that Vitest finds in a place's root by the name given. */
+const foundLayout = (
+	place: Place,
+	name: string,
+	text: string,
+	mark: Option.Option<number>
+): Layout => ({
+	files: [{ path: inRootOf(place, name), text, mark, taken: true }],
+	argument: Option.none(),
+	features: ["a configuration Vitest finds in its root"]
+})
+
+/** Each way a run's configuration stands, over a place, the drawn configuration's text and mark: none
+ * (DEFAULTS_LAYOUT); one Vitest finds in its root by each name it looks for (foundLayout); Vitest's own before a Vite
+ * configuration of no test block beside it; one its script names, in its root or in another directory; and one
+ * outside its root, which Vitest finds not. */
+const layoutGen = (place: Place, text: string, mark: Option.Option<number>): Gen<Layout> => {
+	const drawn = (path: string): ConfigFile => ({ path, text, mark, taken: true })
+	return oneOf<Layout>([
+		() => DEFAULTS_LAYOUT,
+		(source) => foundLayout(place, source.draw(element(FOUND_NAMES)), text, mark),
+		() => ({
+			files: [
+				drawn(inRootOf(place, "vitest.config.ts")),
+				{
+					path: inRootOf(place, "vite.config.ts"),
+					text: VITE_ONLY,
+					mark: Option.none(),
+					taken: false
+				}
+			],
+			argument: Option.none(),
+			features: ["a configuration Vitest finds in its root"]
+		}),
+		() => ({
+			files: [drawn(inRootOf(place, "vitest.unit.config.ts"))],
+			argument: Option.some("vitest.unit.config.ts"),
+			features: ["a configuration its script names"]
+		}),
+		() => ({
+			files: [drawn(place.elsewhere[1])],
+			argument: Option.some(place.elsewhere[0]),
+			features: ["a configuration its script names"]
+		}),
+		() => ({
+			files: [{ path: place.outside, text: OUTSIDE, mark: Option.some(1), taken: false }],
+			argument: Option.none(),
+			features: ["a configuration outside the run's root"]
+		})
+	])
+}
+
+/** The words a script writes before its Vitest command: none, an environment variable, pnpm's exec, and commands before
+ * it, one of them a flag that moves no directory and two of them Vitest's commands that start no run. */
+const PREFIXES = [
+	"",
+	"TMPDIR=$PWD/w ",
+	"pnpm exec ",
+	"mkdir -p w && ",
+	"rm -r w && ",
+	"vitest bench --run && ",
+	"vitest list; ",
+	"vitest list | tee w && "
+] as const
+
+/** Vitest's binary as a script runs it: by its name, by a path to it, and its entry module handed to node, and whether
+ * it is no bare name. */
+const BINS = [
+	["vitest", false],
+	["node_modules/.bin/vitest", true],
+	["node node_modules/vitest/vitest.mjs", true]
+] as const
+
+/** How a script's `--config` names a file: after a space, after `=`, and by `-c`. */
+const CONFIG_ARGUMENTS = [
+	(path: string) => `--config ${path} `,
+	(path: string) => `--config=${path} `,
+	(path: string) => `-c ${path} `
+] as const
+
+/** The flags a run's command writes that the gate skips: none, and a reporter's. */
+const FLAGS = ["", "--reporter=dot "] as const
+
+/** The commands a run's command names: `run`, `watch`, and none. */
+const SUBS = ["run ", "watch ", ""] as const
+
+/** A Vitest command that starts no run: a benchmark's, a listing's, and a flag's that merges reports or clears the
+ * cache, one in kebab-case. */
+const NO_RUN = ["bench --run", "list", "--clearCache", "--merge-reports"] as const
+
+/** Vitest commands a script may hold that the gate cannot read, which fail it on their manifest: a flag that places what
+ * the run reaches elsewhere, one in kebab-case; a configuration that is no file of the repository, or none; and a root
+ * moved by a command before or by a package manager's flag. */
+const REFUSED = nonEmpty([
+	"vitest run --project parallel",
+	"vitest run --root src",
+	"vitest run -r src",
+	"vitest run --shard=1/2",
+	"vitest run --dir src",
+	"vitest run --exclude src",
+	"vitest run --changed",
+	"vitest run --last-failed",
+	"vitest run --typecheck.only",
+	"vitest --standalone",
+	"vitest run --config missing.config.ts",
+	"vitest run --config",
+	"cd w && vitest run",
+	"pushd w; vitest run",
+	"pnpm -C w exec vitest run",
+	"pnpm --dir w exec vitest run",
+	"pnpm -r exec vitest run",
+	"pnpm --filter=a exec vitest run",
+	"npm --prefix w exec vitest run",
+	"yarn --cwd w vitest run"
+])
+
+/** What a Vitest command runs: a command that starts no run, or a run of `run`, `watch` or no command, narrowed by its
+ * filter. */
+type Runs =
+	| Readonly<{ kind: "none"; command: (typeof NO_RUN)[number] }>
+	| Readonly<{ kind: "run"; sub: (typeof SUBS)[number]; filter: Filter }>
+
+/** A Vitest command's parts as a script writes them: the words before it, Vitest's binary, how its `--config` names
+ * the configuration its layout's script names, a flag the gate skips, and what it runs. */
+type CommandParts = Readonly<{
+	prefix: (typeof PREFIXES)[number]
+	bin: (typeof BINS)[number]
+	spelling: (typeof CONFIG_ARGUMENTS)[number]
+	flag: (typeof FLAGS)[number]
+	runs: Runs
+}>
+
+/** What a run reaches: the modules its configuration reaches from its root, narrowed by its filter, none where it
+ * starts no run; or the file the gate fails on, the configuration it takes or its manifest. */
+type Ran =
+	| Readonly<{ kind: "reaches"; reached: ReadonlyArray<VitestPlaced> }>
+	| Readonly<{ kind: "fails"; on: string }>
+
+/** A test command a manifest's script runs: its text, what it reaches, and what it is. */
+type VitestCommand = Readonly<{ command: string; ran: Ran; features: ReadonlyArray<VitestFeature> }>
+
+/** What a readable configuration's shape reaches from a place, over the globs it states. */
+const shapeReachOf = (
+	place: Place,
+	shape: Shape,
+	globs: ReadonlyArray<VitestGlob>
+): ReadonlyArray<VitestPlaced> => {
+	const matched = Arr.dedupe(Arr.flatMap(globs, ([, matches]) => matches))
+	switch (shape.reach) {
+		case "globs":
+			return matched
+		case "excluded":
+			return Arr.filter(matched, (name) => name !== "b")
+		case "defaults":
+			return place.defaults
+		case "unreadable":
+			return []
+	}
+}
+
+/** A configuration's text, of its shape over the globs it states. */
+const textOf = (shape: Shape, globs: ReadonlyArray<VitestGlob>): string =>
+	shape.text(Arr.map(globs, ([glob]) => glob))
+
+/** A test command over a place, a configuration's shape and the globs it states, as its layout places it, of the parts
+ * given: one that starts no run, reaching nothing; or a run, reaching what its configuration reaches (shapeReachOf),
+ * Vitest's defaults where it takes none, narrowed by its filter, or failing on the configuration it takes where the
+ * gate cannot read it. */
+const vitestCommandOf = (
+	place: Place,
+	shape: Shape,
+	globs: ReadonlyArray<VitestGlob>,
+	layout: Layout,
+	parts: CommandParts
+): VitestCommand => {
+	const [bin, pathed] = parts.bin
+	const argument = Option.match(layout.argument, { onNone: () => "", onSome: parts.spelling })
+	const binned: ReadonlyArray<VitestFeature> = pathed
+		? ["a run of Vitest's binary by a path or its entry"]
+		: []
+	const runs = parts.runs
+	if (runs.kind === "none") {
+		return {
+			command: `${parts.prefix}${bin} ${runs.command} ${parts.flag}${argument}`,
+			ran: { kind: "reaches", reached: [] },
+			features: [...binned, "a command that starts no run"]
+		}
+	}
+	const taken = Arr.findFirst(layout.files, (file) => file.taken)
+	const failing = Option.filter(taken, () => shape.reach === "unreadable")
+	return {
+		command: `${parts.prefix}${bin} ${runs.sub}${parts.flag}${argument}${runs.filter}`,
+		ran: Option.match(failing, {
+			onSome: (file): Ran => ({ kind: "fails", on: file.path }),
+			onNone: (): Ran => ({
+				kind: "reaches",
+				reached: taken.pipe(
+					Option.match({
+						onNone: () => place.defaults,
+						onSome: () => shapeReachOf(place, shape, globs)
+					}),
+					Arr.intersection(place.filters[runs.filter])
+				)
+			})
+		}),
+		features: [
+			...binned,
+			...(runs.filter === "" ? [] : (["a run narrowed by a filter"] as const)),
+			...(Option.isSome(failing) ? (["a configuration the gate cannot read"] as const) : []),
+			...(Option.isSome(taken) && shape.library
+				? (["a configuration of the testing library"] as const)
+				: [])
+		]
+	}
+}
+
+/** How a command's `--config` names its layout's configuration: drawn of each spelling where its script names one,
+ * the first where it names none, which the command writes not. */
+const spellingGen =
+	(layout: Layout): Gen<(typeof CONFIG_ARGUMENTS)[number]> =>
+	(source) =>
+		Option.match(layout.argument, {
+			onNone: () => CONFIG_ARGUMENTS[0],
+			onSome: () => source.draw(element(CONFIG_ARGUMENTS))
+		})
+
+/** What a drawn command runs: one in six a command that starts no run, else a run of each command and filter. */
+const runsGen: Gen<Runs> = weighted<Runs>([
+	[1, (source) => ({ kind: "none", command: source.draw(element(NO_RUN)) })],
+	[
+		5,
+		(source) => ({
+			kind: "run",
+			sub: source.draw(element(SUBS)),
+			filter: source.draw(element(FILTERS))
+		})
+	]
+])
+
+/** A test command over a place, a configuration's shape and the globs it states, as its layout places it, of every
+ * prefix, binary, `--config` spelling, flag and what it runs (vitestCommandOf). */
+const vitestCommandGen =
+	(
+		place: Place,
+		shape: Shape,
+		globs: ReadonlyArray<VitestGlob>,
+		layout: Layout
+	): Gen<VitestCommand> =>
+	(source) =>
+		vitestCommandOf(place, shape, globs, layout, {
+			prefix: source.draw(element(PREFIXES)),
+			bin: source.draw(element(BINS)),
+			spelling: source.draw(spellingGen(layout)),
+			flag: source.draw(element(FLAGS)),
+			runs: source.draw(runsGen)
+		})
+
+/** A command of a place's manifest the gate cannot read (REFUSED), which fails it on the manifest. */
+const refusedOf = (place: Place, command: string): VitestCommand => ({
+	command,
+	ran: { kind: "fails", on: place.manifest },
+	features: ["a run the gate cannot read"]
+})
+
+/** A Vite configuration's name. */
+const isViteName = (path: string): boolean =>
+	Str.startsWith("vite.config.")(Arr.lastNonEmpty(Str.split("/")(path)))
+
+/** A repository of one Vitest run a manifest's test script starts, at a place, of a layout and a command: the manifest
+ * whose test script holds the command, beside every configuration its layout writes and every placed module, each a
+ * finding where the run reaches it not, and each configuration a no-vitest-config finding at its first mark, by its
+ * name or its syntax; whether it runs the properties pack. */
+const vitestRepositoryOf = (
+	place: Place,
+	layout: Layout,
+	drawn: VitestCommand,
+	properties: boolean
+): Repository<VitestFeature> => {
+	const failsOn = (path: string): boolean => drawn.ran.kind === "fails" && drawn.ran.on === path
+	const reached = drawn.ran.kind === "reaches" ? drawn.ran.reached : []
+	return {
+		files: [
+			{
+				path: place.manifest,
+				text: `{\n\t"name": "a",\n\t"scripts": {\n\t\t"test": "${drawn.command}"\n\t}\n}`,
+				findings: [],
+				malformed: failsOn(place.manifest),
+				features: [place.feature, ...layout.features, ...drawn.features]
+			},
+			...Arr.map(layout.files, (file): File<VitestFeature> => ({
+				path: file.path,
+				text: file.text,
+				findings: isViteName(file.path)
+					? file.mark.pipe(
+							Option.toArray,
+							Arr.map((line) => ({ line, rule: "no-vitest-config" }))
+						)
+					: [{ line: 1, rule: "no-vitest-config" }],
+				malformed: failsOn(file.path),
+				features: []
+			})),
+			...Arr.map(Record.keys(VITEST_PLACED), (name): File<VitestFeature> => {
+				const hit = Arr.contains(reached, name)
+				return {
+					path: VITEST_PLACED[name],
+					text: "",
+					findings: hit ? [] : ORPHAN,
+					malformed: false,
+					features: [
+						hit ? "a test module a Vitest run reaches" : "a test module no Vitest run reaches"
+					]
+				}
+			})
+		],
+		overrides: [],
+		properties
+	}
+}
+
+/** A repository of one Vitest run a manifest's test script starts (vitestRepositoryOf): at the root or in packages/a;
+ * its configuration drawn of every shape, standing where Vitest finds it, where its script names it, or nowhere it
+ * looks; its command drawn by vitestCommandGen, or one the gate cannot read (REFUSED); whether it runs the properties
+ * pack. */
+export const vitestRepositories: Gen<Repository<VitestFeature>> = (source) => {
+	const place = source.draw(element(PLACES))
+	const shape = source.draw(element(SHAPES))
+	const globs = source.draw(array(element(place.globs), { min: 1, max: 3 }))
+	const refused = source.draw(
+		weighted<boolean>([
+			[1, () => true],
+			[8, () => false]
+		])
+	)
+	const layout = refused
+		? NO_LAYOUT
+		: source.draw(layoutGen(place, textOf(shape, globs), shape.mark))
+	const drawn = refused
+		? refusedOf(place, source.draw(element(REFUSED)))
+		: source.draw(vitestCommandGen(place, shape, globs, layout))
+	return vitestRepositoryOf(place, layout, drawn, source.draw(boolean))
+}
+
+/** The command a lone repository's script holds where no part of its command varies: `vitest run` by Vitest's name, of
+ * no prefix, flag or filter, its `--config` spelled after a space. */
+const BASE_PARTS: CommandParts = {
+	prefix: "",
+	bin: BINS[0],
+	spelling: CONFIG_ARGUMENTS[0],
+	flag: "",
+	runs: { kind: "run", sub: "run ", filter: "" }
+}
+
+/** Each command of one part varied from BASE_PARTS: of every prefix, binary and flag, `run`, `watch` or no command,
+ * every filter, and every command that starts no run. */
+const lonePartsGen = oneOf<CommandParts>([
+	(source) => ({ ...BASE_PARTS, prefix: source.draw(element(PREFIXES)) }),
+	(source) => ({ ...BASE_PARTS, bin: source.draw(element(BINS)) }),
+	(source) => ({ ...BASE_PARTS, flag: source.draw(element(FLAGS)) }),
+	(source) => ({
+		...BASE_PARTS,
+		runs: { kind: "run", sub: source.draw(element(SUBS)), filter: "" }
+	}),
+	(source) => ({
+		...BASE_PARTS,
+		runs: { kind: "run", sub: "run ", filter: source.draw(element(FILTERS)) }
+	}),
+	(source) => ({ ...BASE_PARTS, runs: { kind: "none", command: source.draw(element(NO_RUN)) } })
+])
+
+/**
+ * Each Vitest repository of one part varied alone, at each place, in a repository that runs the properties pack, its
+ * configuration's globs the place's lone ones, so every case is a witness of every kill: each command of one part
+ * varied (lonePartsGen), its configuration an include in its test block (INCLUDED) Vitest finds as vitest.config.ts in
+ * its root, or none; each command the gate cannot read (REFUSED); each shape, found so, under `vitest run`; and each
+ * layout of INCLUDED, by each spelling of the `--config` its script states, under `vitest run`.
+ */
+export const loneVitestRepositories = finite<Repository<VitestFeature>>((source) => {
+	const place = source.draw(element(PLACES))
+	const found = (shape: Shape): Layout =>
+		foundLayout(place, "vitest.config.ts", textOf(shape, place.lone), shape.mark)
+	const ran = (shape: Shape, layout: Layout, parts: CommandParts): Repository<VitestFeature> =>
+		vitestRepositoryOf(
+			place,
+			layout,
+			vitestCommandOf(place, shape, place.lone, layout, parts),
+			true
+		)
+	return source.draw(
+		oneOf<Repository<VitestFeature>>([
+			(inner) =>
+				ran(
+					INCLUDED,
+					inner.draw(element([found(INCLUDED), DEFAULTS_LAYOUT])),
+					inner.draw(lonePartsGen)
+				),
+			(inner) =>
+				vitestRepositoryOf(place, NO_LAYOUT, refusedOf(place, inner.draw(element(REFUSED))), true),
+			(inner) => {
+				const shape = inner.draw(element(SHAPES))
+				return ran(shape, found(shape), BASE_PARTS)
+			},
+			(inner) => {
+				const layout = inner.draw(layoutGen(place, textOf(INCLUDED, place.lone), INCLUDED.mark))
+				return ran(INCLUDED, layout, { ...BASE_PARTS, spelling: inner.draw(spellingGen(layout)) })
+			}
+		])
+	)
+})
 
 /** The repository's root, a directory that exists, where the gate's compiler session starts. */
 const ROOT = import.meta.dirname
@@ -827,7 +1525,7 @@ export const outcomeOf = <F extends string>(repository: Repository<F>): Effect.E
 		Effect.map(
 			Result.match({
 				onFailure: (failure) => Result.fail(Arr.headNonEmpty(Str.split(" ")(failure.detail))),
-				onSuccess: (read) =>
+				onSuccess: ({ read, runs }) =>
 					Result.succeed(
 						Arr.sort(
 							Arr.map(
@@ -836,6 +1534,7 @@ export const outcomeOf = <F extends string>(repository: Repository<F>): Effect.E
 										root: ROOT,
 										files: paths,
 										read,
+										runs,
 										lint: {
 											path: LINT_CONFIG,
 											overrides: Arr.map(repository.overrides, ([override]) => override)
@@ -901,10 +1600,11 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
 	packOf(repository)
 ]
 
-/** The situations a repository of the runner grammar reaches: each file's, and whether it runs the properties pack. */
-export const runnerFeaturesOf = (
-	repository: Repository<RunnerFeature>
-): ReadonlyArray<RunnerFeature> => [
+/** The situations a repository of the runner or the Vitest grammar reaches: each file's, and whether it runs the
+ * properties pack. */
+export const fileFeaturesOf = <F extends string>(
+	repository: Repository<F>
+): ReadonlyArray<F | PackFeature> => [
 	...Arr.flatMap(repository.files, (file) => file.features),
 	packOf(repository)
 ]
