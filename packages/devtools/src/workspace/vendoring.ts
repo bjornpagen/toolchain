@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, FileSystem, Option, Order, Result, String as Str } from "effect"
 import { failureFrom } from "#shared/devtool.ts"
-import { lsFilesIn } from "#shared/git.ts"
+import { diffFilesIn, lsFilesIn } from "#shared/git.ts"
 import {
 	VENDORED_MANIFEST,
 	type VendoredEntry,
@@ -22,13 +22,15 @@ import type { WorkspaceFinding } from "#workspace/rules.ts"
  * - a file under vendor/ in no entry's dest: vendor/ holds the vendored trees and their manifest alone;
  * - an entry whose dest lies at or under another entry's, whose dest is no directory, or whose dest's tree is not the
  *   tree its treeSha records: a vendored tree's bytes, names and modes change only by copying it again, which writes
- *   the tree's new SHA (metis's `pnpm vendor:sync`), and a fix goes to the tree's repository upstream.
+ *   the tree's new SHA (metis's `node scripts/vendor-sync.ts sync`), and a fix goes to the tree's repository upstream.
  * A dest's tree is the one `git add -A` would record of it and `git write-tree` name: each index entry under it at its
- * mode and object id, each the working tree deleted left out, and each it changed or added (untracked, not ignored)
- * hashed from its bytes, at mode 120000 for a symbolic link (its target), 100755 for a file its owner may execute and
- * 100644 for any other. It is computed here, from the index and the files git names as changed, never by git writing
- * the tree, so the gate writes nothing to the repository's objects and reads no unchanged file. A nested repository
- * git has not been told of is no part of it: it is refused instead. No exception excuses any of it.
+ * mode and object id, each the working tree deleted left out (as `git diff-files` reads them, which counts a file
+ * beneath a symbolic link as deleted, as git add does), and each it changed or added (untracked, not ignored) hashed
+ * from its bytes, at mode 120000 for a symbolic link (its target), 100755 for a file its owner may execute and 100644
+ * for any other. It is computed here, from the index and the files git names as changed, never by git writing the
+ * tree, so the gate writes nothing to the repository's objects and reads no unchanged file. A dest that is a symbolic
+ * link, or lies beneath one, is no directory: git records the link in place of the tree. A nested repository git has
+ * not been told of is no part of it: it is refused instead. No exception excuses any of it.
  */
 
 /** The directory a repository that vendors by snapshot keeps its vendored trees in, with their manifest. */
@@ -53,8 +55,9 @@ const OWNER_EXECUTE = 0o100
 /** One entry of a tree: its name in its directory, its git mode and its object's id, in hexadecimal. */
 type TreeEntry = Readonly<{ path: string; mode: string; id: string }>
 
-/** A dest as the rule reads it: none where it is no directory; else its tree's id and its files, repository-relative,
- * every one git shows (an untracked nested repository's directory among them, ending in "/"). */
+/** A dest as the rule reads it: none where it is no directory (absent, a file, or a symbolic link or beneath one); else
+ * its tree's id and its files, repository-relative, every one git shows (an untracked nested repository's directory
+ * among them, ending in "/"). */
 export type DestTree = Option.Option<Readonly<{ tree: string; files: ReadonlyArray<string> }>>
 
 /** What the rule reads of a repository that vendors by snapshot. */
@@ -289,28 +292,23 @@ const treeIdOf = (entries: ReadonlyArray<TreeEntry>): string => {
 	)
 }
 
-/** The mode and object id of a file as the working tree holds it, `file` absolute: a symbolic link's of its target, and
- * none for a directory, a file of the index the working tree replaced with one, whose files git lists as untracked. */
+/** The mode and object id of a file as the working tree holds it, `file` absolute: a symbolic link's of its target. No
+ * directory reaches it: git names a file of the index the working tree replaced with one as deleted, and its files
+ * as untracked. */
 const workingBlobOf = Effect.fn("workingBlobOf")(function* (file: string) {
 	const fs = yield* FileSystem.FileSystem
 	const link = yield* Effect.result(fs.readLink(file))
 	if (Result.isSuccess(link)) {
-		return Option.some({
-			mode: SYMBOLIC_LINK,
-			id: objectIdOf("blob", [Buffer.from(link.success)])
-		})
+		return { mode: SYMBOLIC_LINK, id: objectIdOf("blob", [Buffer.from(link.success)]) }
 	}
 	const info = yield* fs.stat(file).pipe(Effect.mapError(failureFrom(`${file} could not be read`)))
-	if (info.type === "Directory") {
-		return Option.none()
-	}
 	const bytes = yield* fs
 		.readFile(file)
 		.pipe(Effect.mapError(failureFrom(`${file} could not be read`)))
-	return Option.some({
+	return {
 		mode: Math.floor(info.mode / OWNER_EXECUTE) % 2 === 1 ? EXECUTABLE : REGULAR,
 		id: objectIdOf("blob", [bytes])
-	})
+	}
 })
 
 /** An index entry, of stage 0, as `git ls-files --stage` prints it: its mode, its object's id and its path. */
@@ -323,9 +321,23 @@ const indexEntryOf = (record: string): Result.Result<TreeEntry, void> => {
 }
 
 /**
+ * A `git diff-files --raw -z` entry, its colon line and then its path: the path, and the status letter that ends the
+ * line (D where the working tree deleted the file).
+ */
+const differenceOf = (
+	record: ReadonlyArray<string>
+): Result.Result<Readonly<{ status: string; path: string }>, void> => {
+	const [line, path] = record
+	return line !== undefined && Str.startsWith(":")(line) && path !== undefined
+		? Result.succeed({ status: Str.slice(-1)(line), path })
+		: Result.failVoid
+}
+
+/**
  * Each dest's tree, the dests repository-relative, in their order, and the index's gitlinks, over the repository at
- * `root`: one `git ls-files` of its index, and one of each dest's deleted, changed and untracked files, whose changed
- * and untracked files alone are read.
+ * `root`: one `git ls-files` of its index, one `git diff-files` of the dests' deleted and changed files and one `git
+ * ls-files` of their untracked ones, whose changed and untracked files alone are read. A dest that is a symbolic link,
+ * or lies beneath one, is no directory.
  */
 export const destTreesUnder = Effect.fn("destTreesUnder")(function* (
 	root: string,
@@ -341,17 +353,30 @@ export const destTreesUnder = Effect.fn("destTreesUnder")(function* (
 		Order.String
 	)
 	const pathspecs = Arr.map(dests, (dest) => `:(literal)${dest}`)
-	const listed = (options: ReadonlyArray<string>) =>
+	const listed = (lister: typeof lsFilesIn | typeof diffFilesIn, options: ReadonlyArray<string>) =>
 		Arr.isReadonlyArrayNonEmpty(pathspecs)
-			? lsFilesIn(root, [...options, "-z", "--", ...pathspecs])
+			? lister(root, [...options, "-z", "--", ...pathspecs])
 			: Effect.succeed([])
-	const deleted = yield* listed(["--deleted"])
-	const changed = yield* listed(["--modified"])
-	const untracked = yield* listed(["--others", "--exclude-standard"])
+	const differing = yield* listed(diffFilesIn, ["--raw"])
+	const differences = Arr.filterMap(Arr.chunksOf(differing, 2), differenceOf)
+	const deleted = Arr.filterMap(differences, ({ status, path }) =>
+		status === "D" ? Result.succeed(path) : Result.failVoid
+	)
+	const changed = Arr.filterMap(differences, ({ status, path }) =>
+		status === "D" ? Result.failVoid : Result.succeed(path)
+	)
+	const untracked = yield* listed(lsFilesIn, ["--others", "--exclude-standard"])
 	const trees = yield* Effect.forEach(dests, (dest) =>
 		Effect.gen(function* () {
+			const segments = Str.split("/")(dest)
+			const prefixes = Array.from({ length: segments.length }, (_, at) =>
+				Arr.join(Arr.take(segments, at + 1), "/")
+			)
+			const link = yield* Effect.findFirst(prefixes, (prefix) =>
+				fs.readLink(`${root}/${prefix}`).pipe(Effect.result, Effect.map(Result.isSuccess))
+			)
 			const info = yield* Effect.result(fs.stat(`${root}/${dest}`))
-			if (Result.isFailure(info) || info.success.type !== "Directory") {
+			if (Option.isSome(link) || Result.isFailure(info) || info.success.type !== "Directory") {
 				return Option.none()
 			}
 			const under = isAtOrUnder(dest)
@@ -372,14 +397,11 @@ export const destTreesUnder = Effect.fn("destTreesUnder")(function* (
 				(path) => path !== dest
 			)
 			const blobs = yield* Effect.forEach(read, (path) =>
-				Effect.map(
-					workingBlobOf(`${root}/${path}`),
-					Option.map((blob) => ({ ...blob, path }))
-				)
+				Effect.map(workingBlobOf(`${root}/${path}`), (blob) => ({ ...blob, path }))
 			)
 			const entries = [
 				...Arr.filter(kept, (entry) => entry.mode === GITLINK || !Arr.contains(read, entry.path)),
-				...Arr.getSomes(blobs)
+				...blobs
 			]
 			return Option.some({
 				tree: treeIdOf(

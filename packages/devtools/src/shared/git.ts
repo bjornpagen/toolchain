@@ -44,30 +44,41 @@ const inSubmodule =
 	(file: string): boolean =>
 		Arr.some(submodules, (path) => file === path || Str.startsWith(`${path}/`)(file))
 
-/** The records `git ls-files <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
+/** The records `git <command> <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
  * order. */
-export const lsFilesIn = Effect.fn("lsFilesIn")(function* (
+const recordsIn = Effect.fn("recordsIn")(function* (
 	directory: string,
+	command: "ls-files" | "diff-files",
 	options: ReadonlyArray<string>
 ) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const command = ChildProcess.make("git", ["ls-files", ...options], { cwd: directory })
-	const [output, exitCode] = yield* spawner.spawn(command).pipe(
+	const spawned = ChildProcess.make("git", [command, ...options], { cwd: directory })
+	const [output, exitCode] = yield* spawner.spawn(spawned).pipe(
 		Effect.flatMap((handle) =>
 			Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
 				concurrency: "unbounded"
 			})
 		),
 		Effect.scoped,
-		Effect.mapError(inspectionFailure(`The git file list of ${directory}`))
+		Effect.mapError(inspectionFailure(`The git ${command} of ${directory}`))
 	)
 	if (exitCode !== 0) {
 		return yield* DevtoolFailure.make({
-			detail: `git ls-files exited with ${exitCode} in ${directory}`
+			detail: `git ${command} exited with ${exitCode} in ${directory}`
 		})
 	}
 	return Arr.filter(Str.split("\0")(output), Str.isNonEmpty)
 })
+
+/** The records `git ls-files <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
+ * order. */
+export const lsFilesIn = (directory: string, options: ReadonlyArray<string>) =>
+	recordsIn(directory, "ls-files", options)
+
+/** The records `git diff-files <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
+ * order: the index's entries the working tree differs from (with `--raw`, each a colon line and then its path). */
+export const diffFilesIn = (directory: string, options: ReadonlyArray<string>) =>
+	recordsIn(directory, "diff-files", options)
 
 /** gitFilesUnder's list, of the files `pathspecs` (git's pathspecs, relative to `directory`) match, or all for none. */
 const listedUnder = Effect.fn("listedUnder")(function* (

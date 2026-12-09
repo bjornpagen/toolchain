@@ -14,10 +14,11 @@
  *
  * And a dest's tree (destTreesUnder), exhausted over checkouts of real repositories (vendoring.fixtures.ts checkouts)
  * whose vendored tree, committed with names git sorts by their bytes, an executable and a symbolic link, the working
- * tree holds with any of a file changed, made executable, deleted, added, a symbolic link added, an ignored file added
- * and a file replaced by a directory, beside a change and an untracked file of the root's own. Its id must be the one
- * git records of the dest: `git add -A` of the dest into a copy of the index, then `git write-tree --prefix` of the
- * dest. Oracle: a second implementation, git's own. Features: each edit, and none.
+ * tree holds with any of a file changed, made executable, deleted, added, a symbolic link added, an ignored file added,
+ * a file replaced by a directory, a directory replaced by a symbolic link to its copy and the dest replaced by one,
+ * beside a change and an untracked file of the root's own. Its id must be the one git records of the dest: `git add
+ * -A` of the dest into a copy of the index, then `git write-tree --prefix` of the dest, or no directory where git
+ * records a link in its place. Oracle: a second implementation, git's own. Features: each edit, and none.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { property } from "@bjornpagen/testing/property"
@@ -134,7 +135,7 @@ export const refusesWhatTheContractRefuses = property.exhaust(layouts, {
 
 /** Read each dest's tree as the one git records of it, without writing to the repository. */
 export const treeIsWhatGitRecords = property.exhaust(checkouts, {
-	box: "a vendored tree at vendor/den, committed, under any subset of the seven working-tree edits",
+	box: "a vendored tree at vendor/den, committed, under any subset of the nine working-tree edits",
 	needs: {},
 	situations: [
 		"no edit",
@@ -144,7 +145,9 @@ export const treeIsWhatGitRecords = property.exhaust(checkouts, {
 		"a file added",
 		"a symbolic link added",
 		"an ignored file added",
-		"a file replaced by a directory"
+		"a file replaced by a directory",
+		"a directory replaced by a symbolic link to its copy",
+		"the dest replaced by a symbolic link to its copy"
 	],
 	check: (_resources, c) => (checkout) =>
 		Effect.scoped(
@@ -181,8 +184,9 @@ export const treeIsWhatGitRecords = property.exhaust(checkouts, {
 		},
 		{
 			file: "packages/devtools/src/workspace/vendoring.ts",
-			original: '\tconst untracked = yield* listed(["--others", "--exclude-standard"])\n',
-			replacement: '\tconst untracked = yield* listed(["--others"])\n',
+			original:
+				'\tconst untracked = yield* listed(lsFilesIn, ["--others", "--exclude-standard"])\n',
+			replacement: '\tconst untracked = yield* listed(lsFilesIn, ["--others"])\n',
 			why: "An ignored file in a dest, which git add never records, counts as part of its tree, so a build output drifts the tree; the checkouts with one fail."
 		},
 		{
@@ -199,9 +203,17 @@ export const treeIsWhatGitRecords = property.exhaust(checkouts, {
 		},
 		{
 			file: "packages/devtools/src/workspace/vendoring.ts",
-			original: '\tif (info.type === "Directory") {\n',
-			replacement: "\tif (false) {\n",
-			why: "A file the working tree replaced with a directory is read as a file, which fails the gate; the checkouts with one fail."
+			original:
+				'\t\t\tif (Option.isSome(link) || Result.isFailure(info) || info.success.type !== "Directory") {\n',
+			replacement: '\t\t\tif (Result.isFailure(info) || info.success.type !== "Directory") {\n',
+			why: "A dest the working tree replaced with a symbolic link to a copy of its files is read through the link as the tree it records, where git records the link in its place; the checkouts with one fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/vendoring.ts",
+			original:
+				'\tconst deleted = Arr.filterMap(differences, ({ status, path }) =>\n\t\tstatus === "D" ? Result.succeed(path) : Result.failVoid\n\t)\n',
+			replacement: '\tconst deleted = yield* listed(lsFilesIn, ["--deleted"])\n',
+			why: "A vendored directory the working tree replaced with a symbolic link keeps its files at their index ids, which ls-files reads through the link, beside the link git adds in their place; the checkouts with one fail."
 		}
 	]
 })

@@ -6,9 +6,9 @@ import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
  * repository's files at a commit, copied in as plain files of this one's at a directory of their own (the entry's
  * dest), with the git tree SHA they were copied as (its treeSha), where a repository that vendors by submodule names
  * each in .gitmodules. What copies the trees (metis's vendor-sync) writes the file and owns every other key of an
- * entry (its sources, what each keeps and strips): the dev tools read an entry's name, dest and treeSha alone. Every
- * dev tool takes a dest as it takes a submodule's directory, another repository's files that no check of this one's
- * judges (git.ts), and the workspace gate holds each dest to its treeSha (workspace/vendoring.ts).
+ * entry (its upstream commits, and what it takes of each): the dev tools read an entry's name, dest and treeSha alone.
+ * Every dev tool takes a dest as it takes a submodule's directory, another repository's files that no check of this
+ * one's judges (git.ts), and the workspace gate holds each dest to its treeSha (workspace/vendoring.ts).
  */
 
 /** The manifest, from the repository root. */

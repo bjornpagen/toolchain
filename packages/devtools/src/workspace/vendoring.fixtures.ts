@@ -309,6 +309,8 @@ type Edit =
 	| "a symbolic link added"
 	| "an ignored file added"
 	| "a file replaced by a directory"
+	| "a directory replaced by a symbolic link to its copy"
+	| "the dest replaced by a symbolic link to its copy"
 
 const EDITS: ReadonlyArray<Edit> = [
 	"a file changed",
@@ -317,7 +319,9 @@ const EDITS: ReadonlyArray<Edit> = [
 	"a file added",
 	"a symbolic link added",
 	"an ignored file added",
-	"a file replaced by a directory"
+	"a file replaced by a directory",
+	"a directory replaced by a symbolic link to its copy",
+	"the dest replaced by a symbolic link to its copy"
 ]
 
 /** A checkout of the tree property: the edits its working tree holds over its index. */
@@ -392,8 +396,22 @@ const written = Effect.fn("written")(function* (file: string, text: string) {
 	yield* fs.writeFileString(file, text)
 })
 
-/** The edits of a checkout, made in the working tree of the repository at `root` over its committed dest. */
-const edited = Effect.fn("edited")(function* (root: string, edits: ReadonlyArray<Edit>) {
+/** A directory moved to `copy`, outside the repository, and a symbolic link to it left in its place. */
+const linkedToCopy = Effect.fn("linkedToCopy")(function* (directory: string, copy: string) {
+	const fs = yield* FileSystem.FileSystem
+	yield* fs.rename(directory, copy)
+	yield* fs.symlink(copy, directory)
+})
+
+/**
+ * The edits of a checkout, made in the working tree of the repository at `root` over its committed dest, `scratch`
+ * outside it holding the copies a link points to: the dest's own link is made last, of the dest every other edit left.
+ */
+const edited = Effect.fn("edited")(function* (
+	root: string,
+	scratch: string,
+	edits: ReadonlyArray<Edit>
+) {
 	const fs = yield* FileSystem.FileSystem
 	const dest = `${root}/${DEST}`
 	const made = {
@@ -405,10 +423,18 @@ const edited = Effect.fn("edited")(function* (root: string, edits: ReadonlyArray
 		"an ignored file added": written(`${dest}/debug.log`, "ignored\n"),
 		"a file replaced by a directory": fs
 			.remove(`${dest}/a0`)
-			.pipe(Effect.andThen(written(`${dest}/a0/f`, "now a directory's\n")))
+			.pipe(Effect.andThen(written(`${dest}/a0/f`, "now a directory's\n"))),
+		"a directory replaced by a symbolic link to its copy": linkedToCopy(
+			`${dest}/a/c`,
+			`${scratch}/c`
+		),
+		"the dest replaced by a symbolic link to its copy": Effect.void
 	} satisfies Readonly<Record<Edit, Effect.Effect<void, unknown, FileSystem.FileSystem>>>
 	yield* fs.makeDirectory(`${dest}/new`, { recursive: true })
 	yield* Effect.forEach(edits, (edit) => made[edit], { discard: true })
+	if (Arr.contains(edits, "the dest replaced by a symbolic link to its copy")) {
+		yield* linkedToCopy(dest, `${scratch}/den`)
+	}
 })
 
 /**
@@ -416,7 +442,8 @@ const edited = Effect.fn("edited")(function* (root: string, edits: ReadonlyArray
  * package.json, and the vendored tree at vendor/den, committed; then the checkout's edits, a change to the root's
  * package.json and an untracked file of the root's own, which no dest's tree holds. And the tree destTreesUnder reads
  * of the dest there, with the one git records of it: `git add -A` of the dest into a copy of the index, and `git
- * write-tree --prefix` of the dest, run with the process's own git configuration, as destTreesUnder's git runs.
+ * write-tree --prefix` of the dest, run with the process's own git configuration, as destTreesUnder's git runs, or no
+ * directory where that index holds nothing under the dest (a link in its place).
  */
 export const treesOf = (checkout: Checkout) =>
 	Effect.gen(function* () {
@@ -435,7 +462,7 @@ export const treesOf = (checkout: Checkout) =>
 		yield* fs.symlink(LINK_TARGET, `${dest}/${LINK}`)
 		yield* git(root, ["add", "--", ".gitignore", "package.json", DEST], GIT_ENV)
 		yield* git(root, ["commit", "-qm", "vendor den"], GIT_ENV)
-		yield* edited(root, checkout.edits)
+		yield* edited(root, scratch, checkout.edits)
 		yield* written(`${root}/package.json`, '{ "private": true }\n')
 		yield* written(`${root}/notes.txt`, "the root's own\n")
 		const read = yield* destTreesUnder(root, [DEST])
@@ -443,7 +470,11 @@ export const treesOf = (checkout: Checkout) =>
 		yield* fs.copyFile(`${root}/.git/index`, index)
 		const own = { GIT_INDEX_FILE: index }
 		yield* git(root, ["add", "-A", "--", DEST], own)
-		const recorded = yield* git(root, ["write-tree", `--prefix=${DEST}/`], own)
+		const listed = yield* git(root, ["ls-files", "-z"], own)
+		const staged = Str.split("\0")(listed)
+		const recorded = Arr.some(staged, Str.startsWith(`${DEST}/`))
+			? yield* git(root, ["write-tree", `--prefix=${DEST}/`], own)
+			: "no directory"
 		const tree = Option.flatten(Arr.head(read.trees))
 		return {
 			read: Option.match(tree, { onNone: () => "no directory", onSome: (held) => held.tree }),
