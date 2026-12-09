@@ -12,7 +12,7 @@ import {
 } from "#shared/config.ts"
 import { failureFrom } from "#shared/devtool.ts"
 import { renderFindings, statusOf } from "#shared/finding.ts"
-import { filesNamedUnder, gitFilesUnder } from "#shared/git.ts"
+import { filesNamedUnder, gitFilesUnder, submodulesUnder } from "#shared/git.ts"
 import { relativeTo, Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
 import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
@@ -29,6 +29,7 @@ import {
 	TURBO_CONFIG,
 	turboConfigFindings
 } from "#workspace/root-tasks.ts"
+import { submoduleFindings } from "#workspace/submodules.ts"
 import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
 	excludeOf,
@@ -69,10 +70,13 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * dev tools' plugin and holds every core rule at error, as oxlint resolves it, which no exception excuses; and, in a
  * repository that vendors by snapshot (vendor/VENDORED.json), the vendoring rule (workspace/vendoring.ts): no
  * .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees and their manifest, and each
- * vendored tree the tree its entry records, which no exception excuses either. The repository's decisions come from its
- * toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions, which excuse the files
- * they list, each by its plain path as written, from one of these rules and name no other (workspace/exceptions.ts). `--fixtures` runs the tsconfig gate against its fixture
- * workspaces instead. Exit status 1 means findings, 2 that the gate itself failed.
+ * vendored tree the tree its entry records, which no exception excuses either; and the submodule checkouts
+ * (workspace/submodules.ts): every submodule the index records, at any depth, checked out at the commit its gitlink
+ * records, so no tool runs another commit's files than the repository's, which no exception excuses. The repository's
+ * decisions come from its toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions,
+ * which excuse the files they list, each by its plain path as written, from one of these rules and name no other
+ * (workspace/exceptions.ts). `--fixtures` runs the tsconfig gate against its fixture workspaces instead. Exit status
+ * 1 means findings, 2 that the gate itself failed.
  */
 
 /** The fixture workspaces against the tsconfig gate, directory for directory. */
@@ -195,6 +199,7 @@ const checkRepository = Effect.gen(function* () {
 	const components = yield* installedComponents
 	const coreLint = yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])
 	const vendoring = yield* vendoringFindings(root, files)
+	const submodules = yield* submodulesUnder(root)
 	const findings = exceptedFindings({
 		root,
 		toolchain: { path: CONFIG_FILE, text: toolchainText, exceptions: config.exceptions },
@@ -211,7 +216,8 @@ const checkRepository = Effect.gen(function* () {
 			...catalogAgreement,
 			...tsgoComponentFindings(components),
 			...coreLint,
-			...vendoring
+			...vendoring,
+			...submoduleFindings(root, submodules)
 		]
 	})
 	yield* Console.log(renderFindings({ tool: "workspace-gate", root, findings }))

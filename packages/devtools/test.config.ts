@@ -76,6 +76,7 @@ export default defineRunner({
 		"src/workspace/pass-through.test.ts",
 		"src/workspace/root-files.test.ts",
 		"src/workspace/root-tasks.test.ts",
+		"src/workspace/submodules.test.ts",
 		"src/workspace/test-system.test.ts",
 		"src/workspace/tsgo-components.test.ts",
 		"src/workspace/vendoring.test.ts"

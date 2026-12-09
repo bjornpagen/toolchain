@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, FileSystem, Order, Stream, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Order, Result, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { vendoredDestsUnder } from "#shared/vendored.ts"
@@ -44,31 +44,43 @@ const inSubmodule =
 	(file: string): boolean =>
 		Arr.some(submodules, (path) => file === path || Str.startsWith(`${path}/`)(file))
 
-/** The records `git <command> <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
- * order. */
-const recordsIn = Effect.fn("recordsIn")(function* (
+/** What `git <args>` prints to its standard output in `directory`, whole, `subject` naming what it reads where git
+ * cannot be run; a failure where git exits other than 0. */
+const gitOutputIn = Effect.fn("gitOutputIn")(function* (
 	directory: string,
-	command: "ls-files" | "diff-files",
-	options: ReadonlyArray<string>
+	args: ReadonlyArray<string>,
+	subject: string
 ) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const spawned = ChildProcess.make("git", [command, ...options], { cwd: directory })
-	const [output, exitCode] = yield* spawner.spawn(spawned).pipe(
+	const command = ChildProcess.make("git", args, { cwd: directory })
+	const [output, exitCode] = yield* spawner.spawn(command).pipe(
 		Effect.flatMap((handle) =>
 			Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
 				concurrency: "unbounded"
 			})
 		),
 		Effect.scoped,
-		Effect.mapError(inspectionFailure(`The git ${command} of ${directory}`))
+		Effect.mapError(inspectionFailure(subject))
 	)
 	if (exitCode !== 0) {
 		return yield* DevtoolFailure.make({
-			detail: `git ${command} exited with ${exitCode} in ${directory}`
+			detail: `git ${Arr.join(args, " ")} exited with ${exitCode} in ${directory}`
 		})
 	}
-	return Arr.filter(Str.split("\0")(output), Str.isNonEmpty)
+	return output
 })
+
+/** The records `git <command> <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
+ * order. */
+const recordsIn = (
+	directory: string,
+	command: "ls-files" | "diff-files",
+	options: ReadonlyArray<string>
+) =>
+	Effect.map(
+		gitOutputIn(directory, [command, ...options], `The git ${command} of ${directory}`),
+		(output) => Arr.filter(Str.split("\0")(output), Str.isNonEmpty)
+	)
 
 /** The records `git ls-files <options>` prints in `directory`, each ended by NUL (`-z`, which `options` pass), in its
  * order. */
@@ -79,6 +91,107 @@ export const lsFilesIn = (directory: string, options: ReadonlyArray<string>) =>
  * order: the index's entries the working tree differs from (with `--raw`, each a colon line and then its path). */
 export const diffFilesIn = (directory: string, options: ReadonlyArray<string>) =>
 	recordsIn(directory, "diff-files", options)
+
+/** git's mode of a gitlink: an index entry that records another repository's commit in place of its files. */
+export const GITLINK = "160000"
+
+/** An entry of a repository's index: its mode, its object's id (a gitlink's the commit it records) and its path. */
+type IndexEntry = Readonly<{ path: string; mode: string; id: string }>
+
+/** An index entry, of stage 0, as `git ls-files --stage` prints it: its mode, its object's id and its path. */
+const indexEntryOf = (record: string): Result.Result<IndexEntry, void> => {
+	const [stage, ...path] = Str.split("\t")(record)
+	const [mode, id, number] = Str.split(" ")(stage)
+	return id !== undefined && number === "0" && Arr.isReadonlyArrayNonEmpty(path)
+		? Result.succeed({ mode, id, path: Arr.join(path, "\t") })
+		: Result.failVoid
+}
+
+/** The entries of stage 0 of the index of the repository at `directory`, in the index's order, by one `git ls-files
+ * --stage`: each file of its own the next commit records, and each gitlink. */
+export const indexEntriesIn = (directory: string) =>
+	Effect.map(lsFilesIn(directory, ["--stage", "-z"]), Arr.filterMap(indexEntryOf))
+
+/** A submodule's checkout, as its directory holds it: gone, holding no repository of its own, or checked out at a
+ * commit, with the submodules its own index records. */
+type Checkout =
+	| Readonly<{ kind: "missing" }>
+	| Readonly<{ kind: "unchecked" }>
+	| Readonly<{ kind: "at"; head: string; submodules: ReadonlyArray<Submodule> }>
+
+/** A submodule: its path from the root it is read from, the commit its gitlink records, and its checkout. */
+export type Submodule = Readonly<{ path: string; gitlink: string; checkout: Checkout }>
+
+/** The path from the root of `relative`, a path from the repository at `path` from the root ("" the root itself). */
+const withinOf =
+	(path: string) =>
+	(relative: string): string =>
+		path === "" ? relative : `${path}/${relative}`
+
+/** The checkout at `path` from `root`: gone where no directory stands there, none of its own where git run there finds
+ * the repository above it (a path prefixes it), else the commit its HEAD names, with its own submodules. */
+const checkoutOf = (
+	root: string,
+	path: string
+): Effect.Effect<
+	Checkout,
+	DevtoolFailure,
+	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const directory = `${root}/${path}`
+		const info = yield* Effect.result(fs.stat(directory))
+		if (Result.isFailure(info) || info.success.type !== "Directory") {
+			return { kind: "missing" }
+		}
+		const answer = yield* gitOutputIn(
+			directory,
+			["rev-parse", "--show-prefix", "HEAD"],
+			`The checkout of ${directory}`
+		)
+		const [prefix, head = ""] = Str.split("\n")(answer)
+		if (prefix !== "") {
+			return { kind: "unchecked" }
+		}
+		const submodules = yield* submodulesOf(root, path)
+		return { kind: "at", head, submodules }
+	})
+
+/** The submodules the index of the repository at `path` from `root` records ("" the root itself), each by its path from
+ * the root, in the index's order, with its checkout. */
+const submodulesOf = (
+	root: string,
+	path: string
+): Effect.Effect<
+	ReadonlyArray<Submodule>,
+	DevtoolFailure,
+	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+> =>
+	Effect.gen(function* () {
+		const within = withinOf(path)
+		const entries = yield* indexEntriesIn(path === "" ? root : `${root}/${path}`)
+		return yield* Effect.forEach(
+			Arr.filter(entries, (entry) => entry.mode === GITLINK),
+			(entry) =>
+				Effect.map(checkoutOf(root, within(entry.path)), (checkout): Submodule => ({
+					path: within(entry.path),
+					gitlink: entry.id,
+					checkout
+				}))
+		)
+	})
+
+/**
+ * The submodules the index of the repository at `root` records, at every depth, each by its path from the root, in the
+ * index's order, with the commit its gitlink records and its checkout: gone where no directory stands at its path,
+ * holding no repository of its own where git run in its directory finds the one above it (`git rev-parse
+ * --show-prefix` names a path there: never initialized, deinitialized, or a copy of files), else at the commit its HEAD
+ * names, with the submodules its own index records, read as the root's are. A gitlink is read from the index (an entry
+ * of mode 160000 at stage 0, indexEntriesIn), not from HEAD's tree: the index is what `git submodule update` checks out
+ * and what the next commit records, and HEAD's tree wherever nothing is staged.
+ */
+export const submodulesUnder = (root: string) => submodulesOf(root, "")
 
 /** gitFilesUnder's list, of the files `pathspecs` (git's pathspecs, relative to `directory`) match, or all for none. */
 const listedUnder = Effect.fn("listedUnder")(function* (

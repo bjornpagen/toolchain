@@ -60,9 +60,10 @@ type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
  * workspace/dead-paths.ts, workspace/exceptions.ts), which judge the exceptions themselves, the core lint set
  * (workspace/core-lint.ts), the banned-packages law
  * (workspace/banned-packages.ts), the catalog agreement (workspace/catalog-agreement.ts), the components law
- * (workspace/tsgo-components.ts), the vendoring rule (workspace/vendoring.ts) and turbo's one configuration, turbo.json
- * at the root, the file the root-tasks and pass-through rules read (workspace/root-tasks.ts turboConfigFindings). No exception names one, since
- * Exceptions reads EXEMPTABLE_WORKSPACE_RULES alone.
+ * (workspace/tsgo-components.ts), the vendoring rule (workspace/vendoring.ts), turbo's one configuration, turbo.json at
+ * the root, the file the root-tasks and pass-through rules read (workspace/root-tasks.ts turboConfigFindings), and the
+ * submodule checkouts (workspace/submodules.ts). No exception names one, since Exceptions reads
+ * EXEMPTABLE_WORKSPACE_RULES alone.
  */
 const MANDATORY_WORKSPACE_RULES = [
 	"dead-paths",
@@ -71,7 +72,8 @@ const MANDATORY_WORKSPACE_RULES = [
 	"catalog-agreement",
 	"tsgo-components",
 	"vendoring",
-	"turbo-config"
+	"turbo-config",
+	"submodule-checkout"
 ] as const
 
 type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]

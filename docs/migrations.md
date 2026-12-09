@@ -2,6 +2,26 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every submodule checked out at its gitlink (2026-12-09)
+
+The workspace gate has a new rule no exception excuses, submodule-checkout: every submodule the index records, at any
+depth, is checked out at the commit its gitlink records. Each of these is a finding at the submodule's path: a
+submodule whose directory is gone; one not checked out, its directory holding no repository of its own (never
+initialized, deinitialized, or, beneath another submodule, initialized without `--recursive`); and one checked out at
+another commit than its gitlink records, named with both. The gitlink is read from the index, not HEAD's tree, so a
+bump staged with its checkout (`git add vendor/toolchain`) passes, and a jj workspace's index is its HEAD's tree. jj
+checks out no submodule, so a rebase over a bump, a bump of your own or an edit in a submodule's checkout leaves the
+checkout where it was, and every gate after it ran the toolchain of another commit than the one the repository
+records: run `git submodule update --init --recursive` (pnpm land runs it after each rebase), or, where the checkout is
+the commit you mean, record it as the gitlink.
+
+Before you move `vendor/toolchain` past this section: run `git submodule update --init --recursive` in each checkout
+you gate. On 2026-12-09 the primary checkouts of grizzle, edullm, metis and qti-pie held every submodule at its gitlink
+at every depth, so each passes as it stands. Of the 169 lane workspaces under ~/.cache whose index records a gitlink,
+3 grizzle lanes had vendor/toolchain checked out at another commit than its gitlink, 2 grizzle lanes and 3 metis lanes
+had a submodule not checked out, and 44 of the 45 qti-pie lanes had vendor/grizzle/vendor/toolchain not checked out
+(vendor/grizzle initialized without `--recursive`): each fails the gate until that command runs.
+
 ## Consumer migration: an exception is a plain path, judged by use, and dead-paths excuses nothing (2026-12-09)
 
 An exception's path in toolchain.config.ts is read as written: a plain repository-relative path (`packages/a/b.ts`) or

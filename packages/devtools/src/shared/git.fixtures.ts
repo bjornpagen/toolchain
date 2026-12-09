@@ -1,5 +1,5 @@
 import { boolean, element, finite, subset } from "@bjornpagen/testing/gen"
-import { Array as Arr, Effect, FileSystem, Order, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Order, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { filesNamedUnder, ownPackagesUnder, submoduleInputsUnder } from "#shared/git.ts"
@@ -385,10 +385,11 @@ const GIT_ENV: Readonly<Record<string, string>> = Object.freeze({
 	GIT_CONFIG_NOSYSTEM: "1"
 })
 
-/** Runs git in a directory, failing the case where it fails. */
-const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>) {
+/** Runs git in a directory, failing the case where it fails, and answers what it prints, trimmed (a commit's id, for
+ * `rev-parse HEAD`). */
+export const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const status = yield* spawner
+	const [output, status] = yield* spawner
 		.spawn(
 			ChildProcess.make("git", ["-c", "protocol.file.allow=always", ...args], {
 				cwd,
@@ -398,7 +399,11 @@ const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>
 			})
 		)
 		.pipe(
-			Effect.flatMap((handle) => handle.exitCode),
+			Effect.flatMap((handle) =>
+				Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
+					concurrency: "unbounded"
+				})
+			),
 			Effect.scoped
 		)
 	if (status !== 0) {
@@ -406,6 +411,7 @@ const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>
 			detail: `git ${Arr.join(args, " ")} exited ${String(status)} in ${cwd}`
 		})
 	}
+	return Str.trim(output)
 })
 
 /** A repository's files at `directory`: a workspace manifest at its root, one ignored under node_modules, a file whose
@@ -429,7 +435,7 @@ const filesAt = Effect.fn("filesAt")(function* (directory: string, extra: Readon
 })
 
 /** A repository at `directory` with its files (filesAt) and the files `extra` names, committed. */
-const repositoryAt = Effect.fn("repositoryAt")(function* (
+export const repositoryAt = Effect.fn("repositoryAt")(function* (
 	directory: string,
 	extra: ReadonlyArray<string>
 ) {
@@ -442,7 +448,7 @@ const repositoryAt = Effect.fn("repositoryAt")(function* (
 })
 
 /** Adds the repository at `source` as a submodule of the one at `directory`, at `path`, and commits it. */
-const submoduleAdded = (directory: string, source: string, path: string) =>
+export const submoduleAdded = (directory: string, source: string, path: string) =>
 	Effect.andThen(
 		git(directory, ["submodule", "add", "-q", source, path]),
 		git(directory, ["commit", "-qm", `vendor ${path}`])

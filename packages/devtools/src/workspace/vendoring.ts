@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, FileSystem, Option, Order, Result, String as Str } from "effect"
 import { failureFrom } from "#shared/devtool.ts"
-import { diffFilesIn, lsFilesIn } from "#shared/git.ts"
+import { diffFilesIn, GITLINK, indexEntriesIn, lsFilesIn } from "#shared/git.ts"
 import {
 	VENDORED_MANIFEST,
 	type VendoredEntry,
@@ -42,8 +42,8 @@ const GITMODULES = ".gitmodules"
 /** What a directory holds to be a repository of its own, or a checkout of one: a directory, or a file naming one. */
 const GIT = ".git"
 
-/** git's modes: of a gitlink, a symbolic link, an executable file, any other file, and a tree. */
-const GITLINK = "160000"
+/** git's modes, a gitlink's aside (shared/git.ts GITLINK): of a symbolic link, an executable file, any other file, and a
+ * tree. */
 const SYMBOLIC_LINK = "120000"
 const EXECUTABLE = "100755"
 const REGULAR = "100644"
@@ -311,15 +311,6 @@ const workingBlobOf = Effect.fn("workingBlobOf")(function* (file: string) {
 	}
 })
 
-/** An index entry, of stage 0, as `git ls-files --stage` prints it: its mode, its object's id and its path. */
-const indexEntryOf = (record: string): Result.Result<TreeEntry, void> => {
-	const [stage, ...path] = Str.split("\t")(record)
-	const [mode, id, number] = Str.split(" ")(stage)
-	return id !== undefined && number === "0" && Arr.isReadonlyArrayNonEmpty(path)
-		? Result.succeed({ mode, id, path: Arr.join(path, "\t") })
-		: Result.failVoid
-}
-
 /**
  * A `git diff-files --raw -z` entry, its colon line and then its path: the path, and the status letter that ends the
  * line (D where the working tree deleted the file).
@@ -344,8 +335,7 @@ export const destTreesUnder = Effect.fn("destTreesUnder")(function* (
 	dests: ReadonlyArray<string>
 ) {
 	const fs = yield* FileSystem.FileSystem
-	const staged = yield* lsFilesIn(root, ["--stage", "-z"])
-	const index = Arr.filterMap(staged, indexEntryOf)
+	const index = yield* indexEntriesIn(root)
 	const gitlinks = Arr.sort(
 		Arr.filterMap(index, (entry) =>
 			entry.mode === GITLINK ? Result.succeed(entry.path) : Result.failVoid
