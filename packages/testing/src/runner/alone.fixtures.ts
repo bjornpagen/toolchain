@@ -345,8 +345,7 @@ const replayedOf = (root: string, token: string) =>
 			Effect.map(replayToken(root, named.suite, token), ({ verdict }) =>
 				verdict.kind === "failed" ? verdict.finding.kind : verdict.kind
 			)
-		),
-		Effect.scoped
+		)
 	)
 
 /**

@@ -15,12 +15,12 @@ import {
 	Scope,
 	String as Str
 } from "effect"
-import { type CoverageMode, servingOf } from "#coverage.ts"
+import type { CoverageMode } from "#coverage.ts"
 import { cpuOf } from "#cpu.ts"
 import type { Oracle } from "#explore.ts"
 import { failureText } from "#failure.ts"
 import { stopwatch } from "#live.ts"
-import { type Property, type PropertyId, type PropertyKind, runNeedsOf } from "#property.ts"
+import { type PropertyId, type PropertyKind, runNeedsOf } from "#property.ts"
 import { PgCluster, type PgClusterShape } from "#resources/cluster.ts"
 import { collect, declaresTemplate } from "#resources/collect.ts"
 import { Resources } from "#resources/layer.ts"
@@ -48,7 +48,7 @@ import {
 	placesShared,
 	poolOf
 } from "#runner/pool.ts"
-import type { Reach, SearchRun, Verdict } from "#runner/protocol.ts"
+import type { Reach, Verdict } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
@@ -165,6 +165,31 @@ const workersOf = (stack: Stack, found: Discovered, conduct: Conduct): Workers =
 const labelOfWorkers = ([stack, coverage, conduct]: Workers): string =>
 	`${stack}/${coverage}/${conduct}`
 
+/**
+ * A pool's spec but its places, in the package at `root` under its config: workers on `stack` serving `coverage`,
+ * given the run needs' values `runs`, under the stack's flags; a run's pool of each kind of workers (runPackage) and a
+ * token's pool of one worker (replayToken) alike.
+ */
+const poolSpecOf = (
+	root: string,
+	config: RunnerConfig,
+	runs: PoolSpec["runs"],
+	stack: Stack,
+	coverage: CoverageMode
+): Omit<PoolSpec, "places"> => ({
+	entry: WORKER_ENTRY,
+	root,
+	cwd: root,
+	env: workerEnvironmentOf(config.environment, process.env),
+	compile: sharedStore,
+	execArgv: flagsOf(stack),
+	served: Option.none(),
+	coverage,
+	runs,
+	stall: needStallMillis,
+	bounding: "summed"
+})
+
 /** The flags a stack's workers run under: this process's, and the small stack's on top for the small stack. */
 const flagsOf = (stack: Stack): ReadonlyArray<string> => {
 	switch (stack) {
@@ -264,12 +289,6 @@ const namedIn = (
 		}
 		return Arr.filter(loaded, (found) => Arr.some(named, (argument) => names(argument, found)))
 	})
-
-/** The module part of an argument: an identity's module, or the argument, a module or a directory. */
-const moduleOfArgument = (argument: string): string => {
-	const parsed = argumentOf(argument)
-	return parsed.kind === "modules" ? parsed.text : parsed.pointed.module
-}
 
 /**
  * A package as a command loads it: its runner config, the properties the arguments name, in discovery order, one at
@@ -463,19 +482,8 @@ export const runPackage = (
 				: []
 			const pooling = yield* Effect.sync(() => process.cpuUsage())
 			/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
-			const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> => ({
-				entry: WORKER_ENTRY,
-				root: request.root,
-				cwd: request.root,
-				env: workerEnvironmentOf(config.environment, process.env),
-				compile: sharedStore,
-				execArgv: flagsOf(stack),
-				served: Option.none(),
-				coverage,
-				runs: values,
-				stall: needStallMillis,
-				bounding: "summed"
-			})
+			const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> =>
+				poolSpecOf(request.root, config, values, stack, coverage)
 			const pools = new Map<string, Pool>()
 			for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
 				const pool = yield* poolOf({ ...specOf(kind), places })
@@ -575,94 +583,57 @@ export const runPackage = (
 		}).pipe(Effect.scoped, collectedAround(config, request.root, declares))
 	})
 
+/** A token's replay: the id it names, its property's oracle (none stated for a stale token), and its verdict. */
+type Replayed = Readonly<{ id: string; oracle: Oracle; verdict: Verdict }>
+
 /**
- * The property a token's id names, loaded from its module under `root`, and a run of it on a pool of one worker under
- * the run's flags and services; none, with the module, when the module holds no such property.
+ * Replays one token on a pool of one worker, closed before it answers: the case it names, as it ran, under the run's
+ * flags and services. A token whose label is no property identity (load.ts pointedOf), or names a property its module
+ * does not hold, is stale, and loads no module or opens nothing for it.
  */
-const tokenPropertyOf = (
+export const replayToken = (
 	root: string,
-	id: string
-): Effect.Effect<
-	Readonly<{
-		module: string
-		found: Option.Option<Readonly<{ property: Property; run: SearchRun }>>
-	}>,
-	LoadFailed | PoolFailed,
-	Scope.Scope | NodeServices
-> =>
+	id: string,
+	token: string
+): Effect.Effect<Replayed, LoadFailed | PoolFailed, NodeServices> =>
 	Effect.gen(function* () {
-		const config = yield* configOf(root)
 		const named = runOfLabel(id)
-		const module = moduleOfArgument(named.id)
-		const loaded = yield* discover(root, [module])
-		const found = Arr.filter(loaded, (discovered) => discovered.id === named.id)
-		const values = yield* openedRuns(
-			runNeedsOf(Arr.map(found, (discovered) => discovered.property.needs)),
-			root,
-			needStallMillis
-		)
-		const pool = yield* poolOf({
-			entry: WORKER_ENTRY,
-			root,
-			cwd: root,
-			env: workerEnvironmentOf(config.environment, process.env),
-			compile: sharedStore,
-			places: placesOf(widthOf(1)),
-			execArgv: flagsOf(named.stack),
-			served: Option.none(),
-			coverage: servingOf(Arr.map(found, (discovered) => discovered.property.coverage)),
-			runs: values,
-			stall: needStallMillis,
-			bounding: "summed"
+		const stale = (why: string): Replayed => ({
+			id,
+			oracle: { kind: "unstated" },
+			verdict: {
+				kind: "failed",
+				finding: { kind: "stale", phase: "replayed", where: "the token", why, token }
+			}
 		})
-		return {
-			module,
-			found: Option.map(Arr.head(found), (discovered) => ({
-				property: discovered.property,
-				run: {
+		const pointed = pointedOf(named.id)
+		if (Option.isNone(pointed)) {
+			return stale(`${id} is no property identity`)
+		}
+		const loaded = yield* discover(root, [pointed.value.module])
+		const found = Arr.findFirst(loaded, (discovered) => discovered.id === named.id)
+		if (Option.isNone(found)) {
+			return stale(`${id} names no property of ${pointed.value.module}`)
+		}
+		const { property } = found.value
+		const config = yield* configOf(root)
+		const verdict = yield* Effect.gen(function* () {
+			const values = yield* openedRuns(runNeedsOf([property.needs]), root, needStallMillis)
+			const pool = yield* poolOf({
+				...poolSpecOf(root, config, values, named.stack, property.coverage),
+				places: placesOf(widthOf(1))
+			})
+			return yield* property.replay(
+				{
 					id,
 					seed: 0,
 					limits: runnerLimits,
 					evaluator: pool.evaluator,
 					reach: "full",
-					bestSoFar: (token: string) => Console.log(bestSoFarLineOf(id, token))
-				} as const
-			}))
-		}
+					bestSoFar: (best) => Console.log(bestSoFarLineOf(id, best))
+				},
+				token
+			)
+		}).pipe(Effect.scoped)
+		return { id, oracle: property.oracle, verdict }
 	})
-
-/** Replays one token on a pool of one worker: the case it names, as it ran, under the run's flags and services. */
-export const replayToken = (
-	root: string,
-	id: string,
-	token: string
-): Effect.Effect<
-	Readonly<{ id: string; oracle: Oracle; verdict: Verdict }>,
-	LoadFailed | PoolFailed,
-	Scope.Scope | NodeServices
-> =>
-	Effect.flatMap(tokenPropertyOf(root, id), ({ module, found }) =>
-		Option.match(found, {
-			onNone: () =>
-				Effect.succeed({
-					id,
-					oracle: { kind: "unstated" } as const,
-					verdict: {
-						kind: "failed",
-						finding: {
-							kind: "stale",
-							phase: "replayed",
-							where: "the token",
-							why: `${id} names no property of ${module}`,
-							token
-						}
-					} as const
-				}),
-			onSome: ({ property, run }) =>
-				Effect.map(property.replay(run, token), (verdict) => ({
-					id,
-					oracle: property.oracle,
-					verdict
-				}))
-		})
-	)

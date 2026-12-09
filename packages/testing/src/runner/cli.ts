@@ -222,28 +222,23 @@ const run = (selected: ReadonlyArray<string>) =>
 
 /** `replay <token>`: the one case the token names, printed as it ran; 1 unless it passed as its token says. */
 const replay = (args: ReadonlyArray<string>) =>
-	Effect.scoped(
-		Effect.gen(function* () {
-			const token = yield* Arr.head(args).pipe(
-				Effect.fromOption,
-				Effect.mapError(
-					() => "replay takes the token a failure printed: toolchain-test replay '<token>'"
-				)
+	Effect.gen(function* () {
+		const token = yield* Arr.head(args).pipe(
+			Effect.fromOption,
+			Effect.mapError(
+				() => "replay takes the token a failure printed: toolchain-test replay '<token>'"
 			)
-			const named = yield* Effect.mapError(replayOf(token), (unreadable) => unreadable.message)
-			const replayed = yield* replayToken(root, named.suite, token)
-			yield* Console.log(
-				Arr.join(
-					[
-						lineOf(replayed.id, replayed.oracle, replayed.verdict),
-						...failureLines(replayed.verdict)
-					],
-					"\n"
-				)
+		)
+		const named = yield* Effect.mapError(replayOf(token), (unreadable) => unreadable.message)
+		const replayed = yield* replayToken(root, named.suite, token)
+		yield* Console.log(
+			Arr.join(
+				[lineOf(replayed.id, replayed.oracle, replayed.verdict), ...failureLines(replayed.verdict)],
+				"\n"
 			)
-			return replayed.verdict.kind === "replayed" ? 0 : 1
-		})
-	)
+		)
+		return replayed.verdict.kind === "replayed" ? 0 : 1
+	})
 
 /** The commands, by name: each takes its arguments and answers its exit status. */
 /**
