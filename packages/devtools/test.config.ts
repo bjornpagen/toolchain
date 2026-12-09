@@ -72,6 +72,7 @@ export default defineRunner({
 		"src/oxlint/rules/no-plant.test.ts",
 		"src/oxlint/rules/single-permit-owners.test.ts",
 		"src/shared/git.test.ts",
+		"src/shared/repository.test.ts",
 		"src/shared/submodule-key.test.ts",
 		"src/workspace/banned-packages.test.ts",
 		"src/workspace/catalog-agreement.test.ts",

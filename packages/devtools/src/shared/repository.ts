@@ -36,7 +36,13 @@ export type TailwindApp = Readonly<{
 export class Repository extends Context.Service<
 	Repository,
 	Readonly<{
-		/** The workspace root: the nearest directory above the dev tools holding pnpm-workspace.yaml. */
+		/**
+		 * The workspace root: the root of the outermost workspace whose pnpm-workspace.yaml lists the working directory's
+		 * package among its own, as a consumer lists each package of a repository it vendors, whose install then links
+		 * the package and holds its tools; else the nearest pnpm-workspace.yaml's, so a nested workspace whose package no
+		 * outer one lists stays its own. The working directory's package is the nearest workspace's package it lies in:
+		 * one the globs select, or the root's own (repositoryAt).
+		 */
 		root: string
 		/**
 		 * The repository's own workspace packages' roots, in the order pnpm-workspace.yaml lists their globs: every package
@@ -97,26 +103,11 @@ export const isVendoredPath =
 const inspectionFailure = (subject: string) => (cause: unknown) =>
 	DevtoolFailure.make({ detail: `${subject} could not be read`, cause })
 
-/** The workspace root: the nearest directory at or above `directory` holding pnpm-workspace.yaml. */
-const workspaceRootFrom = (
-	directory: string
-): Effect.Effect<string, DevtoolFailure, FileSystem.FileSystem | Path.Path> =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const path = yield* Path.Path
-		const marker = path.join(directory, "pnpm-workspace.yaml")
-		if (yield* fs.exists(marker).pipe(Effect.mapError(inspectionFailure(marker)))) {
-			return directory
-		}
-		const parent = path.dirname(directory)
-		if (parent === directory) {
-			return yield* DevtoolFailure.make({
-				detail:
-					"No pnpm-workspace.yaml at or above the working directory: the dev tools run inside a pnpm workspace"
-			})
-		}
-		return yield* workspaceRootFrom(parent)
-	})
+/** The directories from `directory` up to the filesystem's root, nearest first. */
+const directoriesUp = (path: Path.Path, directory: string): Arr.NonEmptyReadonlyArray<string> => {
+	const parent = path.dirname(directory)
+	return parent === directory ? [directory] : [directory, ...directoriesUp(path, parent)]
+}
 
 /** What pnpm-workspace.yaml says about the workspace's packages: the globs that select them. */
 const WorkspaceManifest = Schema.Struct({ packages: Schema.Array(Schema.String) })
@@ -153,7 +144,7 @@ const packagesOf = (
 		const fs = yield* FileSystem.FileSystem
 		if (Str.includes("**")(glob) || Str.startsWith("!")(glob)) {
 			return yield* DevtoolFailure.make({
-				detail: `pnpm-workspace.yaml lists ${glob}; the dev tools read only dir/* and plain directory globs`
+				detail: `${root}/pnpm-workspace.yaml lists ${glob}; the dev tools read only dir/* and plain directory globs`
 			})
 		}
 		const candidates = Str.endsWith("/*")(glob)
@@ -173,6 +164,25 @@ const packagesOf = (
 				.exists(`${candidate}/package.json`)
 				.pipe(Effect.mapError(inspectionFailure(`${candidate}/package.json`)))
 		)
+	})
+
+/** A pnpm workspace: the directory holding its pnpm-workspace.yaml, and the package roots its globs select, in the
+ * order it lists them. */
+type Workspace = Readonly<{ root: string; selected: ReadonlyArray<string> }>
+
+/** The workspace whose pnpm-workspace.yaml `root` holds. */
+const workspaceAt = (
+	root: string
+): Effect.Effect<Workspace, DevtoolFailure, FileSystem.FileSystem> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const manifest = `${root}/pnpm-workspace.yaml`
+		const text = yield* fs
+			.readFileString(manifest)
+			.pipe(Effect.mapError(inspectionFailure(manifest)))
+		const globs = yield* workspaceGlobsOf(manifest, text)
+		const packagesPerGlob = yield* Effect.forEach(globs, (glob) => packagesOf(root, glob))
+		return { root, selected: Arr.flatten(packagesPerGlob) }
 	})
 
 const ComponentsConfig = Schema.fromJsonString(
@@ -287,27 +297,63 @@ const tailwindAppOf = (
 		})
 	})
 
-/** The repository, derived: its root from the working directory, never from where the dev tools sit, since a
- * repository vendors them (its vendor/toolchain is a workspace of its own); its own packages from pnpm-workspace.yaml,
- * a submodule's and a vendored tree's left out; its Tailwind apps from the packages holding components.json. */
-const derive = Effect.gen(function* () {
-	const fs = yield* FileSystem.FileSystem
-	const workingDirectory = yield* Effect.sync(() => process.cwd())
-	const root = yield* workspaceRootFrom(workingDirectory)
-	const manifest = `${root}/pnpm-workspace.yaml`
-	const text = yield* fs.readFileString(manifest).pipe(Effect.mapError(inspectionFailure(manifest)))
-	const globs = yield* workspaceGlobsOf(manifest, text)
-	const packagesPerGlob = yield* Effect.forEach(globs, (glob) => packagesOf(root, glob))
-	const selected = Arr.flatten(packagesPerGlob)
-	const packages = yield* ownPackagesUnder(root, selected)
-	const vendored = Arr.filter(selected, (directory) => !Arr.contains(packages, directory))
-	const packageApps = yield* Effect.forEach(packages, tailwindAppOf)
-	return { root, packages, vendored, apps: Arr.getSomes(packageApps) }
-})
-
 /**
- * The repository service, derived through Effect's FileSystem and Path, which are unstable, and so is it.
+ * The repository the dev tools run in from `workingDirectory`, derived: its root the outermost workspace that lists the
+ * working directory's package, else the nearest (Repository's root), never the first pnpm-workspace.yaml above a
+ * consumer-listed package nor where the dev tools sit, since a repository vendors them (its vendor/toolchain is a
+ * workspace of its own) and a consumer lists a vendored repository's packages among its own (edullm lists those of
+ * grizzle, which qti-pie vendors, and its install links them, grizzle's own workspace read by none of edullm's); its
+ * own packages from the root's pnpm-workspace.yaml, a submodule's and a vendored tree's left out; its Tailwind apps
+ * from the packages holding components.json. It is derived through Effect's FileSystem and Path, which are unstable,
+ * and so is it.
  *
  * @stability unstable
  */
-export const RepositoryLive = Layer.effect(Repository, derive)
+export const repositoryAt = (
+	workingDirectory: string
+): Effect.Effect<
+	Context.Service.Shape<typeof Repository>,
+	DevtoolFailure,
+	FileSystem.FileSystem | Path.Path
+> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const path = yield* Path.Path
+		const directories = directoriesUp(path, workingDirectory)
+		const roots = yield* Effect.filter(directories, (directory) => {
+			const marker = path.join(directory, "pnpm-workspace.yaml")
+			return fs.exists(marker).pipe(Effect.mapError(inspectionFailure(marker)))
+		})
+		if (!Arr.isReadonlyArrayNonEmpty(roots)) {
+			return yield* DevtoolFailure.make({
+				detail:
+					"No pnpm-workspace.yaml at or above the working directory: the dev tools run inside a pnpm workspace"
+			})
+		}
+		const [nearestRoot, ...above] = roots
+		const nearest = yield* workspaceAt(nearestRoot)
+		const member = Option.getOrElse(
+			Arr.findFirst(directories, (directory) => Arr.contains(nearest.selected, directory)),
+			() => nearest.root
+		)
+		const outer = yield* Effect.forEach(above, workspaceAt)
+		const { root, selected } = Option.getOrElse(
+			Arr.findLast(outer, (workspace) => Arr.contains(workspace.selected, member)),
+			() => nearest
+		)
+		const packages = yield* ownPackagesUnder(root, selected)
+		const vendored = Arr.filter(selected, (directory) => !Arr.contains(packages, directory))
+		const packageApps = yield* Effect.forEach(packages, tailwindAppOf)
+		return { root, packages, vendored, apps: Arr.getSomes(packageApps) }
+	})
+
+/**
+ * The repository service, derived from the process's working directory (repositoryAt), through Effect's FileSystem and
+ * Path, which are unstable, and so is it.
+ *
+ * @stability unstable
+ */
+export const RepositoryLive = Layer.effect(
+	Repository,
+	Effect.sync(() => process.cwd()).pipe(Effect.flatMap(repositoryAt))
+)
