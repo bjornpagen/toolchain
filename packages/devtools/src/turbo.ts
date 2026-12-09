@@ -28,7 +28,8 @@ import { runWidth, type TurboRun } from "#shared/threads.ts"
  * its working directory, one per directory it started in. A repository's scripts run their turbo through it. Its
  * arguments are parsed once, before anything runs (turboRunOf): the width and the directory are the wrapper's, so a
  * `--concurrency` (which turbo would run at, over the TURBO_CONCURRENCY its every task divides the machine by) or a
- * `--cwd` (another directory than the one whose repository keys the cache) among turbo's own arguments is refused; a
+ * `--cwd` (another directory than the one whose repository keys the cache) or a `--root-turbo-json` (a configuration
+ * other than the root's turbo.json, which the workspace gate checks) among turbo's own arguments is refused; a
  * run's width is its environment's TURBO_CONCURRENCY, or turbo's configured concurrency. It answers turbo's exit
  * status.
  */
@@ -46,6 +47,8 @@ const OwnArguments = Schema.TupleWithRest(Schema.Tuple([Schema.Literal("run"), S
 const OWNED_FLAGS = {
 	"--concurrency":
 		"its width: its environment's TURBO_CONCURRENCY, else turbo's configured concurrency, which it hands turbo and every task alike. Set TURBO_CONCURRENCY instead",
+	"--root-turbo-json":
+		"its configuration: the turbo.json at the repository's root, the one file the workspace gate holds to passing every variable a task needs and registering every root task (workspace/root-tasks.ts, workspace/pass-through.ts). Write the configuration there instead",
 	"--cwd":
 		"its directory: the one it starts in, whose repository's root keys the compile cache. Start it in that directory instead"
 } as const satisfies Readonly<Record<string, string>>

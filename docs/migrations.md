@@ -2,6 +2,16 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: turbo's one configuration is the root's turbo.json (2026-12-09)
+
+turbo reads a root `turbo.jsonc` where no `turbo.json` is, while the workspace gate's root-tasks and pass-through rules
+read `turbo.json` alone, so a repository configured by `turbo.jsonc` read as one that runs no turbo task. The gate now
+refuses a root `turbo.jsonc` (turbo-config, which no exception excuses), and toolchain-turbo refuses
+`--root-turbo-json` beside `--concurrency` and `--cwd`, so the root's `turbo.json` is the one configuration a run reads.
+
+Before you move `vendor/toolchain` past this section: nothing to do in grizzle, metis, qti-pie or edullm (each
+configures turbo by a root `turbo.json` or not at all, and no script passes `--root-turbo-json`).
+
 ## Consumer migration: toolchain-typecheck takes projects and two check flags alone (2026-12-09)
 
 toolchain-typecheck parses its arguments once, before anything runs, into the projects it checks and the flags each

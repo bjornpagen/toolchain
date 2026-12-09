@@ -22,7 +22,12 @@ import { deadPathFindings, listedPathsOf } from "#workspace/dead-paths.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
 import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeIn } from "#workspace/root-files.ts"
-import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-tasks.ts"
+import {
+	ROOT_MANIFEST,
+	rootTaskFindings,
+	TURBO_CONFIG,
+	turboConfigFindings
+} from "#workspace/root-tasks.ts"
 import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
 import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
@@ -43,7 +48,8 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * and its declaration, each holding its code alone (ts-only-extensions, workspace/extensions.ts), every oxlint override
  * glob, exception path and side-effect-free listing to naming a file (dead-paths), every root script named as a generic
  * turbo task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks),
- * turbo.json to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs
+ * turbo.json, the one configuration of turbo's at the root, no turbo.jsonc beside or instead of it (turbo-config),
+ * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs
  * (turbo-compile-cache), and pnpm's verified install, so no task's pnpm run verifies a vendored package's own workspace
  * (turbo-pnpm-verified, workspace/pass-through.ts), every TypeScript file under no workspace package to a path the root
  * tsconfig's include names, which the root's typecheck and its lint (`toolchain-oxlint-root`) both read, and the root's
@@ -220,6 +226,7 @@ const checkRepository = Effect.gen(function* () {
 			...extensions,
 			...testSystem,
 			...deadPaths,
+			...turboConfigFindings(root, files),
 			...rootTasks,
 			...passThrough,
 			...rootFiles,

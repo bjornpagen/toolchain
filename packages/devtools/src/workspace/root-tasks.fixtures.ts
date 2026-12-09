@@ -1,11 +1,12 @@
-import { boolean, element, type Gen } from "@bjornpagen/testing/gen"
+import { boolean, element, finite, type Gen } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, Option, Order } from "effect"
 import {
 	ROOT_TASK,
 	rootTaskFindings,
 	TOOLCHAIN_TURBO,
 	TURBO,
-	TURBO_CONFIG
+	TURBO_CONFIG,
+	TURBO_JSONC
 } from "#workspace/root-tasks.ts"
 
 /**
@@ -219,3 +220,8 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
 		...scriptFeatureOf(task)
 	])
 ]
+
+/** The root's turbo files a case holds, beside a package's own turbo.jsonc, which turbo reads as that package's. */
+export const turboFiles = finite((source) =>
+	source.draw(element([[], [TURBO_CONFIG], [TURBO_JSONC], [TURBO_CONFIG, TURBO_JSONC]] as const))
+)

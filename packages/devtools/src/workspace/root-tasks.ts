@@ -10,11 +10,44 @@ import type { WorkspaceFinding } from "#workspace/rules.ts"
  * unchecked: superstarter's root typecheck and oxlint ran in no `pnpm types` or `pnpm check` until its c8b40d1, and a
  * type error in a root config file passed the gate. The gate refuses such a script. A root script that runs turbo
  * itself is the entry point of its task, never a task turbo runs, and is left alone. A repository with no turbo.json
- * runs no turbo task, so it reads as a turbo.json of no tasks: no script is passed over and nothing is reported.
+ * runs no turbo task, so it reads as a turbo.json of no tasks: no script is passed over and nothing is reported. turbo
+ * reads a turbo.jsonc where no turbo.json is, which the gate refuses (turboConfigFindings), so turbo.json is the one
+ * configuration turbo can read at the root, and toolchain-turbo refuses `--root-turbo-json` (turbo.ts).
  */
 
 /** turbo's configuration, at the repository root. */
 export const TURBO_CONFIG = "turbo.json"
+
+/**
+ * The other name turbo reads the root's configuration by, turbo.json with comments, read where no turbo.json is: the
+ * gate reads turbo.json alone, so a repository configured by turbo.jsonc would read as one that runs no turbo task, its
+ * root tasks and its pass-through unchecked while turbo runs them (turbo 2.11.13, a probe: a task ran from a
+ * turbo.jsonc holding a comment, NODE_COMPILE_CACHE stripped in strict mode).
+ */
+export const TURBO_JSONC = "turbo.jsonc"
+
+/**
+ * The finding of a root turbo.jsonc, among the repository's files (by their path from the root): turbo's configuration
+ * is turbo.json, the one file the root-tasks and pass-through rules read, so a repository with no turbo configuration
+ * is one that runs no turbo task, and one with a turbo.jsonc fails the gate (turbo-config, which no exception
+ * excuses).
+ */
+export const turboConfigFindings = (
+	root: string,
+	files: ReadonlyArray<string>
+): ReadonlyArray<WorkspaceFinding<"turbo-config">> =>
+	Arr.contains(files, TURBO_JSONC)
+		? [
+				{
+					file: `${root}/${TURBO_JSONC}`,
+					line: 1,
+					column: 1,
+					rule: "turbo-config",
+					message: `turbo reads ${TURBO_JSONC} as its configuration, which the workspace gate never reads: its root tasks and the variables it passes every task go unchecked.`,
+					suggestion: `Write the configuration as ${TURBO_CONFIG}, JSON with no comment, and delete ${TURBO_JSONC}.`
+				}
+			]
+		: []
 
 /** The root package's manifest. */
 export const ROOT_MANIFEST = "package.json"

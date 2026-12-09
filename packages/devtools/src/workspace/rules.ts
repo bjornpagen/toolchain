@@ -57,7 +57,8 @@ type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
 /**
  * The workspace gate rules no exception excuses: the core lint set (workspace/core-lint.ts), the banned-packages law
  * (workspace/banned-packages.ts), the catalog agreement (workspace/catalog-agreement.ts), the components law
- * (workspace/tsgo-components.ts) and the vendoring rule (workspace/vendoring.ts). No exception names one, since
+ * (workspace/tsgo-components.ts), the vendoring rule (workspace/vendoring.ts) and turbo's one configuration, turbo.json
+ * at the root, the file the root-tasks and pass-through rules read (workspace/root-tasks.ts turboConfigFindings). No exception names one, since
  * Exceptions reads EXEMPTABLE_WORKSPACE_RULES alone.
  */
 const MANDATORY_WORKSPACE_RULES = [
@@ -65,7 +66,8 @@ const MANDATORY_WORKSPACE_RULES = [
 	"banned-packages",
 	"catalog-agreement",
 	"tsgo-components",
-	"vendoring"
+	"vendoring",
+	"turbo-config"
 ] as const
 
 type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]

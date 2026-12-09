@@ -2,7 +2,9 @@
  * toolchain-turbo parses its arguments once, before anything runs (turbo.ts turboRunOf): turbo's own, those before any
  * `--`, are `run` and at least one task or flag, none of them a flag that states what the wrapper decides, turbo run's
  * `--concurrency` (its width, which it hands turbo and every task alike as TURBO_CONCURRENCY) or `--cwd` (its
- * directory, whose repository's root keys the compile cache), in either spelling; what follows `--` is the tasks', the
+ * directory, whose repository's root keys the compile cache) or `--root-turbo-json` (its configuration, the root's
+ * turbo.json the workspace gate checks, where turbo would run one the gate never read; neon-r2 gate-model#7), in either
+ * spelling; what follows `--` is the tasks', the
  * wrapper's flags among it passed on untouched. A run it refuses exits 2 and starts no turbo; one it takes runs turbo
  * with every argument it was given, in order, and plans its width by a dry run of turbo's own arguments alone. Where it
  * handed turbo every argument unread, a `--concurrency=1` ran turbo one task at a time while each task divided the
@@ -20,7 +22,7 @@ import { Effect, Option } from "effect"
 import { argumentsOf, givens, ownOf, turboGiven } from "#turbo.fixtures.ts"
 
 export const turboArgumentsParsed = property.exhaust(givens, {
-	box: "toolchain-turbo given `run` alone or with a task and a flag of turbo's own, `--concurrency` or `--cwd` after them in either spelling or neither, and the tasks passed both owned flags after `--` or nothing",
+	box: "toolchain-turbo given `run` alone or with a task and a flag of turbo's own, `--concurrency`, `--root-turbo-json` or `--cwd` after them in either spelling or none, and the tasks passed every owned flag after `--` or nothing",
 	needs: { dir: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -45,7 +47,7 @@ export const turboArgumentsParsed = property.exhaust(givens, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "toolchain-turbo runs turbo with every argument it is given when turbo's own name `run` and a task or flag, and neither `--concurrency` nor `--cwd`, which it decides itself; it refuses any other run, exit 2, before turbo starts"
+		name: "toolchain-turbo runs turbo with every argument it is given when turbo's own name `run` and a task or flag, and none of `--concurrency`, `--root-turbo-json` and `--cwd`, which it decides itself; it refuses any other run, exit 2, before turbo starts"
 	},
 	kept: [],
 	kills: [
@@ -73,6 +75,13 @@ export const turboArgumentsParsed = property.exhaust(givens, {
 				'\t"--cwd":\n\t\t"its directory: the one it starts in, whose repository\'s root keys the compile cache. Start it in that directory instead"\n',
 			replacement: "",
 			why: "A `--cwd` passes unread, so turbo runs its tasks in another directory than the one whose repository's root keys the compile cache; the property fails for `--cwd`."
+		},
+		{
+			file: "packages/devtools/src/turbo.ts",
+			original:
+				'\t"--root-turbo-json":\n\t\t"its configuration: the turbo.json at the repository\'s root, the one file the workspace gate holds to passing every variable a task needs and registering every root task (workspace/root-tasks.ts, workspace/pass-through.ts). Write the configuration there instead",\n',
+			replacement: "",
+			why: "A `--root-turbo-json` passes unread, so turbo runs a configuration the workspace gate never checked, one that may pass no NODE_COMPILE_CACHE and register no root task; the property fails for `--root-turbo-json`."
 		},
 		{
 			file: "packages/devtools/src/turbo.ts",

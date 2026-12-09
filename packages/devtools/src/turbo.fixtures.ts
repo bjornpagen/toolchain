@@ -11,15 +11,15 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 /** What turbo's own arguments hold beside `run`: nothing, or a task and a flag of turbo's own. */
 const BESIDES = ["nothing", "task"] as const
 
-/** The flags of turbo run's that state what toolchain-turbo decides: its width and its directory. */
-const OWNED = ["--concurrency", "--cwd"] as const
+/** The flags of turbo run's that state what toolchain-turbo decides: its width, its configuration and its directory. */
+const OWNED = ["--concurrency", "--root-turbo-json", "--cwd"] as const
 
 /** How a flag is spelled: `--flag=value`, or `--flag value`. */
 const SPELLINGS = ["equals", "apart"] as const
 
 /**
  * A case: what turbo's own arguments hold beside `run`; a flag among them that states what toolchain-turbo decides,
- * spelled either way, or none; and whether the tasks are passed arguments after `--`, both owned flags among them.
+ * spelled either way, or none; and whether the tasks are passed arguments after `--`, every owned flag among them.
  */
 type Given = Readonly<{
 	beside: (typeof BESIDES)[number]
@@ -51,7 +51,9 @@ export const ownOf = (given: Given): ReadonlyArray<string> => [
 /** The arguments toolchain-turbo is given in a case: turbo's own, and the tasks' after `--`, when they are passed any. */
 export const argumentsOf = (given: Given): ReadonlyArray<string> => [
 	...ownOf(given),
-	...(given.passed ? ["--", "--concurrency=2", "--cwd=elsewhere"] : [])
+	...(given.passed
+		? ["--", "--concurrency=2", "--root-turbo-json=elsewhere.json", "--cwd=elsewhere"]
+		: [])
 ]
 
 /** The variables naming the files the stub writes: every invocation's arguments, its dry run's, and its run's. */
