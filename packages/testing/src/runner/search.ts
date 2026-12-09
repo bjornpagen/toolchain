@@ -500,10 +500,7 @@ const witnessOf = (
 					? isolated(
 							run,
 							origin,
-							Arr.map(listed.cases, (order, place) => ({
-								where: sent.whereAt(place),
-								order: { ...order, keep: "tape" }
-							})),
+							Arr.map(listed.cases, (order, place) => ({ where: sent.whereAt(place), order })),
 							ended,
 							`a series of ${listed.cases.length} ${sent.series.from.kind === "sketches" ? "sketches" : "cases"} its process drew itself`
 						)
@@ -533,21 +530,23 @@ type Witnessed =
 
 /**
  * A case its isolation runs alone, where its search names it: drawn by a known chooser, or one of a series' as its
- * process listed it, as an order alone, its tape kept, printed only should it fail.
+ * process listed it, as an order alone, keeping nothing (a failing or hung case gives its tape back whatever it keeps),
+ * printed only should it fail.
  */
 type Isolating = Readonly<{ where: string; order: CaseOrder }>
 
 /** A drawn case as its isolation runs it. */
 const isolatingOf = (run: SearchRun, draw: Draw): Isolating => ({
 	where: draw.where,
-	order: orderOf(run, draw, plainly("tape"))
+	order: orderOf(run, draw, plainly("nothing"))
 })
 
 /**
- * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order, or fails
- * otherwise first: its finding as run alone, where it is (findingOf), one that ends `ended` named by its chooser. Cases
- * that all pass, or end some other way that names nothing, leave the case unnamed, why said: the one way a case of a
- * search goes without a token.
+ * The first case among `cases` that does not pass when each runs alone in a unit of its own, all sent at once as one
+ * round and judged in order: its finding as run alone, where it is (findingOf), whatever way it ended, one that ends
+ * `ended` again named by its chooser. Cases that all pass leave the case unnamed, why said: the one way a case of a
+ * search goes without a token. An evaluation that gives back fewer results than cases, none of them stopping it, is a
+ * defect of its evaluator.
  */
 const isolated = (
 	run: SearchRun,
@@ -557,32 +556,33 @@ const isolated = (
 	among: string
 ): Effect.Effect<Witnessed> =>
 	Effect.gen(function* () {
-		for (const [at, { where, order }] of cases.entries()) {
-			const result = yield* Effect.map(
-				run.evaluator.evaluate([[order]], stops, cases.length - 1 - at),
-				(batches) => Arr.head(Arr.flatten(batches))
+		const batches = yield* run.evaluator.evaluate(
+			Arr.map(cases, ({ order }) => [order]),
+			stops,
+			0
+		)
+		const results = Arr.flatten(batches)
+		for (const [{ where, order }, result] of Arr.zip(cases, results)) {
+			const found = yield* findingOf(run, result, {
+				...origin,
+				where,
+				drawn: order.drawn,
+				sent: { kind: "alone", chooser: order.chooser }
+			})
+			if (Option.isSome(found)) {
+				return { kind: "found", finding: found.value }
+			}
+		}
+		if (results.length < cases.length) {
+			return yield* Effect.die(
+				`${run.id}: ${among}, run again each alone, came back with ${results.length} results of ${cases.length} cases`
 			)
-			if (Option.isNone(result)) {
-				continue
-			}
-			const outcome = result.value.outcome
-			if (outcome.kind === ended || outcome.kind === "failed" || outcome.kind === "hung") {
-				const found = yield* findingOf(run, result.value, {
-					...origin,
-					where,
-					drawn: order.drawn,
-					sent: { kind: "alone", chooser: order.chooser }
-				})
-				if (Option.isSome(found)) {
-					return { kind: "found", finding: found.value }
-				}
-			}
 		}
 		return {
 			kind: "witness",
 			witness: {
 				kind: "unnamed",
-				why: `it ended ${ended} among ${among}, and run again one case at a time, ${cases.length} cases, none ended so`
+				why: `it ended ${ended} among ${among}, and run again each alone, ${cases.length} cases, all passed`
 			}
 		}
 	})

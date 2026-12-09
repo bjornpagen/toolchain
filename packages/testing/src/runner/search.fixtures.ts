@@ -1385,12 +1385,51 @@ const passedWhereLosing = (result: CaseResult): CaseResult =>
 			}
 		: result
 
+/** The need a planted case run alone cannot have where it died of LOSES (unopenedWhereLosing). */
+const UNOPENED = "the planted need"
+
+/** A case's result as a series-alone loser whose need fails alone gives back a case run alone: unopened where it died of LOSES. */
+const unopenedWhereLosing = (result: CaseResult): CaseResult =>
+	losing(result)
+		? { ...result, outcome: { kind: "unopened", need: UNOPENED, message: LOSES } }
+		: result
+
 /**
  * Which units of a planted search lose their worker where a case dies of LOSES: every unit, a case its search sends alone
  * and a series alike, so a case lost in a series is lost again run alone; or a series alone, a case of which, run
- * alone, passes, as a loss that the case alone does not make (another case's leftovers, the machine's) does.
+ * alone, passes, as a loss that the case alone does not make (another case's leftovers, the machine's) does, or cannot
+ * have a need's resource, as a case alone whose need no longer opens (its database gone with the lost worker) cannot.
  */
-export type Losing = "every unit" | "a series alone"
+export type Losing = "every unit" | "a series alone" | "a series alone, its need unopened alone"
+
+/** How a case run alone ends where `units` lose their worker. */
+const aloneUnder = (units: Losing): ((result: CaseResult) => CaseResult) => {
+	switch (units) {
+		case "every unit":
+			return lostWhereLosing
+		case "a series alone":
+			return passedWhereLosing
+		case "a series alone, its need unopened alone":
+			return unopenedWhereLosing
+	}
+}
+
+/**
+ * What a planted loss's search finds where `units` lose their worker: lost, named by a token whose replay loses its
+ * worker again; lost and unnamed, its series' case passing alone; or the case's unopened need, as its isolation found it.
+ */
+export const lossNamedUnder = (
+	units: Losing
+): Readonly<{ finding: "lost" | "unopened"; witness: string; replayed: string }> => {
+	switch (units) {
+		case "every unit":
+			return { finding: "lost", witness: "token", replayed: "lost" }
+		case "a series alone":
+			return { finding: "lost", witness: "unnamed", replayed: "no token" }
+		case "a series alone, its need unopened alone":
+			return { finding: "unopened", witness: "none", replayed: "no token" }
+	}
+}
 
 /** Where a planted loss is searched for: the floor stream's cases, sent alone; the rotating stream's series; an exhaustion's. */
 export type LossAt = "the floor" | "the rotating stream" | "an exhaustion"
@@ -1406,7 +1445,13 @@ export const lossShapes: Gen<LossShape> = (source) => {
 		losing:
 			at === "the floor"
 				? "every unit"
-				: source.draw(element(["every unit", "a series alone"] as const))
+				: source.draw(
+						element([
+							"every unit",
+							"a series alone",
+							"a series alone, its need unopened alone"
+						] as const)
+					)
 	}
 }
 
@@ -1433,7 +1478,8 @@ const losingExhausted: Property = property.exhaust(finite(int(0, 9)), {
 
 /**
  * A planted loss searched for as `shape` says, and its token, where its finding names one, replayed on the same losing
- * evaluator: the finding's kind and witness, and the replay's finding's kind.
+ * evaluator: the finding's kind and witness, the replay's finding's kind, and how many rounds of cases the search sent
+ * its evaluator one at a time (Evaluator evaluate), its isolation's alone, since its streams and space are series.
  */
 export const lossSearched = (shape: LossShape) =>
 	Effect.gen(function* () {
@@ -1449,13 +1495,16 @@ export const lossSearched = (shape: LossShape) =>
 						: "full"
 		}
 		const evaluator = yield* widthEvaluator(inner, run.width, run.stall)
-		const alone = shape.losing === "every unit" ? lostWhereLosing : passedWhereLosing
+		const alone = aloneUnder(shape.losing)
+		let rounds = 0
 		const loser: Evaluator = {
 			...evaluator,
 			evaluate: (batches, stop, ahead) =>
-				Effect.map(
-					evaluator.evaluate(batches, (result) => stop(alone(result)), ahead),
-					Arr.map(Arr.map(alone))
+				Effect.sync(() => {
+					rounds += 1
+				}).pipe(
+					Effect.andThen(evaluator.evaluate(batches, (result) => stop(alone(result)), ahead)),
+					Effect.map(Arr.map(Arr.map(alone)))
 				),
 			series: (orders, ahead) =>
 				Effect.map(
@@ -1479,6 +1528,7 @@ export const lossSearched = (shape: LossShape) =>
 			bestSoFar: unwritten
 		}
 		const verdict = yield* inner.search(searchRun)
+		const searched = rounds
 		const finding = verdict.kind === "failed" ? Option.some(verdict.finding) : Option.none()
 		const witness = Option.flatMap(finding, (found) =>
 			found.kind === "lost" ? Option.some(found.witness) : Option.none()
@@ -1495,7 +1545,8 @@ export const lossSearched = (shape: LossShape) =>
 		return {
 			finding: Option.match(finding, { onNone: () => verdict.kind, onSome: (found) => found.kind }),
 			witness: Option.match(witness, { onNone: () => "none", onSome: (named) => named.kind }),
-			replayed
+			replayed,
+			rounds: searched
 		}
 	})
 

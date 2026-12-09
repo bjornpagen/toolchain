@@ -111,6 +111,7 @@ import {
 	widthSketches,
 	witnessLimits,
 	witnessRun,
+	lossNamedUnder,
 	lossSearched,
 	lossShapes,
 	batchLossNamed,
@@ -1198,11 +1199,13 @@ export const ownBudget = property.explore(
 
 /**
  * Every case finding names its case (protocol.ts Witness): a case its worker was lost on, which gave no tape back, is
- * named by the chooser that drew it, a floor case's by its order's, a series' case by running the series' cases one at
- * a time (runner/search.ts isolated), the one it loses its worker again named so; its token, replayed, loses its worker
- * again. A series' case that, alone, loses none is named by no token, and its finding says why. The planted searches
- * stand a worker's loss for a case that dies of a planted defect (search.fixtures.ts lossSearched): lost wherever its
- * unit ran, or in a series alone. Oracle: the specification, over each finding and its token's replay.
+ * named by the chooser that drew it, a floor case's by its order's, a series' case by running the series' cases each
+ * alone, all in one round (runner/search.ts isolated), the first that does not pass its finding: the one it loses its
+ * worker again named so, its token, replayed, losing its worker again, and one whose need no longer opens unopened. A
+ * series' case that, alone, passes is named by no token, and its finding says why. The planted searches stand a
+ * worker's loss for a case that dies of a planted defect (search.fixtures.ts lossSearched): lost wherever its unit ran,
+ * or in a series alone, passing alone or its need unopened alone. Oracle: the specification, over each finding, its
+ * token's replay, and the one round the search sends its isolation in.
  */
 export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(lossShapes), {
 	box: "a planted case lost on the floor stream, on the rotating stream or in an exhaustion, lost again run alone or not",
@@ -1210,16 +1213,11 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 	situations: [],
 	check: () => (shape) =>
 		Effect.map(lossSearched(shape), (seen) =>
-			assert.deepEqual(
-				seen,
-				shape.losing === "every unit"
-					? { finding: "lost", witness: "token", replayed: "lost" }
-					: { finding: "lost", witness: "unnamed", replayed: "no token" }
-			)
+			assert.deepEqual(seen, { ...lossNamedUnder(shape.losing), rounds: 1 })
 		),
 	oracle: {
 		kind: "specification",
-		name: "a lost case's finding names it by a token that, replayed, loses its worker again, or says why it names none: a series' case that alone loses no worker"
+		name: "a lost case's finding names it by a token that, replayed, loses its worker again, or is the finding of the case alone, or says why it names none: a series' case that alone passes; its isolation one round"
 	},
 	kept: [],
 	kills: [
@@ -1243,14 +1241,30 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 			original: '\t\tcase "chooser":\n\t\t\treturn chooserSpecOf(replayed.chooser)\n',
 			replacement: '\t\tcase "chooser":\n\t\t\treturn { kind: "simplest" }\n',
 			why: "A chooser token's case is drawn by the simplest chooser, not its own, so its replay runs another case; the property fails on the floor's case."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original:
+				'\t\t\tif (Option.isSome(found)) {\n\t\t\t\treturn { kind: "found", finding: found.value }\n',
+			replacement:
+				'\t\t\tif (Option.isSome(found) && found.value.kind !== "unopened") {\n\t\t\t\treturn { kind: "found", finding: found.value }\n',
+			why: "An isolated case whose need no longer opens is passed over, as before (neon tc-runner2.3 #3), so the series' loss goes unnamed where its finding is the case's unopened need; the property fails where a series' case alone is unopened."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original:
+				"\t\tconst batches = yield* run.evaluator.evaluate(\n\t\t\tArr.map(cases, ({ order }) => [order]),\n\t\t\tstops,\n\t\t\t0\n\t\t)\n",
+			replacement:
+				"\t\tconst batches = Arr.flatten(\n\t\t\tyield* Effect.forEach(cases, ({ order }) => run.evaluator.evaluate([[order]], stops, 0))\n\t\t)\n",
+			why: "A series' cases are isolated each in an evaluation of its own, one round a case, as before (neon tc-runner2.3 #3); the property fails where a series' loss is isolated, in more than one round."
 		}
 	]
 })
 
 /**
  * A case lost among a batch's cases is named as it is sent alone: a unit its worker was lost on answers every case of
- * its batch lost (protocol.ts doneWith), so its search runs each of the batch's cases alone in turn (runner/search.ts
- * isolated) and names the one that loses its worker again, at its own place and by its own chooser, whichever case of
+ * its batch lost (protocol.ts doneWith), so its search runs each of the batch's cases alone (runner/search.ts
+ * isolated) and names the first that loses its worker again, at its own place and by its own chooser, whichever case of
  * the batch was read first. The planted search's case dies of a planted defect at half its values, which loses its
  * unit (search.fixtures.ts batchLossNamed): kept after a passing kept case, or drawn on the floor stream. Oracle: the
  * specification, the same search with one case to an evaluation, which names its lost case by its chooser.
@@ -1283,8 +1297,8 @@ export const aBatchedLossIsNamedAsAlone = property.exhaust(finite(batchLossShape
 		},
 		{
 			file: "packages/testing/src/runner/search.ts",
-			original: "\t\t\t\t\t...origin,\n\t\t\t\t\twhere,\n",
-			replacement: "\t\t\t\t\t...origin,\n",
+			original: "\t\t\t\t...origin,\n\t\t\t\twhere,\n",
+			replacement: "\t\t\t\t...origin,\n",
 			why: "A case its isolation meets is named where the case read first is, as before, so a loss of the second kept case is reported at the first's place; this property fails."
 		},
 		{
