@@ -84,6 +84,8 @@ import {
 	statedHelpers,
 	storageDirectory,
 	storyJudged,
+	unwatchedReadingsOf,
+	unwatchedReads,
 	waitingCase,
 	waitingThreads,
 	waitingWindowOf,
@@ -171,9 +173,9 @@ export const anEarlierChildIsNoneOfTheWork = property.exhaust(finite(lateStarts)
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\tconst since = bootMillisAgo(now - wall)\n",
+			original: "\t\tsince: bootMillisAgo(now - wall),\n",
 			replacement:
-				'\tconst since = Option.map(statAt("/proc/self/stat"), (stat) => BootMillis.make(stat.started + (wall - performance.timeOrigin)))\n',
+				'\t\tsince: Option.map(statAt("/proc/self/stat"), (stat) => BootMillis.make(stat.started + (wall - performance.timeOrigin))),\n',
 			why: "The work's beginning placed on the boot clock through the process's time origin lands as early as its Node began late, so a child started before the work counts all of its CPU as the work's; the property fails."
 		}
 	]
@@ -202,7 +204,7 @@ export const aWorkIsHeldByItsLastWaitBetweenTwo = property.exhaust(waitSteps, {
 						})
 				}
 			})
-			const holding = readingOf(work, 0).holding
+			const holding = readingOf(work, work.effort(), 0).holding
 			Arr.forEach(opened, (id) => {
 				leaveWait(0, id)
 			})
@@ -693,8 +695,8 @@ export const aWorkersHelperMovesItsWatch = property.exhaust(finite(helperBurns),
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\treturn effortOf(worker(), [spawned, serving, helpedBy])\n",
-			replacement: "\t\t\treturn effortOf(worker(), [spawned, serving])\n",
+			original: "\t\t\treturn effortOf(main, [spawned, serving, helpedBy])\n",
+			replacement: "\t\t\treturn effortOf(main, [spawned, serving])\n",
 			why: "The pool's watch of a worker reads none of its needs' helpers' work, so it ends a worker whose case waits on its stage's server as silent; the property fails."
 		},
 		{
@@ -785,17 +787,90 @@ export const aGuardsReadingsAreNoneOfItsWork = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/runner/backends.ts",
-				original: "\t\tconst tree = observed(ledger, pids)\n",
+				original: "\t\tconst tree = observedRead(pids)\n",
 				replacement: "\t\tconst tree = pids()\n",
 				why: "A guard's walk of its tree for the backends it serves counts as the case's work, as it did; the property fails."
 			},
 			{
 				file: "packages/testing/src/runner/work.ts",
 				original:
-					"\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() =>\n\t\t\t\t\t\tnew Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n\t\t\t\t)\n",
+					"\t\t\t\tEffect.sync(() =>\n\t\t\t\t\tobservedRead(() => ({\n\t\t\t\t\t\teffort: effortAt(main),\n\t\t\t\t\t\tcounted: new Set([\n\t\t\t\t\t\t\t...backends(treeOf(descendants())).members,\n",
 				replacement:
-					"\t\t\t\tconst counted = new Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n",
+					"\t\t\t\tEffect.sync(() =>\n\t\t\t\t\t((observe: () => Refreshed) => observe())(() => ({\n\t\t\t\t\t\teffort: effortAt(main),\n\t\t\t\t\t\tcounted: new Set([\n\t\t\t\t\t\t\t...backends(treeOf(descendants())).members,\n",
 				why: "A guard's refresh of its tree's backends and helpers counts as the case's work, as it did; the property fails."
+			}
+		]
+	}
+)
+
+/**
+ * A guard's readings of its work are none of its work in a process no watchdog runs in, as in a watched case's
+ * (aGuardsReadingsAreNoneOfItsWork): a program of the checkout's that starts no watchdog (work.fixtures.ts
+ * unwatchedReadingsOf, from Checkout.dir, so a mutant of runner/work.ts reaches it on disk) refreshes and reads an idle
+ * work of its own a hundred times, or makes a thousand works where that work began, as a guard makes the work it
+ * judges (runner/work.ts ownWork), and the work it read grows, beyond what it grows by over the same wall time again
+ * unread, by less than READING_SHARE of the CPU its main thread spent on them. Kept by the watchdog alone, as they were,
+ * the readings of a guard no watched case held were the work's: a fresh worker's judge of its first need (runner/
+ * opening.ts judgedGroup) counted its own making of the work, its first refresh and its reading as the open ended,
+ * 1.8 ms at the median, against the 0.3 ms the open of @bjornpagen/testing/calls callCounting spent of its budget of
+ * 1 ms, and 30 of 32 such opens on fresh caches at grizzle b24548b2 failed (lane S-RUNNER, 2026-12-09). Oracle: the
+ * specification, over the main thread's own CPU.
+ */
+export const aGuardsReadingsAreNoneOfItsWorkWhereNoWatchdogRuns = property.exhaust(
+	finite(unwatchedReads),
+	{
+		box: "a program no watchdog runs in refreshing and reading an idle work a hundred times, or making a thousand works",
+		needs: { checkout: Checkout.dir },
+		situations: [],
+		check:
+			({ checkout }) =>
+			(reads) =>
+				Effect.gen(function* () {
+					const dir = yield* checkout
+					const seen = yield* unwatchedReadingsOf(dir, reads)
+					assert.deepEqual(
+						{
+							watched: seen.watched,
+							counted:
+								seen.beyond < seen.reading * READING_SHARE
+									? "less than the share of its readings"
+									: `${seen.beyond.toFixed(1)} ms beyond its unread growth, of ${seen.reading.toFixed(1)} ms of readings`
+						},
+						{ watched: false, counted: "less than the share of its readings" }
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "the work a guard reads grows by none of the CPU its own readings and its making take, whether or not a watchdog runs"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/cpu.ts",
+				original:
+					"\t\tledger.spent = cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))\n",
+				replacement:
+					"\t\tledger.spent = globalThis.bjornpagenTestingWatchdog === undefined ? ledger.spent : cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))\n",
+				why: "A guard's readings are left out of its work only where a watchdog runs, as they were; the property fails on both."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "\t\tobservingCpu()\n",
+				replacement: "\t\tnoCpu\n",
+				why: "The process's own CPU leaves out its watchdog's alone, not its observing; the property fails on both."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "\tconst { since, began } = observedRead(begun)\n",
+				replacement: "\tconst { since, began } = begun()\n",
+				why: "A work's making reads /proc as the work's own, as it did; the property fails on the beginnings."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original: "Effort =>\n\t\tobservedRead(() => {\n\t\t\tconst procs = descendants()\n",
+				replacement:
+					"Effort =>\n\t\t((observe: () => Effort) => observe())(() => {\n\t\t\tconst procs = descendants()\n",
+				why: "A reading's walk of the work's tree counts as the work's; the property fails on the refreshes and readings."
 			}
 		]
 	}
@@ -829,8 +904,8 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\t\t\tcpu: cpuPlus(ownUsage(), reapedSince(mark)),\n",
-			replacement: "\t\t\t\tcpu: cpuPlus(ownUsage(), reapedSince(0)),\n",
+			original: "\t\tconst cpu = cpuPlus(ownUsage(), reapedSince(mark))\n",
+			replacement: "\t\tconst cpu = cpuPlus(ownUsage(), reapedSince(0))\n",
 			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
 		},
 		{

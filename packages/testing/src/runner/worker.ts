@@ -36,6 +36,7 @@ import { needStallMillis } from "#runner/limits.ts"
 import { configOf, pointedOf, propertyAt } from "#runner/load.ts"
 import {
 	guardChildren,
+	guardChildrenSettled,
 	guardCollecting,
 	guardDrain,
 	guardRunnerOwn,
@@ -218,6 +219,7 @@ const main = Effect.gen(function* () {
 		asInfrastructure,
 		Effect.map((built) => runner.pipe(Context.merge(built), Context.add(RunValues, runValues)))
 	)
+	guardChildrenSettled()
 	const cache = yield* needCacheOf(services, needStallMillis)
 	const stopped = stoppedOf()
 	const perception = yield* perceptionOf

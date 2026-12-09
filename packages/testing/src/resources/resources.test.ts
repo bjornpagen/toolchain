@@ -1960,6 +1960,13 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 			why: "The CPU carrying a backend's wait is no move, as a statement was its client's silence: a case whose statement waits behind a lock another session holds while it works is stalled, as RECORDS-ATTACH's live cases were judged hung behind SSI waits (2026-11-21: 25 ms of CPU over 60 s); the property fails, the locked read judged: a reading of the real work, its carriers named off its server, where work.test.ts othersMoveTheWork's synthetic readings never reach the line (GATE5's kill census at f1e6c800: survived)."
 		},
 		{
+			file: "packages/testing/src/runner/work.ts",
+			original:
+				"\t\t\t\t\t\tcounted: new Set([\n\t\t\t\t\t\t\t...backends(treeOf(descendants())).members,\n\t\t\t\t\t\t\t...helping(helpersLive()).members\n\t\t\t\t\t\t])\n",
+			replacement: "\t\t\t\t\t\tcounted: new Set<string>()\n",
+			why: "A carrier counts only from the first reading that sees it, so a carried wait shows no progress in the window its carrier is first named in, and a case whose statement waits behind a working holder just after a reading is judged stalled; the property fails."
+		},
+		{
 			file: "packages/testing/src/pg/session.ts",
 			original:
 				"\t\tWHERE blockers.waiter = asked.pid AND h.state = 'active' AND h.wait_event_type IS DISTINCT FROM 'Lock'\n",
@@ -2102,7 +2109,7 @@ export const carriedFromItsNaming = property.exhaust(finite(int(1, 2)), {
 						),
 						awaitFact
 					)
-					const carried = readingOf(work, work.began.wall).carried
+					const carried = readingOf(work, work.effort(), work.began.wall).carried
 					const superuser = yield* cluster.superuser(clone.member, clone.name)
 					yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
 						holderPid
@@ -2122,16 +2129,7 @@ export const carriedFromItsNaming = property.exhaust(finite(int(1, 2)), {
 		name: "the holder's own CPU off /proc, read at the work's first ask and again a quarter second of it later: the work's carried CPU holds it"
 	},
 	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/runner/work.ts",
-			original:
-				'\t\t},\n\t\trefresh: Effect.andThen(\n\t\t\trefreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),\n\t\t\tEffect.sync(() => {\n\t\t\t\tconst counted = observedRead(\n\t\t\t\t\t() =>\n\t\t\t\t\t\tnew Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])\n\t\t\t\t)\n\t\t\t\tobserversTold()\n\t\t\t\treturn counted\n\t\t\t})\n\t\t)\n',
-			replacement:
-				'\t\t},\n\t\trefresh: Effect.as(\n\t\t\trefreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),\n\t\t\tnew Set<string>()\n\t\t)\n',
-			why: "A carrier counts only from the first reading that sees it, so a carried wait shows no progress in the window its carrier is first named in, and a case whose statement waits behind a working holder just after a reading is judged stalled; the property fails."
-		}
-	]
+	kills: []
 })
 
 /**
@@ -2183,7 +2181,7 @@ export const aFreshCarrierCountsFromItsNaming = property.exhaust(finite(int(1, 2
 					)
 					const named = yield* backendCpuOf(holderPid)
 					yield* work.refresh
-					const carried = readingOf(work, work.began.wall).carried
+					const carried = readingOf(work, work.effort(), work.began.wall).carried
 					const after = yield* backendCpuOf(holderPid)
 					const superuser = yield* cluster.superuser(clone.member, clone.name)
 					yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [

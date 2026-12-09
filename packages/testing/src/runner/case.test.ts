@@ -474,10 +474,8 @@ export const unopenedOnce = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/opening.ts",
-				original:
-					"\t\tconst judge = yield* Effect.forkDetach(overrun(work, bound), { startImmediately: true })",
-				replacement:
-					"\t\tconst judge = yield* Effect.forkDetach(Effect.never, { startImmediately: true })",
+				original: "\t\tconst judge = yield* overrun(work, bound).pipe(forkObserved)\n",
+				replacement: "\t\tconst judge = yield* Effect.never.pipe(forkObserved)\n",
 				why: "A need's open is judged only as it ends, on its CPU: one that never ends holds its process forever, and one that stalls past its stall window and then ends opens instead of failing its property; the stalling need's property passes, and this property fails."
 			}
 		]

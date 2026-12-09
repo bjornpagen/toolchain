@@ -4,7 +4,13 @@
  * changes the mode it counts in (coverage.ts). A call before the count that earns its function's tier-up, which a
  * session started after it counts twice, is counted once. And a run (runner/run.ts runPackage, over a package planted
  * by calls.fixtures.ts routedRunRoot) gives such a property workers that count calls, a guided one workers that count
- * blocks and any other workers that count nothing, so only a property that counts calls pays for counting them.
+ * blocks and any other workers that count nothing, so only a property that counts calls pays for counting them; on a
+ * fresh worker its callCounting opens within its budget of 1 ms, its worker's trace reader thread booted before any
+ * need opens (runner/observe.ts guardChildrenSettled), its group's judge observing in every slice it runs (cpu.ts
+ * forkObserved, runner/opening.ts judgedGroup) and each reading's CPU read before the reading's refresh (runner/work.ts
+ * Refreshed), where at toolchain cc7ac44 each of 3 replays failed it unopened, judged at 3.3 to 7.7 ms. That the judge's
+ * slices are observing is held exactly by cpu.test.ts, since a judge's readings land in a need's open only as the
+ * worker's timing lets them.
  * Oracle: specification, stated per property.
  */
 import { Array as Arr, Effect } from "effect"
@@ -94,6 +100,12 @@ export const aPropertyCountsCallsOnWorkersThatCountThem = property.exhaust(
 		},
 		kept: [],
 		kills: [
+			{
+				file: "packages/testing/src/runner/worker.ts",
+				original: "\tguardChildrenSettled()\n",
+				replacement: "",
+				why: "A fresh worker opens its first needs while its trace reader thread still boots, 7 to 10 ms of CPU its judge counts, so callCounting's open (budget 1 ms) fails unopened, as at toolchain cc7ac44; the counting property fails."
+			},
 			{
 				file: "packages/testing/src/runner/run.ts",
 				original: "\tfound.property.coverage,",

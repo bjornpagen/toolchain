@@ -1,6 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Effect, Option, Record as Rec, Result, String as Str } from "effect"
-import { type Cpu, cpuMinus, cpuPlus, noCpu, threadUsageNow } from "#cpu.ts"
+import { observedRead } from "#cpu.ts"
 import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
 
 /**
@@ -456,22 +456,6 @@ const serversOf = (ledger: BackendLedger, tables: SocketTables): Servers => {
 	}
 }
 
-/**
- * `read`'s value, the CPU the main thread spent on it counted as the process's observing (observedCpu), which no
- * case spends: the socket tables' parse and a walk of the servers' children read no case's work, and counted as a
- * case's they read as its progress (a stall never whole) and spent its budget. Kept by the process itself, whether or
- * not a watchdog runs in it, so a guard outside a watched case subtracts it too.
- */
-const observed = <A>(ledger: BackendLedger, read: () => A): A => {
-	const before = threadUsageNow()
-	const value = read()
-	ledger.observed = cpuPlus(ledger.observed, cpuMinus(threadUsageNow(), before))
-	return value
-}
-
-/** The CPU (ms, both ways: cpu.ts Cpu) this process has spent reading the backends around it (observed): no case's. */
-export const observedCpu = (): Cpu => ledgerOf().observed
-
 /** A backend: its pid, its start (so a pid used again is another), and its postmaster. */
 type Backend = Readonly<{ pid: string; started: string; postmaster: string }>
 
@@ -500,7 +484,6 @@ export type BackendLedger = {
 	servers: Map<string, ReadonlyArray<Carriers>>
 	carried: Map<string, ReadonlyMap<string, ReadonlyArray<string>>>
 	observers: Set<string>
-	observed: Cpu
 	scans: number
 }
 
@@ -517,7 +500,6 @@ export const ledgerAt = (root: string): BackendLedger => ({
 	servers: new Map(),
 	carried: new Map(),
 	observers: new Set(),
-	observed: noCpu,
 	scans: 0
 })
 
@@ -703,7 +685,7 @@ export const scanned = (
 	tables: Effect.Effect<Option.Option<SocketTables>>
 ): Effect.Effect<void> =>
 	Effect.gen(function* () {
-		const held = observed(ledger, () => heldBy(ledger, pids))
+		const held = observedRead(() => heldBy(ledger, pids))
 		for (const inode of ledger.clients.keys()) {
 			if (!held.has(inode)) {
 				ledger.clients.delete(inode)
@@ -719,7 +701,7 @@ export const scanned = (
 			ledger.scans += 1
 			const reading = yield* tables
 
-			observed(ledger, () =>
+			observedRead(() =>
 				Option.map(reading, (read) => {
 					if (
 						Arr.some(unclassified, (inode) =>
@@ -763,7 +745,7 @@ export const scanned = (
 				})
 			)
 		}
-		observed(ledger, () => {
+		observedRead(() => {
 			if (
 				Arr.some(Arr.fromIterable(ledger.clients.values()), (client) => client.kind === "served")
 			) {
@@ -933,57 +915,59 @@ type Helper = Readonly<{ pid: string; ask: Effect.Effect<Option.Option<UnixLooku
  * process does, its standard input closed.
  */
 const helperOf = (ledger: BackendLedger): Helper =>
-	Option.getOrElse(ledger.helper, () => {
-		const child = spawn(
-			"sh",
-			["-c", "while read -r _; do ss -x -H -n; ss -x -l -H -n; echo .; done"],
-			{
-				stdio: ["pipe", "pipe", "ignore"]
-			}
-		)
-		child.unref()
-		unreferenced(child.stdin)
-		unreferenced(child.stdout)
-		const reader = tableReaderOver<Option.Option<UnixLookup>>(
-			{
-				request: () => {
-					observed(ledger, () => child.stdin.write("\n"))
-				},
-				hold: (held) => (held ? referenced(child.stdout) : unreferenced(child.stdout))
-			},
-			Option.none()
-		)
-		const helper: Helper = { pid: String(child.pid ?? ""), ask: askOf(reader) }
-		let chunks: Array<string> = []
-		const ended = () => {
-			if (Option.exists(ledger.helper, (current) => current === helper)) {
-				ledger.helper = Option.none()
-			}
-			reader.ended()
-		}
-		child.on("exit", ended)
-		child.on("error", ended)
-		child.stdin.on("error", ended)
-		const decoder = new (process.getBuiltinModule("node:string_decoder").StringDecoder)("utf8")
-		child.stdout.on("data", (chunk: Buffer) => {
-			const tables = observed(ledger, () => {
-				const text = decoder.write(chunk)
-				const tail = Str.slice(-(END_OF_TABLE.length - 1))(Arr.join(Arr.takeRight(chunks, 1), ""))
-				chunks.push(text)
-				if (!Str.includes(END_OF_TABLE)(`${tail}${text}`)) {
-					return []
+	Option.getOrElse(ledger.helper, () =>
+		observedRead(() => {
+			const child = spawn(
+				"sh",
+				["-c", "while read -r _; do ss -x -H -n; ss -x -l -H -n; echo .; done"],
+				{
+					stdio: ["pipe", "pipe", "ignore"]
 				}
-				const parts = Str.split(END_OF_TABLE)(Arr.join(chunks, ""))
-				chunks = [Arr.lastNonEmpty(parts)]
-				return Arr.initNonEmpty(parts)
-			})
-			for (const table of tables) {
-				reader.answered(() => Option.some(unixLookupOf(table)))
+			)
+			child.unref()
+			unreferenced(child.stdin)
+			unreferenced(child.stdout)
+			const reader = tableReaderOver<Option.Option<UnixLookup>>(
+				{
+					request: () => {
+						observedRead(() => child.stdin.write("\n"))
+					},
+					hold: (held) => (held ? referenced(child.stdout) : unreferenced(child.stdout))
+				},
+				Option.none()
+			)
+			const helper: Helper = { pid: String(child.pid ?? ""), ask: askOf(reader) }
+			let chunks: Array<string> = []
+			const ended = () => {
+				if (Option.exists(ledger.helper, (current) => current === helper)) {
+					ledger.helper = Option.none()
+				}
+				reader.ended()
 			}
+			child.on("exit", ended)
+			child.on("error", ended)
+			child.stdin.on("error", ended)
+			const decoder = new (process.getBuiltinModule("node:string_decoder").StringDecoder)("utf8")
+			child.stdout.on("data", (chunk: Buffer) => {
+				const tables = observedRead(() => {
+					const text = decoder.write(chunk)
+					const tail = Str.slice(-(END_OF_TABLE.length - 1))(Arr.join(Arr.takeRight(chunks, 1), ""))
+					chunks.push(text)
+					if (!Str.includes(END_OF_TABLE)(`${tail}${text}`)) {
+						return []
+					}
+					const parts = Str.split(END_OF_TABLE)(Arr.join(chunks, ""))
+					chunks = [Arr.lastNonEmpty(parts)]
+					return Arr.initNonEmpty(parts)
+				})
+				for (const table of tables) {
+					reader.answered(() => Option.some(unixLookupOf(table)))
+				}
+			})
+			ledger.helper = Option.some(helper)
+			return helper
 		})
-		ledger.helper = Option.some(helper)
-		return helper
-	})
+	)
 
 /** A pipe of the helper's no longer holding this process open (net.Socket unref): every pipe of a child's stdio is one. */
 const unreferenced = (pipe: unknown): void => {
@@ -1007,7 +991,7 @@ const tablesOf = (ledger: BackendLedger): Effect.Effect<Option.Option<SocketTabl
 	Effect.suspend(() =>
 		Effect.map(
 			helperOf(ledger).ask,
-			Option.map((unix) => observed(ledger, () => ({ unix, tcp: tcpSocketsAt(ledger.root) })))
+			Option.map((unix) => observedRead(() => ({ unix, tcp: tcpSocketsAt(ledger.root) })))
 		)
 	)
 
@@ -1025,9 +1009,9 @@ export const refreshed = (
 	tables: Effect.Effect<Option.Option<SocketTables>>
 ): Effect.Effect<void> =>
 	Effect.gen(function* () {
-		const tree = observed(ledger, pids)
+		const tree = observedRead(pids)
 		yield* scanned(ledger, tree, tables)
-		const backends = observed(ledger, () => backendsIn(ledger, tree))
+		const backends = observedRead(() => backendsIn(ledger, tree))
 		const answers = yield* Effect.forEach(
 			Rec.toEntries(Arr.groupBy(backends, (backend) => backend.postmaster)),
 			([postmaster, served]) =>

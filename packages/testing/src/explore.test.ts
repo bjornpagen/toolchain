@@ -52,7 +52,8 @@ export const searchSlowIsNotHung = property.exhaust(finite(slowShapes), {
 		{
 			file: "packages/testing/src/explore.ts",
 			original: "overrun(\n\t\t\t\t\t\t\twork,\n",
-			replacement: "overrun(\n\t\t\t\t\t\t\t{ ...work, effort: () => work.began },\n",
+			replacement:
+				"overrun(\n\t\t\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) },\n",
 			why: "A search's case is judged by work that never moves, so it is hung once a hang limit of wall time passes, as the live clock judged it (pantry's test/inclusion-cycles at load 290): the slow case, whose CPU moves and stays a tenth of its limit, is hung; the slow-search property fails."
 		}
 	]

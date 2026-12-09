@@ -90,8 +90,8 @@ export const anOpenIsJudgedAsItEnds = property.exhaust(threadeds, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/opening.ts",
-			original: "\t\t\t\t\t\t\toverspentNow(work, bound),\n",
-			replacement: "\t\t\t\t\t\t\tEffect.succeedNone,\n",
+			original: "\t\t\t\t\t\toverspentNow(work, bound),\n",
+			replacement: "\t\t\t\t\t\t\t\tEffect.succeedNone,\n",
 			why: "A need's open is judged on its judge's timer alone, first at its beginning plus its budget of wall time, as it was: an open that spends twice its budget on threads of its own, or on a main thread it holds, and ends before then opens; the property fails."
 		}
 	]

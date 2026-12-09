@@ -1,3 +1,5 @@
+import { Effect, type Fiber } from "effect"
+
 /**
  * CPU as the testing library reads it, in milliseconds, two ways: `work`, what a thread or process ran in user mode, its
  * own instructions, the one measure every budget counts (a case's, a need's open, a run's, a fuzz run's, an
@@ -60,6 +62,82 @@ export const threadUsageNow = (): Cpu => {
 	process.cpuUsage()
 	return cpuOf(process.threadCpuUsage())
 }
+
+/**
+ * The CPU (ms, both ways: Cpu) this process has spent observing its work (observedFrom): its guards' readings of /proc
+ * and of the backends around it, and the helper it starts to read socket tables, none of them a case's or a need's. One ledger a process,
+ * kept whether or not a watchdog runs in it, so a guard of work no watched case holds (a need's open, judged on a fresh
+ * worker before its first case starts the watchdog) leaves its own readings out of that work as a case's guard does:
+ * kept by the watchdog alone, a fresh worker's judge counted its readings as the open's, 1.8 ms at the median against
+ * the 0.3 ms the open of @bjornpagen/testing/calls callCounting (budget 1 ms) spent, 30 of 32 such opens on fresh
+ * caches at grizzle b24548b2 failing (lane S-RUNNER, 2026-12-09); kept in two, the backends' readings made inside a
+ * guard's reading counted twice, and a work read past its own CPU (work.test.ts anEarlierChildIsNoneOfTheWork).
+ */
+type Observing = { spent: Cpu }
+
+declare global {
+	var bjornpagenTestingObserving: Observing | undefined
+}
+
+/** This process's ledger of observing (Observing), whatever guard made it. */
+const observingOf = (): Observing => {
+	globalThis.bjornpagenTestingObserving ??= { spent: noCpu }
+	return globalThis.bjornpagenTestingObserving
+}
+
+/** The CPU this process has spent observing its work (Observing). */
+export const observingCpu = (): Cpu => observingOf().spent
+
+/**
+ * A span of observing begun now on this thread, and its end: all the CPU the thread spends from now to the end is
+ * observing (Observing), whatever spans it holds inside it counted once, as the outer span's.
+ */
+const observedFrom = (): (() => void) => {
+	const ledger = observingOf()
+	const before = { spent: ledger.spent, thread: threadUsageNow() }
+	return () => {
+		ledger.spent = cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))
+	}
+}
+
+/** `read`'s answer, all the CPU this thread spent in it observing (observedFrom). */
+export const observedRead = <A>(read: () => A): A => {
+	const end = observedFrom()
+	const answer = read()
+	end()
+	return answer
+}
+
+/** What of a fiber runs it: one call a slice, from its resumption to its next suspension (Effect's FiberImpl.runLoop). */
+type Slices = { runLoop: (effect: unknown) => unknown }
+
+/** Whether `fiber` runs its slices as Slices states. */
+const slicedBy = (fiber: object): fiber is Slices =>
+	typeof Reflect.get(fiber, "runLoop") === "function"
+
+/**
+ * `effect` run on a fiber of its own, every slice of which is observing (observedFrom), however it is resumed: a timer's
+ * callback, a callback's answer, or a Deferred another fiber completes, which resumes the waiter inline on that fiber's
+ * stack (Effect's callback resumes call fiber.evaluate), so a guard that judges work beside it, run here, counts none
+ * of its own running as that work's, by construction, where islands of observedRead left the plumbing between them on
+ * the work: a fresh worker's judge of @bjornpagen/testing/calls callCounting's open (budget 1 ms), resumed inline as the
+ * open began, read its work four times before the open ran, 0.3 to 0.6 ms of each reading outside its islands, and
+ * counted 1.1 to 2.5 ms of CPU for an open of 0.1 to 0.4 ms (lane S-RUNNER4, 2026-12-09). Only the slices are: what
+ * the fiber's end resumes, its joiners' running, stays theirs. The fiber's first slice ends as it begins, so every
+ * slice of `effect` is one the fiber runs observed.
+ */
+export const forkObserved = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<Fiber.Fiber<A, E>> =>
+	Effect.forkDetach(
+		Effect.withFiber((fiber) => {
+			if (!slicedBy(fiber)) {
+				return Effect.die(new Error("Effect's fibers no longer run their slices by runLoop"))
+			}
+			const run = fiber.runLoop
+			fiber.runLoop = (next) => observedRead(() => run.call(fiber, next))
+			return Effect.andThen(Effect.yieldNow, effect)
+		}),
+		{ startImmediately: true }
+	)
 
 /** This thread's work so far (threadUsageNow's `work`): what a budget of the thread's counts. */
 export const threadCpuNow = (): number => threadUsageNow().work

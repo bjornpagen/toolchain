@@ -287,7 +287,7 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 			original:
 				"overrun(\n\t\t\t\t\twork,\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
 			replacement:
-				"overrun(\n\t\t\t\t\t{ ...work, effort: () => work.began },\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
+				"overrun(\n\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) },\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
 			why: "The parent's watch reads a worker's work as never moving, so a worker silent past its bound and grace is killed whatever it is doing, as the live clock's watch killed it: the slow worker's unit is lost; the slow-worker property fails."
 		}
 	]
@@ -1323,7 +1323,7 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 			file: "packages/testing/src/runner/pool.ts",
 			original: "overrun(work, graced(loadBoundOf(spec.stall)))",
 			replacement:
-				"overrun({ ...work, effort: () => work.began }, graced(loadBoundOf(spec.stall)))",
+				"overrun({ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) }, graced(loadBoundOf(spec.stall)))",
 			why: "The parent reads a starting worker's work as never moving, so its start is judged by the live clock, as the pool's sleep judged it: a worker past a load's bound and the grace in wall time is ended as one that cannot start whatever it is doing, and the slowly starting package's unit is lost; this property fails."
 		}
 	]
@@ -1525,8 +1525,8 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 		},
 		{
 			file: "packages/testing/src/runner/opening.ts",
-			original: "\t\t\t\t\thelpersNamed,\n",
-			replacement: "",
+			original: ").pipe(helpersNamed, Effect.raceFirst(",
+			replacement: ").pipe(Effect.raceFirst(",
 			why: "An open that states nothing it left running leaves its helpers unknown, so a case blocked on its worker need's server is judged stalled; the property fails."
 		},
 		{

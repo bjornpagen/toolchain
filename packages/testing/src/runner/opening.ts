@@ -1,4 +1,5 @@
 import { Array as Arr, Duration, Effect, Fiber, Option } from "effect"
+import { forkObserved, observedRead } from "#cpu.ts"
 import { overrun, overspentNow, ownWorkNow } from "#live.ts"
 import { NeedFailed } from "#runner/services.ts"
 import {
@@ -91,16 +92,24 @@ const helpersNamed = <A, R>(
 ): Effect.Effect<A, NeedFailed, R> =>
 	Effect.suspend(() => {
 		const mark = helpersMark()
-		return Effect.tap(open, () => Effect.sync(() => mark.pipe(helpersSince, helpersStated)))
+		return Effect.tap(open, () =>
+			Effect.sync(() => observedRead(() => mark.pipe(helpersSince, helpersStated)))
+		)
 	})
 
 /**
- * Begins judging `members`, opened at once on this process from now, under their budgets summed (budgetOf) and `stall`,
- * the stall window (runner/limits.ts needStallMillis, or a test's own): over this process's work (live.ts overrun),
- * which counts every open of the group and nothing a declared wait waits on, read on its judge's timer and again as each
- * member's open ends (live.ts overspentNow). The timer reads the group first at its beginning plus the least of its
- * budget and its stall window of wall time, so a group whose opens spent its budget on more CPUs than one, or on a main
- * thread they held, and ended before then opened however far over its budget it was (lane S-TYPECLI, 2026-12-09).
+ * Begins judging `members`, opened at once on this process, under their budgets summed (budgetOf) and `stall`, the stall
+ * window (runner/limits.ts needStallMillis, or a test's own): over this process's work (live.ts overrun), which counts
+ * every open of the group and nothing a declared wait waits on, read on its judge's timer and again as each member's
+ * open ends (live.ts overspentNow). The work is made, its CPU read, as the group begins, which its first open to run
+ * begins on its own fiber (runner/case.ts NeedCache), and its judge runs on a fiber every slice of which is observing
+ * (cpu.ts forkObserved), so none of the judge's readings, resumed inline by the open's fiber or on its timer, is the
+ * group's work: run on a fiber of its own, a fresh worker's judge of @bjornpagen/testing/calls callCounting's open
+ * (budget 1 ms) counted 1.1 to 2.5 ms of CPU, of which its open and the reading at its end were 0.1 to 0.5 ms, the rest
+ * the judge's own readings between its islands of observedRead (lane S-RUNNER4, 2026-12-09). The timer
+ * reads the group first at its beginning plus the least of its budget and its stall window of wall time, so a group
+ * whose opens spent its budget on more CPUs than one, or on a main thread they held, and ended before then opened
+ * however far over its budget it was (lane S-TYPECLI, 2026-12-09).
  */
 export const judgedGroup = (
 	members: Arr.NonEmptyReadonlyArray<Member>,
@@ -109,21 +118,17 @@ export const judgedGroup = (
 	Effect.gen(function* () {
 		const bound = boundOver(budgetOf(members), stall)
 		const work = yield* ownWorkNow
-		const judge = yield* Effect.forkDetach(overrun(work, bound), { startImmediately: true })
+		const judge = yield* overrun(work, bound).pipe(forkObserved)
 		const failed = (key: string) => (ran: Overrun) =>
 			Effect.fail(NeedFailed.make({ need: key, message: overranText(members, key, bound, ran) }))
 		return {
 			within: (key, open) =>
-				open.pipe(
-					Effect.tap(() =>
-						Effect.flatMap(
-							overspentNow(work, bound),
-							Option.match({ onNone: () => Effect.void, onSome: failed(key) })
-						)
-					),
-					helpersNamed,
-					Effect.raceFirst(judge.pipe(Fiber.join, Effect.flatMap(failed(key))))
-				),
+				Effect.tap(open, () =>
+					Effect.flatMap(
+						overspentNow(work, bound),
+						Option.match({ onNone: () => Effect.void, onSome: failed(key) })
+					)
+				).pipe(helpersNamed, Effect.raceFirst(judge.pipe(Fiber.join, Effect.flatMap(failed(key))))),
 			ended: Fiber.interrupt(judge)
 		}
 	})

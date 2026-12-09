@@ -8,11 +8,13 @@ import {
 	Number as Num,
 	Option,
 	Order,
+	Schema,
 	String as Str
 } from "effect"
 import { type Cpu, noCpu } from "#cpu.ts"
 import { array, element, finite, type Gen, int, map } from "#gen.ts"
 import {
+	begunNow,
 	boundOver,
 	liveSleep,
 	overrun,
@@ -22,8 +24,10 @@ import {
 	stopwatch,
 	waitingOn
 } from "#live.ts"
+import type { CheckoutDir } from "#mutate/checkout.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import { type Need, type Property, property } from "#property.ts"
+import { HARDENED_FLAGS } from "#runner/config.ts"
 import { type Limits, runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { fullRun, type InnerRun } from "#runner/search.fixtures.ts"
@@ -38,6 +42,7 @@ import {
 	JUDGED,
 	type Moving,
 	ownCpu,
+	ownWork,
 	progressOver,
 	type Reading,
 	readingOf,
@@ -1158,22 +1163,131 @@ const judgedOwn = (at: Reading): number => at.moving.get(JUDGED)?.ran ?? 0
 export const readingsBeyondIdle = (work: TreeWork, readings: number) =>
 	Effect.gen(function* () {
 		const grown = (from: Reading, to: Reading) => judgedOwn(to) - judgedOwn(from)
-		const before = readingOf(work, work.began.wall)
+		const before = readingOf(work, work.effort(), work.began.wall)
 		const timed = yield* stopwatch
 		const thread = process.threadCpuUsage()
 		for (let at = 0; at < readings; at += 1) {
 			yield* work.refresh
-			readingOf(work, work.began.wall)
+			readingOf(work, work.effort(), work.began.wall)
 		}
 		const spent = process.threadCpuUsage(thread)
-		const read = readingOf(work, work.began.wall)
+		const read = readingOf(work, work.effort(), work.began.wall)
 		const took = yield* timed.elapsed
 		yield* liveSleep(Duration.millis(took))
-		const unread = readingOf(work, work.began.wall)
+		const unread = readingOf(work, work.effort(), work.began.wall)
 		return {
 			reading: (spent.user + spent.system) / 1000,
 			beyond: grown(before, read) - grown(read, unread)
 		}
+	})
+
+/**
+ * An idle work's beginnings against its unread growth: `count` works of this process made back to back where `work`
+ * began, as a guard makes the work it judges (runner/work.ts ownWork, live.ts ownWorkNow and workSince), the CPU they
+ * took of this process's main thread, and what `work`'s own process grew by beyond what it grows by over the same wall
+ * time again with none made (readingsBeyondIdle's measure).
+ */
+const beginningsBeyondIdle = (work: TreeWork, count: number) =>
+	Effect.gen(function* () {
+		const grown = (from: Reading, to: Reading) => judgedOwn(to) - judgedOwn(from)
+		const begun = yield* begunNow
+		const before = readingOf(work, work.effort(), work.began.wall)
+		const timed = yield* stopwatch
+		const thread = process.threadCpuUsage()
+		for (let at = 0; at < count; at += 1) {
+			ownWork(begun.wall, begun.cpu, begun.wall, begun.mark)
+		}
+		const spent = process.threadCpuUsage(thread)
+		const read = readingOf(work, work.effort(), work.began.wall)
+		const took = yield* timed.elapsed
+		yield* liveSleep(Duration.millis(took))
+		const unread = readingOf(work, work.effort(), work.began.wall)
+		return {
+			reading: (spent.user + spent.system) / 1000,
+			beyond: grown(before, read) - grown(read, unread)
+		}
+	})
+
+/** What a guard does again and again to the work it judges in a program no watchdog runs in (unwatchedReadingsOf). */
+const UNWATCHED_READS = ["refreshes and readings", "beginnings of works"] as const
+
+/** What a guard does again and again to the work it judges (UNWATCHED_READS). */
+type UnwatchedReads = (typeof UNWATCHED_READS)[number]
+
+/** Every UnwatchedReads, one case each. */
+export const unwatchedReads: Gen<UnwatchedReads> = (source) => source.draw(element(UNWATCHED_READS))
+
+/**
+ * How many times a program no watchdog runs in does `reads` (unwatchedReadingsOf): a refresh and a reading of its idle
+ * work walk its idle tree and its backends, tens of milliseconds of CPU each under load, where a work's making reads a
+ * few of its own files, a tenth of a millisecond, so each is done often enough to spend some hundreds of milliseconds.
+ */
+const unwatchedTimesOf = (reads: UnwatchedReads): number =>
+	reads === "beginnings of works" ? 1000 : 100
+
+/**
+ * What a program no watchdog runs in saw of its guard's `reads` (unwatchedReadingsOf), as it prints it, as JSON: whether
+ * a watchdog ran in it as it ended, the CPU its main thread spent on them, and its work's growth beyond its unread
+ * growth (readingsBeyondIdle, beginningsBeyondIdle).
+ */
+const UnwatchedSeenJson = Schema.fromJsonString(
+	Schema.Struct({ watched: Schema.Boolean, reading: Schema.Finite, beyond: Schema.Finite })
+)
+
+/** This module, the program a guard's unwatched readings run in, from the package's directory in the checkout. */
+const readingsProgramIn = (checkout: CheckoutDir): string =>
+	`${checkout}/src/runner/work.fixtures.ts`
+
+/**
+ * What a guard's `reads` came to in a program of its own that starts no watchdog (this module, run from `checkout`,
+ * Checkout.dir, so a mutant of runner/work.ts reaches it on disk): an idle work of the program's, begun before a tree of
+ * IDLE_CHILDREN idle children it walks, refreshed and read, or made again where it began, as many times as unwatchedTimesOf says (the
+ * program's main), its seeing printed and read back here (UnwatchedSeenJson). The program is started by Node's spawn as
+ * it was before the worker's guard wrapped it (runner/observe.ts unwatched), as blocking.fixtures.ts programRun's is.
+ */
+export const unwatchedReadingsOf = (checkout: CheckoutDir, reads: UnwatchedReads) =>
+	Effect.gen(function* () {
+		const printed = yield* Effect.callback<string>((resume) => {
+			const child = unwatched.spawn(
+				process.execPath,
+				[...HARDENED_FLAGS, readingsProgramIn(checkout), reads],
+				{ stdio: ["ignore", "pipe", "inherit"] }
+			)
+			let stdout = ""
+			child.stdout.setEncoding("utf8")
+			child.stdout.on("data", (chunk: string) => {
+				stdout += chunk
+			})
+			child.once("error", (cause) => {
+				resume(Effect.die(cause))
+			})
+			child.once("close", () => {
+				resume(Effect.succeed(stdout))
+			})
+			return Effect.sync(() => {
+				child.kill("SIGKILL")
+			})
+		})
+		return yield* Effect.orDie(Schema.decodeEffect(UnwatchedSeenJson)(printed))
+	})
+
+/** A program's guard's `reads` of its idle work (unwatchedReadingsOf, unwatchedTimesOf), as it prints them. */
+const unwatchedSeen = (reads: UnwatchedReads): Effect.Effect<void> =>
+	Effect.gen(function* () {
+		const work = yield* ownWorkNow
+		const tree = yield* idleTreeOf(IDLE_CHILDREN)
+		const seen =
+			reads === "beginnings of works"
+				? yield* beginningsBeyondIdle(work, unwatchedTimesOf(reads))
+				: yield* readingsBeyondIdle(work, unwatchedTimesOf(reads))
+		yield* tree.end
+		const printed = yield* Effect.orDie(
+			Schema.encodeEffect(UnwatchedSeenJson)({
+				watched: globalThis.bjornpagenTestingWatchdog !== undefined,
+				...seen
+			})
+		)
+		process.stdout.write(`${printed}\n`)
 	})
 
 /** How many idle children an idle case's tree holds while its guard reads it, so each reading walks a tree of them. */
@@ -1342,11 +1456,11 @@ export const manyLoopsJudged = (
 			parent.stdin.write("go\n")
 			yield* heard("ready\n")
 			const readyAt = yield* liveNow
-			const first = readingOf(work, readyAt)
+			const first = readingOf(work, work.effort(), readyAt)
 			parent.stdin.write("end\n")
 			yield* heard("done\n")
 			const doneAt = yield* liveNow
-			const now = readingOf(work, doneAt)
+			const now = readingOf(work, work.effort(), doneAt)
 			const standing = standingOf({
 				began: first,
 				window: freshWindow(first),
@@ -1412,14 +1526,35 @@ export const reapedAcross = (start: ChildStart) =>
 		const later = yield* ownWorkNow
 		const child = Option.getOrElse(first, busy)
 		const from = [
-			readingOf(earlier, earlier.began.wall),
-			readingOf(later, later.began.wall)
+			readingOf(earlier, earlier.effort(), earlier.began.wall),
+			readingOf(later, later.effort(), later.began.wall)
 		] as const
 		const reapedFrom = reapedStated()
 		yield* waitedFor(child)
-		const to = [readingOf(earlier, earlier.began.wall), readingOf(later, later.began.wall)] as const
+		const to = [
+			readingOf(earlier, earlier.effort(), earlier.began.wall),
+			readingOf(later, later.effort(), later.began.wall)
+		] as const
 		return {
 			beyond: judgedOwn(to[0]) - judgedOwn(from[0]) - (judgedOwn(to[1]) - judgedOwn(from[1])),
 			reaped: reapedStated() - reapedFrom
 		}
 	})
+
+if (import.meta.main) {
+	await Option.match(
+		Arr.findFirst(UNWATCHED_READS, (reads) => reads === process.argv[2]),
+		{
+			onNone: () =>
+				Effect.runPromise(
+					Effect.sync(() => {
+						process.stderr.write(
+							`usage: node work.fixtures.ts <${Arr.join(UNWATCHED_READS, "|")}>\n`
+						)
+						process.exitCode = 2
+					})
+				),
+			onSome: (reads) => Effect.runPromise(unwatchedSeen(reads))
+		}
+	)
+}

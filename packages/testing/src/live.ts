@@ -10,7 +10,7 @@ import {
 	Result,
 	Tracer
 } from "effect"
-import { type Cpu, cpuPlus, microsPerMilli, noCpu } from "#cpu.ts"
+import { type Cpu, microsPerMilli, noCpu } from "#cpu.ts"
 import { wrapped } from "#runner/intercept.ts"
 import { stalledShareOfCpu } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -531,18 +531,17 @@ export const answerOf = (inFlight: ReadonlyArray<Watched>, now: number): Answer 
  * synchronously holds the thread its guard's timer would run on. `watch` registers a case in flight and returns its
  * release; `answer` is what the main thread tells the watchdog's thread that asks it, interrupted, whether it is
  * blocked; `wakes` is when the watchdog's thread will next wake of itself, as it last said, none until it first says and
- * while it waits for a case to wake it; `observed` is the CPU this process has spent observing its cases, in
- * milliseconds both ways (cpu.ts Cpu), the watchdog thread's as it states it before each sleep and the main thread's in every reading of a
- * case's work (work.ts ownWork, whether a guard's timer or the watchdog's answer reads it), which `observing` adds and
- * work.ts ownUsage leaves out of every case's. A process whose tests run off its main thread, in a worker, has none: its watch does nothing, and only
- * the guard's timer stops a case.
+ * while it waits for a case to wake it; `observed` is the CPU its thread has spent observing this process's cases, in
+ * milliseconds both ways (cpu.ts Cpu), as it states it before each sleep, which work.ts ownUsage leaves out of every
+ * case's beside its guards' readings of their works (cpu.ts Observing, kept whether or not a watchdog runs). A
+ * process whose tests run off its main thread, in a worker, has none: its watch does nothing, and only the guard's timer
+ * stops a case.
  */
 type Watchdog = Readonly<{
 	watch: (watched: Watched) => () => void
 	answer: () => Answer
 	wakes: () => Option.Option<number>
 	observed: () => Cpu
-	observing: (spent: Cpu) => void
 }>
 
 declare global {
@@ -554,8 +553,7 @@ const offMainThread: Watchdog = {
 	watch: () => () => undefined,
 	answer: () => ({ kind: "running" }),
 	wakes: () => Option.none(),
-	observed: () => noCpu,
-	observing: () => undefined
+	observed: () => noCpu
 }
 
 /**
@@ -586,7 +584,6 @@ const startedWatchdog = (): Watchdog => {
 	}
 	worker.on("message", progressed)
 	worker.unref()
-	let reading = noCpu
 	const inFlight = new Map<number, Watched>()
 	let watched = 0
 	const publish = () => {
@@ -617,17 +614,10 @@ const startedWatchdog = (): Watchdog => {
 		},
 		answer: () =>
 			answerOf(Arr.fromIterable(inFlight.values()), performance.timeOrigin + performance.now()),
-		observed: () =>
-			cpuPlus(
-				{
-					work: Number(Atomics.load(stamps, LAYOUT.observedWork)) / microsPerMilli,
-					ran: Number(Atomics.load(stamps, LAYOUT.observedRan)) / microsPerMilli
-				},
-				reading
-			),
-		observing: (spent) => {
-			reading = cpuPlus(reading, spent)
-		},
+		observed: () => ({
+			work: Number(Atomics.load(stamps, LAYOUT.observedWork)) / microsPerMilli,
+			ran: Number(Atomics.load(stamps, LAYOUT.observedRan)) / microsPerMilli
+		}),
 		wakes: () =>
 			Option.filter(
 				Option.some(Number(Atomics.load(stamps, LAYOUT.wakes))),
@@ -844,19 +834,24 @@ export const waitingOn =
  * declared waits (runner/work.ts standingOf), its CPU its process tree's and its backends', moved as well by the CPU
  * carrying a backend's wait (runner/backends.ts), with the leg that fired and what it measured (Overrun). It reads the
  * work only when its live-clock timer fires, at a window's end or when the CPU left could run out sooner, so work that
- * ends in time pays one timer and no reading; before each reading it reads the work's backends again and asks their
- * servers what carries their waits, each ask bounded by its monitor (runner/backends.ts refreshBackends), its first
+ * ends in time pays one timer and no reading; each reading is a refresh's (runner/work.ts Refreshed): the work's CPU
+ * read first, then its backends read again and their servers asked what carries their waits, each ask bounded by its
+ * monitor (runner/backends.ts refreshBackends), so no reading counts its own refresh's work; its first
  * window the work's beginning with what its first refresh counts (runner/work.ts firstWindowOf).
  */
 export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> => {
 	const watch = (window: StallWindow, readAt: number): Effect.Effect<Overrun> =>
 		liveSleepUntil(readAt).pipe(
-			Effect.andThen(Effect.andThen(work.refresh, liveMillis)),
-			Effect.flatMap((wall) => {
+			Effect.andThen(
+				Effect.zipWith(liveMillis, work.refresh, (wall, { effort }) =>
+					readingOf(work, effort, wall)
+				)
+			),
+			Effect.flatMap((now) => {
 				const standing = standingOf({
 					began: work.began,
 					window,
-					now: readingOf(work, wall),
+					now,
 					bound
 				})
 				return standing.kind === "working"
@@ -870,17 +865,14 @@ export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> =>
 }
 
 /**
- * `work`'s CPU leg read once, now, after a refresh as each of overrun's readings is: the Overrun of a tree that has spent
+ * `work`'s CPU leg read once, now, as a refresh begins (runner/work.ts Refreshed), as each of overrun's readings is: the Overrun of a tree that has spent
  * `bound`'s CPU (runner/work.ts overspent), or none. What a judge of work reads as the work ends (runner/opening.ts
  * judgedGroup), since overrun first reads its work at its beginning plus the least of its budget and its stall window of
  * wall time, and again as though its CPU were spent on one CPU: a tree that spends its budget on more CPUs than one, or
  * on a main thread it holds, and ends before that reading was never judged.
  */
 export const overspentNow = (work: TreeWork, bound: Bound): Effect.Effect<Option.Option<Overrun>> =>
-	Effect.andThen(
-		work.refresh,
-		Effect.sync(() => overspent(work.began, work.effort(), bound))
-	)
+	Effect.map(work.refresh, ({ effort }) => overspent(work.began, effort, bound))
 
 /**
  * `effect`'s outcome with the CPU this process's work spent from now to its end, in milliseconds: runner/work.ts

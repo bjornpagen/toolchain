@@ -241,7 +241,7 @@ export const windowStandingAfter = (
 			standingOf({
 				began: work.began,
 				window,
-				now: readingOf(work, work.began.wall + 2 * AN_HOUR),
+				now: readingOf(work, work.effort(), work.began.wall + 2 * AN_HOUR),
 				bound: deadlineBound(AN_HOUR)
 			}).kind
 	)

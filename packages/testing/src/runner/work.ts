@@ -1,10 +1,18 @@
 import { Array as Arr, Effect, Number as Num, Option, Result, Schema, String as Str } from "effect"
-import { type Cpu, cpuMinus, cpuOf, cpuPlus, noCpu, threadUsageNow } from "#cpu.ts"
+import {
+	type Cpu,
+	cpuMinus,
+	cpuOf,
+	cpuPlus,
+	noCpu,
+	observedRead,
+	observingCpu,
+	threadUsageNow
+} from "#cpu.ts"
 import {
 	backendsOf,
 	carriersOf,
 	guardReadCounted,
-	observedCpu,
 	observerPids,
 	refreshBackends
 } from "#runner/backends.ts"
@@ -293,21 +301,6 @@ const ownRuntimeThreads: () => ReadonlyArray<string> = (() => {
 
 /** The CPU (ms, both ways) this process's runtime spent on its own threads (runtimeOf, by its threads named once). */
 const ownRuntime = (): Cpu => usageOfThreads("self", ownRuntimeThreads())
-
-/**
- * `read`'s answer, the CPU this thread spent reading it reported to the process's watchdog as observation (live.ts
- * Watchdog observing), so no guard counts its own reading of /proc as the work it reads.
- */
-const observedRead = <A>(read: () => A): A =>
-	Option.match(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), {
-		onNone: read,
-		onSome: (watchdog) => {
-			const before = threadUsageNow()
-			const answer = read()
-			watchdog.observing(cpuMinus(threadUsageNow(), before))
-			return answer
-		}
-	})
 
 /**
  * Whether a process that started at `started` started at or after `since` on the boot clock, to the grain of a start
@@ -671,8 +664,8 @@ export const effortOf = (
 
 /**
  * This process's own CPU so far, every thread's but what it spent observing its cases, in milliseconds, both ways
- * (cpu.ts Cpu): process.cpuUsage, a system call and no file, less the observer's (live.ts Watchdog's observed: the watchdog thread's
- * CPU, and the main thread's in each reading of a case's work, its walk of /proc for descendants among it), which no
+ * (cpu.ts Cpu): process.cpuUsage, a system call and no file, less the observers' (observersCpu: the watchdog thread's
+ * CPU, and the main thread's in each reading a guard makes of its work, its walk of /proc for descendants among it), which no
  * case spends. A worker runs its units one at a time and a search its cases one at a time (runner/worker.ts
  * evaluating, explore.ts windowOf), so with the observer left out a case's window holds only its own work.
  * Counted as a case's, the observer's work read as the case's progress and spent its budget: of 192 planted threads
@@ -688,9 +681,9 @@ export const ownCpu = (): number => ownUsage().work
 
 /**
  * The CPU (ms, both ways: cpu.ts Cpu) this process has spent observing its work, which its own guards leave out of it
- * (ownUsage): its watchdog
- * thread's and every reading its guards made (the watchdog's observing, the backends ledger's observed), all of it the
- * runner's, none a case's.
+ * (ownUsage): its watchdog thread's (live.ts Watchdog observed), where one runs, and its observing (cpu.ts
+ * Observing: every reading its guards made, of its works and of the backends around them),
+ * whether or not one runs, all of it the runner's, none a case's.
  */
 const observersCpu = (): Cpu =>
 	cpuPlus(
@@ -698,7 +691,7 @@ const observersCpu = (): Cpu =>
 			onNone: () => noCpu,
 			onSome: (watchdog) => watchdog.observed()
 		}),
-		observedCpu()
+		observingCpu()
 	)
 
 /**
@@ -1068,21 +1061,33 @@ const ownWaited = (wall: number): number => waitedBy(processWaits().waits, wall)
  * declared waits holding it now wait on (`holding`: a process's own, waitsHolding; another's reach its pool unnamed, so
  * none). Its live descendants count only when started since it began; a descendant started earlier (a helper a need
  * left running) and the run's helpers are no part of its budget, and their work, carried, moves it (keptHelpers). Its
- * `refresh` reads its backends again, asks their servers what carries their waits and counts each from then, giving
- * the processes it counts beside its tree as it ends (Effort members), so the window a guard begins with holds those its
- * first refresh counted (firstWindowOf).
+ * `refresh` reads its effort, then its backends again, asks their servers what carries their waits and counts each from
+ * then (Refreshed), so the window a guard begins with holds the processes its first refresh counted (firstWindowOf), and
+ * every reading a guard makes on its timer or as a work ends is a refresh's, its CPU read before the refresh does any.
  */
 export type TreeWork = Readonly<{
 	began: Reading
 	waited: (wall: number) => number
 	holding: () => ReadonlyArray<string>
 	effort: () => Effort
-	refresh: Effect.Effect<ReadonlySet<string>>
+	refresh: Effect.Effect<Refreshed>
 }>
 
-/** A reading of `work` at `wall` on the live clock. */
-export const readingOf = (work: TreeWork, wall: number): Reading => ({
-	...work.effort(),
+/**
+ * What a refresh of a work (TreeWork refresh) reads: the work's effort, its judged process's own leg read as the
+ * refresh's first act, before the backends are read again and their servers asked, so none of the refresh's work, nor
+ * whatever this process ran while the refresh waited on a server or on the socket table, is the work's; and the
+ * processes it counts beside the work's tree as it ends (Effort members). Read after its refresh, a judge's reading
+ * counted both: a fresh worker's judge of @bjornpagen/testing/calls callCounting's open (budget 1 ms) read it at 1.25
+ * to 1.6 ms of CPU on 2 of 6 replays of calls.test.ts aPropertyCountsCallsOnWorkersThatCountThem, its window to the
+ * open's end 0.3 ms of it, the rest the reading's own refresh, which waited on the socket table's first reading (lane
+ * S-RUNNER4, 2026-12-09).
+ */
+type Refreshed = Readonly<{ effort: Effort; counted: ReadonlySet<string> }>
+
+/** A reading of `work` at `wall` on the live clock, its effort `effort` (TreeWork effort, or a refresh's: Refreshed). */
+export const readingOf = (work: TreeWork, effort: Effort, wall: number): Reading => ({
+	...effort,
 	wall,
 	waited: work.waited(wall),
 	holding: work.holding()
@@ -1096,7 +1101,7 @@ export const readingOf = (work: TreeWork, wall: number): Reading => ({
  * at its end, and an idle case with a session was judged a whole window late.
  */
 export const firstWindowOf = (work: TreeWork): Effect.Effect<StallWindow> =>
-	Effect.map(work.refresh, (counted) =>
+	Effect.map(work.refresh, ({ counted }) =>
 		freshWindow({
 			...work.began,
 			members: new Set([...work.began.members, ...counted])
@@ -1116,55 +1121,65 @@ export const firstWindowOf = (work: TreeWork): Effect.Effect<StallWindow> =>
  * and its waits to run are read at `now`, so a child it reaped before it first yielded counts none of its CPU, and what
  * its runtime's threads spent before then counts as the work's; its reaped children are those it started from `mark` on
  * (reapedMark, taken as it began), whenever they are waited for, so a child an earlier work started is none of its CPU
- * (ReapedLedger). Without /proc its own CPU counts alone. A watchdog reads no such work: it judges a held main thread by
+ * (ReapedLedger). What it reads as it is made (its beginning on the boot clock, its waits to run, its runtime's threads'
+ * CPU) is its guard's reading (observedRead), as each reading of it after is, so none of it is the work's: a need's
+ * judge makes it as the open begins, before any of the open's work. Without /proc its own CPU counts alone. A watchdog reads no such work: it judges a held main thread by
  * that thread's own CPU (mainThreadWork).
  */
 export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork => {
-	const since = bootMillisAgo(now - wall)
-	const reaped = reapedSince(mark)
+	const begun = (): Readonly<{ since: Option.Option<BootMillis>; began: Effort }> => ({
+		since: bootMillisAgo(now - wall),
+		began: effortOf(
+			{ cpu: cpuPlus(ownThen, reapedSince(mark)), queued: ownQueued(), runtime: ownRuntime() },
+			[]
+		)
+	})
+	const { since, began } = observedRead(begun)
 	const backends = keptBackends(since)
 	const helping = keptHelpers()
 	const descendants = (): ReadonlyArray<Proc> =>
 		Option.match(since, { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
 	const treeOf = (procs: ReadonlyArray<Proc>): ReadonlyArray<string> => ["self", ...pidsOf(procs)]
-	const began = effortOf(
-		{ cpu: cpuPlus(ownThen, reaped), queued: ownQueued(), runtime: ownRuntime() },
-		[]
-	)
-	return {
-		began: { ...began, wall, waited: ownWaited(wall), holding: waitsHolding() },
-		waited: ownWaited,
-		holding: waitsHolding,
-		effort: () => {
-			const reading = threadUsageNow()
-			const main = {
-				cpu: cpuPlus(ownUsage(), reapedSince(mark)),
-				queued: ownQueued(),
-				runtime: ownRuntime()
-			}
+	/**
+	 * The judged process's own leg of a reading, read as the reading's first act: its CPU, then, observed, its waits to
+	 * run and its runtime's threads' CPU, so what the reading does after it, its refresh's work and its waits among it,
+	 * is in no reading of the work.
+	 */
+	const pointNow = (): Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }> => {
+		const cpu = cpuPlus(ownUsage(), reapedSince(mark))
+		return observedRead(() => ({ cpu, queued: ownQueued(), runtime: ownRuntime() }))
+	}
+	/** The work's effort with its own leg `main` (pointNow), the rest of it read now. */
+	const effortAt = (main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>): Effort =>
+		observedRead(() => {
 			const procs = descendants()
 			const tree = treeOf(procs)
 			const theirs = effortOfTree(procs)
 			const served = backends(tree)
 			const helped = helping(helpersApart(helpersLive(), tree))
-			const spent = cpuMinus(threadUsageNow(), reading)
-			Option.map(Option.fromUndefinedOr(globalThis.bjornpagenTestingWatchdog), (watchdog) =>
-				watchdog.observing(spent)
-			)
 			observersTold()
 			return effortOf(main, [theirs, served, helped])
-		},
-		refresh: Effect.andThen(
-			refreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),
-			Effect.sync(() => {
-				const counted = observedRead(
-					() =>
-						new Set([...backends(treeOf(descendants())).members, ...helping(helpersLive()).members])
+		})
+	return {
+		began: { ...began, wall, waited: ownWaited(wall), holding: waitsHolding() },
+		waited: ownWaited,
+		holding: waitsHolding,
+		effort: () => effortAt(pointNow()),
+		refresh: Effect.suspend(() => {
+			const main = pointNow()
+			return Effect.andThen(
+				refreshBackends("self", () => [...treeOf(descendants()), ...pidsOf(helpersLive())]),
+				Effect.sync(() =>
+					observedRead(() => ({
+						effort: effortAt(main),
+						counted: new Set([
+							...backends(treeOf(descendants())).members,
+							...helping(helpersLive()).members
+						])
+					}))
 				)
-				observersTold()
-				return counted
-			})
-		)
+			)
+		})
 	}
 }
 
@@ -1192,18 +1207,19 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 				return at
 			})
 	})()
+	const effort = (): Effort =>
+		effortOf(thread(threadUsageNow()), [
+			since().pipe(
+				Option.match({ onNone: () => [], onSome: (at) => descendantsOf("self", at) }),
+				effortOfTree
+			)
+		])
 	return {
 		began: { ...began, wall, waited: ownWaited(wall), holding: waitsHolding() },
 		waited: ownWaited,
 		holding: waitsHolding,
-		effort: () =>
-			effortOf(thread(threadUsageNow()), [
-				since().pipe(
-					Option.match({ onNone: () => [], onSome: (at) => descendantsOf("self", at) }),
-					effortOfTree
-				)
-			]),
-		refresh: Effect.succeed(new Set())
+		effort,
+		refresh: Effect.sync(() => ({ effort: effort(), counted: new Set<string>() }))
 	}
 }
 
@@ -1261,31 +1277,39 @@ export const processWork = (
 			})
 		)
 	}
-	const effort = (): Effort =>
+	/** The work's effort with the worker's own leg `main` (worker), the rest of it read now. */
+	const effortAt = (main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>): Effort =>
 		observedRead(() => {
 			const { tree, descendants, helpers } = read()
 			const spawned = effortOfTree(descendants)
 			const serving = backends(tree)
 			const helpedBy = helping(helpersApart(helpers, tree))
-			return effortOf(worker(), [spawned, serving, helpedBy])
+			return effortOf(main, [spawned, serving, helpedBy])
 		})
+	const effort = (): Effort => effortAt(observedRead(worker))
 	return {
 		began: { ...effort(), wall, waited: waited(wall), holding: [] },
 		waited,
 		holding: () => [],
 		effort,
-		refresh: Effect.andThen(
-			refreshBackends(owner, () => {
-				const { tree, helpers } = read()
-				return [...tree, ...pidsOf(helpers)]
-			}),
-			Effect.sync(() =>
-				observedRead(() => {
+		refresh: Effect.suspend(() => {
+			const main = observedRead(worker)
+			return Effect.andThen(
+				refreshBackends(owner, () => {
 					const { tree, helpers } = read()
-					return new Set([...backends(tree).members, ...helping(helpers).members])
-				})
+					return [...tree, ...pidsOf(helpers)]
+				}),
+				Effect.sync(() =>
+					observedRead(() => {
+						const { tree, helpers } = read()
+						return {
+							effort: effortAt(main),
+							counted: new Set([...backends(tree).members, ...helping(helpers).members])
+						}
+					})
+				)
 			)
-		)
+		})
 	}
 }
 
@@ -1325,7 +1349,7 @@ export const judgeOf = (
 		const standing = standingOf({
 			began: work.began,
 			window,
-			now: readingOf(work, wall),
+			now: readingOf(work, work.effort(), wall),
 			bound
 		})
 		if (standing.kind !== "working") {

@@ -108,6 +108,7 @@ export default defineRunner({
 		"src/fuzz.test.ts",
 		"src/sense.test.ts",
 		"src/calls.test.ts",
+		"src/cpu.test.ts",
 		"src/syntax.test.ts",
 		"src/blocking.test.ts",
 		"src/runner/work.test.ts",
