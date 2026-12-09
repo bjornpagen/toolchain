@@ -15,7 +15,10 @@ import { runWidth, type TurboRun } from "#shared/threads.ts"
  * runWidth: the fewer of turbo's concurrency and the tasks its dry run plans), which it sets as TURBO_CONCURRENCY, and
  * its own CPU allowance, which it sets as TURBO_TOOLCHAIN_CPU_ALLOWANCE (testing's runAllowanceVariable): turbo runs at
  * the width and passes both to every task, which takes the allowance over the width as its share (testing's processors),
- * every tool's threads and every test pool's workers.
+ * every tool's threads and every test pool's workers. Its own allowance is its share as a process of no turbo run
+ * (testing's processors): the CPUs the kernel states of it, or the share of them the TURBO_CONCURRENCY it is started
+ * under names, `N%` of them, so a unit that starts it at 25% on 64 CPUs runs four tasks at once, a quarter of its 16, on
+ * four CPUs each; a count leaves it them all, so one started at 4 hands each of its four tasks a quarter of the machine.
  * So a check of six tasks at a concurrency of every processor hands each tool a sixth of the machine, where the
  * concurrency alone would have handed it one thread, and a run of more tasks than processors hands each one. It sets
  * NODE_COMPILE_CACHE to the repository root's compile cache (testing's runner/compile-cache.ts: its own directory in

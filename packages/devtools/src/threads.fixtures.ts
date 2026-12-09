@@ -150,10 +150,14 @@ const testTask = (workers: string): string =>
 		"\n"
 	)
 
+/** The hash a stub turbo hands its task as TURBO_HASH, as turbo hands every task its own. */
+const TASK_HASH = "0123456789abcdef"
+
 /**
  * A stub turbo of `shape`: its configuration names the shape's concurrency, its dry run plans its tasks and its
- * scriptless ones, and a run runs `wrapper`, handed `argument`, with the caller's environment but its CPU allowance, as turbo runs a task
- * in its strict environment mode, which passes every TURBO_ variable and strips every other.
+ * scriptless ones, and a run runs `wrapper`, handed `argument`, with the caller's environment but its CPU allowance and
+ * with TURBO_HASH, as turbo runs a task in its strict environment mode, which passes every TURBO_ variable, strips every
+ * other and sets the task's hash, by which a process reads itself as a task of a turbo run (testing's workers.ts).
  */
 const stubTurbo = (shape: Shape, wrapper: string, argument: string): string => {
 	const planned = Arr.join(
@@ -172,7 +176,7 @@ const stubTurbo = (shape: Shape, wrapper: string, argument: string): string => {
 			'case " $* " in',
 			`*" --dry=json "*) printf '%s\\n' '{"tasks":[${planned}]}' ;;`,
 			`" config ") printf '%s\\n' '{"concurrency":"${shape.concurrency}"}' ;;`,
-			`*) exec env -u ${allowanceVariable} '${process.execPath}' '${wrapper}' '${argument}' ;;`,
+			`*) exec env -u ${allowanceVariable} TURBO_HASH=${TASK_HASH} '${process.execPath}' '${wrapper}' '${argument}' ;;`,
 			"esac",
 			""
 		],

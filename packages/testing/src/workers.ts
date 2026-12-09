@@ -192,19 +192,28 @@ const tasksUnder = (concurrency: string, allowance: Width): Width =>
 	)
 
 /**
+ * Whether this process is a task of a turbo run, or a process one starts: turbo sets TURBO_HASH, the task's hash, for
+ * every task it runs, and a task's processes inherit it. A process of no turbo run has none, the toolchain-turbo that
+ * starts a run among them, and a unit or shell given TURBO_CONCURRENCY to narrow what it runs.
+ */
+const inTurboRun = (): boolean => Option.isSome(variable("TURBO_HASH"))
+
+/**
  * How many tasks the run this process is a task of executes at once on `allowance` CPUs, from where it runs: a task of a
  * run whose width toolchain-turbo told it (its TURBO_CONCURRENCY, the fewer of turbo's concurrency and the tasks the
- * run plans, devtools' runWidth); a task of a turbo run started without it (TURBO_HASH alone, which turbo sets for every
- * task), whose width is turbo's configuration's; or a process of no turbo run, a run of one task. Turbo passes every
- * TURBO_ variable to its tasks and strips every other in its strict environment mode, so a task reads these and no
- * allowance its run's starter read.
+ * run plans, devtools' runWidth), or one of a turbo run that names it so; a task of a turbo run started without it,
+ * whose width is turbo's configuration's; or a process of no turbo run (inTurboRun), a run of one task, whatever
+ * TURBO_CONCURRENCY it is started under, since it is no task of the tasks that concurrency counts (runAllowanceHere
+ * reads its share of the CPUs from it). Turbo passes every TURBO_ variable to its tasks and strips every other in its
+ * strict environment mode, so a task reads these and no allowance its run's starter read.
  */
 const tasksAtOnceHere = (allowance: Width): Width => {
-	const hash = variable("TURBO_HASH")
+	if (!inTurboRun()) {
+		return widthOf(1)
+	}
 	return Option.match(variable("TURBO_CONCURRENCY"), {
 		onSome: (concurrency) => tasksUnder(concurrency, allowance),
-		onNone: () =>
-			Option.isSome(hash) ? tasksUnder(configuredConcurrency(), allowance) : widthOf(1)
+		onNone: () => tasksUnder(configuredConcurrency(), allowance)
 	})
 }
 
@@ -248,27 +257,51 @@ const allowanceGiven = (name: string, given: string): Width => {
 }
 
 /**
- * The CPU allowance of the turbo run this process is a task of, undivided: the allowance its run's starter handed its
- * tasks (runAllowanceVariable), or what the kernel states of this process now (allowanceOf over cpuFactsAt the
- * machine's root) where no run handed one, a process of no turbo run among them.
+ * The CPU allowance of a process of no turbo run (inTurboRun), of `kernel`, the CPUs the kernel states of it, by the
+ * TURBO_CONCURRENCY it is started under, as a unit or a shell narrows what it runs: `N%`, that share of them, rounded
+ * down and one at least, the same N% of the same CPUs turbo reads it as (tasksAtOnceOf), so a unit started at 4% on 64
+ * CPUs holds 2 and one at 25% holds 16; a count of tasks, which a process of no turbo run is no task of, or none, leaves
+ * it them whole, so `TURBO_CONCURRENCY=1 toolchain-turbo run test` runs one task at a time on every CPU (metis's
+ * `watch`) and toolchain-turbo started at 4 hands each of its four tasks a quarter of them. A concurrency turbo would
+ * refuse fails the process (tasksUnder). Such a process read `N%` as its tasks at once and took its CPUs over them, so on
+ * 64 CPUs 4% held 32, 2% all 64 and 100% one, a narrower percent a wider run, and toolchain-turbo started at 4 divided
+ * itself by 4 before turbo divided its tasks' share again, holding 16 CPUs in all (S-RUNNER's probe, 2026-12-09).
  */
-const turboAllowanceHere = (): Width =>
+const startedAllowance = (kernel: Width): Width =>
+	Option.match(variable("TURBO_CONCURRENCY"), {
+		onNone: () => kernel,
+		onSome: (concurrency) => {
+			const named = tasksUnder(concurrency, kernel)
+			return Str.endsWith("%")(concurrency) ? named : kernel
+		}
+	})
+
+/**
+ * The CPU allowance of the run this process is of, undivided by its tasks: the allowance its turbo run's starter handed
+ * its tasks (runAllowanceVariable); else what the kernel states of this process now (allowanceOf over cpuFactsAt the
+ * machine's root), all of it for a task of a turbo run that handed none, and its share by the concurrency it is started
+ * under for a process of no turbo run (startedAllowance), toolchain-turbo starting one among them.
+ */
+const runAllowanceHere = (): Width =>
 	Option.match(variable(runAllowanceVariable), {
-		onNone: () => allowanceOf(cpuFactsAt("")),
+		onNone: () => {
+			const kernel = allowanceOf(cpuFactsAt(""))
+			return inTurboRun() ? kernel : startedAllowance(kernel)
+		},
 		onSome: (given) => allowanceGiven(runAllowanceVariable, given)
 	})
 
 /**
  * This process's CPU share: its run's, where the process that started it gave it one (allowanceVariable); else its
- * task's share of its run's allowance (turboAllowanceHere) over the tasks its enclosing turbo run executes at once
- * (threadsPerTask, tasksAtOnceHere), so a test task beside three others of a `pnpm check --concurrency=4` at an
- * allowance of 4 holds one CPU, never all four. A variable that is no allowance is a broken parent's, and fails the
- * process.
+ * task's share of its run's allowance (runAllowanceHere) over the tasks its enclosing turbo run executes at once
+ * (threadsPerTask, tasksAtOnceHere), so a test task beside three others of a `TURBO_CONCURRENCY=4 pnpm check` at an
+ * allowance of 4 holds one CPU, never all four, and a process of no turbo run holds its run's whole allowance. A
+ * variable that is no allowance is a broken parent's, and fails the process.
  */
 const shareHere = (): Width =>
 	Option.match(variable(allowanceVariable), {
 		onNone: () => {
-			const allowance = turboAllowanceHere()
+			const allowance = runAllowanceHere()
 			return threadsPerTask(allowance, tasksAtOnceHere(allowance))
 		},
 		onSome: (given) => allowanceGiven(allowanceVariable, given)
@@ -321,10 +354,11 @@ export const testWorkers: Width = workersOf(processors)
 
 /**
  * The CPU allowance of the run this process is of, undivided by its tasks: the share a run's process gave it, which it
- * takes as its whole (allowanceVariable), else its turbo run's allowance or the kernel's (turboAllowanceHere).
+ * takes as its whole (allowanceVariable), else its turbo run's allowance, the kernel's, or its share of the kernel's by
+ * the concurrency it is started under (runAllowanceHere).
  */
 const runAllowance: Width = Option.match(variable(allowanceVariable), {
-	onNone: turboAllowanceHere,
+	onNone: runAllowanceHere,
 	onSome: (share) => allowanceGiven(allowanceVariable, share)
 })
 

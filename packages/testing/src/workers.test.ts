@@ -4,10 +4,14 @@
  * own to the hierarchy's root lets its tasks keep busy, and one at least, whatever cgroups between them state no quota
  * or no cpu.max at all, a quota of part of a CPU among them, and whatever legacy hierarchy /proc/self/cgroup names
  * beside the unified one; a unit of systemd's, which no process of a run started, reads no more than its own quota
- * and affinity let it keep busy, half a CPU's quota among them; and every width derived from any allowance and any
- * count beside it (no property, no task, no trial) is a whole number, one at least (widthOf), in a unit as in a drawn
- * tree. Oracle: the specification, stated in the checks (the allowance computed from the drawn numbers, never from the
- * files' text), and the unit's own limits as systemd was given them.
+ * and affinity let it keep busy, half a CPU's quota among them; a process of no turbo run holds the share of its
+ * allowance the TURBO_CONCURRENCY it is started under names (N%, rounded down and one at least; all of it under a count
+ * or none), a task of a turbo run (TURBO_HASH) its run's allowance over the tasks its concurrency counts, and a process
+ * given its share that share, each one's test workers half its share and its load's processes half its run's
+ * allowance; and every width derived from any allowance and any count beside it (no property, no task, no trial) is a
+ * whole number, one at least (widthOf), in a unit as in a drawn tree. Oracle: the specification, stated in the checks
+ * (the allowance computed from the drawn numbers, never from the files' text; a placed process's widths from the
+ * kernel's allowance of this process, never a count of a machine's), and the unit's own limits as systemd was given them.
  */
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
@@ -19,6 +23,9 @@ import { placesShared } from "#runner/pool.ts"
 import {
 	affinityOf,
 	cpusOf,
+	placedWidths,
+	placings,
+	statedWidths,
 	treeWritten,
 	trees,
 	unitLimits,
@@ -172,6 +179,57 @@ export const aUnitsOwnLimitsBoundItsAllowance = property.exhaust(finite(unitLimi
 			original: "\treturn Width(Math.max(1, Math.floor(size)))\n",
 			replacement: "\treturn Width(Math.floor(size))\n",
 			why: "A width is not floored at one, so a unit whose quota is half a CPU reads an allowance of 0 and derives 0 test workers, the VITEST_MAX_WORKERS=0 of edullm's gate, which ran no test and passed; the property fails."
+		}
+	]
+})
+
+export const aConcurrencyIsReadAsItsPlaceMeansIt = property.exhaust(finite(placings), {
+	box: "a process of no turbo run under no TURBO_CONCURRENCY, a count of 1 or 4, or a share of 1%, 4%, 12.5%, 25% or 100%; a task of a turbo run (TURBO_HASH) under each count and share, its run's allowance of 4 handed it or none; and a process given its share of 3 under each and none",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(placed) =>
+			Effect.gen(function* () {
+				const dir = yield* checkout
+				const widths = yield* placedWidths(dir, placed)
+				assert.deepEqual(widths, statedWidths(placed, allowanceOf(cpuFactsAt(""))))
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a process of no turbo run started under TURBO_CONCURRENCY=N% holds N% of the CPUs the kernel states of it, rounded down and one at least, and under a count or none all of them, as its run's whole; a task of a turbo run holds its run's allowance (the one its starter handed it, else the kernel's) over the tasks its concurrency counts (a count, or that share of the allowance); a process given its share holds it; each one's test workers are half its share and its load's processes half its run's allowance, one at least"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/workers.ts",
+			original: '\t\t\treturn Str.endsWith("%")(concurrency) ? named : kernel\n',
+			replacement: "\t\t\treturn kernel\n",
+			why: "A share a process of no turbo run is started under bounds nothing, so a unit started at 4% on 64 CPUs holds all 64 and 32 test workers; the property fails for every share below the whole outside a turbo run."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: '\t\t\treturn Str.endsWith("%")(concurrency) ? named : kernel\n',
+			replacement: "\t\t\treturn named\n",
+			why: "A count is read as a share of CPUs, so `TURBO_CONCURRENCY=1 toolchain-turbo run test` (metis's watch) runs its one task at a time on one CPU, and toolchain-turbo started at 4 hands its four tasks one CPU each; the property fails for every count outside a turbo run."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: "\tif (!inTurboRun()) {\n\t\treturn widthOf(1)\n\t}\n",
+			replacement: "",
+			why: "A process of no turbo run divides its share by the tasks its concurrency counts, as it did: toolchain-turbo started at 4 holds a quarter of its CPUs before turbo divides that among its tasks again, and a unit at 25% holds 4 CPUs of the 16 it names; the property fails outside a turbo run."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: "\t\t\treturn inTurboRun() ? kernel : startedAllowance(kernel)\n",
+			replacement: "\t\t\treturn startedAllowance(kernel)\n",
+			why: "A task of a turbo run that handed it no allowance takes the share its run's concurrency names before dividing it among the tasks that concurrency counts, so each of the two tasks of a run at 4% on 64 CPUs holds 2 CPUs where it holds 32; the property fails for such a task."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: 'const inTurboRun = (): boolean => Option.isSome(variable("TURBO_HASH"))\n',
+			replacement: "const inTurboRun = (): boolean => false\n",
+			why: "No task reads itself as a task of a turbo run, so each task of a run toolchain-turbo starts holds its run's whole allowance, as many times over as the run executes tasks at once; the property fails for every task."
 		}
 	]
 })

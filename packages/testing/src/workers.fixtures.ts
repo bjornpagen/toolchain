@@ -2,6 +2,7 @@ import { Array as Arr, Effect, FileSystem, Option, Schema, String as Str } from 
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { array, boolean, element, type Gen, int, option, weighted } from "#gen.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
+import { allowanceVariable, runAllowanceVariable } from "#workers.ts"
 
 /**
  * What the allowance properties (workers.test.ts) draw and make: a process's CPUs as the kernel states them, written as
@@ -234,3 +235,172 @@ export const widthCounts: Gen<Counts> = (source) => {
 		weights: Arr.isReadonlyArrayNonEmpty(weights) ? weights : [0]
 	}
 }
+
+/** A concurrency as turbo reads one (TURBO_CONCURRENCY): a count of tasks, or a share of the processors in percent. */
+type Concurrency =
+	| Readonly<{ kind: "count"; tasks: number }>
+	| Readonly<{ kind: "share"; percent: number }>
+
+/**
+ * Where a process derives its widths of itself (workers.ts processors), and the TURBO_CONCURRENCY it is started under: a
+ * process of no turbo run, as a unit or a shell starts one, toolchain-turbo among them, under a concurrency or none; a
+ * task of a turbo run (TURBO_HASH, which turbo sets for every task), handed its run's allowance by the run's starter
+ * (TURBO_TOOLCHAIN_CPU_ALLOWANCE) or none, under a concurrency always, since a task under none reads turbo's
+ * configuration in its directory (`turbo config`), which no case's holds; or a process a run's process started, given
+ * its share (TOOLCHAIN_CPU_ALLOWANCE), under a concurrency or none.
+ */
+type Placed =
+	| Readonly<{ kind: "outside"; concurrency: Option.Option<Concurrency> }>
+	| Readonly<{ kind: "task"; handed: Option.Option<number>; concurrency: Concurrency }>
+	| Readonly<{ kind: "given"; share: number; concurrency: Option.Option<Concurrency> }>
+
+/**
+ * Every concurrency a case starts a process under: one task at a time and four, and a share of the processors past
+ * each bound a share meets: one percent, less than one CPU on any machine of fewer than a hundred; four; an eighth, a
+ * fraction of a percent in its text; a quarter; and all.
+ */
+const concurrencies = element<Concurrency>([
+	{ kind: "count", tasks: 1 },
+	{ kind: "count", tasks: 4 },
+	{ kind: "share", percent: 1 },
+	{ kind: "share", percent: 4 },
+	{ kind: "share", percent: 12.5 },
+	{ kind: "share", percent: 25 },
+	{ kind: "share", percent: 100 }
+])
+
+/**
+ * Every setting a case runs: a process of no turbo run, a task of a turbo run handed an allowance of 4 or none, and a
+ * process given a share of 3, each under every concurrency, and the process of no run and the given one under none.
+ */
+export const placings: Gen<Placed> = (source) => {
+	const kind = source.draw(element(["outside", "task", "given"] as const))
+	switch (kind) {
+		case "outside":
+			return { kind, concurrency: source.draw(option(concurrencies)) }
+		case "task":
+			return {
+				kind,
+				handed: source.draw(element([Option.none(), Option.some(4)] as const)),
+				concurrency: source.draw(concurrencies)
+			}
+		case "given":
+			return { kind, share: 3, concurrency: source.draw(option(concurrencies)) }
+	}
+}
+
+/** A concurrency as TURBO_CONCURRENCY carries it: `N` or `N%`. */
+const concurrencyText = (concurrency: Concurrency): string =>
+	concurrency.kind === "count" ? `${concurrency.tasks}` : `${concurrency.percent}%`
+
+/** The variables a process of `placed` is started with, and none beside them. */
+const placedVariables = (placed: Placed): Readonly<Record<string, string>> => {
+	const concurrency = (given: Option.Option<Concurrency>) =>
+		Option.match(given, {
+			onNone: () => ({}),
+			onSome: (named) => ({ TURBO_CONCURRENCY: concurrencyText(named) })
+		})
+	switch (placed.kind) {
+		case "outside":
+			return concurrency(placed.concurrency)
+		case "task":
+			return {
+				...concurrency(Option.some(placed.concurrency)),
+				TURBO_HASH: "0123456789abcdef",
+				...Option.match(placed.handed, {
+					onNone: () => ({}),
+					onSome: (handed) => ({ [runAllowanceVariable]: `${handed}` })
+				})
+			}
+		case "given":
+			return { ...concurrency(placed.concurrency), [allowanceVariable]: `${placed.share}` }
+	}
+}
+
+/** The CPUs a share of `percent` of `cpus` comes to, as turbo's documentation states a share: rounded down, one at least. */
+const shareOfCpus = (percent: number, cpus: number): number =>
+	Math.max(1, Math.floor((cpus * percent) / 100))
+
+/**
+ * A process's run's allowance and the tasks at once it is one of, as the specification states them on `kernel` CPUs,
+ * the kernel's statement of its own: for a process of no turbo run the share its concurrency names of them (all of them
+ * under a count or none), and one task; for a task the allowance its run handed it, or the kernel's, and its
+ * concurrency's count or its share of that allowance; for a given process its share, and one task.
+ */
+const runOf = (placed: Placed, kernel: number): readonly [allowance: number, tasks: number] => {
+	switch (placed.kind) {
+		case "outside":
+			return [
+				Option.match(placed.concurrency, {
+					onNone: () => kernel,
+					onSome: (named) => (named.kind === "share" ? shareOfCpus(named.percent, kernel) : kernel)
+				}),
+				1
+			]
+		case "task": {
+			const handed = Option.getOrElse(placed.handed, () => kernel)
+			return [
+				handed,
+				placed.concurrency.kind === "share"
+					? shareOfCpus(placed.concurrency.percent, handed)
+					: placed.concurrency.tasks
+			]
+		}
+		case "given":
+			return [placed.share, 1]
+	}
+}
+
+/**
+ * The widths the specification states a process of `placed` derives on `kernel` CPUs: its share, its run's allowance
+ * (runOf) over the tasks at once it is one of, rounded down and one at least; its test workers, half its share; and its
+ * load's processes, half its run's allowance, each one at least.
+ */
+export const statedWidths = (placed: Placed, kernel: number) => {
+	const [run, tasks] = runOf(placed, kernel)
+	const share = Math.max(1, Math.floor(run / tasks))
+	return {
+		processors: share,
+		testWorkers: Math.max(1, Math.floor(share / 2)),
+		loadWorkers: Math.max(1, Math.floor(run / 2))
+	}
+}
+
+/** The widths a placed process derives of itself (workers.ts), as it prints them, as JSON. */
+const PlacedWidthsJson = Schema.fromJsonString(
+	Schema.Struct({
+		processors: Schema.Finite,
+		testWorkers: Schema.Finite,
+		loadWorkers: Schema.Finite
+	})
+)
+
+/**
+ * The widths a process of `placed` derives of itself: workers.ts of the testing package at `checkout` (Checkout.dir,
+ * so a kill's mutant on disk is what it loads) loaded in a Node process started with the setting's variables alone
+ * (extendEnv false, so none of the run's own, its TURBO_HASH or its share among them, reaches it), its share
+ * (processors), its test pool's workers (testWorkers) and its load's processes (loadWorkers), printed and read back
+ * here.
+ */
+export const placedWidths = (checkout: CheckoutDir, placed: Placed) =>
+	Effect.gen(function* () {
+		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const workers = process
+			.getBuiltinModule("node:url")
+			.pathToFileURL(`${checkout}/src/workers.ts`).href
+		const printed = yield* Effect.orDie(
+			spawner.string(
+				ChildProcess.make(
+					process.execPath,
+					[
+						"--disable-warning=ExperimentalWarning",
+						"--input-type=module",
+						"--eval",
+						`import { loadWorkers, processors, testWorkers } from "${workers}"\nconsole.log(JSON.stringify({ processors, testWorkers, loadWorkers }))`
+					],
+					{ env: placedVariables(placed), extendEnv: false }
+				)
+			)
+		)
+		return yield* Effect.orDie(Schema.decodeEffect(PlacedWidthsJson)(Str.trim(printed)))
+	})

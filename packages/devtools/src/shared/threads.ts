@@ -77,9 +77,10 @@ const tasksOfRun = (run: TurboRun) =>
 
 /**
  * The tasks a run executes at once (toolchain-turbo): the fewer of its width (the TURBO_CONCURRENCY it is started
- * under, else turbo's configured concurrency in this directory) and the tasks the run has, one at least, so a run of a
- * few tasks at a wide concurrency hands each tool a share of the machine its tasks can use, and a run of many never
- * holds more than the machine.
+ * under, else turbo's configured concurrency in this directory, a count of tasks or a share of its own allowance,
+ * processors, which under a share it started under is that share of the kernel's) and the tasks the run has, one at
+ * least, so a run of a few tasks at a wide concurrency hands each tool a share of the machine its tasks can use, and a
+ * run of many never holds more than its allowance.
  */
 export const runWidth = (run: TurboRun) =>
 	Effect.gen(function* () {

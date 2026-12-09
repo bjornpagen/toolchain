@@ -2,6 +2,26 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: TURBO_CONCURRENCY=N% outside a turbo run is N% of the machine (2026-12-09)
+
+A process of no turbo run (a unit, a shell, toolchain-turbo before it starts turbo) read the TURBO_CONCURRENCY it was
+started under as the tasks at once of a run it was a task of, and took its CPUs over them: on 64 CPUs `4%` held 32 CPUs
+and 16 test workers, `2%` all 64, `25%` 4 and `100%` one, a narrower percent a wider run; and toolchain-turbo started at
+a count divided itself by it before turbo divided its tasks' share again, so `TURBO_CONCURRENCY=4 pnpm check` held 16
+CPUs in all. Now a process reads itself as a task of a turbo run by TURBO_HASH, which turbo sets for every task, and one
+of no turbo run takes `N%` as its share, N% of the CPUs the kernel states of it, rounded down and one at least, and a
+count or none as all of them: on 64 CPUs `2%` holds 1 CPU (1 test worker), `4%` 2 (1), `25%` 16 (8), `50%` 32 (16),
+`100%` and `1` all 64 (32). toolchain-turbo started at `25%` runs four tasks at once, a quarter of its 16 CPUs, on four
+each; started at `4`, four tasks on 16 each. A task of a turbo run reads its width as it did: its run's allowance over
+the tasks its concurrency counts.
+
+Before you move `vendor/toolchain` past this section: a script, unit or instruction that sets `TURBO_CONCURRENCY=N%` to
+narrow a run outside turbo restates N as the share of the machine it means, which it read inverted. A count is the
+same tasks at once: `TURBO_CONCURRENCY=1 toolchain-turbo run test` (metis's `watch`) runs one task at a time on every
+CPU as before, and metis's scripts/gate.ts, a count beside a CPU quota of as many CPUs, runs toolchain-turbo at a CPU
+a task as before, while a toolchain-test it starts with no turbo between holds the quota's CPUs where it held one. No
+script of grizzle's or the toolchain's sets TURBO_CONCURRENCY.
+
 ## Consumer migration: arkregex patched in place, one patch through the tree (2026-12-09)
 
 arkregex 0.0.16 and later infer a pattern whose class or escapes it cannot enumerate as `string` (`^[0-9]+$`,
