@@ -1,10 +1,12 @@
 import { element, type Gen, subset, weighted } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, Option, Order, Result, String as Str } from "effect"
+import { DevtoolFailure } from "#shared/devtool.ts"
 import { WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import {
 	catalogAgreementFindings,
 	type Disagreement,
 	disagreementsOf,
+	type PatchReader,
 	resolvedWorkspace,
 	type WorkspaceText
 } from "#workspace/catalog-agreement.ts"
@@ -15,7 +17,8 @@ import {
  * another. Each workspace states each of a roster of packages at one of two versions, or not at all, in one of the ways
  * pnpm resolves: in its catalog, in a named catalog, in both at two versions, under an override in the catalog's place,
  * or under an override of `catalog:` that defers to it; and states some of a roster of release-age exclusions: by name,
- * by a glob of `*`, and by versions, one or two. A vendored workspace mostly copies the root's statements and
+ * by a glob of `*`, and by versions, one or two; and patches some of the packages, each with one of two texts. A
+ * vendored workspace mostly copies the root's statements, patches and
  * exclusions, so agreement is common and each disagreement is one drawn change. Each writer records the line of every
  * statement and exclusion it writes, where the agreement must report a disagreement over it.
  */
@@ -41,6 +44,10 @@ type Feature =
 	| "a refused workspace"
 	| "a root with no workspace"
 	| "a workspace vendored inside another"
+	| "a patch both state alike"
+	| "a patch the root alone states"
+	| "a patch the workspace alone states"
+	| "a patch stated two ways"
 
 /** The packages a workspace may state, each at one of two versions. */
 const PACKAGES = [
@@ -117,11 +124,13 @@ const MALFORMED: Exclusion = { text: "oxfmt@", kind: "malformed" }
 /** Where a workspace writes its default catalog: as `catalog`, as `catalogs.default`, or as both, which pnpm refuses. */
 type DefaultAs = "catalog" | "catalogs.default" | "both"
 
-/** A workspace: its statement of each package (PACKAGES' order), its exclusions, and where its default catalog is. */
+/** A workspace: its statement of each package (PACKAGES' order), its exclusions, where its default catalog is, and
+ * which of two patch texts it patches each package with, if any (PACKAGES' order). */
 type Workspace = Readonly<{
 	statements: ReadonlyArray<Statement>
 	exclusions: ReadonlyArray<Exclusion>
 	defaultAs: DefaultAs
+	patches: ReadonlyArray<Option.Option<Version>>
 }>
 
 /** A repository: its root's workspace, if it holds one, and the other workspaces of its tree (VENDORED's order). */
@@ -181,10 +190,16 @@ const defaultAsGen: Gen<DefaultAs> = weighted<DefaultAs>([
 	[1, () => "both"]
 ])
 
+const patchGen: Gen<Option.Option<Version>> = weighted<Option.Option<Version>>([
+	[3, () => Option.none()],
+	[1, (source) => Option.some(source.draw(versionGen))]
+])
+
 const freshGen: Gen<Workspace> = (source) => ({
 	statements: Arr.map(PACKAGES, () => source.draw(statementGen)),
 	exclusions: source.draw(exclusionsGen),
-	defaultAs: source.draw(defaultAsGen)
+	defaultAs: source.draw(defaultAsGen),
+	patches: Arr.map(PACKAGES, () => source.draw(patchGen))
 })
 
 /** A workspace vendored beside `root`: each statement the root's or a fresh one, and the root's exclusions or fresh ones. */
@@ -205,7 +220,15 @@ const vendoredGen =
 				[1, exclusionsGen]
 			])
 		),
-		defaultAs: source.draw(defaultAsGen)
+		defaultAs: source.draw(defaultAsGen),
+		patches: Arr.map(root.patches, (patch) =>
+			source.draw(
+				weighted<Option.Option<Version>>([
+					[3, () => patch],
+					[1, patchGen]
+				])
+			)
+		)
 	})
 
 export const repositories: Gen<Repository> = (source) => {
@@ -309,8 +332,15 @@ const isRefused = (workspace: Workspace): boolean =>
 	Arr.some(workspace.statements, (statement) => statement.kind === "dangling") ||
 	Arr.some(workspace.exclusions, (exclusion) => exclusion.kind === "malformed")
 
-/** A written manifest and the 1-based line of each tagged line in it. */
-type Written = WorkspaceText & Readonly<{ lines: ReadonlyMap<string, number> }>
+/** A written manifest, the 1-based line of each tagged line in it, and the patch files beside it, by absolute path. */
+type Written = WorkspaceText &
+	Readonly<{ lines: ReadonlyMap<string, number>; patchFiles: ReadonlyMap<string, string> }>
+
+/** The text of a package's patch, by which of two it is. */
+const patchText = (pkg: Package, version: Version): string => `patch ${pkg.name} ${version}\n`
+
+/** The file a workspace patches a package from, beside its manifest. */
+const patchPath = (at: number, version: Version): string => `patches/${at}-${version}.patch`
 
 type Line = readonly [string, Option.Option<string>]
 
@@ -374,6 +404,20 @@ const writtenOf = (file: string, workspace: Workspace): Written => {
 				return []
 		}
 	})
+	const patched = Arr.flatMap(
+		Arr.zip(PACKAGES, workspace.patches),
+		([pkg, patch]: readonly [Package, Option.Option<Version>], at) =>
+			Option.match(patch, {
+				onNone: (): ReadonlyArray<readonly [Line, string, string]> => [],
+				onSome: (version: Version) => [
+					[
+						entry("  ", pkg.name, patchPath(at, version), "patch"),
+						patchPath(at, version),
+						patchText(pkg, version)
+					] as const
+				]
+			})
+	)
 	const catalogs = (defaulted: ReadonlyArray<Line>): ReadonlyArray<Line> =>
 		section(["catalogs:"], [...section(["  default:"], defaulted), ...section(["  next:"], named)])
 	const catalogSections = (): ReadonlyArray<Line> => {
@@ -401,8 +445,12 @@ const writtenOf = (file: string, workspace: Workspace): Written => {
 				]
 			: []),
 		...catalogSections(),
-		...section(["overrides:"], overrides)
+		...section(["overrides:"], overrides),
+		...(Arr.isReadonlyArrayNonEmpty(patched)
+			? [tagged("patchedDependencies:", "patches"), ...Arr.map(patched, ([line]) => line)]
+			: [])
 	]
+	const directory = Str.slice(0, file.length - WORKSPACE_MANIFEST.length - 1)(file)
 	return {
 		file,
 		text: Arr.join(
@@ -413,6 +461,9 @@ const writtenOf = (file: string, workspace: Workspace): Written => {
 			Arr.flatMap(lines, ([, tag], at) =>
 				Option.match(tag, { onNone: () => [], onSome: (t) => [[t, at + 1] as const] })
 			)
+		),
+		patchFiles: new Map(
+			Arr.map(patched, ([, path, text]) => [`${directory}/${path}`, text] as const)
 		)
 	}
 }
@@ -428,6 +479,19 @@ const manifestsOf = (
 		writtenOf(`${ROOT}/${Arr.getUnsafe(VENDORED, at)}/${WORKSPACE_MANIFEST}`, workspace)
 	)
 })
+
+/** The patch files of a repository's written manifests, read as the gate reads them; every file the manifests name is
+ * written, so a read of another fails as an unreadable file fails the gate. */
+const patchReaderOf =
+	(written: ReadonlyArray<Written>): PatchReader =>
+	(file) =>
+		Option.match(
+			Arr.findFirst(written, (one) => one.patchFiles.has(file)),
+			{
+				onNone: () => Effect.fail(DevtoolFailure.make({ detail: `${file} could not be read` })),
+				onSome: (one) => Effect.succeed(one.patchFiles.get(file) ?? "")
+			}
+		)
 
 /** A tagged line's number; every tag the contract reads is written. */
 const lineAt = (written: Written, tag: string): number => written.lines.get(tag) ?? 0
@@ -513,6 +577,51 @@ const excludedOf = (
 	})
 }
 
+/** Which side patches a package, where the root and a workspace do not patch it alike. */
+const patchedOf = (
+	ours: Option.Option<Version>,
+	theirs: Option.Option<Version>
+): Option.Option<"root" | "workspace" | "both"> =>
+	Option.match(ours, {
+		onNone: () => Option.map(theirs, () => "workspace" as const),
+		onSome: (mine) =>
+			Option.match(theirs, {
+				onNone: () => Option.some("root" as const),
+				onSome: (other) => (other === mine ? Option.none() : Option.some("both" as const))
+			})
+	})
+
+/** The patch disagreement of a workspace with the root over an entry they share, if the entry is a package's: at the
+ * workspace's patch of it, or, where it patches none, at its patchedDependencies, else its first line. */
+const patchDisagreementsOf = (
+	root: Workspace,
+	workspace: Workspace,
+	written: Written,
+	entry: string
+): ReadonlyArray<Disagreement> =>
+	Arr.flatMap(PACKAGES, (pkg, at): ReadonlyArray<Disagreement> =>
+		pkg.name === entry
+			? Option.match(
+					patchedOf(Arr.getUnsafe(root.patches, at), Arr.getUnsafe(workspace.patches, at)),
+					{
+						onNone: () => [],
+						onSome: (patched) => [
+							{
+								rule: "patch",
+								file: written.file,
+								line:
+									patched === "root"
+										? (written.lines.get("patches") ?? 1)
+										: lineAt(written, `patch:${entry}`),
+								entry,
+								patched
+							}
+						]
+					}
+				)
+			: []
+	)
+
 /** What the contract gives a repository whose workspaces it reads: every disagreement of a vendored workspace with the
  * root's, where written. */
 const expectedOf = (repository: Repository): ReadonlyArray<Disagreement> => {
@@ -572,7 +681,8 @@ const expectedOf = (repository: Repository): ReadonlyArray<Disagreement> => {
 											statedBy: "workspace"
 										} as const
 									]
-						)
+						),
+						...patchDisagreementsOf(root, workspace, written, one.entry)
 					]
 				})
 			)
@@ -617,7 +727,8 @@ export const outcomeOf = (repository: Repository) =>
 			[...Option.toArray(manifests.root), ...manifests.vendored],
 			(written) => written.file
 		)
-		return yield* catalogAgreementFindings(manifests).pipe(
+		const readPatch = patchReaderOf([...Option.toArray(manifests.root), ...manifests.vendored])
+		return yield* catalogAgreementFindings({ ...manifests, readPatch }).pipe(
 			Effect.matchEffect({
 				onFailure: (failure) =>
 					Effect.succeed<Outcome>({
@@ -634,8 +745,8 @@ export const outcomeOf = (repository: Repository) =>
 							onSome: (root) =>
 								Effect.map(
 									Effect.all([
-										resolvedWorkspace(root),
-										Effect.forEach(manifests.vendored, resolvedWorkspace)
+										resolvedWorkspace(root, readPatch),
+										Effect.forEach(manifests.vendored, (one) => resolvedWorkspace(one, readPatch))
 									]),
 									([resolved, vendored]) => disagreementsOf(resolved, vendored)
 								)
@@ -838,7 +949,35 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> =>
 					)
 				],
 				["a glob exclusion", Arr.some(sharedNamed, ({ text }) => Str.includes("*")(text))],
-				["a workspace vendored inside another", repository.vendored.length > 1]
+				["a workspace vendored inside another", repository.vendored.length > 1],
+				[
+					"a patch both state alike",
+					Arr.some(repository.vendored, (workspace, w) =>
+						Arr.some(Arr.getUnsafe(shared, w), ({ entry }) =>
+							Arr.some(
+								PACKAGES,
+								(pkg, at) =>
+									pkg.name === entry &&
+									Option.isSome(Arr.getUnsafe(root.patches, at)) &&
+									Option.isNone(
+										patchedOf(Arr.getUnsafe(root.patches, at), Arr.getUnsafe(workspace.patches, at))
+									)
+							)
+						)
+					)
+				],
+				[
+					"a patch the root alone states",
+					Arr.some(expected, (d) => d.rule === "patch" && d.patched === "root")
+				],
+				[
+					"a patch the workspace alone states",
+					Arr.some(expected, (d) => d.rule === "patch" && d.patched === "workspace")
+				],
+				[
+					"a patch stated two ways",
+					Arr.some(expected, (d) => d.rule === "patch" && d.patched === "both")
+				]
 			]
 			return Arr.flatMap(reached, ([feature, holds]) => (holds ? [feature] : []))
 		}

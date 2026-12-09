@@ -3,15 +3,16 @@
  * grammar of its contract (catalog-agreement.fixtures.ts): a root's pnpm workspace, or none, and one to three other
  * workspaces of its tree, one vendored inside another, each stating a roster of packages in a catalog, a named catalog,
  * both, under an override or an override deferring to the catalog, or not at all, with release-age exclusions by name,
- * by glob and by versions. The agreement must report exactly the disagreements of each workspace with the root's over
- * the entries they share, each where its file states it: a version the root does not state, an exclusion one of them
- * alone states, and a versioned exclusion that names a version the root does not install; and nothing where the root
- * holds no workspace or a workspace agrees.
+ * by glob and by versions, and patches of some packages by one of two texts. The agreement must report exactly the
+ * disagreements of each workspace with the root's over the entries they share, each where its file states it: a version
+ * the root does not state, an exclusion one of them alone states, a versioned exclusion that names a version the root
+ * does not install, and a patch one of them alone states or the two state apart; and nothing where the root holds no
+ * workspace or a workspace agrees.
  *
  * Oracle: the specification, the agreement's JSDoc read over the names its module exports.
  */
 import { assert } from "@bjornpagen/testing/assert"
-import { property } from "@bjornpagen/testing/property"
+import { property, ReplayToken } from "@bjornpagen/testing/property"
 import { Effect } from "effect"
 import {
 	expectedOutcomeOf,
@@ -42,7 +43,11 @@ export const catalogAgreementOf = property.explore(repositories, {
 		"a glob exclusion",
 		"a refused workspace",
 		"a root with no workspace",
-		"a workspace vendored inside another"
+		"a workspace vendored inside another",
+		"a patch both state alike",
+		"a patch the root alone states",
+		"a patch the workspace alone states",
+		"a patch stated two ways"
 	],
 	check: (_resources, c) => (repository) =>
 		Effect.gen(function* () {
@@ -54,8 +59,23 @@ export const catalogAgreementOf = property.explore(repositories, {
 		kind: "specification",
 		name: "the agreement's stated contract over the names its module exports"
 	},
-	kept: [],
+	kept: [
+		{
+			token: ReplayToken(
+				"src/workspace/catalog-agreement.test.ts#catalogAgreementOf:-:0.3.0.0.1.0.1.0.0.0.0.0.0.0.1.0.0.1.0.0.0.0.0.0.0.0.0.0.0.0.1.3.0.1.0.0.0.0.0.0.0"
+			),
+			reason:
+				"a vendored workspace whose @effect/vitest agrees in its catalog and disagrees in its named catalog, the disagreement at the later statement: drawn on the rotating stream alone (seed 0x1ce3e9b2, case 19) once the grammar draws patches, so the kill of the later statement's line survived the gate's own cases",
+			since: "2026-12-09"
+		}
+	],
 	kills: [
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "patchedBy(root.patches.get(entry), workspace.patches.get(entry))",
+			replacement: "patchedBy(root.patches.get(entry), root.patches.get(entry))",
+			why: "The patch rule is gone: a vendored workspace that installs arkregex unpatched, or patched another way, beside a root that patches it passes, so the tree installs two releases of one package; every repository with a patch disagreement fails."
+		},
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
 			original:

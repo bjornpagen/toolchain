@@ -201,7 +201,8 @@ const checkRepository = Effect.gen(function* () {
 	)
 	const catalogAgreement = yield* catalogAgreementFindings({
 		root: Option.map(workspace, (text) => ({ file: rootWorkspace, text })),
-		vendored: vendoredWorkspaces
+		vendored: vendoredWorkspaces,
+		readPatch: (file) => read(relativeTo(root)(file))
 	})
 	const components = yield* installedComponents
 	const vendoring = yield* vendoringFindings(root, files)

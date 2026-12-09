@@ -1,0 +1,28 @@
+arkregex: a regex whose pattern widened to string tests as a boolean, so `s is string` no longer narrows a string it
+does not match to never. Type-only: out/regex.d.ts alone, no runtime file. Kept until arkregex takes the upstream draft,
+grizzle's upstream/arkregex-test-guard-widened (issue.txt, regex.patch, repro.sh); then this patch and its
+patchedDependencies entry are deleted. The workspace gate's catalog agreement holds every workspace of a tree that
+states arkregex to this patch, as the root states it.
+
+diff --git a/out/regex.d.ts b/out/regex.d.ts
+--- a/out/regex.d.ts
++++ b/out/regex.d.ts
+@@ -38,9 +38,16 @@
+     exec(s: string): this["inferExecArray"] | null;
+     exec(s: string): never;
+ }
++/**
++ * A regex as a caller holds it: one whose pattern widened to string tests as a boolean, ahead of its guard, since
++ * `s is string` would narrow a string it does not match to never; any other keeps its guard.
++ */
++export type tested<r> = r extends Regex<infer pattern> ? string extends pattern ? {
++    test(s: string): boolean;
++} & r : r : r;
+ export interface RegexParser {
+-    <src extends string, flags extends string = "">(src: regex.validate<src, normalizeFlags<flags>>, flags?: validateFlags<flags>): regex.parse<src, flags>;
+-    as: <pattern extends string = string, ctx extends RegexContext = {}>(src: string, flags?: Flags) => Regex<pattern, ctx>;
++    <src extends string, flags extends string = "">(src: regex.validate<src, normalizeFlags<flags>>, flags?: validateFlags<flags>): tested<regex.parse<src, flags>>;
++    as: <pattern extends string = string, ctx extends RegexContext = {}>(src: string, flags?: Flags) => tested<Regex<pattern, ctx>>;
+ }
+ export declare const regex: RegexParser;
+ export type regex<pattern extends string = string, ctx extends RegexContext = RegexContext> = Regex<pattern, ctx>;

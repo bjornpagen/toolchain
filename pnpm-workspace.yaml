@@ -47,6 +47,10 @@ catalog:
   typescript: ">=7.1.1-rc"
   vite: ">=8.4.1"
   vitest: ">=5.1.2"
+# A release patched in place, each until its fix is released upstream: the patch's own header says what it changes and
+# the upstream draft it waits on. Every workspace that states the package states the same patch (catalog-agreement).
+patchedDependencies:
+  arkregex: patches/arkregex.patch
 # No package's agent skills are installed: a repository links the dev tools' own by hand
 # (.agents/skills/indefensible-numbers, docs/migrations.md).
 permissions:

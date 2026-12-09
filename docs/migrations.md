@@ -2,6 +2,28 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: arkregex patched in place, one patch through the tree (2026-12-09)
+
+arkregex 0.0.16 and later infer a pattern whose class or escapes it cannot enumerate as `string` (`^[0-9]+$`,
+`^\d+$`, a class of `\u` escapes), and its `test(s: string): s is pattern` then narrows a string the regex does not
+match to `never`: qti-pie typed four regexes as plain RegExp around it. The toolchain patches arkregex's declarations
+(patches/arkregex.patch, type-only, its header naming the upstream draft it waits on, grizzle's
+upstream/arkregex-test-guard-widened), so a regex whose pattern widened to string tests as a boolean; a regex of a
+finite language keeps its guard. The catalog agreement has a fourth rule, patch: a workspace that states a package the
+root states patches it with the root's text, or neither patches it, so the tree installs one release of it. A
+repository whose tree holds the toolchain and states arkregex fails the gate until its root's pnpm-workspace.yaml patches
+it with the same text.
+
+Before you move `vendor/toolchain` past this section, in your root's pnpm-workspace.yaml:
+
+```yaml
+patchedDependencies:
+  arkregex: vendor/toolchain/patches/arkregex.patch
+```
+
+then `pnpm install`, which records the patch's hash in the lockfile. Every code site that worked around the defect (a
+`RegExp` annotation over a `regex(...)`, a cast of the false branch) goes back to arkregex's own type.
+
 ## Consumer migration: the import budget counts modules, never CPU (2026-12-09)
 
 A run budget's second part is `modules`, a count: the most modules one import of a property's module may load on a

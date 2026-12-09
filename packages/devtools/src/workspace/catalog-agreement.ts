@@ -5,27 +5,33 @@ import { isLine, lineOf, yamlKey } from "#workspace/banned-packages.ts"
 import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
- * The catalog agreement (catalog-agreement): one package, one version, through every pnpm workspace a repository holds.
+ * The catalog agreement (catalog-agreement): one package, one version and one patch, through every pnpm workspace a
+ * repository holds.
  * A repository holds, beside its root's pnpm workspace, every other one in its tree at any depth, its own or a
  * submodule's (qti-pie's inside edullm and metis, a vendored grizzle's or toolchain's, and what each vendors in turn):
  * each is the workspace its repository's packages install by when that repository is installed alone, so a version one
  * of them states that the root states otherwise is a second version of one package, the one the vendored repository
- * proves its code against and not the one the root runs it with. Three rules hold every workspace to the root's, over
+ * proves its code against and not the one the root runs it with. Four rules hold every workspace to the root's, over
  * each entry the two share (both state it; an entry one side alone states is no agreement's to judge):
  * - version: the workspace states the entry at the root's versions;
  * - exclusion: the workspace states the root's release-age exclusions of the entry, as written, and no other, so the
  *   tree trusts a fresh release of it by one policy (`effect` and `@effect/*` as much as `@ui-sdk/core@0.1.0-beta.2`);
  * - excluded version: a release-age exclusion that names versions (`name@1.2.3`, `name@1.2.3 || 1.2.4`) names only the
  *   root's of each entry it names that its workspace shares: a vendored workspace's, of the entries it shares with the
- *   root; the root's, of the entries any vendored workspace shares with it.
+ *   root; the root's, of the entries any vendored workspace shares with it;
+ * - patch: the workspace patches the entry (patchedDependencies, keyed by the package's name or `name@version`) with
+ *   the text the root patches it with, or neither patches it, so the tree installs one release of it, as the root's
+ *   patch leaves it (the toolchain's arkregex patch, its header naming the upstream draft it waits on).
  * A workspace is read resolved, as pnpm resolves it: an entry's versions are those its catalogs state (the default one,
  * written `catalog` or `catalogs.default`, and each named one, `catalogs.<name>`), or, where an override names the
  * entry, that override's alone, an override of `catalog:` or `catalog:<name>` the version that catalog states for the
  * package the override targets (an override scoped to a parent or a range, `a>b` or `b@<2`, targets `b`, and is an entry
  * of its own selector, which only the same selector shares). A version disagreement points at the entry's first
- * statement of a version the root's does not state. An exclusion names an entry by its package pattern, a name or a
+ * statement of a version the root's does not state; a patch disagreement points at the workspace's patch of the entry,
+ * or, where it states none, at its patchedDependencies. An exclusion names an entry by its package pattern, a name or a
  * glob of `*` (`@effect/*`). A manifest pnpm would refuse fails the gate: a default catalog written both ways, an
- * override of a catalog that states no version of its target, an exclusion naming an empty version (`name@`). A
+ * override of a catalog that states no version of its target, an exclusion naming an empty version (`name@`), a patch
+ * whose file the gate cannot read. A
  * repository whose root holds no pnpm workspace has no versions to agree with. No exception excuses a finding.
  */
 
@@ -40,7 +46,11 @@ const Workspace = Schema.Struct({
 		Schema.optionalKey
 	),
 	overrides: Catalog.pipe(Schema.NullOr, Schema.optionalKey),
-	minimumReleaseAgeExclude: Schema.String.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey)
+	minimumReleaseAgeExclude: Schema.String.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey),
+	patchedDependencies: Schema.Record(Schema.String, Schema.String).pipe(
+		Schema.NullOr,
+		Schema.optionalKey
+	)
 })
 
 /** A workspace manifest: its file (absolute) and its text. */
@@ -64,9 +74,17 @@ type Exclusion = Readonly<
 	)
 >
 
-/** A workspace as pnpm resolves it: each entry as it states it, and its release-age exclusions. */
+/** A patch's file read: its absolute path in, its text out, or a failure the gate reports. */
+export type PatchReader = (file: string) => Effect.Effect<string, DevtoolFailure>
+
+/** A workspace as pnpm resolves it: each entry as it states it, its release-age exclusions, and the text it patches
+ * each patched entry with. */
 type ResolvedWorkspace = WorkspaceText &
-	Readonly<{ entries: ReadonlyMap<string, Stated>; exclusions: ReadonlyArray<Exclusion> }>
+	Readonly<{
+		entries: ReadonlyMap<string, Stated>
+		exclusions: ReadonlyArray<Exclusion>
+		patches: ReadonlyMap<string, string>
+	}>
 
 /** The default catalog's name, as `catalog:default` and `catalogs.default` write it. */
 const DEFAULT_CATALOG = "default"
@@ -179,17 +197,25 @@ const exclusionOf = (file: string, raw: string): Effect.Effect<Exclusion, Devtoo
 		})
 	)
 
+/** The directory a manifest's file is in: what a path it states is relative to. */
+const directoryOf = (file: string): string =>
+	Option.match(Str.lastIndexOf("/")(file), {
+		onNone: () => ".",
+		onSome: (at) => Str.slice(0, at)(file)
+	})
+
 /** An entry stated by its sources. */
 const statedOf = (sources: Arr.NonEmptyReadonlyArray<Source>): Stated => ({
 	versions: Arr.sort(Arr.dedupe(Arr.map(sources, (source) => source.version)), Order.String),
 	sources
 })
 
-/** The workspace a manifest holds, resolved; a text that is no workspace manifest, a default catalog stated twice, an
- * override naming a catalog that states no version of its target, or an exclusion naming an empty version, fails the
- * gate. */
+/** The workspace a manifest holds, resolved, each patch read by `readPatch` from its file beside the manifest; a text
+ * that is no workspace manifest, a default catalog stated twice, an override naming a catalog that states no version of
+ * its target, an exclusion naming an empty version, or a patch whose file cannot be read, fails the gate. */
 export const resolvedWorkspace = (
-	manifest: WorkspaceText
+	manifest: WorkspaceText,
+	readPatch: PatchReader
 ): Effect.Effect<ResolvedWorkspace, DevtoolFailure> =>
 	Effect.gen(function* () {
 		const parsed = yield* Effect.try({
@@ -222,10 +248,19 @@ export const resolvedWorkspace = (
 		const exclusions = yield* Effect.forEach(workspace.minimumReleaseAgeExclude ?? [], (raw) =>
 			exclusionOf(manifest.file, raw)
 		)
+		const patches = yield* Effect.forEach(
+			Record.toEntries(workspace.patchedDependencies ?? {}),
+			([key, path]) =>
+				Effect.map(
+					readPatch(`${directoryOf(manifest.file)}/${path}`),
+					(text) => [targetOf(key), text] as const
+				)
+		)
 		return {
 			...manifest,
 			entries: new Map(Arr.map([...sources], ([entry, each]) => [entry, statedOf(each)])),
-			exclusions
+			exclusions,
+			patches: new Map(patches)
 		}
 	})
 
@@ -265,11 +300,24 @@ export type Disagreement = Readonly<
 		  }
 		| { rule: "exclusion"; exclusion: string; statedBy: "root" | "workspace" }
 		| { rule: "excluded version"; exclusion: string; root: Arr.NonEmptyReadonlyArray<string> }
+		| { rule: "patch"; patched: "root" | "workspace" | "both" }
 	)
 >
 
 /** Whether a line opens the release-age exclusions. */
 const exclusionsHeader = isLine("minimumReleaseAgeExclude:")
+
+/** Whether a line opens the patched dependencies. */
+const patchesHeader = isLine("patchedDependencies:")
+
+/** Which side of a shared entry patches it, where the two do not patch it alike: none where they do. */
+const patchedBy = (
+	ours: string | undefined,
+	theirs: string | undefined
+): Option.Option<"root" | "workspace" | "both"> =>
+	ours === theirs
+		? Option.none()
+		: Option.some(ours === undefined ? "workspace" : theirs === undefined ? "root" : "both")
 
 /** Whether a line writes `exclusion` as a list item, bare or quoted. */
 const writesItem =
@@ -381,7 +429,23 @@ export const disagreementsOf = (
 					entry,
 					exclusion,
 					statedBy: "workspace" as const
-				}))
+				})),
+				...Option.match(patchedBy(root.patches.get(entry), workspace.patches.get(entry)), {
+					onNone: () => [],
+					onSome: (patched) => [
+						{
+							rule: "patch" as const,
+							file: workspace.file,
+							line: lineOf(
+								workspace.text,
+								patched === "root" ? [] : [patchesHeader],
+								patched === "root" ? patchesHeader : yamlKey(entry)
+							),
+							entry,
+							patched
+						}
+					]
+				})
 			]
 		})
 	)
@@ -423,22 +487,46 @@ const wordsOf = (disagreement: Disagreement): Readonly<{ message: string; sugges
 				message: `the release-age exclusion ${disagreement.exclusion} names a version of ${entry} the tree does not install: it installs ${listed(disagreement.root)}.`,
 				suggestion: `Name ${entry}@${Arr.join(disagreement.root, " || ")}, or drop the exclusion.`
 			}
+		case "patch":
+			switch (disagreement.patched) {
+				case "root":
+					return {
+						message: `the root's workspace patches ${entry}, which this workspace, sharing ${entry}, does not patch.`,
+						suggestion: `Patch ${entry} here with the root's patch, or drop the root's: one release of ${entry} in one tree.`
+					}
+				case "workspace":
+					return {
+						message: `this workspace patches ${entry}, which the root's, sharing ${entry}, does not patch.`,
+						suggestion: `Patch ${entry} in the root's with this patch, or drop it here: one release of ${entry} in one tree.`
+					}
+				case "both":
+					return {
+						message: `this workspace patches ${entry} with another text than the root's patch of it.`,
+						suggestion: `Patch ${entry} here with the root's patch's text, or move the root's to this one: one release of ${entry} in one tree.`
+					}
+			}
 	}
 }
 
 /**
  * The agreement's findings over a repository: `root`, its root's workspace manifest where it holds one, and every
- * other one its tree holds, each disagreement at the line of the file that states it.
+ * other one its tree holds, each patch read by `readPatch`, each disagreement at the line of the file that states it.
  */
 export const catalogAgreementFindings = (
-	input: Readonly<{ root: Option.Option<WorkspaceText>; vendored: ReadonlyArray<WorkspaceText> }>
+	input: Readonly<{
+		root: Option.Option<WorkspaceText>
+		vendored: ReadonlyArray<WorkspaceText>
+		readPatch: PatchReader
+	}>
 ): Effect.Effect<ReadonlyArray<WorkspaceFinding<"catalog-agreement">>, DevtoolFailure> =>
 	Option.match(input.root, {
 		onNone: () => Effect.succeed([]),
 		onSome: (manifest) =>
 			Effect.gen(function* () {
-				const root = yield* resolvedWorkspace(manifest)
-				const vendored = yield* Effect.forEach(input.vendored, resolvedWorkspace)
+				const root = yield* resolvedWorkspace(manifest, input.readPatch)
+				const vendored = yield* Effect.forEach(input.vendored, (one) =>
+					resolvedWorkspace(one, input.readPatch)
+				)
 				return Arr.map(
 					disagreementsOf(root, vendored),
 					(disagreement): WorkspaceFinding<"catalog-agreement"> => ({
