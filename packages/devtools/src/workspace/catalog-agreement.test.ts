@@ -29,13 +29,18 @@ export const catalogAgreementOf = property.explore(repositories, {
 		"an entry one side alone states",
 		"an override in a catalog's place",
 		"an override deferring to the catalog",
+		"a scoped override deferring to the catalog",
 		"a named catalog's entry",
+		"a default catalog written under catalogs",
+		"a version disagreeing in a later catalog",
 		"an exclusion both state",
 		"an exclusion the root alone states",
 		"an exclusion the workspace alone states",
 		"a versioned exclusion naming the root's version",
 		"a versioned exclusion naming another version",
+		"a versioned exclusion of an entry another workspace alone shares",
 		"a glob exclusion",
+		"a refused workspace",
 		"a root with no workspace",
 		"a workspace vendored inside another"
 	],
@@ -54,9 +59,9 @@ export const catalogAgreementOf = property.explore(repositories, {
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
 			original:
-				"\t\t\t\t...(Arr.makeEquivalence(Str.Equivalence)(stated.versions, rootVersions(entry))\n",
+				"\t\t\t\t...(Arr.makeEquivalence(Str.Equivalence)(one.workspace.versions, one.root.versions)\n",
 			replacement:
-				"\t\t\t\t...(Arr.makeEquivalence(Str.Equivalence)(stated.versions, stated.versions)\n",
+				"\t\t\t\t...(Arr.makeEquivalence(Str.Equivalence)(one.workspace.versions, one.workspace.versions)\n",
 			why: "The version rule is gone: a vendored workspace that states oxfmt at 0.79.0 where the root states 0.78.0 passes, as edullm's vendored toolchain did; every repository with a version mismatch fails."
 		},
 		{
@@ -74,23 +79,22 @@ export const catalogAgreementOf = property.explore(repositories, {
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
 			original:
-				"\t\t\t\tArr.every(versions, (version) => Arr.contains(rootVersions(entry), version))\n",
-			replacement: "\t\t\t\tArr.every(versions, (version) => Str.isNonEmpty(version))\n",
+				"\t\t\t\t\t!Arr.every(exclusion.versions, (version) => Arr.contains(root.versions, version))\n",
+			replacement: "\t\t\t\t\t!Arr.every(exclusion.versions, Str.isNonEmpty)\n",
 			why: "A versioned exclusion that names a version the tree does not install passes, as metis's @ui-sdk/core@0.1.0-beta.2 did where the tree installs beta.10; the repositories with an exclusion naming another version fail."
 		},
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
-			original:
-				'\t\t\t\tentries.set(entry, { versions: [String(version)], section: ["overrides:"] })\n',
+			original: '\t\t\tsources.set(selector, [{ version, section: ["overrides:"] }])\n',
 			replacement:
-				'\t\t\t\tentries.set(entry, { versions: [...(entries.get(entry)?.versions ?? []), String(version)], section: ["overrides:"] })\n',
+				'\t\t\tsources.set(selector, [...(sources.get(selector) ?? []), { version, section: ["overrides:"] }])\n',
 			why: "An override joins the catalog's version instead of replacing it, though pnpm installs the override alone: a workspace whose override agrees with the root reads as disagreeing, and one whose catalog alone agrees reads as agreeing."
 		},
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
 			original:
-				"\t\t\t\t\t? Option.some(Str.slice(CATALOG_PROTOCOL.length)(written) || DEFAULT_CATALOG)\n",
-			replacement: "\t\t\t\t\t? Option.none()\n",
+				'\t\t? { kind: "catalog", catalog: Str.slice(CATALOG_PROTOCOL.length)(specifier) || DEFAULT_CATALOG }\n',
+			replacement: '\t\t? { kind: "version", version: specifier }\n',
 			why: "An override of `catalog:` reads as the version `catalog:` instead of the catalog's: a workspace that defers to its catalog disagrees with a root that states the same version."
 		},
 		{
@@ -98,6 +102,52 @@ export const catalogAgreementOf = property.explore(repositories, {
 			original: "\tif (!Arr.isReadonlyArrayNonEmpty(rest)) {\n",
 			replacement: "\tif (true) {\n",
 			why: "A glob names no entry: `@effect/*` exempts no @effect package, so a root's `@effect/*` a vendored workspace lacks passes."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\tonNone: () => Effect.succeed(new Map(named)),\n",
+			replacement:
+				"\t\tonNone: () => Effect.succeed(new Map(Arr.filter(named, ([name]) => name !== DEFAULT_CATALOG))),\n",
+			why: "A default catalog written as catalogs.default is no default catalog, as the synthetic empty `catalog:` shadowed it: an override of `catalog:` in such a workspace names no version and is refused, and its default entries are unstated; the repositories with a default catalog under catalogs fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\t\tArr.some(named, ([name]) => name === DEFAULT_CATALOG)\n",
+			replacement: "\t\t\tfalse\n",
+			why: "A default catalog stated both as `catalog` and as `catalogs.default`, which pnpm refuses, is read with the second over the first; the repositories with such a workspace fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\t\tconst target = targetOf(selector)\n",
+			replacement: "\t\t\tconst target = selector\n",
+			why: "A scoped override of `catalog:` (`a>oxfmt`, `oxfmt@<9`) looks its whole selector up in the catalog, which states no such entry: the repositories with a scoped override deferring to the catalog fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\t\t\t\tonNone: () =>\n\t\t\t\t\t\tEffect.fail(\n",
+			replacement:
+				"\t\t\t\t\tonNone: () =>\n\t\t\t\t\t\tEffect.succeed(CATALOG_PROTOCOL) ?? Effect.fail(\n",
+			why: "An override naming a catalog that states no version of its target reads as the version `catalog:`, the fallback that made two workspaces agree on nothing: the repositories with a dangling catalog reference fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original:
+				"\t\t\t\treturn Arr.isReadonlyArrayNonEmpty(versions) && Arr.every(versions, Str.isNonEmpty)\n",
+			replacement: "\t\t\t\treturn Arr.isReadonlyArrayNonEmpty(versions)\n",
+			why: 'An exclusion naming an empty version (`oxfmt@`) is read as excluding the version "": the repositories holding one fail.'
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\t\t(source) => !Arr.contains(shared.root.versions, source.version)\n",
+			replacement: "\t\t\t(source) => Str.isNonEmpty(source.version)\n",
+			why: "A version disagreement points at the entry's first statement, though that one agrees and a later catalog's disagrees: the repositories with a version disagreeing in a later catalog fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/catalog-agreement.ts",
+			original: "\t\t\texcludedVersionsOf(workspace, sharedMap(shared))\n",
+			replacement:
+				"\t\t\texcludedVersionsOf(workspace, sharedMap(Arr.flatMap(shares, (each) => each.shared)))\n",
+			why: "A vendored workspace's versioned exclusion is judged over the entries every vendored workspace shares with the root, not its own: one that does not state an entry another shares is held to the root's versions of it; the repositories with a versioned exclusion of an entry another workspace alone shares fail."
 		}
 	]
 })

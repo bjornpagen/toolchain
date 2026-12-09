@@ -1,5 +1,5 @@
-import { element, type Gen, oneOf, subset, weighted } from "@bjornpagen/testing/gen"
-import { Array as Arr, Effect, Option, Order, String as Str } from "effect"
+import { element, type Gen, subset, weighted } from "@bjornpagen/testing/gen"
+import { Array as Arr, Effect, Option, Order, Result, String as Str } from "effect"
 import { WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import {
 	CATALOG_AGREEMENT_RULE,
@@ -28,13 +28,18 @@ export type Feature =
 	| "an entry one side alone states"
 	| "an override in a catalog's place"
 	| "an override deferring to the catalog"
+	| "a scoped override deferring to the catalog"
 	| "a named catalog's entry"
+	| "a default catalog written under catalogs"
+	| "a version disagreeing in a later catalog"
 	| "an exclusion both state"
 	| "an exclusion the root alone states"
 	| "an exclusion the workspace alone states"
 	| "a versioned exclusion naming the root's version"
 	| "a versioned exclusion naming another version"
+	| "a versioned exclusion of an entry another workspace alone shares"
 	| "a glob exclusion"
+	| "a refused workspace"
 	| "a root with no workspace"
 	| "a workspace vendored inside another"
 
@@ -51,7 +56,14 @@ type Package = (typeof PACKAGES)[number]
 /** Which of a package's two versions. */
 type Version = 0 | 1
 
-/** How a workspace states a package, if it does. */
+/** How an override scopes its selector to a package: under a parent (`a>b`) or to a range of it (`b@<9`). */
+type Scope = "parent" | "range"
+
+/**
+ * How a workspace states a package, if it does: in a catalog, the named one, or both; under an override of its own
+ * version, of `catalog:`, or of `catalog:` scoped to a parent or a range (the selector an entry of its own, beside the
+ * package's catalog entry); or under an override of a catalog the workspace does not state, which pnpm refuses.
+ */
 type Statement = Readonly<
 	| { kind: "absent" }
 	| { kind: "catalog"; version: Version }
@@ -59,28 +71,58 @@ type Statement = Readonly<
 	| { kind: "both"; version: Version; named: Version }
 	| { kind: "overridden"; version: Version; override: Version }
 	| { kind: "deferred"; version: Version }
+	| { kind: "scoped"; version: Version; scope: Scope }
+	| { kind: "dangling" }
 >
 
-/** A release-age exclusion as written, the packages it names and the versions it names, none for every version. */
-type Exclusion = Readonly<{
-	text: string
-	names: ReadonlyArray<string>
-	versions: ReadonlyArray<string>
-}>
+/** A release-age exclusion as written, the entries it names and the versions it names, none for every version; or one
+ * that names an empty version, which the agreement refuses. */
+type Exclusion = Readonly<
+	{ text: string } & (
+		| { kind: "read"; names: ReadonlyArray<string>; versions: ReadonlyArray<string> }
+		| { kind: "malformed" }
+	)
+>
 
 const EXCLUSIONS: ReadonlyArray<Exclusion> = [
-	{ text: "effect", names: ["effect"], versions: [] },
-	{ text: "@effect/*", names: ["@effect/vitest"], versions: [] },
-	{ text: "@ui-sdk/*", names: ["@ui-sdk/core"], versions: [] },
-	{ text: "@ui-sdk/core@0.1.0-beta.10", names: ["@ui-sdk/core"], versions: ["0.1.0-beta.10"] },
-	{ text: "@ui-sdk/core@0.1.0-beta.17", names: ["@ui-sdk/core"], versions: ["0.1.0-beta.17"] },
-	{ text: "oxfmt@0.78.0 || 0.79.0", names: ["oxfmt"], versions: ["0.78.0", "0.79.0"] }
+	{ text: "effect", kind: "read", names: ["effect"], versions: [] },
+	{
+		text: "@effect/*",
+		kind: "read",
+		names: ["@effect/vitest", "@effect/vitest@<9"],
+		versions: []
+	},
+	{ text: "@ui-sdk/*", kind: "read", names: ["@ui-sdk/core", "@ui-sdk/core@<9"], versions: [] },
+	{
+		text: "@ui-sdk/core@0.1.0-beta.10",
+		kind: "read",
+		names: ["@ui-sdk/core"],
+		versions: ["0.1.0-beta.10"]
+	},
+	{
+		text: "@ui-sdk/core@0.1.0-beta.17",
+		kind: "read",
+		names: ["@ui-sdk/core"],
+		versions: ["0.1.0-beta.17"]
+	},
+	{
+		text: "oxfmt@0.78.0 || 0.79.0",
+		kind: "read",
+		names: ["oxfmt"],
+		versions: ["0.78.0", "0.79.0"]
+	}
 ]
 
-/** A workspace: its statement of each package (PACKAGES' order) and its exclusions. */
+const MALFORMED: Exclusion = { text: "oxfmt@", kind: "malformed" }
+
+/** Where a workspace writes its default catalog: as `catalog`, as `catalogs.default`, or as both, which pnpm refuses. */
+type DefaultAs = "catalog" | "catalogs.default" | "both"
+
+/** A workspace: its statement of each package (PACKAGES' order), its exclusions, and where its default catalog is. */
 type Workspace = Readonly<{
 	statements: ReadonlyArray<Statement>
 	exclusions: ReadonlyArray<Exclusion>
+	defaultAs: DefaultAs
 }>
 
 /** A repository: its root's workspace, if it holds one, and the other workspaces of its tree (VENDORED's order). */
@@ -96,27 +138,54 @@ const ROOT = "/repository"
 
 const versionGen: Gen<Version> = element([0, 1] as const)
 
-const statementGen: Gen<Statement> = oneOf<Statement>([
-	() => ({ kind: "absent" }),
-	(source) => ({ kind: "catalog", version: source.draw(versionGen) }),
-	(source) => ({ kind: "named", version: source.draw(versionGen) }),
-	(source) => ({ kind: "both", version: source.draw(versionGen), named: source.draw(versionGen) }),
-	(source) => ({
-		kind: "overridden",
-		version: source.draw(versionGen),
-		override: source.draw(versionGen)
-	}),
-	(source) => ({ kind: "deferred", version: source.draw(versionGen) })
+const statementGen: Gen<Statement> = weighted<Statement>([
+	[4, () => ({ kind: "absent" })],
+	[4, (source) => ({ kind: "catalog", version: source.draw(versionGen) })],
+	[4, (source) => ({ kind: "named", version: source.draw(versionGen) })],
+	[
+		4,
+		(source) => ({ kind: "both", version: source.draw(versionGen), named: source.draw(versionGen) })
+	],
+	[
+		4,
+		(source) => ({
+			kind: "overridden",
+			version: source.draw(versionGen),
+			override: source.draw(versionGen)
+		})
+	],
+	[4, (source) => ({ kind: "deferred", version: source.draw(versionGen) })],
+	[
+		4,
+		(source) => ({
+			kind: "scoped",
+			version: source.draw(versionGen),
+			scope: source.draw(element(["parent", "range"] as const))
+		})
+	],
+	[1, () => ({ kind: "dangling" })]
 ])
 
-const exclusionsGen: Gen<ReadonlyArray<Exclusion>> = subset(EXCLUSIONS, {
-	min: 0,
-	max: EXCLUSIONS.length
-})
+const exclusionsGen: Gen<ReadonlyArray<Exclusion>> = (source) => [
+	...source.draw(subset(EXCLUSIONS, { min: 0, max: EXCLUSIONS.length })),
+	...source.draw(
+		weighted<ReadonlyArray<Exclusion>>([
+			[24, () => []],
+			[1, () => [MALFORMED]]
+		])
+	)
+]
+
+const defaultAsGen: Gen<DefaultAs> = weighted<DefaultAs>([
+	[12, () => "catalog"],
+	[12, () => "catalogs.default"],
+	[1, () => "both"]
+])
 
 const freshGen: Gen<Workspace> = (source) => ({
 	statements: Arr.map(PACKAGES, () => source.draw(statementGen)),
-	exclusions: source.draw(exclusionsGen)
+	exclusions: source.draw(exclusionsGen),
+	defaultAs: source.draw(defaultAsGen)
 })
 
 /** A workspace vendored beside `root`: each statement the root's or a fresh one, and the root's exclusions or fresh ones. */
@@ -136,7 +205,8 @@ const vendoredGen =
 				[3, () => root.exclusions],
 				[1, exclusionsGen]
 			])
-		)
+		),
+		defaultAs: source.draw(defaultAsGen)
 	})
 
 export const repositories: Gen<Repository> = (source) => {
@@ -155,40 +225,90 @@ export const repositories: Gen<Repository> = (source) => {
 	}
 }
 
-/** The versions a statement resolves to, as pnpm resolves them; none for a package it leaves unstated. */
-const versionsOf = (pkg: Package, statement: Statement): Option.Option<ReadonlyArray<string>> => {
-	const at = (version: Version): string => pkg.versions[version]
-	switch (statement.kind) {
-		case "absent":
-			return Option.none()
-		case "catalog":
-		case "named":
-		case "deferred":
-			return Option.some([at(statement.version)])
-		case "both":
-			return Option.some(
-				Arr.sort(Arr.dedupe([at(statement.version), at(statement.named)]), Order.String)
-			)
-		case "overridden":
-			return Option.some([at(statement.override)])
+/** The selector a scoped override writes for a package. */
+const selectorOf = (pkg: Package, scope: Scope): string => {
+	switch (scope) {
+		case "parent":
+			return `a>${pkg.name}`
+		case "range":
+			return `${pkg.name}@<9`
 	}
 }
 
-/** The tag of the line the agreement must point at for a statement: the override where one states the package, else
- * the catalog's line, the default catalog first. */
-const lineTagOf = (pkg: Package, statement: Statement): string => {
+/** One statement of an entry: its version and the tag of the line that writes it. */
+type Source = Readonly<{ version: string; tag: string }>
+
+/** An entry a statement resolves, as pnpm resolves it: its name (a package's, or an override's selector), its versions,
+ * sorted and distinct, and its statements, the default catalog's first. */
+type Entry = Readonly<{
+	entry: string
+	versions: Arr.NonEmptyReadonlyArray<string>
+	sources: Arr.NonEmptyReadonlyArray<Source>
+}>
+
+const entryOf = (entry: string, sources: Arr.NonEmptyReadonlyArray<Source>): Entry => ({
+	entry,
+	versions: Arr.sort(Arr.dedupe(Arr.map(sources, (source) => source.version)), Order.String),
+	sources
+})
+
+/** The entries a statement of a package resolves to; none for a package it leaves unstated. */
+const entriesOf = (pkg: Package, statement: Statement): ReadonlyArray<Entry> => {
+	const at = (version: Version): string => pkg.versions[version]
+	const catalog = (version: Version): Source => ({
+		version: at(version),
+		tag: `catalog:${pkg.name}`
+	})
+	const override = (version: Version, entry: string): Source => ({
+		version: at(version),
+		tag: `override:${entry}`
+	})
 	switch (statement.kind) {
-		case "overridden":
-		case "deferred":
-			return `override:${pkg.name}`
-		case "named":
-			return `named:${pkg.name}`
 		case "absent":
+		case "dangling":
+			return []
 		case "catalog":
+			return [entryOf(pkg.name, [catalog(statement.version)])]
+		case "named":
+			return [entryOf(pkg.name, [{ version: at(statement.version), tag: `named:${pkg.name}` }])]
 		case "both":
-			return `catalog:${pkg.name}`
+			return [
+				entryOf(pkg.name, [
+					catalog(statement.version),
+					{ version: at(statement.named), tag: `named:${pkg.name}` }
+				])
+			]
+		case "overridden":
+			return [entryOf(pkg.name, [override(statement.override, pkg.name)])]
+		case "deferred":
+			return [entryOf(pkg.name, [override(statement.version, pkg.name)])]
+		case "scoped": {
+			const selector = selectorOf(pkg, statement.scope)
+			return [
+				entryOf(pkg.name, [catalog(statement.version)]),
+				entryOf(selector, [override(statement.version, selector)])
+			]
+		}
 	}
 }
+
+/** Every entry a workspace resolves, in PACKAGES' order. */
+const workspaceEntriesOf = (workspace: Workspace): ReadonlyArray<Entry> =>
+	Arr.flatMap(
+		Arr.zip(PACKAGES, workspace.statements),
+		([pkg, statement]: readonly [Package, Statement]) => entriesOf(pkg, statement)
+	)
+
+/** Whether the agreement refuses a workspace: a default catalog it states twice, an override of a catalog it does not
+ * state, or an exclusion naming an empty version. */
+const isRefused = (workspace: Workspace): boolean =>
+	(workspace.defaultAs === "both" &&
+		Arr.some(
+			workspace.statements,
+			(statement) => statement.kind !== "absent" && statement.kind !== "named"
+		)) ||
+	Arr.some(workspace.statements, (statement) => statement.kind === "dangling") ||
+	Arr.some(workspace.exclusions, (exclusion) => exclusion.kind === "malformed")
 
 /** A written manifest and the 1-based line of each tagged line in it. */
 type Written = WorkspaceText & Readonly<{ lines: ReadonlyMap<string, number> }>
@@ -206,32 +326,48 @@ const section = (header: ReadonlyArray<string>, lines: ReadonlyArray<Line>): Rea
 /** The manifest a workspace writes at `file`, each package and exclusion on a tagged line. */
 const writtenOf = (file: string, workspace: Workspace): Written => {
 	const stated = Arr.zip(PACKAGES, workspace.statements)
-	const entry = (indent: string, pkg: Package, value: string, tag: string): Line =>
-		tagged(`${indent}"${pkg.name}": "${value}"`, `${tag}:${pkg.name}`)
-	const catalog = Arr.flatMap(stated, ([pkg, statement]): ReadonlyArray<Line> =>
-		statement.kind === "absent" || statement.kind === "named"
-			? []
-			: [entry("  ", pkg, pkg.versions[statement.version], "catalog")]
-	)
+	const entry = (indent: string, key: string, value: string, tag: string): Line =>
+		tagged(`${indent}"${key}": "${value}"`, `${tag}:${key}`)
+	const defaults = (indent: string) =>
+		Arr.flatMap(stated, ([pkg, statement]): ReadonlyArray<Line> => {
+			switch (statement.kind) {
+				case "catalog":
+				case "both":
+				case "overridden":
+				case "deferred":
+				case "scoped":
+					return [entry(indent, pkg.name, pkg.versions[statement.version], "catalog")]
+				case "absent":
+				case "named":
+				case "dangling":
+					return []
+			}
+		})
 	const named = Arr.flatMap(stated, ([pkg, statement]): ReadonlyArray<Line> => {
 		switch (statement.kind) {
 			case "named":
-				return [entry("    ", pkg, pkg.versions[statement.version], "named")]
+				return [entry("    ", pkg.name, pkg.versions[statement.version], "named")]
 			case "both":
-				return [entry("    ", pkg, pkg.versions[statement.named], "named")]
+				return [entry("    ", pkg.name, pkg.versions[statement.named], "named")]
 			case "absent":
 			case "catalog":
 			case "overridden":
 			case "deferred":
+			case "scoped":
+			case "dangling":
 				return []
 		}
 	})
 	const overrides = Arr.flatMap(stated, ([pkg, statement]): ReadonlyArray<Line> => {
 		switch (statement.kind) {
 			case "overridden":
-				return [entry("  ", pkg, pkg.versions[statement.override], "override")]
+				return [entry("  ", pkg.name, pkg.versions[statement.override], "override")]
 			case "deferred":
-				return [entry("  ", pkg, "catalog:", "override")]
+				return [entry("  ", pkg.name, "catalog:", "override")]
+			case "scoped":
+				return [entry("  ", selectorOf(pkg, statement.scope), "catalog:", "override")]
+			case "dangling":
+				return [entry("  ", pkg.name, "catalog:missing", "override")]
 			case "absent":
 			case "catalog":
 			case "named":
@@ -239,6 +375,21 @@ const writtenOf = (file: string, workspace: Workspace): Written => {
 				return []
 		}
 	})
+	const catalogs = (defaulted: ReadonlyArray<Line>): ReadonlyArray<Line> =>
+		section(["catalogs:"], [...section(["  default:"], defaulted), ...section(["  next:"], named)])
+	const catalogSections = (): ReadonlyArray<Line> => {
+		switch (workspace.defaultAs) {
+			case "catalog":
+				return [...section(["catalog:"], defaults("  ")), ...catalogs([])]
+			case "catalogs.default":
+				return catalogs(defaults("    "))
+			case "both":
+				return [
+					...section(["catalog:"], defaults("  ")),
+					...catalogs(Arr.map(defaults("    "), ([line]) => plain(line)))
+				]
+		}
+	}
 	const lines: ReadonlyArray<Line> = [
 		plain("packages:"),
 		plain("  - packages/*"),
@@ -250,8 +401,7 @@ const writtenOf = (file: string, workspace: Workspace): Written => {
 					)
 				]
 			: []),
-		...section(["catalog:"], catalog),
-		...section(["catalogs:", "  next:"], named),
+		...catalogSections(),
 		...section(["overrides:"], overrides)
 	]
 	return {
@@ -283,29 +433,43 @@ const manifestsOf = (
 /** A tagged line's number; every tag the contract reads is written. */
 const lineAt = (written: Written, tag: string): number => written.lines.get(tag) ?? 0
 
-/** The exclusions of a workspace that name a package, as written. */
-const namingOf = (workspace: Workspace, pkg: Package): ReadonlyArray<string> =>
-	Arr.map(
-		Arr.filter(workspace.exclusions, (exclusion) => Arr.contains(exclusion.names, pkg.name)),
-		(exclusion) => exclusion.text
-	)
+/** The exclusions of a workspace that name an entry, as written. */
+const namingOf = (workspace: Workspace, entry: string): ReadonlyArray<string> =>
+	Arr.filterMap(workspace.exclusions, (exclusion) => {
+		switch (exclusion.kind) {
+			case "read":
+				return Arr.contains(exclusion.names, entry)
+					? Result.succeed(exclusion.text)
+					: Result.failVoid
+			case "malformed":
+				return Result.failVoid
+		}
+	})
 
-/** The packages both a workspace and the root state, each with both statements' versions. */
-const sharedOf = (
-	root: Workspace,
-	workspace: Workspace
-): ReadonlyArray<
-	Readonly<{ pkg: Package; at: number; ours: ReadonlyArray<string>; theirs: ReadonlyArray<string> }>
-> =>
-	Arr.flatMap(PACKAGES, (pkg, at) =>
+/** An entry both a workspace and the root state, with both statements of it. */
+type Shared = Readonly<{ entry: string; ours: Entry; theirs: Entry }>
+
+/** The entries both a workspace and the root state, in the root's order. */
+const sharedOf = (root: Workspace, workspace: Workspace): ReadonlyArray<Shared> => {
+	const theirs = workspaceEntriesOf(workspace)
+	return Arr.flatMap(workspaceEntriesOf(root), (ours) =>
 		Option.match(
-			Option.all([
-				versionsOf(pkg, Arr.getUnsafe(root.statements, at)),
-				versionsOf(pkg, Arr.getUnsafe(workspace.statements, at))
-			]),
-			{ onNone: () => [], onSome: ([ours, theirs]) => [{ pkg, at, ours, theirs }] }
+			Arr.findFirst(theirs, (each) => each.entry === ours.entry),
+			{ onNone: () => [], onSome: (one) => [{ entry: ours.entry, ours, theirs: one }] }
 		)
 	)
+}
+
+/** The line a version disagreement points at: the workspace's first statement of a version the root's does not state,
+ * else its first. */
+const disagreeingTag = (shared: Shared): string =>
+	Option.getOrElse(
+		Arr.findFirst(
+			shared.theirs.sources,
+			(source) => !Arr.contains(shared.ours.versions, source.version)
+		),
+		() => Arr.headNonEmpty(shared.theirs.sources)
+	).tag
 
 /** One order of disagreements, whatever order they were found in. */
 const byPlace = Order.combineAll<Disagreement>([
@@ -319,111 +483,124 @@ const byPlace = Order.combineAll<Disagreement>([
 const sorted = (disagreements: ReadonlyArray<Disagreement>): ReadonlyArray<Disagreement> =>
 	Arr.sort(disagreements, byPlace)
 
-/** What the contract gives a repository: every disagreement of a vendored workspace with the root's, where written. */
+/** The excluded-version disagreements of a workspace's versioned exclusions over the entries it shares with the root. */
+const excludedOf = (
+	workspace: Workspace,
+	written: Written,
+	shared: ReadonlyArray<Shared>
+): ReadonlyArray<Disagreement> => {
+	const entries = [...new Map(Arr.map(shared, (one) => [one.entry, one] as const)).values()]
+	return Arr.flatMap(workspace.exclusions, (exclusion): ReadonlyArray<Disagreement> => {
+		switch (exclusion.kind) {
+			case "malformed":
+				return []
+			case "read":
+				return Arr.flatMap(entries, ({ entry, ours }: Shared): ReadonlyArray<Disagreement> =>
+					Arr.contains(exclusion.names, entry) &&
+					!Arr.every(exclusion.versions, (version) => Arr.contains(ours.versions, version))
+						? [
+								{
+									rule: "excluded version",
+									file: written.file,
+									line: lineAt(written, `exclusion:${exclusion.text}`),
+									entry,
+									exclusion: exclusion.text,
+									root: ours.versions
+								}
+							]
+						: []
+				)
+		}
+	})
+}
+
+/** What the contract gives a repository whose workspaces it reads: every disagreement of a vendored workspace with the
+ * root's, where written. */
 const expectedOf = (repository: Repository): ReadonlyArray<Disagreement> => {
 	const manifests = manifestsOf(repository)
 	return Option.match(Option.all([repository.root, manifests.root]), {
 		onNone: () => [],
 		onSome: ([root, rootWritten]) => {
-			const vendored = Arr.zip(repository.vendored, manifests.vendored)
-			const perWorkspace = Arr.flatMap(vendored, ([workspace, written]) =>
-				Arr.flatMap(
-					sharedOf(root, workspace),
-					({ pkg, at, ours, theirs }): ReadonlyArray<Disagreement> => {
-						const ourExclusions = namingOf(root, pkg)
-						const theirExclusions = namingOf(workspace, pkg)
-						return [
-							...(Arr.makeEquivalence(Str.Equivalence)(ours, theirs)
+			const vendored = Arr.map(
+				Arr.zip(repository.vendored, manifests.vendored),
+				([workspace, written]) => ({
+					workspace,
+					written,
+					shared: sharedOf(root, workspace)
+				})
+			)
+			const perWorkspace = Arr.flatMap(vendored, ({ workspace, written, shared }) =>
+				Arr.flatMap(shared, (one): ReadonlyArray<Disagreement> => {
+					const ourExclusions = namingOf(root, one.entry)
+					const theirExclusions = namingOf(workspace, one.entry)
+					return [
+						...(Arr.makeEquivalence(Str.Equivalence)(one.ours.versions, one.theirs.versions)
+							? []
+							: [
+									{
+										rule: "version",
+										file: written.file,
+										line: lineAt(written, disagreeingTag(one)),
+										entry: one.entry,
+										versions: one.theirs.versions,
+										root: one.ours.versions
+									} as const
+								]),
+						...Arr.flatMap(ourExclusions, (exclusion) =>
+							Arr.contains(theirExclusions, exclusion)
 								? []
 								: [
 										{
-											rule: "version",
+											rule: "exclusion",
 											file: written.file,
-											line: lineAt(
-												written,
-												lineTagOf(pkg, Arr.getUnsafe(workspace.statements, at))
-											),
-											entry: pkg.name,
-											versions: theirs,
-											root: ours
+											line: written.lines.get("exclusions") ?? 1,
+											entry: one.entry,
+											exclusion,
+											statedBy: "root"
 										} as const
-									]),
-							...Arr.flatMap(ourExclusions, (exclusion) =>
-								Arr.contains(theirExclusions, exclusion)
-									? []
-									: [
-											{
-												rule: "exclusion",
-												file: written.file,
-												line: written.lines.get("exclusions") ?? 1,
-												entry: pkg.name,
-												exclusion,
-												statedBy: "root"
-											} as const
-										]
-							),
-							...Arr.flatMap(theirExclusions, (exclusion) =>
-								Arr.contains(ourExclusions, exclusion)
-									? []
-									: [
-											{
-												rule: "exclusion",
-												file: written.file,
-												line: lineAt(written, `exclusion:${exclusion}`),
-												entry: pkg.name,
-												exclusion,
-												statedBy: "workspace"
-											} as const
-										]
-							)
-						]
-					}
-				)
-			)
-			const shared = Arr.dedupe(
-				Arr.flatMap(repository.vendored, (workspace) =>
-					Arr.map(sharedOf(root, workspace), ({ at }) => at)
-				)
-			)
-			const excluded = Arr.flatMap(
-				[[root, rootWritten] as const, ...vendored],
-				([workspace, written]) =>
-					Arr.flatMap(workspace.exclusions, (exclusion) => {
-						const named = Arr.filter(shared, (at) =>
-							Arr.contains(exclusion.names, Arr.getUnsafe(PACKAGES, at).name)
-						)
-						return Arr.flatMap(named, (at): ReadonlyArray<Disagreement> => {
-							const pkg = Arr.getUnsafe(PACKAGES, at)
-							const ours = Option.getOrElse(
-								versionsOf(pkg, Arr.getUnsafe(root.statements, at)),
-								() => []
-							)
-							return Arr.every(exclusion.versions, (version) => Arr.contains(ours, version))
+									]
+						),
+						...Arr.flatMap(theirExclusions, (exclusion) =>
+							Arr.contains(ourExclusions, exclusion)
 								? []
 								: [
 										{
-											rule: "excluded version",
+											rule: "exclusion",
 											file: written.file,
-											line: lineAt(written, `exclusion:${exclusion.text}`),
-											entry: pkg.name,
-											exclusion: exclusion.text,
-											root: ours
-										}
+											line: lineAt(written, `exclusion:${exclusion}`),
+											entry: one.entry,
+											exclusion,
+											statedBy: "workspace"
+										} as const
 									]
-						})
-					})
+						)
+					]
+				})
 			)
-			return sorted([...perWorkspace, ...excluded])
+			return sorted([
+				...perWorkspace,
+				...excludedOf(
+					root,
+					rootWritten,
+					Arr.flatMap(vendored, ({ shared }) => shared)
+				),
+				...Arr.flatMap(vendored, ({ workspace, written, shared }) =>
+					excludedOf(workspace, written, shared)
+				)
+			])
 		}
 	})
 }
 
 /** What the agreement gives a repository: its disagreements, read from the written manifests, and its findings' places
- * (each with whether it is the agreement's), in the disagreements' order. */
-export type Outcome = Readonly<{
-	disagreements: ReadonlyArray<Disagreement>
-	placed: ReadonlyArray<string>
-}>
+ * (each with whether it is the agreement's), in the disagreements' order; or the file whose manifest it refuses. */
+export type Outcome =
+	| Readonly<{
+			kind: "judged"
+			disagreements: ReadonlyArray<Disagreement>
+			placed: ReadonlyArray<string>
+	  }>
+	| Readonly<{ kind: "refused"; file: string }>
 
 const placesOf = (
 	places: ReadonlyArray<Readonly<{ file: string; line: number }>>
@@ -437,68 +614,116 @@ const placesOf = (
 export const outcomeOf = (repository: Repository) =>
 	Effect.gen(function* () {
 		const manifests = manifestsOf(repository)
-		const findings = yield* catalogAgreementFindings(manifests)
-		const disagreements = yield* Option.match(manifests.root, {
-			onNone: () => Effect.succeed<ReadonlyArray<Disagreement>>([]),
-			onSome: (root) =>
-				Effect.map(
-					Effect.all([
-						resolvedWorkspace(root),
-						Effect.forEach(manifests.vendored, resolvedWorkspace)
-					]),
-					([resolved, vendored]) => disagreementsOf(resolved, vendored)
-				)
-		})
-		return {
-			disagreements: sorted(disagreements),
-			placed: placesOf(Arr.filter(findings, (finding) => finding.rule === CATALOG_AGREEMENT_RULE))
-		}
+		const files = Arr.map(
+			[...Option.toArray(manifests.root), ...manifests.vendored],
+			(written) => written.file
+		)
+		return yield* catalogAgreementFindings(manifests).pipe(
+			Effect.matchEffect({
+				onFailure: (failure) =>
+					Effect.succeed<Outcome>({
+						kind: "refused",
+						file: Option.getOrElse(
+							Arr.findFirst(files, (file) => Str.startsWith(`${file} `)(failure.detail)),
+							() => failure.detail
+						)
+					}),
+				onSuccess: (findings) =>
+					Effect.map(
+						Option.match(manifests.root, {
+							onNone: () => Effect.succeed<ReadonlyArray<Disagreement>>([]),
+							onSome: (root) =>
+								Effect.map(
+									Effect.all([
+										resolvedWorkspace(root),
+										Effect.forEach(manifests.vendored, resolvedWorkspace)
+									]),
+									([resolved, vendored]) => disagreementsOf(resolved, vendored)
+								)
+						}),
+						(disagreements): Outcome => ({
+							kind: "judged",
+							disagreements: sorted(disagreements),
+							placed: placesOf(
+								Arr.filter(findings, (finding) => finding.rule === CATALOG_AGREEMENT_RULE)
+							)
+						})
+					)
+			})
+		)
 	})
 
-/** The outcome the contract gives a repository: its disagreements, each a finding where it is written. */
-export const expectedOutcomeOf = (repository: Repository): Outcome => {
-	const disagreements = expectedOf(repository)
-	return { disagreements, placed: placesOf(disagreements) }
+/** The workspace the agreement refuses, if it reads any: the first refused, the root's first. */
+const refusedOf = (repository: Repository): Option.Option<string> => {
+	const manifests = manifestsOf(repository)
+	return Option.flatMap(Option.all([repository.root, manifests.root]), ([root, rootWritten]) =>
+		Option.map(
+			Arr.findFirst(
+				[[root, rootWritten] as const, ...Arr.zip(repository.vendored, manifests.vendored)],
+				([workspace]) => isRefused(workspace)
+			),
+			([, written]) => written.file
+		)
+	)
 }
+
+/** The outcome the contract gives a repository: its disagreements, each a finding where it is written, or the file
+ * whose manifest it refuses. */
+export const expectedOutcomeOf = (repository: Repository): Outcome =>
+	Option.match(refusedOf(repository), {
+		onNone: () => {
+			const disagreements = expectedOf(repository)
+			return { kind: "judged", disagreements, placed: placesOf(disagreements) }
+		},
+		onSome: (file) => ({ kind: "refused", file })
+	})
 
 /** The situations a repository reaches. */
 export const featuresOf = (repository: Repository): ReadonlyArray<Feature> =>
 	Option.match(repository.root, {
 		onNone: () => ["a root with no workspace"],
 		onSome: (root): ReadonlyArray<Feature> => {
+			if (Option.isSome(refusedOf(repository))) {
+				return ["a refused workspace"]
+			}
 			const expected = expectedOf(repository)
 			const manifests = manifestsOf(repository)
 			const shared = Arr.map(repository.vendored, (workspace) => sharedOf(root, workspace))
 			const sharedStatements = Arr.flatMap(repository.vendored, (workspace, w) =>
-				Arr.flatMap(Arr.getUnsafe(shared, w), ({ at }) => [
-					Arr.getUnsafe(root.statements, at),
-					Arr.getUnsafe(workspace.statements, at)
-				])
+				Arr.flatMap(Arr.getUnsafe(shared, w), ({ entry }) =>
+					Arr.flatMap(PACKAGES, (pkg, at) =>
+						pkg.name === entry
+							? [Arr.getUnsafe(root.statements, at), Arr.getUnsafe(workspace.statements, at)]
+							: []
+					)
+				)
 			)
 			const sharedNamed = Arr.flatMap(repository.vendored, (workspace, w) =>
-				Arr.flatMap(Arr.getUnsafe(shared, w), ({ pkg }) => [
-					...Arr.map(namingOf(root, pkg), (text) => ({
+				Arr.flatMap(Arr.getUnsafe(shared, w), ({ entry }) => [
+					...Arr.map(namingOf(root, entry), (text) => ({
 						text,
 						by: "root" as const,
-						pkg,
+						entry,
 						workspace
 					})),
-					...Arr.map(namingOf(workspace, pkg), (text) => ({
+					...Arr.map(namingOf(workspace, entry), (text) => ({
 						text,
 						by: "workspace" as const,
-						pkg,
+						entry,
 						workspace
 					}))
 				])
 			)
+			const sharedEntries = Arr.flatMap(shared, (each) => Arr.map(each, ({ entry }) => entry))
 			const versionedNaming = Arr.filter(
 				[
 					...root.exclusions,
 					...Arr.flatMap(repository.vendored, (workspace) => workspace.exclusions)
 				],
 				(exclusion) =>
+					exclusion.kind === "read" &&
 					Arr.isReadonlyArrayNonEmpty(exclusion.versions) &&
-					Arr.some(sharedNamed, ({ pkg }) => Arr.contains(exclusion.names, pkg.name))
+					Arr.some(sharedEntries, (entry) => Arr.contains(exclusion.names, entry))
 			)
 			const reached: ReadonlyArray<readonly [Feature, boolean]> = [
 				[
@@ -517,8 +742,8 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> =>
 						Arr.some(
 							PACKAGES,
 							(pkg, at) =>
-								Option.isSome(versionsOf(pkg, Arr.getUnsafe(root.statements, at))) !==
-								Option.isSome(versionsOf(pkg, Arr.getUnsafe(workspace.statements, at)))
+								Arr.isReadonlyArrayNonEmpty(entriesOf(pkg, Arr.getUnsafe(root.statements, at))) !==
+								Arr.isReadonlyArrayNonEmpty(entriesOf(pkg, Arr.getUnsafe(workspace.statements, at)))
 						)
 					)
 				],
@@ -531,15 +756,48 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> =>
 					Arr.some(sharedStatements, (s) => s.kind === "deferred")
 				],
 				[
+					"a scoped override deferring to the catalog",
+					Arr.some(sharedEntries, (entry) => Str.includes(">")(entry) || Str.includes("@<")(entry))
+				],
+				[
 					"a named catalog's entry",
 					Arr.some(sharedStatements, (s) => s.kind === "named" || s.kind === "both")
+				],
+				[
+					"a default catalog written under catalogs",
+					Arr.some(
+						[root, ...repository.vendored],
+						(workspace) =>
+							workspace.defaultAs === "catalogs.default" &&
+							Arr.some(workspace.statements, (s) => s.kind === "deferred" || s.kind === "scoped")
+					)
+				],
+				[
+					"a version disagreeing in a later catalog",
+					Arr.some(
+						expected,
+						(d) =>
+							d.rule === "version" &&
+							Arr.some(
+								manifests.vendored,
+								(written) =>
+									written.file === d.file && written.lines.get(`named:${d.entry}`) === d.line
+							) &&
+							Arr.some(repository.vendored, (workspace) =>
+								Arr.some(
+									PACKAGES,
+									(pkg, at) =>
+										pkg.name === d.entry && Arr.getUnsafe(workspace.statements, at).kind === "both"
+								)
+							)
+					)
 				],
 				[
 					"an exclusion both state",
 					Arr.some(
 						sharedNamed,
-						({ text, by, pkg, workspace }) =>
-							by === "root" && Arr.contains(namingOf(workspace, pkg), text)
+						({ text, by, entry, workspace }) =>
+							by === "root" && Arr.contains(namingOf(workspace, entry), text)
 					)
 				],
 				[
@@ -564,6 +822,23 @@ export const featuresOf = (repository: Repository): ReadonlyArray<Feature> =>
 				[
 					"a versioned exclusion naming another version",
 					Arr.some(expected, (d) => d.rule === "excluded version")
+				],
+				[
+					"a versioned exclusion of an entry another workspace alone shares",
+					Arr.some(repository.vendored, (workspace, w) =>
+						Arr.some(
+							workspace.exclusions,
+							(exclusion) =>
+								exclusion.kind === "read" &&
+								Arr.isReadonlyArrayNonEmpty(exclusion.versions) &&
+								Arr.some(
+									sharedEntries,
+									(entry) =>
+										Arr.contains(exclusion.names, entry) &&
+										!Arr.some(Arr.getUnsafe(shared, w), (one) => one.entry === entry)
+								)
+						)
+					)
 				],
 				["a glob exclusion", Arr.some(sharedNamed, ({ text }) => Str.includes("*")(text))],
 				["a workspace vendored inside another", repository.vendored.length > 1]
