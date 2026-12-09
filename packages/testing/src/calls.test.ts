@@ -102,6 +102,13 @@ export const aPropertyCountsCallsOnWorkersThatCountThem = property.exhaust(
 				why: "A run pools every property on workers that count nothing, so a property whose needs hold callCounting runs where no call is counted, its need refused, and a guided one where no block is; the counting property fails."
 			},
 			{
+				file: "packages/testing/src/runner/run.ts",
+				original: "\t\t\t\t\t\tArr.map(runs, (run) => ({ ...run, spec, pool }))\n",
+				replacement:
+					"\t\t\t\t\t\tArr.map(runs, (run) => ({ ...run, spec, pool: Arr.lastNonEmpty(pools).pool }))\n",
+				why: "Every run takes the pool of the run's last kind of workers, not its own kind's, so the counting property, its module discovered first, runs beside a plain or a guided module on workers that count no call, its need refused; the counting property fails."
+			},
+			{
 				file: "packages/testing/src/property.ts",
 				original: ': counts ? "calls" : "none"',
 				replacement: ': "calls"',

@@ -9,6 +9,7 @@ import {
 	type FileSystem,
 	Layer,
 	Option,
+	Order,
 	type Path,
 	Random,
 	Schema,
@@ -42,8 +43,7 @@ import {
 import { observationText } from "#runner/observe.ts"
 import {
 	type Observed,
-	type Pool,
-	PoolFailed,
+	type PoolFailed,
 	type PoolSpec,
 	placesOf,
 	placesShared,
@@ -165,6 +165,38 @@ const workersOf = (stack: Stack, found: Discovered, conduct: Conduct): Workers =
 /** A kind of workers as a key. */
 const labelOfWorkers = ([stack, coverage, conduct]: Workers): string =>
 	`${stack}/${coverage}/${conduct}`
+
+/**
+ * A property's run as runPackage plans it: its place in discovery order, the property, the stack it runs on, and the
+ * workers its cases go to (Workers), its conduct asked once.
+ */
+type Planned = Readonly<{ index: number; found: Discovered; stack: Stack; workers: Workers }>
+
+/** A kind of workers and the runs whose cases go to it, in discovery order: one pool's runs. */
+type Kind = Readonly<{ workers: Workers; runs: Arr.NonEmptyReadonlyArray<Planned> }>
+
+/**
+ * The planned runs by the workers they take, in one pass: each kind's runs in discovery order, the kinds in the order
+ * their first runs are discovered.
+ */
+const kindsOf = (planned: Arr.NonEmptyReadonlyArray<Planned>): Arr.NonEmptyReadonlyArray<Kind> => {
+	const [first, ...rest] = planned
+	const firstRuns: Arr.NonEmptyArray<Planned> = [first]
+	const kinds: Arr.NonEmptyArray<Kind> = [{ workers: first.workers, runs: firstRuns }]
+	const runsBy = new Map([[labelOfWorkers(first.workers), firstRuns]])
+	for (const run of rest) {
+		const key = labelOfWorkers(run.workers)
+		const runs = runsBy.get(key)
+		if (runs === undefined) {
+			const opened: Arr.NonEmptyArray<Planned> = [run]
+			runsBy.set(key, opened)
+			kinds.push({ workers: run.workers, runs: opened })
+		} else {
+			runs.push(run)
+		}
+	}
+	return kinds
+}
 
 /**
  * A pool's spec but its places, in the package at `root` under its config: workers on `stack` serving `coverage`,
@@ -472,58 +504,54 @@ export const runPackage = (
 				needStallMillis
 			)
 			const opened = yield* Effect.sync(() => process.cpuUsage(opening))
-			const runs = Arr.map(discovered, (found) => ({ found, stack: stackOf(found) }))
-			const kinds = new Map(
-				Arr.map(runs, ({ found, stack }) => {
-					const kind = workersOf(stack, found, request.conductOf(found.id))
-					return [labelOfWorkers(kind), kind] as const
+			const kinds = kindsOf(
+				Arr.map(discovered, (found, index): Planned => {
+					const stack = stackOf(found)
+					return {
+						index,
+						found,
+						stack,
+						workers: workersOf(stack, found, request.conductOf(found.id))
+					}
 				})
 			)
-			const weighed = Arr.map(Arr.fromIterable(kinds), ([label, kind]) => ({
-				label,
-				kind,
-				properties: Arr.filter(
-					runs,
-					({ found, stack }) =>
-						labelOfWorkers(workersOf(stack, found, request.conductOf(found.id))) === label
-				).length
-			}))
-			const shared = Arr.isReadonlyArrayNonEmpty(weighed)
-				? placesShared(
-						runWorkers(runs.length),
-						Arr.map(weighed, ({ properties }) => properties)
-					)
-				: []
+			const shared = placesShared(
+				runWorkers(discovered.length),
+				Arr.map(kinds, ({ runs }) => runs.length)
+			)
 			const pooling = yield* Effect.sync(() => process.cpuUsage())
 			/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
 			const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> =>
 				poolSpecOf(request.root, config, values, stack, coverage)
-			const pools = new Map<string, Pool>()
-			for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
-				const pool = yield* poolOf({ ...specOf(kind), places })
-				pools.set(label, pool)
-			}
+			const pools = yield* Effect.forEach(
+				Arr.zip(kinds, shared),
+				([{ workers, runs }, places]) => {
+					const spec = specOf(workers)
+					return Effect.map(poolOf({ ...spec, places }), (pool) => ({ runs, spec, pool }))
+				},
+				{ concurrency: "unbounded" }
+			)
 			const properties = yield* Effect.forEach(
-				runs,
-				({ found, stack }) =>
+				Arr.sortWith(
+					Arr.flatMap(pools, ({ runs, spec, pool }) =>
+						Arr.map(runs, (run) => ({ ...run, spec, pool }))
+					),
+					({ index }) => index,
+					Order.Number
+				),
+				({ found, stack, spec, pool }) =>
 					Effect.gen(function* () {
 						const label = labelOf(found.id, stack)
-						const kind = workersOf(stack, found, request.conductOf(found.id))
-						const pool = yield* Option.fromUndefinedOr(pools.get(labelOfWorkers(kind))).pipe(
-							Effect.fromOption,
-							Effect.mapError(() => PoolFailed.make({ message: `no pool was forked for ${label}` }))
-						)
-						const evaluator = pool.evaluator
 						const [verdict, reruns] = yield* searchedAlone(
 							found.property,
 							{
 								id: label,
 								seed: request.seedOf(found.id),
 								limits: runnerLimits,
-								evaluator,
+								evaluator: pool.evaluator,
 								reach: request.reach
 							},
-							specOf(kind),
+							spec,
 							pool.retire(label)
 						)
 						const usage = yield* pool.usage
@@ -572,9 +600,9 @@ export const runPackage = (
 					}),
 				{ concurrency: "unbounded" }
 			)
-			const counted = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.cases)
-			const held = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.held)
-			const usages = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.usage)
+			const counted = yield* Effect.forEach(pools, ({ pool }) => pool.cases)
+			const held = yield* Effect.forEach(pools, ({ pool }) => pool.held)
+			const usages = yield* Effect.forEach(pools, ({ pool }) => pool.usage)
 			const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
 			const parent = yield* Effect.sync(() => process.cpuUsage())
 			const ran = yield* runTimed.elapsed
