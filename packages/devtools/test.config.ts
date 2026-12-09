@@ -76,7 +76,8 @@ export default defineRunner({
 		"src/workspace/quarantine.test.ts",
 		"src/workspace/root-files.test.ts",
 		"src/workspace/root-tasks.test.ts",
-		"src/workspace/test-system.test.ts"
+		"src/workspace/test-system.test.ts",
+		"src/workspace/vendoring.test.ts"
 	],
 	smallStack: [],
 	conditions: [],

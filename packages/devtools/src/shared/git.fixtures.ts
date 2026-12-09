@@ -3,6 +3,7 @@ import { Array as Arr, Effect, FileSystem, Order, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { filesNamedUnder, ownPackagesUnder, submoduleInputsUnder } from "#shared/git.ts"
+import { VENDORED_MANIFEST } from "#shared/vendored.ts"
 
 /**
  * The repositories the submodule-inputs property draws (git.test.ts): a root holding up to two submodules, which
@@ -152,9 +153,14 @@ export const inputsOf = (repository: Repository) =>
 /** The submodules a workspace may hold, a vendored toolchain among them, as edullm and every consumer vendor. */
 const WORKSPACE_SUBMODULES = ["vendor/toolchain", "packages/qti-pie"] as const
 
+/** The trees a workspace may vendor by snapshot, which vendor/VENDORED.json lists, as metis vendors: one under vendor/,
+ * and one a legacy app of the root's own vendors under its own directory. */
+const WORKSPACE_SNAPSHOTS = ["vendor/den", "legacy/app/vendor/qti-pie"] as const
+
 /**
  * The workspace packages a root may list, by where they lie: a submodule's (and a package of the repository that
- * submodule vendors in turn, under it), and the root's own, one of whose names a submodule's is a prefix of.
+ * submodule vendors in turn, under it), a vendored tree's, and the root's own, one of whose names a submodule's or a
+ * vendored tree's is a prefix of, and one a vendored tree lies under.
  */
 const WORKSPACE_PACKAGES = [
 	"vendor/toolchain/packages/testing",
@@ -163,17 +169,25 @@ const WORKSPACE_PACKAGES = [
 	"packages/qti-pie/vendor/grizzle/packages/engine",
 	"packages/qti-pie-notes",
 	"packages/qti-app",
-	"vendor/toolchain-notes"
+	"vendor/toolchain-notes",
+	"vendor/den",
+	"vendor/den/packages/core",
+	"vendor/den-notes",
+	"legacy/app",
+	"legacy/app/vendor/qti-pie/packages/plate"
 ] as const
 
-/** A workspace: the submodules .gitmodules names and the packages pnpm-workspace.yaml selects. */
+/** A workspace: the submodules .gitmodules names, the trees vendor/VENDORED.json lists (none: no manifest) and the
+ * packages pnpm-workspace.yaml selects. */
 export type Workspace = Readonly<{
 	submodules: ReadonlyArray<string>
+	snapshots: ReadonlyArray<string>
 	packages: ReadonlyArray<string>
 }>
 
 export const workspaces = finite((source): Workspace => ({
 	submodules: source.draw(subset(WORKSPACE_SUBMODULES, { min: 0, max: 2 })),
+	snapshots: source.draw(subset(WORKSPACE_SNAPSHOTS, { min: 0, max: 2 })),
 	packages: source.draw(subset(WORKSPACE_PACKAGES, { min: 1, max: WORKSPACE_PACKAGES.length }))
 }))
 
@@ -184,9 +198,15 @@ export type PackageFeature =
 	| "a nested repository's package"
 	| "an own package a submodule's name prefixes"
 	| "a submodule not listed in .gitmodules"
+	| "a vendored tree's own package"
+	| "a package under a vendored tree"
+	| "a package of a vendored tree outside vendor/"
+	| "an own package a vendored tree's name prefixes"
+	| "an own package a vendored tree lies under"
 
 export const packageFeaturesOf = (workspace: Workspace): ReadonlyArray<PackageFeature> => {
 	const listed = (path: string) => Arr.contains(workspace.submodules, path)
+	const snapshot = (path: string) => Arr.contains(workspace.snapshots, path)
 	const holds = (path: string) => Arr.contains(workspace.packages, path)
 	return [
 		...(listed("packages/qti-pie") && holds("packages/qti-pie")
@@ -208,23 +228,51 @@ export const packageFeaturesOf = (workspace: Workspace): ReadonlyArray<PackageFe
 			(path) => !listed(path) && Arr.some(workspace.packages, Str.startsWith(path))
 		)
 			? ["a submodule not listed in .gitmodules" as const]
+			: []),
+		...(snapshot("vendor/den") && holds("vendor/den")
+			? ["a vendored tree's own package" as const]
+			: []),
+		...(snapshot("vendor/den") && holds("vendor/den/packages/core")
+			? ["a package under a vendored tree" as const]
+			: []),
+		...(snapshot("legacy/app/vendor/qti-pie") && holds("legacy/app/vendor/qti-pie/packages/plate")
+			? ["a package of a vendored tree outside vendor/" as const]
+			: []),
+		...(snapshot("vendor/den") && holds("vendor/den-notes")
+			? ["an own package a vendored tree's name prefixes" as const]
+			: []),
+		...(snapshot("legacy/app/vendor/qti-pie") && holds("legacy/app")
+			? ["an own package a vendored tree lies under" as const]
 			: [])
 	]
 }
 
-/** The packages the contract calls the root's own: every listed one not at or under a submodule .gitmodules names. */
+/** The packages the contract calls the root's own: every listed one not at or under a submodule .gitmodules names or a
+ * tree vendor/VENDORED.json lists. */
 export const ownExpectedOf = (root: string, workspace: Workspace): ReadonlyArray<string> =>
 	Arr.map(
 		Arr.filter(
 			workspace.packages,
 			(path) =>
 				!Arr.some(
-					workspace.submodules,
-					(submodule) => path === submodule || Str.startsWith(`${submodule}/`)(path)
+					[...workspace.submodules, ...workspace.snapshots],
+					(foreign) => path === foreign || Str.startsWith(`${foreign}/`)(path)
 				)
 		),
 		(path) => `${root}/${path}`
 	)
+
+/** vendor/VENDORED.json listing `dests`, each entry with the keys the dev tools read and one of vendor-sync's own (its
+ * upstream), which they pass over. */
+const vendoredManifestOf = (dests: ReadonlyArray<string>): string =>
+	`{ "version": 1, "entries": [${Arr.join(
+		Arr.map(
+			dests,
+			(dest) =>
+				`{ "name": "${Arr.lastNonEmpty(Str.split("/")(dest))}", "dest": "${dest}", "treeSha": "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "upstream": { "url": "https://example.invalid/${dest}.git" } }`
+		),
+		", "
+	)}] }\n`
 
 /** The workspace's .gitmodules written under a fresh directory, and the packages ownPackagesUnder keeps there. */
 export const ownPackagesOf = (workspace: Workspace) =>
@@ -242,6 +290,13 @@ export const ownPackagesOf = (workspace: Workspace) =>
 				""
 			)
 		)
+		if (Arr.isReadonlyArrayNonEmpty(workspace.snapshots)) {
+			yield* fs.makeDirectory(`${root}/vendor`, { recursive: true })
+			yield* fs.writeFileString(
+				`${root}/${VENDORED_MANIFEST}`,
+				vendoredManifestOf(workspace.snapshots)
+			)
+		}
 		const own = yield* ownPackagesUnder(
 			root,
 			Arr.map(workspace.packages, (path) => `${root}/${path}`)
@@ -252,19 +307,22 @@ export const ownPackagesOf = (workspace: Workspace) =>
 /**
  * The trees the files-named property draws (git.test.ts), each real git repositories in a fresh directory: a root
  * holding a pnpm workspace of its own, another of its own deeper in its tree or not, a vendored toolchain as a
- * submodule (cloned, left uninitialized, its directory removed, or none), and a vendored qti-pie (cloned, or none) that
+ * submodule (cloned, left uninitialized, its directory removed), as a snapshot (its files the root's own, at a dest
+ * vendor/VENDORED.json lists), or none, and a vendored qti-pie (cloned, or none) that
  * vendors grizzle in turn (cloned, left uninitialized, or not vendored); every repository holds a workspace manifest at
  * its root, one under node_modules, which .gitignore ignores, and a file whose name only ends like one.
  */
 export type Tree = Readonly<{
 	ownNested: boolean
-	toolchain: "absent" | "cloned" | "uninitialized" | "removed"
+	toolchain: "absent" | "cloned" | "uninitialized" | "removed" | "snapshot"
 	qtiPie: "absent" | "alone" | "with grizzle" | "with grizzle uninitialized"
 }>
 
 export const trees = finite((source): Tree => ({
 	ownNested: source.draw(boolean),
-	toolchain: source.draw(element(["absent", "cloned", "uninitialized", "removed"] as const)),
+	toolchain: source.draw(
+		element(["absent", "cloned", "uninitialized", "removed", "snapshot"] as const)
+	),
 	qtiPie: source.draw(
 		element(["absent", "alone", "with grizzle", "with grizzle uninitialized"] as const)
 	)
@@ -278,6 +336,7 @@ export type TreeFeature =
 	| "a submodule whose directory is gone"
 	| "a submodule's submodule's workspace"
 	| "an uninitialized submodule of a submodule"
+	| "a vendored tree's workspace"
 
 export const treeFeaturesOf = (tree: Tree): ReadonlyArray<TreeFeature> => {
 	const reached: ReadonlyArray<readonly [TreeFeature, boolean]> = [
@@ -286,7 +345,8 @@ export const treeFeaturesOf = (tree: Tree): ReadonlyArray<TreeFeature> => {
 		["an uninitialized submodule", tree.toolchain === "uninitialized"],
 		["a submodule whose directory is gone", tree.toolchain === "removed"],
 		["a submodule's submodule's workspace", tree.qtiPie === "with grizzle"],
-		["an uninitialized submodule of a submodule", tree.qtiPie === "with grizzle uninitialized"]
+		["an uninitialized submodule of a submodule", tree.qtiPie === "with grizzle uninitialized"],
+		["a vendored tree's workspace", tree.toolchain === "snapshot"]
 	]
 	return Arr.flatMap(reached, ([feature, holds]) => (holds ? [feature] : []))
 }
@@ -302,7 +362,9 @@ export const treeExpectedOf = (root: string, tree: Tree): ReadonlyArray<string> 
 			[
 				MANIFEST,
 				...(tree.ownNested ? [`packages/editor/${MANIFEST}`] : []),
-				...(tree.toolchain === "cloned" ? [`vendor/toolchain/${MANIFEST}`] : []),
+				...(tree.toolchain === "cloned" || tree.toolchain === "snapshot"
+					? [`vendor/toolchain/${MANIFEST}`]
+					: []),
 				...(tree.qtiPie === "absent" ? [] : [`packages/qti-pie/${MANIFEST}`]),
 				...(tree.qtiPie === "with grizzle" ? [`packages/qti-pie/vendor/grizzle/${MANIFEST}`] : [])
 			],
@@ -346,15 +408,10 @@ const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>
 	}
 })
 
-/** A repository at `directory` with a workspace manifest at its root, one ignored under node_modules, a file whose
- * name only ends like one, and the files `extra` names, committed. */
-const repositoryAt = Effect.fn("repositoryAt")(function* (
-	directory: string,
-	extra: ReadonlyArray<string>
-) {
+/** A repository's files at `directory`: a workspace manifest at its root, one ignored under node_modules, a file whose
+ * name only ends like one, and the files `extra` names. */
+const filesAt = Effect.fn("filesAt")(function* (directory: string, extra: ReadonlyArray<string>) {
 	const fs = yield* FileSystem.FileSystem
-	yield* fs.makeDirectory(directory, { recursive: true })
-	yield* git(directory, ["init", "-q", "-b", "main"])
 	yield* Effect.forEach(
 		[".gitignore", MANIFEST, `node_modules/x/${MANIFEST}`, `docs/not-${MANIFEST}`, ...extra],
 		(path) =>
@@ -369,6 +426,17 @@ const repositoryAt = Effect.fn("repositoryAt")(function* (
 			),
 		{ discard: true }
 	)
+})
+
+/** A repository at `directory` with its files (filesAt) and the files `extra` names, committed. */
+const repositoryAt = Effect.fn("repositoryAt")(function* (
+	directory: string,
+	extra: ReadonlyArray<string>
+) {
+	const fs = yield* FileSystem.FileSystem
+	yield* fs.makeDirectory(directory, { recursive: true })
+	yield* git(directory, ["init", "-q", "-b", "main"])
+	yield* filesAt(directory, extra)
 	yield* git(directory, ["add", "-A"])
 	yield* git(directory, ["commit", "-qm", "init"])
 })
@@ -387,7 +455,7 @@ export const manifestsFoundIn = (tree: Tree) =>
 		const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "files-named-" })
 		const root = `${scratch}/root`
 		yield* repositoryAt(root, tree.ownNested ? [`packages/editor/${MANIFEST}`] : [])
-		if (tree.toolchain !== "absent") {
+		if (tree.toolchain !== "absent" && tree.toolchain !== "snapshot") {
 			yield* repositoryAt(`${scratch}/toolchain`, [])
 			yield* submoduleAdded(root, `${scratch}/toolchain`, "vendor/toolchain")
 			if (tree.toolchain !== "cloned") {
@@ -396,6 +464,15 @@ export const manifestsFoundIn = (tree: Tree) =>
 			if (tree.toolchain === "removed") {
 				yield* fs.remove(`${root}/vendor/toolchain`, { recursive: true })
 			}
+		}
+		if (tree.toolchain === "snapshot") {
+			yield* filesAt(`${root}/vendor/toolchain`, [])
+			yield* fs.writeFileString(
+				`${root}/${VENDORED_MANIFEST}`,
+				vendoredManifestOf(["vendor/toolchain"])
+			)
+			yield* git(root, ["add", "-A"])
+			yield* git(root, ["commit", "-qm", "vendor toolchain by snapshot"])
 		}
 		if (tree.qtiPie !== "absent") {
 			yield* repositoryAt(`${scratch}/qti-pie`, [])

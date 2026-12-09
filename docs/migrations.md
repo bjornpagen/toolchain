@@ -2,6 +2,31 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a repository that vendors by snapshot is held to its manifest (2026-12-09)
+
+A repository may now vendor another repository's files as plain files of its own tree, each tree at a directory of its
+own (its dest) and listed in `vendor/VENDORED.json` (`{ "version": 1, "entries": [{ "name", "dest", "treeSha" }, ...]
+}`, each `treeSha` the git tree SHA the tree was copied as; other keys of an entry are the copying script's and are not
+read). Every dev tool takes a dest as it takes a submodule's directory: another repository's files, which no check of
+this one's judges, whose packages are not the repository's own and whose files no lint reads. The workspace gate's new
+mandatory rule, `vendoring`, which no exception excuses, holds a repository that has the manifest to it: it refuses a
+`.gitmodules` anywhere, a gitlink, a directory holding a `.git` and an untracked nested repository; a file under
+`vendor/` in no dest but the manifest; an entry whose dest lies at or under another's or is no directory; and a dest
+whose tree is not the one its `treeSha` records. A repository without the manifest is checked as before.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Nothing, unless you vendor by snapshot**: no repository holds `vendor/VENDORED.json` yet, so grizzle, edullm,
+   metis and qti-pie see no change.
+2. **When you adopt it**, in the commit that writes the manifest: drop `.gitmodules` and every gitlink
+   (`git rm --cached <path>`), and strip each copied tree's `.git`, `.gitmodules` and gitlinks; keep under `vendor/`
+   only the dests and the manifest; and write each `treeSha` as the tree `git add -A` would record of the dest and
+   `git write-tree --prefix=<dest>/` name, the copy staged in a temporary index (`GIT_INDEX_FILE`), never in the
+   repository's own, so a tree's files at their bytes and modes (a symbolic link by its target, a file its owner may
+   execute at 100755) are what the gate compares.
+3. **Change a vendored tree only by copying it again**: an edit inside a dest is refused, its tree no longer the one
+   its `treeSha` records; a fix goes to the tree's repository upstream, and a copy of the commit that carries it here.
+
 ## Consumer migration: toolchain-turbo decides its width and directory, and oxlint's linter is the root's (2026-12-08)
 
 toolchain-turbo handed turbo every argument it was given unread: a script's `--concurrency=1` ran turbo one task at a

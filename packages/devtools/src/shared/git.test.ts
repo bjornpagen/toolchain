@@ -11,13 +11,16 @@
  * named, a submodule's directory named, a root file named, a submodule's file not named.
  *
  * And the packages a root calls its own (ownPackagesUnder, which the Repository service's packages are, so no gate
- * judges another repository's): over workspaces of up to two submodules (a vendored toolchain and edullm's qti-pie)
- * and packages at a submodule's root, under it, under a repository it vendors in turn, and of the root's own, one of
- * whose names a submodule's prefixes, the own packages are exactly those at or under no submodule .gitmodules names.
+ * judges another repository's): over workspaces of up to two submodules (a vendored toolchain and edullm's qti-pie),
+ * up to two trees vendored by snapshot (vendor/den, and legacy/app/vendor/qti-pie under a package of the root's own),
+ * and packages at a submodule's or a vendored tree's root, under it, under a repository it vendors in turn, and of the
+ * root's own, one of whose names a submodule's or a vendored tree's prefixes, the own packages are exactly those at or
+ * under no submodule .gitmodules names and no tree vendor/VENDORED.json lists.
  *
  * And the files of one name a check of everything a repository runs reads at any depth (filesNamedUnder, which the
  * catalog agreement reads every pnpm workspace by): over trees of real repositories, a root with a workspace of its own
- * deeper in its tree or not, a vendored toolchain cloned, left uninitialized or with its directory gone, and a vendored
+ * deeper in its tree or not, a vendored toolchain cloned, left uninitialized, with its directory gone or vendored by
+ * snapshot (its files the root's own, at a dest vendor/VENDORED.json lists, found once), and a vendored
  * qti-pie that vendors grizzle in turn, cloned or left uninitialized, the files found are exactly every workspace
  * manifest a repository of the tree holds on disk: none under node_modules, which .gitignore ignores, none whose name
  * only ends like one.
@@ -92,7 +95,12 @@ export const ownPackages = property.explore(workspaces, {
 		"a package under a submodule",
 		"a nested repository's package",
 		"an own package a submodule's name prefixes",
-		"a submodule not listed in .gitmodules"
+		"a submodule not listed in .gitmodules",
+		"a vendored tree's own package",
+		"a package under a vendored tree",
+		"a package of a vendored tree outside vendor/",
+		"an own package a vendored tree's name prefixes",
+		"an own package a vendored tree lies under"
 	],
 	check: (_resources, c) => (workspace) =>
 		Effect.scoped(
@@ -117,13 +125,19 @@ export const ownPackages = property.explore(workspaces, {
 			original: `file === path || Str.startsWith(\`\${path}/\`)(file)`,
 			replacement: "Str.startsWith(path)(file)",
 			why: "A package whose name a submodule's path prefixes (packages/qti-pie-notes beside packages/qti-pie) is read as the submodule's and never judged; the property's workspaces with such a package fail."
+		},
+		{
+			file: "packages/devtools/src/shared/git.ts",
+			original: "\treturn [...submodules, ...snapshots]\n",
+			replacement: "\treturn submodules\n",
+			why: "A tree vendored by snapshot is the root's own, so every check judges another repository's packages and files, as metis's vendor/ would be once it is copied in; the property's workspaces with a package in a vendored tree fail."
 		}
 	]
 })
 
 /** Find every file of the name a repository of the tree holds, at any depth of submodules, and nothing else. */
 export const filesNamed = property.exhaust(trees, {
-	box: "a root with or without a deeper workspace of its own, a vendored toolchain cloned, uninitialized, gone or absent, and a vendored qti-pie alone, vendoring grizzle cloned or uninitialized, or absent",
+	box: "a root with or without a deeper workspace of its own, a vendored toolchain cloned, uninitialized, gone, vendored by snapshot or absent, and a vendored qti-pie alone, vendoring grizzle cloned or uninitialized, or absent",
 	needs: {},
 	situations: [
 		"an own workspace deeper in the tree",
@@ -131,7 +145,8 @@ export const filesNamed = property.exhaust(trees, {
 		"an uninitialized submodule",
 		"a submodule whose directory is gone",
 		"a submodule's submodule's workspace",
-		"an uninitialized submodule of a submodule"
+		"an uninitialized submodule of a submodule",
+		"a vendored tree's workspace"
 	],
 	check: (_resources, c) => (tree) =>
 		Effect.scoped(
@@ -163,6 +178,12 @@ export const filesNamed = property.exhaust(trees, {
 				"\t\tconst submodules = yield* Effect.filter(listed, (submodule) =>\n\t\t\tfs.exists(submodule).pipe(Effect.mapError(inspectionFailure(submodule)))\n\t\t)\n",
 			replacement: "\t\tconst submodules = listed\n",
 			why: "A submodule .gitmodules lists whose directory is gone is listed by git run inside it, which fails: the gate fails on a tree it should read; the trees whose toolchain's directory is gone fail."
+		},
+		{
+			file: "packages/devtools/src/shared/git.ts",
+			original: "\t\t(file) => !inSubmodule(submodules)(file)\n",
+			replacement: "\t\t() => true\n",
+			why: "A vendored tree's files, tracked as the root's own, are listed among them, so a check judges another repository's files and the files named under it are found twice; the trees with a toolchain vendored by snapshot fail."
 		}
 	]
 })

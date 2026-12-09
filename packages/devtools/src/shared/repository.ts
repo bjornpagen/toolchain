@@ -40,14 +40,15 @@ export class Repository extends Context.Service<
 		root: string
 		/**
 		 * The repository's own workspace packages' roots, in the order pnpm-workspace.yaml lists their globs: every package
-		 * it selects but those at or under a submodule (git.ts ownPackagesUnder), another repository's, which no check
-		 * judges.
+		 * it selects but those at or under a submodule or a vendored tree (git.ts ownPackagesUnder), another repository's,
+		 * which no check judges.
 		 */
 		packages: ReadonlyArray<string>
 		/**
-		 * The workspace packages pnpm-workspace.yaml selects at or under a submodule, another repository's (a vendored
-		 * toolchain's, edullm's qti-pie and what it vendors), which no check of the repository's own code judges, but which
-		 * the workspace gate's check of what the repository runs reads: each one's oxlint configuration (core-lint).
+		 * The workspace packages pnpm-workspace.yaml selects at or under a submodule or a vendored tree, another
+		 * repository's (a vendored toolchain's, edullm's qti-pie and what it vendors), which no check of the repository's own
+		 * code judges, but which the workspace gate's check of what the repository runs reads: each one's oxlint
+		 * configuration (core-lint).
 		 */
 		vendored: ReadonlyArray<string>
 		/** Every Tailwind app: each workspace package holding components.json. */
@@ -288,7 +289,7 @@ const tailwindAppOf = (
 
 /** The repository, derived: its root from the working directory, never from where the dev tools sit, since a
  * repository vendors them (its vendor/toolchain is a workspace of its own); its own packages from pnpm-workspace.yaml,
- * a submodule's left out; its Tailwind apps from the packages holding components.json. */
+ * a submodule's and a vendored tree's left out; its Tailwind apps from the packages holding components.json. */
 const derive = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
 	const workingDirectory = yield* Effect.sync(() => process.cwd())

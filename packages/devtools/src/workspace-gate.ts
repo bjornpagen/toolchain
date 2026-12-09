@@ -32,6 +32,7 @@ import {
 	workspaceFixtureMismatches
 } from "#workspace/tsconfigs.ts"
 import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-components.ts"
+import { vendoringFindings } from "#workspace/vendoring.ts"
 
 /**
  * The workspace gate: the checks of the repository as a whole, run once at its root, which read its JSON and its file
@@ -56,9 +57,11 @@ import { installedComponents, tsgoComponentFindings } from "#workspace/tsgo-comp
  * with the root's release-age exclusions of it, a versioned one naming the root's versions alone, which no exception
  * excuses; the components law (workspace/tsgo-components.ts): every component @effect/tsgo patches that the repository
  * installs, tsrs among them, is at a version the installed @effect/tsgo ships a patched build of, which no exception
- * excuses; and the core lint set (workspace/core-lint.ts): every oxlint configuration the repository holds, a vendored
+ * excuses; the core lint set (workspace/core-lint.ts): every oxlint configuration the repository holds, a vendored
  * package's among them, loads the dev tools' plugin and holds every core rule at error, as oxlint resolves it, which no
- * exception excuses either.
+ * exception excuses; and, in a repository that vendors by snapshot (vendor/VENDORED.json), the vendoring rule
+ * (workspace/vendoring.ts): no .gitmodules, gitlink or nested repository, nothing under vendor/ but the vendored trees
+ * and their manifest, and each vendored tree the tree its entry records, which no exception excuses either.
  * The repository's decisions come from its toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and
  * its exceptions, which excuse the files they list from one of these rules and name no other. `--fixtures` runs the
  * tsconfig gate against its fixture workspaces instead. Exit status 1 means findings, 2 that the gate itself failed.
@@ -231,7 +234,8 @@ const checkRepository = Effect.gen(function* () {
 		...bannedPackages,
 		...catalogAgreement,
 		...tsgoComponentFindings(components),
-		...(yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored]))
+		...(yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])),
+		...(yield* vendoringFindings(root, files))
 	]
 	yield* Console.log(renderFindings({ tool: "workspace-gate", root, findings }))
 	return statusOf(findings)

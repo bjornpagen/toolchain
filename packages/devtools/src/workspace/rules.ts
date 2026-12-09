@@ -38,6 +38,15 @@ const WORKSPACE_RULES = [
 /** Repository-relative paths: one ending in "/" names a directory and every file beneath it, any other one file. */
 const Paths = Schema.Array(Schema.String)
 
+/**
+ * Workspace gate rules that no exception excuses, registered here so that the check running one types its findings'
+ * rule from the roster and a misspelled id fails the typecheck: the vendoring rule (workspace/vendoring.ts). No
+ * exception names one, since Exceptions reads WORKSPACE_RULES alone.
+ */
+const MANDATORY_WORKSPACE_RULES = ["vendoring"] as const
+
+export type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]
+
 /** The repository's exceptions: files a workspace gate rule does not hold, by its id. Exceptions live in the
  * repository's toolchain.config.ts, never inline, and naming a rule the gate does not run is refused, by type and when
  * the toolchain is read. */
