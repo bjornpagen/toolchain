@@ -12,7 +12,12 @@ import {
 } from "effect"
 import { killApplied, killMissing, type KillStale } from "#mutants.ts"
 import { type MutatedFile, type RealPath, realPathOf } from "#mutate/mutated.ts"
-import { type TypeDiagnostic, type TypecheckRefused, typecheckerOf } from "#mutate/typecheck.ts"
+import {
+	type TypeDiagnostic,
+	type TypecheckRefused,
+	typecheckerOf,
+	UNUSED_DIRECTIVE
+} from "#mutate/typecheck.ts"
 import type { Kill } from "#property.ts"
 import { type SyntaxDiagnostic, syntaxDiagnosticsOf, type SyntaxUnread } from "#syntax.ts"
 
@@ -24,7 +29,9 @@ import { type SyntaxDiagnostic, syntaxDiagnosticsOf, type SyntaxUnread } from "#
  * counts its waits to run and its declared waits out, or a need not opening under it, which its baseline opened on the
  * run (mutate/schedule.ts Runs); and only once the one checker of mutants (mutantCheckerOf) read its mutant and found
  * nothing that keeps it from loading, for a red of a mutant that loads nowhere is its load's failing, not a check's
- * catch. A red its run brought about, a worker its pool ended for time (protocol.ts LostBy) or
+ * catch. A kill whose mutant's only type errors are `@ts-expect-error` directives it leaves unused is killed by those
+ * type tests, whatever its trial's red: the repository's own typecheck refuses the mutant at every commit, by them
+ * alone, so the kill restates them. A red its run brought about, a worker its pool ended for time (protocol.ts LostBy) or
  * that died, is unjudged and reported so: the machine's load brings
  * it about as well as a mutant, and a baseline run again after it says nothing of the mutant, since the load that ended
  * the kill's trial may have passed by then (S-TYPECLI, 2026-12-08: an equivalent kill of grizzle's
@@ -61,8 +68,9 @@ export const unjudgedText = (why: Unjudged, red: string): string => {
 /**
  * Why a mutant loads nowhere, so a red trial of it says nothing of its kill: it brings syntax errors its file's own
  * text does not have (`unparsed`, TypeScript's parser's, in its order), or type errors the unmutated program does not
- * have, in its own file or a file that reads it, a removed export a reader imports among them (`untyped`,
- * mutate/typecheck.ts typecheckerOf's). Either is no defect anyone could commit: the repository's own gate refuses it.
+ * have, in its own file or a file that reads it, a removed export a reader imports among them, one of them more than a
+ * `@ts-expect-error` directive it leaves unused (`untyped`, mutate/typecheck.ts typecheckerOf's, such directives among
+ * them). Either is no defect anyone could commit: the repository's own gate refuses it.
  */
 export type Unloaded =
 	| Readonly<{ kind: "unparsed"; errors: Arr.NonEmptyReadonlyArray<SyntaxDiagnostic> }>
@@ -105,16 +113,50 @@ export type Loads = RealPath & Brand.Brand<"Loads">
 const loads = Brand.nominal<Loads>()
 
 /**
- * The one checker of mutants: whether a mutant loads (Loads) or why not (Unloaded). It reads the package as it stands on
- * disk, the mutant only in its own reading, so a trial that writes the mutant into the package must restore the file
- * before its red is judged.
+ * A `@ts-expect-error` directive a mutant leaves unused (UNUSED_DIRECTIVE): the file it stands in, and its line, from 1,
+ * in the text the compiler read, the mutant's own in the mutant's file.
+ */
+type Directive = Readonly<{ file: string; line: number }>
+
+/**
+ * The one checker's word that a kill's mutant is caught by type tests alone: each `@ts-expect-error` directive it
+ * leaves unused, the only type errors it brings. The repository's own typecheck refuses the mutant at every commit, by
+ * those directives alone, so a kill of it restates them. Only a MutantChecker mints one.
+ */
+type TypeTested = Arr.NonEmptyReadonlyArray<Directive> & Brand.Brand<"TypeTested">
+
+const typeTested = Brand.nominal<TypeTested>()
+
+/** Why a kill is killed by a type test, on one line: each directive its mutant leaves unused, where it stands. */
+export const typeTestedText = (tested: TypeTested): string =>
+	`its mutant leaves the @ts-expect-error at ${Arr.join(
+		Arr.map(tested, (directive) => `${directive.file}:${String(directive.line)}`),
+		", "
+	)} unused and types otherwise, so the repository's own typecheck refuses it at every commit and the kill restates that type test: delete it`
+
+/**
+ * What the one checker reads of a mutant: it loads (Loads); its type tests alone catch it (TypeTested); or it loads
+ * nowhere, and why (Unloaded).
+ */
+type MutantRead =
+	| Readonly<{ kind: "loads"; loads: Loads }>
+	| Readonly<{ kind: "type-tested"; tested: TypeTested }>
+	| Readonly<{ kind: "unloaded"; unloaded: Unloaded }>
+
+/** The checker's word that the mutant of `target` loads. */
+const loadsOf = (target: RealPath): MutantRead => ({ kind: "loads", loads: loads(target) })
+
+/** The checker's word that a mutant loads nowhere, and why. */
+const unloadedOf = (unloaded: Unloaded): MutantRead => ({ kind: "unloaded", unloaded })
+
+/**
+ * The one checker of mutants: whether a mutant loads, its type tests alone catch it, or why it loads nowhere
+ * (MutantRead). It reads the package as it stands on disk, the mutant only in its own reading, so a trial that writes
+ * the mutant into the package must restore the file before its red is judged.
  */
 export type MutantChecker = (
 	mutated: MutatedFile
-) => Effect.Effect<
-	Result.Result<Loads, Unloaded>,
-	TypecheckRefused | SyntaxUnread | PlatformError.PlatformError
->
+) => Effect.Effect<MutantRead, TypecheckRefused | SyntaxUnread | PlatformError.PlatformError>
 
 /** The extensions of a module: a file Node loads as JavaScript or TypeScript, and a .d.ts, which TypeScript reads as one. */
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const
@@ -128,8 +170,9 @@ const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
  * mutant that does not parse goes red wherever it is loaded, and where the load is a check's own (a child process the
  * check starts, a check of the whole run, a need whose open imports it, a dynamic import) its failing is the check's
  * red, which read as killed (N-CLIGEN-EMIT and N-THEORY, 2026-12-09); a mutant that types nowhere is one the
- * repository's gate refuses, its export a reader imports gone among them, which fails to link wherever it is loaded.
- * Each module's own text is parsed once.
+ * repository's gate refuses, its export a reader imports gone among them, which fails to link wherever it is loaded; and
+ * a mutant whose only type errors are directives it leaves unused is one the repository's type tests refuse, each
+ * directive's line read in the mutant's own text, or its reader's as it stands. Each module's own text is parsed once.
  */
 export const mutantCheckerOf = (
 	pkg: string
@@ -158,34 +201,56 @@ export const mutantCheckerOf = (
 					)
 				: Effect.succeed(known)
 		}
+		/**
+		 * The directive a mutant's unused-directive error stands at: its file, and its line, the count of lines its file's
+		 * text holds up to the error's offset.
+		 */
+		const directiveOf = (mutated: MutatedFile, error: TypeDiagnostic) =>
+			Effect.map(
+				error.file === mutated.target
+					? Effect.succeed(mutated.text)
+					: fs.readFileString(error.file),
+				(text): Directive => ({
+					file: error.file,
+					line: Str.split(Str.slice(0, error.pos)(text), "\n").length
+				})
+			)
 		return (mutated) =>
 			Effect.gen(function* () {
 				const read =
 					Arr.some(MODULE_EXTENSIONS, (extension) => Str.endsWith(extension)(mutated.target)) &&
 					(yield* parsesOf(mutated.target))
 				if (!read) {
-					return Result.succeed(loads(mutated.target))
+					return loadsOf(mutated.target)
 				}
 				const unparsed = yield* syntaxDiagnosticsOf(mutated.target, mutated.text)
 				if (Arr.isReadonlyArrayNonEmpty(unparsed)) {
-					return Result.fail<Unloaded>({ kind: "unparsed", errors: unparsed })
+					return unloadedOf({ kind: "unparsed", errors: unparsed })
 				}
 				const untyped = yield* typed(mutated)
-				return Arr.isReadonlyArrayNonEmpty(untyped)
-					? Result.fail<Unloaded>({ kind: "untyped", errors: untyped })
-					: Result.succeed(loads(mutated.target))
+				if (!Arr.isReadonlyArrayNonEmpty(untyped)) {
+					return loadsOf(mutated.target)
+				}
+				if (!Arr.every(untyped, (error) => error.code === UNUSED_DIRECTIVE)) {
+					return unloadedOf({ kind: "untyped", errors: untyped })
+				}
+				const directives = yield* Effect.forEach(untyped, (error) => directiveOf(mutated, error))
+				const tested: MutantRead = { kind: "type-tested", tested: typeTested(directives) }
+				return tested
 			})
 	})
 
 /**
  * A red trial's verdict: killed, its red by its property's checks as its runner states it (`K`) and its mutant one the
- * checker found loads (Loads); unjudged and why (Unjudged), with the red that leaves it so (`U`); or unloaded, its
- * mutant one that loads nowhere (Unloaded), whatever its trial's red (`K` or `U`), which is never killed and is
- * unjudged as surely: its red says nothing of its kill.
+ * checker found loads (Loads); unjudged and why (Unjudged), with the red that leaves it so (`U`); killed by a type test,
+ * its mutant one the checker found its type tests alone catch (TypeTested), whatever its trial's red (`K` or `U`), which
+ * the kill restates; or unloaded, its mutant one that loads nowhere (Unloaded), whatever its trial's red, which is never
+ * killed and is unjudged as surely: its red says nothing of its kill.
  */
 export type RedVerdict<K, U> =
 	| Readonly<{ kind: "killed"; red: K; loads: Loads }>
 	| Readonly<{ kind: "unjudged"; red: U; why: Unjudged }>
+	| Readonly<{ kind: "type-tested"; red: K | U; tested: TypeTested }>
 	| Readonly<{ kind: "unloaded"; red: K | U; unloaded: Unloaded }>
 
 /**
@@ -212,10 +277,11 @@ export const mutatedBy = (root: string, kill: Kill) =>
 
 /**
  * The verdict of a consumer's own trial of `kill` in the package at `root`, which went red by its checks (`red`): killed
- * when `checker` finds the kill's mutant of its file as it stands there (mutatedBy) loads, else unloaded; a kill that
- * no longer applies there is stale, an error, since its trial applied it. A trial that wrote the mutant into the package
- * restores its file first (MutantChecker). The kill gate judges its own trials' reds through the same checker
- * (mutate/kills.ts), and no verdict is killed without its word (Loads).
+ * when `checker` finds the kill's mutant of its file as it stands there (mutatedBy) loads, killed by a type test when it
+ * finds its type tests alone catch it, else unloaded; a kill that no longer applies there is stale, an error, since its
+ * trial applied it. A trial that wrote the mutant into the package restores its file first (MutantChecker). The kill
+ * gate judges its own trials' reds through the same checker (mutate/kills.ts), and no verdict is killed without its word
+ * (Loads).
  */
 export const redVerdictOf = <K>(checker: MutantChecker, root: string, kill: Kill, red: K) =>
 	Effect.gen(function* () {
@@ -224,8 +290,18 @@ export const redVerdictOf = <K>(checker: MutantChecker, root: string, kill: Kill
 			return yield* mutated.failure
 		}
 		const checked = yield* checker(mutated.success)
-		return Result.match(checked, {
-			onSuccess: (loaded): RedVerdict<K, never> => ({ kind: "killed", red, loads: loaded }),
-			onFailure: (unloaded): RedVerdict<K, never> => ({ kind: "unloaded", red, unloaded })
-		})
+		switch (checked.kind) {
+			case "loads": {
+				const killed: RedVerdict<K, never> = { kind: "killed", red, loads: checked.loads }
+				return killed
+			}
+			case "type-tested": {
+				const tested: RedVerdict<K, never> = { kind: "type-tested", red, tested: checked.tested }
+				return tested
+			}
+			case "unloaded": {
+				const unloaded: RedVerdict<K, never> = { kind: "unloaded", red, unloaded: checked.unloaded }
+				return unloaded
+			}
+		}
 	})

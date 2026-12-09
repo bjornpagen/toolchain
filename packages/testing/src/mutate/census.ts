@@ -185,12 +185,13 @@ const nextOf = (pursuits: ReadonlyArray<Pursuit>): Option.Option<readonly [Pursu
  * product source turned red, a coverage pass of its witnesses over the product files (which a property red with no
  * mutant fails, unjudged, as it fails its kills' baseline), and the operator mutants at the places it ran, each tried
  * against it alone on a worker of its own until one turns its checks red that the package types (one with a type error
- * is no mutant anyone could commit, so a red one shows nothing; only a red mutant is typed, since a survivor shows
- * nothing either way, which keeps the one typing session off the trials' path), every property still looking sharing
- * the pool's width, each verdict recorded and a verdict the cache holds tried no more; last, for each property no
- * mutant turned red, the probe of every product file it faced a mutant of, which must turn it red, or its mutants never
- * reached it. A file it ran with no mutant at a place it ran (a module it imports and never calls) is no file it could
- * catch a bug in.
+ * is no mutant anyone could commit, so a red one shows nothing, one whose only errors are `@ts-expect-error` directives
+ * it leaves unused among them, which the repository's type tests catch and not the property; only a red mutant is
+ * typed, since a survivor shows nothing either way, which keeps the one typing session off the trials' path), every
+ * property still looking sharing the pool's width, each verdict recorded and a verdict the cache holds tried no more;
+ * last, for each property no mutant turned red, the probe of every product file it faced a mutant of, which must turn
+ * it red, or its mutants never reached it. A file it ran with no mutant at a place it ran (a module it imports and
+ * never calls) is no file it could catch a bug in.
  */
 export const censusOf = <E, O extends string>(
 	pool: MutantPool<E>,
@@ -409,7 +410,7 @@ export const censusOf = <E, O extends string>(
 					)
 					return
 				}
-				if (Result.isSuccess(typed.success)) {
+				if (typed.success.kind === "loads") {
 					if (Option.isSome(edit)) {
 						yield* run.edits.record(pursuit.subject.id, edit.value, true)
 					}

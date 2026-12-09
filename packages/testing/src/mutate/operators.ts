@@ -6,7 +6,6 @@ import {
 	Order,
 	Path,
 	type PlatformError,
-	Result,
 	Schema,
 	type Scope
 } from "effect"
@@ -63,12 +62,14 @@ export class MutationRefused extends Schema.TaggedError<
  * is killed only by a property's checks (Checked), a need that did not open under it among them, the property's
  * coverage pass having opened it on the run (mutate/schedule.ts Runs); a trial red only by a property's run (a case
  * lost with its worker, workers that would not start) leaves it unjudged, since the machine's load brings each about
- * as well as a mutant (mutate/verdict.ts).
+ * as well as a mutant (mutate/verdict.ts). A mutant whose only type errors are `@ts-expect-error` directives it leaves
+ * unused is killed by a type test, and no trial runs it: the repository's own typecheck refuses it at every commit.
  */
 export type MutantVerdict =
 	| Readonly<{ kind: "killed"; property: PropertyId; red: Checked }>
 	| Readonly<{ kind: "unjudged"; property: PropertyId; red: Unchecked }>
 	| Readonly<{ kind: "survived"; faced: Arr.NonEmptyReadonlyArray<PropertyId> }>
+	| Readonly<{ kind: "type-tested" }>
 	| Readonly<{ kind: "invalid" }>
 	| Readonly<{ kind: "uncovered" }>
 	| Readonly<{ kind: "equivalent"; why: string }>
@@ -321,6 +322,7 @@ const chosenOf = <O extends string>(
 /** What a chosen mutant goes on to: a trial against the properties that ran its place, or no trial and why. */
 type Plan =
 	| Readonly<{ kind: "trial"; mutated: MutatedFile; covering: Arr.NonEmptyReadonlyArray<Subject> }>
+	| Readonly<{ kind: "type-tested" }>
 	| Readonly<{ kind: "invalid" }>
 	| Readonly<{ kind: "uncovered" }>
 	| Readonly<{ kind: "equivalent"; why: string }>
@@ -349,13 +351,14 @@ const staleOf = <O extends string>(
  * Operator mutation, a measurement: every chosen mutant of the run's files, read by the run's one checker of mutants
  * (mutate/verdict.ts mutantCheckerOf), which parses it and types it by the package's own tsconfig through TypeScript 7's
  * native compiler in one session that ends before any trial starts (a mutant that does not parse or has a type error is
- * invalid and runs nowhere), and each valid one run against the properties whose witnesses ran its place (the coverage
- * map), in order until one's checks go red, each mutant on workers of its own and every mutant at once across the pool.
- * A mutant no property ran is uncovered; a mutant the run's judgments call equivalent is neither typed nor run; a
- * mutant only a property's run turned red is unjudged (MutantVerdict). Before any mutant, a judgment of a file the run
- * mutates must name one of its current mutants, the coverage pass refuses a property red with no mutant, and each
- * file's probe must go red against every property that ran the file. The verdicts are in the files' and their mutants'
- * order.
+ * invalid and runs nowhere, but for one whose only type errors are `@ts-expect-error` directives it leaves unused,
+ * killed by a type test, which runs nowhere either), and each valid one run against the properties whose witnesses ran
+ * its place (the coverage map), in order until one's checks go red, each mutant on workers of its own and every mutant
+ * at once across the pool. A mutant no property ran is uncovered; a mutant the run's judgments call equivalent is
+ * neither typed nor run; a mutant only a property's run turned red is unjudged (MutantVerdict). Before any mutant, a
+ * judgment of a file the run mutates must name one of its current mutants, the coverage pass refuses a property red
+ * with no mutant, and each file's probe must go red against every property that ran the file. The verdicts are in the
+ * files' and their mutants' order.
  */
 export const mutationOf = <E, O extends string>(
 	pool: MutantPool<E>,
@@ -425,13 +428,18 @@ export const mutationOf = <E, O extends string>(
 					}
 					const mutated: MutatedFile = { target: source.target, text: applied(mutant) }
 					return Effect.map(checker(mutated), (checked): Plan => {
-						const covering = map.covering(source.target, mutant.start)
-						if (Result.isFailure(checked)) {
-							return { kind: "invalid" }
+						switch (checked.kind) {
+							case "loads": {
+								const covering = map.covering(source.target, mutant.start)
+								return Arr.isReadonlyArrayNonEmpty(covering)
+									? { kind: "trial", mutated, covering }
+									: { kind: "uncovered" }
+							}
+							case "type-tested":
+								return { kind: "type-tested" }
+							case "unloaded":
+								return { kind: "invalid" }
 						}
-						return Arr.isReadonlyArrayNonEmpty(covering)
-							? { kind: "trial", mutated, covering }
-							: { kind: "uncovered" }
 					})
 				})
 			),

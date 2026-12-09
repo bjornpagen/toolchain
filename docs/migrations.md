@@ -2,6 +2,33 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a kill caught only by `@ts-expect-error` directives is killed by a type test (2026-12-09)
+
+A kill whose mutant types in its own file and in every file that reads it, but leaves a `@ts-expect-error` directive
+unused (TS2578: a type test of the repository's that the mutant no longer breaks), was unloaded, its gate answering 1,
+since its errors were type errors. The repository's own typecheck refuses such a mutant at every commit, by those
+directives alone, so its kill restates the type test and no witness's red adds anything to it. Now the one checker of
+mutants (`@bjornpagen/testing/verdict` mutantCheckerOf) reads a mutant whose every added error is a TS2578, in its own
+file or a file that reads it, as killed by a type test, naming each directive it leaves unused; a mutant with any other
+error beside them is unloaded as before. `toolchain-test kills` passes such a kill: its property's line counts it
+killed, and under it the kill prints `KILLED BY A TYPE TEST <file>: <why>` and `its mutant leaves the @ts-expect-error
+at <file>:<line>, ... unused and types otherwise, so the repository's own typecheck refuses it at every commit and the
+kill restates that type test: delete it`; the summary counts `N killed by a type test` after `N killed`; no cached
+verdict answers it, so it is judged, and its package typechecked, again on every run. `toolchain-test mutate` counts
+such a mutant killed in its score, prints its count apart, and runs it against no property; the census counts it no
+property's catch, as before. A RedVerdict (redVerdictOf) has a fourth kind, `type-tested`, its `tested` read on one line
+by typeTestedText.
+
+Before you move `vendor/toolchain` past this section:
+
+1. **Delete each kill the gate prints KILLED BY A TYPE TEST**: the type test it names already holds what the kill
+   claims at every commit. It passes, so nothing is red while it stands, but it costs its package's typecheck on every
+   run of the gate. Grizzle e4f40466 deleted one, whose mutant left a directive of
+   test/types/examples/fixtures/readme.ts unused.
+2. **Handle `type-tested` where you switch over a RedVerdict's kind** (a script that judges its own red trials by
+   redVerdictOf, as metis's packages/syzkaller-browser/scripts/journeys.ts is to, by the section a kill whose mutant
+   does not type is unloaded): it passes as killed does.
+
 ## Consumer migration: the preset drops five rules that guessed at what the checker proves (2026-12-09)
 
 The preset no longer turns on eslint/array-callback-return, unicorn/no-array-sort, unicorn/no-array-reverse or

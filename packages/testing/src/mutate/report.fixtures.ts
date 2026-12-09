@@ -96,6 +96,7 @@ const VERDICTS: Readonly<Record<Kind, MutantVerdict>> = {
 		red: { kind: "unstarted", message: "no worker started" }
 	},
 	survived: { kind: "survived", faced: [PropertyId("p#one"), PropertyId("p#two")] },
+	"type-tested": { kind: "type-tested" },
 	invalid: { kind: "invalid" },
 	uncovered: { kind: "uncovered" },
 	equivalent: { kind: "equivalent", why: "judged so" }
@@ -133,6 +134,7 @@ export const runs: Gen<ReadonlyArray<MutantJudged<string>>> = (source) =>
 								"killed",
 								"unjudged",
 								"survived",
+								"type-tested",
 								"invalid",
 								"uncovered",
 								"equivalent"

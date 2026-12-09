@@ -6,12 +6,19 @@ import { realPathOf } from "#mutate/mutated.ts"
 import type { MutantJudged } from "#mutate/operators.ts"
 import { shell } from "#mutate/processes.fixtures.ts"
 
-/** The mutated file: three functions, one whose fallback dropped is a type error. */
+/**
+ * The mutated file: three functions, one whose fallback dropped is a type error, and k, whose fallback dropped leaves
+ * the file's type test of it, n, its `@ts-expect-error` claiming k may answer a string where n holds a number or
+ * nothing, unused and nothing else wrong.
+ */
 const TARGET_TEXT = Arr.join(
 	[
 		"export const f = (x: number): number => x + 1",
 		"export const g = (x: number): number => x - 1",
 		"export const h = (x: number | undefined): number => x ?? 0",
+		'export const k = (x: number | undefined) => x ?? "none"',
+		"// @ts-expect-error k may answer a string",
+		"export const n: number | undefined = k(1)",
 		""
 	],
 	"\n"
@@ -37,7 +44,8 @@ export const POPULATION: ReadonlyArray<string> = [
 	"g operand-swap",
 	"h bound",
 	"h bound",
-	"h fallback"
+	"h fallback",
+	"k fallback"
 ]
 
 /**
@@ -159,13 +167,17 @@ export const reportOf = ({ mutant, verdict }: MutantJudged<string>) =>
 
 /**
  * What the measurement must say of a mutant, by whether the case judges its function's mutants equivalent, its
- * function, its operator and which checks call the function: killed when a strict one does, whichever check before it
- * ended; else unjudged when an ended one does, its run alone red; else survived.
+ * function, its operator and which checks call the function: k's, killed by a type test, which no check runs; h's
+ * fallback dropped, invalid; else uncovered when no check calls its function; killed when a strict one does, whichever
+ * check before it ended; else unjudged when an ended one does, its run alone red; else survived.
  */
 export const expectedOf = (run: Run, { mutant }: MutantJudged<string>) => {
 	const said = `${mutant.fn} ${mutant.operator} ${mutant.original} -> ${mutant.replacement}`
 	if (Arr.some(run.judged.functions, (fn) => fn === mutant.fn)) {
 		return `${said}: equivalent`
+	}
+	if (mutant.fn === "k") {
+		return `${said}: type-tested`
 	}
 	if (mutant.operator === "fallback") {
 		return `${said}: invalid`

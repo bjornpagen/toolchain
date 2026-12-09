@@ -33,7 +33,8 @@ export const KILL_NAMES = [
 	"a file not in the checkout",
 	"a replacement that does not parse",
 	"a replacement that does not type",
-	"a replacement that does not link"
+	"a replacement that does not link",
+	"a replacement a type test catches"
 ] as const
 
 /**
@@ -82,6 +83,12 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 		original: "export const f =",
 		replacement: "export const h =",
 		why: "unlinked"
+	},
+	"a replacement a type test catches": {
+		file: TARGET,
+		original: "(x: number): number => x + 1",
+		replacement: "(x: number | string): number => Number(x) + 2",
+		why: "type-tested"
 	}
 }
 
@@ -130,8 +137,9 @@ const CHILD = childOf("red")
 
 /**
  * The checkout: the target, a check of each kind (CHECKS), a file git ignores (local.txt), which its committed checkout
- * holds and a worker tree, every file git shows, lacks, and a tsconfig typing the target and its reader, src/run-f.ts,
- * which the checker of a red trial's mutant reads them by.
+ * holds and a worker tree, every file git shows, lacks, and a tsconfig typing the target and its readers, src/run-f.ts
+ * and a type test of f's, src/types.ts, its `@ts-expect-error` claiming f refuses a string, which the checker of a red
+ * trial's mutant reads them by.
  */
 const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	["package.json", `{"type":"module"}`],
@@ -143,6 +151,10 @@ const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	["local.txt", "local\n"],
 	[TARGET, TARGET_TEXT],
 	["src/run-f.ts", `import { f } from "./f.ts"\nconsole.log(f(1))\n`],
+	[
+		"src/types.ts",
+		`import { f } from "./f.ts"\n// @ts-expect-error f takes a number, never a string\nexport const t = f("1")\n`
+	],
 	["direct.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 2 ? "green" : "red")\n`],
 	["broken.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 3 ? "green" : "red")\n`],
 	["child.ts", CHILD],
@@ -156,6 +168,8 @@ export const reportOf = (judged: Judged) => {
 	switch (judged.verdict.kind) {
 		case "killed":
 			return `${judged.kill.why}: killed`
+		case "type-tested":
+			return `${judged.kill.why}: killed by a type test`
 		case "survived":
 			return `${judged.kill.why}: survived`
 		case "outside":
@@ -172,13 +186,14 @@ export const reportOf = (judged: Judged) => {
 /**
  * What the gate must say of a kill: by the count of its original in its file, whether the check passes with no mutant
  * where it runs, whether its mutant loads, and where it runs the file. A kill of a check that goes red with no mutant
- * where its workers load the code is unjudged, never tried. A mutant that does not parse, does not type or does not link
- * goes red under every other check and loading, by its checks, as a check's own process or a child it starts fails to
- * load it, or by its run, as a check that ends where it sees f answer wrong does, and is unloaded whatever its red,
- * never killed, outside or unjudged. A check that reads the ignored file passes in its checkout and fails in a tree, so
- * with workers in process its kills pass and go red written on disk, as its baseline does there. A check whose child's
- * red ends its case goes red by its run wherever it sees the bug, in process only written on disk, so its kill is
- * unjudged, never outside.
+ * where its workers load the code is unjudged, never tried. A mutant that does not parse, does not type or does not
+ * link goes red under every other check and loading, by its checks, as a check's own process or a child it starts fails
+ * to load it, or by its run, as a check that ends where it sees f answer wrong does, and is unloaded whatever its red,
+ * never killed, outside or unjudged. A mutant whose only type error is src/types.ts's directive left unused, f taking a
+ * string too, goes red the same ways, f answering wrong, and is killed by a type test whatever its red. A check that
+ * reads the ignored file passes in its checkout and fails in a tree, so with workers in process its kills pass and go
+ * red written on disk, as its baseline does there. A check whose child's red ends its case goes red by its run wherever
+ * it sees the bug, in process only written on disk, so its kill is unjudged, never outside.
  */
 export const expectedOf = (gate: Gate, name: KillName) => {
 	const kill = KILLS[name]
@@ -195,6 +210,9 @@ export const expectedOf = (gate: Gate, name: KillName) => {
 	const unloaded = UNLOADED[name]
 	if (unloaded !== undefined) {
 		return `${kill.why}: unloaded, ${unloaded}`
+	}
+	if (name === "a replacement a type test catches") {
+		return `${kill.why}: killed by a type test`
 	}
 	if (gate.check === "ignored") {
 		return `${kill.why}: unjudged, red on disk with no mutant`
@@ -323,6 +341,8 @@ export const overranOf = (judged: Judged): string => {
 	switch (verdict.kind) {
 		case "killed":
 			return `${judged.kill.why}: killed, ${endedOf(verdict.red)}`
+		case "type-tested":
+			return `${judged.kill.why}: killed by a type test`
 		case "survived":
 			return `${judged.kill.why}: survived`
 		case "outside":

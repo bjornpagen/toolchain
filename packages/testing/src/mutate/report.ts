@@ -68,6 +68,7 @@ const listedLines = ({ mutant, verdict }: MutantJudged<string>): ReadonlyArray<s
 		case "unjudged":
 			return [edit, `        ${verdict.property}: ${redText(verdict.red)}`]
 		case "killed":
+		case "type-tested":
 		case "invalid":
 		case "equivalent":
 			return []

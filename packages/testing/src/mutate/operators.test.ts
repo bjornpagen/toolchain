@@ -1,7 +1,8 @@
 /**
  * Operator mutation (mutate/operators.ts) end to end on real worker images: a checkout's file is mutated by the
- * library's operators, each mutant typed by the package's own tsconfig (the one with a type error invalid), each valid
- * one run against the properties whose coverage pass ran its function, in a process started from the mutant's image:
+ * library's operators, each mutant typed by the package's own tsconfig (the one with a type error invalid, the one whose
+ * only type error is the file's `@ts-expect-error` left unused killed by a type test, neither run), each valid one run
+ * against the properties whose coverage pass ran its function, in a process started from the mutant's image:
  * killed by a check that asserts what the function returns, unjudged when only a check whose run ends where the
  * function answers wrong (a case its pool ended) went red, survived when only checks that call it without asserting ran
  * it, uncovered when no check ran it; a mutant the run's judgments call equivalent is neither typed nor run; and the
@@ -51,6 +52,7 @@ export const operatorMutation = property.explore(
 			"survived",
 			"uncovered",
 			"invalid",
+			"type-tested",
 			"refused",
 			"a child in a tree",
 			"tree",
@@ -121,7 +123,7 @@ export const operatorMutation = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "equivalent when judged so, else invalid when mistyped, uncovered when no check calls its function, killed when a strict one does, unjudged when only one that ends where it answers wrong does, survived otherwise; refused when a check runs the file in a child without a tree or a judgment of the file names none of its mutants"
+			name: "equivalent when judged so, else killed by a type test when its only type error is a directive it leaves unused, invalid when mistyped otherwise, uncovered when no check calls its function, killed when a strict one does, unjudged when only one that ends where it answers wrong does, survived otherwise; refused when a check runs the file in a child without a tree or a judgment of the file names none of its mutants"
 		},
 		kept: [],
 		kills: [
@@ -136,6 +138,12 @@ export const operatorMutation = property.explore(
 				original: "const covering = map.covering(source.target, mutant.start)",
 				replacement: "const covering = map.touching(source.target)",
 				why: "A mutant runs against every property that ran its file, not its place, so a mutant in a function no check calls is never uncovered."
+			},
+			{
+				file: "packages/testing/src/mutate/operators.ts",
+				original: 'return { kind: "type-tested" }',
+				replacement: 'return { kind: "invalid" }',
+				why: "A mutant the repository's type tests alone catch reads as one with a type error of its own, so the score leaves out a mutant its type tests kill; k's fallback dropped is reported invalid."
 			},
 			{
 				file: "packages/testing/src/mutate/operators.ts",

@@ -28,7 +28,13 @@ import type { MutantPool } from "#mutate/pool.ts"
 import { isMutable, listedReport, namedFiles } from "#mutate/report.ts"
 import { redText, type Subject } from "#mutate/schedule.ts"
 import { treesOf } from "#mutate/tree.ts"
-import { mutantCheckerOf, unjudgedText, unloadedErrors, unloadedText } from "#mutate/verdict.ts"
+import {
+	mutantCheckerOf,
+	typeTestedText,
+	unjudgedText,
+	unloadedErrors,
+	unloadedText
+} from "#mutate/verdict.ts"
 import { importClosuresAt, noVerdicts, trackedIn, verdictsAt } from "#runner/affected.ts"
 import { editOf } from "#runner/cache.ts"
 import { moduleSyntax } from "#runner/closure.ts"
@@ -79,6 +85,9 @@ const subjectsOf = (discovered: ReadonlyArray<Discovered>): ReadonlyArray<Subjec
 		loading: loadingOf(found.property.needs)
 	}))
 
+/** The verdicts of a kill that passes the gate: killed, and killed by a type test. */
+const PASSING: ReadonlySet<Judged["verdict"]["kind"]> = new Set(["killed", "type-tested"])
+
 /** What a surviving kill's line says of it. */
 const SURVIVED =
 	"every witness passed with it applied, written on disk too where the property's workers load the code in-process"
@@ -87,12 +96,14 @@ const SURVIVED =
 const OUTSIDE =
 	"every witness passed with it applied in the property's workers and went red only with it written on disk: the check runs the file in a process its workers start, which their module hook never reaches, so the property needs Checkout.dir"
 
-/** A judged kill on one line: killed, or why it fails the gate. */
+/** A judged kill on one line: killed, killed by a type test and where, or why it fails the gate. */
 export const judgedLine = (judged: Judged): string => {
 	const { verdict, kill, property } = judged
 	switch (verdict.kind) {
 		case "killed":
 			return `${property}: killed: ${kill.why}`
+		case "type-tested":
+			return `${property}: killed by a type test: ${kill.why} (${kill.file}), ${typeTestedText(verdict.tested)}`
 		case "survived":
 			return `${property}: SURVIVED: ${kill.why} (${kill.file}), ${SURVIVED}`
 		case "outside":
@@ -106,12 +117,20 @@ export const judgedLine = (judged: Judged): string => {
 	}
 }
 
-/** What a kill that fails the gate prints under its property's line. */
-const failingLine = (judged: Judged): ReadonlyArray<string> => {
+/**
+ * What a kill prints under its property's line: nothing when it is killed; when it is killed by a type test, the
+ * directives its mutant leaves unused and that it is to be deleted; when it fails the gate, why.
+ */
+const notedLines = (judged: Judged): ReadonlyArray<string> => {
 	const { verdict, kill } = judged
 	switch (verdict.kind) {
 		case "killed":
 			return []
+		case "type-tested":
+			return [
+				`  KILLED BY A TYPE TEST ${kill.file}: ${kill.why}`,
+				`    ${typeTestedText(verdict.tested)}`
+			]
 		case "survived":
 			return [`  SURVIVED ${kill.file}: ${kill.why}`, `    ${SURVIVED}`]
 		case "outside":
@@ -143,9 +162,12 @@ const failingLine = (judged: Judged): ReadonlyArray<string> => {
  * property named, each applied in the checkout and the property's witnesses run on workers leased for that kill alone
  * (mutate/kills.ts), every kill at once over the pool, but a kill the verdict cache answers (runner/affected.ts: it
  * turned its property red under the same closure, kill and file content) is not run again, and each judged kill's
- * verdict is recorded. One line per property with kills, each failing kill under it, each cached kill, and a summary;
- * 1 when any kill survives, is outside, is stale, is unloaded or is unjudged. A red trial's mutant is read by one
- * checker of mutants for the command (mutate/verdict.ts mutantCheckerOf), the package's own native compiler session.
+ * verdict is recorded. One line per property with kills, its killed kills counted with those killed by a type test,
+ * each failing kill and each killed by a type test under it, each cached kill, and a summary; 1 when any kill survives,
+ * is outside, is stale, is unloaded or is unjudged. A kill killed by a type test passes, though the repository's own
+ * typecheck catches its mutant and the kill restates its directives: it reads so, to be deleted, and is no cached
+ * verdict, judged again on every run. A red trial's mutant is read by one checker of mutants for the command
+ * (mutate/verdict.ts mutantCheckerOf), the package's own native compiler session.
  */
 export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -183,24 +205,25 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 			])
 			const count = (kind: Judged["verdict"]["kind"]) =>
 				Arr.filter(judged, (one) => one.verdict.kind === kind).length
+			const passes = (one: Judged) => PASSING.has(one.verdict.kind)
 			yield* Console.log(
 				Arr.join(
 					[
 						...Arr.flatMap(byProperty, ([subject, its]) => [
-							`${subject.id}: ${String(Arr.filter(its, (one) => one.verdict.kind === "killed").length)} of ${counted(its.length, "kill", "kills")} killed`,
-							...Arr.flatMap(its, failingLine)
+							`${subject.id}: ${String(Arr.filter(its, passes).length)} of ${counted(its.length, "kill", "kills")} killed`,
+							...Arr.flatMap(its, notedLines)
 						]),
 						...Arr.map(
 							cached,
 							(one) => `${one.property}: killed (a cached verdict): ${one.kill.why}`
 						),
 						"",
-						`${counted(judged.length, "kill", "kills")} of ${counted(subjects.length, "property", "properties")}: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unloaded"))} unloaded, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}; ${counted(cached.length, "kill", "kills")} a cached verdict answered`
+						`${counted(judged.length, "kill", "kills")} of ${counted(subjects.length, "property", "properties")}: ${String(count("killed"))} killed, ${String(count("type-tested"))} killed by a type test, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unloaded"))} unloaded, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}; ${counted(cached.length, "kill", "kills")} a cached verdict answered`
 					],
 					"\n"
 				)
 			)
-			return Arr.some(judged, (one) => one.verdict.kind !== "killed") ? 1 : 0
+			return Arr.every(judged, passes) ? 0 : 1
 		})
 	)
 
@@ -328,10 +351,11 @@ const operatorsLine = (
  * families, but for the mutants it judges equivalent (its Mutation, loadedMutation), against the properties
  * `--against` names (every property of the package when it names none), on the pool (mutate/operators.ts), each kill
  * recorded in the verdict cache under its edit (runner/affected.ts EditVerdicts), which the census reads. A
- * measurement: it prints its counts, its score, its mutants by operator, and its survivors, its uncovered mutants
- * (those no property it ran against ran) and its unjudged ones (those only a property's run turned red, a case its
- * pool ended, which the score leaves out), each by file and operator (report.ts
- * listedReport), and answers 0 whatever it measured; a refusal (an equivalent judgment gone stale, a property red with
+ * measurement: it prints its counts, its score (a mutant killed by a type test, one the repository's own type tests
+ * catch, which runs nowhere, counted killed), its mutants by operator, and its survivors, its uncovered mutants (those
+ * no property it ran against ran) and its unjudged ones (those only a property's run turned red, a case its pool ended,
+ * which the score leaves out), each by file and operator (report.ts listedReport), and answers 0 whatever it
+ * measured; a refusal (an equivalent judgment gone stale, a property red with
  * no mutant, a probe a property survived, a package that does not typecheck) is the command's failure.
  */
 export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
@@ -417,12 +441,12 @@ export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 			const took = yield* timed.elapsed
 			const count = (kind: MutantJudged<string>["verdict"]["kind"]) =>
 				Arr.filter(judged, ({ verdict }) => verdict.kind === kind).length
-			const killed = count("killed")
+			const killed = count("killed") + count("type-tested")
 			const survived = count("survived")
 			yield* Console.log(
 				Arr.join(
 					[
-						`mutate: ${counted(judged.length, "mutant", "mutants")} of ${Arr.join(files, ", ")} against ${counted(subjects.length, "property", "properties")}: ${String(killed)} killed, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("unjudged"))} unjudged, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}`,
+						`mutate: ${counted(judged.length, "mutant", "mutants")} of ${Arr.join(files, ", ")} against ${counted(subjects.length, "property", "properties")}: ${String(count("killed"))} killed, ${String(count("type-tested"))} killed by a type test, ${String(survived)} survived, ${String(count("invalid"))} invalid, ${String(count("uncovered"))} uncovered, ${String(count("unjudged"))} unjudged, ${String(count("equivalent"))} equivalent; score ${String(killed)}/${String(killed + survived)}, in ${String(Math.round(took))} ms on ${counted(pool.width, "worker", "workers")}`,
 						operatorsLine(Arr.dedupe(operators), judged),
 						...(survived > 0
 							? ["survivors, by file and operator:", ...listedReport(judged, "survived")]

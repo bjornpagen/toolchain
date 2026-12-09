@@ -36,6 +36,13 @@ const refused = (message: string) => (cause: unknown) =>
 const UNUSED: ReadonlySet<number> = new Set([6133, 6138, 6192, 6196, 6198, 6199, 6205, 7027])
 
 /**
+ * The error TypeScript raises at a `@ts-expect-error` directive whose next line raises none (TS2578): a type test that
+ * expects an error, failing under a mutant that no longer makes it. Every other error of a mutant's is one it raises
+ * itself.
+ */
+export const UNUSED_DIRECTIVE = 2578
+
+/**
  * A type error a mutant brings that the unmutated program does not have: the file the compiler finds it in (the
  * mutant's own, or a file that reads it), its offset in that file, its code and its message.
  */
@@ -284,39 +291,48 @@ type Session = Readonly<{
 }>
 
 /**
- * What a mutant's program finds: type errors in the mutant's own file that the unmutated file does not have; type
- * errors in readers its changed surface reaches, which only the unmutated program can tell the mutant's or the
- * package's; or no type error of its own.
+ * What a mutant's program finds: type errors in the mutant's own file that the unmutated file does not have, one of them
+ * more than a directive left unused (UNUSED_DIRECTIVE), so the mutant is untyped whatever its readers raise (`own`); or
+ * the directives its own file leaves unused, none or more (the others' `own`), with type errors in readers its changed
+ * surface reaches, which only the unmutated program can tell the mutant's or the package's (`readers`), or with none in
+ * its readers (`none`).
  */
 type Found =
 	| Readonly<{ kind: "own"; errors: Arr.NonEmptyReadonlyArray<Diagnostic> }>
-	| Readonly<{ kind: "readers"; errors: Arr.NonEmptyReadonlyArray<Diagnostic> }>
-	| Readonly<{ kind: "none" }>
+	| Readonly<{
+			kind: "readers"
+			own: ReadonlyArray<Diagnostic>
+			errors: Arr.NonEmptyReadonlyArray<Diagnostic>
+	  }>
+	| Readonly<{ kind: "none"; own: ReadonlyArray<Diagnostic> }>
 
 /**
- * What a mutant of `file` finds in `program`, the program that holds it: its own file's type errors first; then, when
- * its surface is the unmutated file's, nothing more, since no reader can see it; else its readers' type errors. With
- * them, each own file's imports as read so far.
+ * What a mutant of `file` finds in `program`, the program that holds it: its own file's type errors first, which settle
+ * it when one is more than an unused directive; then, when its surface is the unmutated file's, nothing more, since no
+ * reader can see it; else its readers' type errors. With them, each own file's imports as read so far.
  */
 const foundIn = (program: Program, file: RealPath, unmutated: Unmutated, known: Imports) =>
 	Effect.gen(function* () {
 		const errors = yield* errorsOf(program, file, [file])
 		const added = addedTo(unmutated.errors, typeErrorsIn(errors))
-		if (Arr.isReadonlyArrayNonEmpty(added)) {
+		if (
+			Arr.isReadonlyArrayNonEmpty(added) &&
+			!Arr.every(added, (error) => error.code === UNUSED_DIRECTIVE)
+		) {
 			const own: Found = { kind: "own", errors: added }
 			return { found: own, imports: known }
 		}
 		const surface = yield* surfaceOf(program, file)
 		if (sameSurface(unmutated.surface, surface)) {
-			const none: Found = { kind: "none" }
+			const none: Found = { kind: "none", own: added }
 			return { found: none, imports: known }
 		}
 		const { readers, imports } = yield* readersIn(program, file, known)
 		const readersErrors = yield* errorsOf(program, file, readers)
 		const typeErrors = typeErrorsIn(readersErrors)
 		const found: Found = Arr.isReadonlyArrayNonEmpty(typeErrors)
-			? { kind: "readers", errors: typeErrors }
-			: { kind: "none" }
+			? { kind: "readers", own: added, errors: typeErrors }
+			: { kind: "none", own: added }
 		return { found, imports }
 	})
 
@@ -358,15 +374,18 @@ const sessionOf = (pkg: RealPath, config: string) =>
  * The package at `pkg` typed in one native compiler session for the enclosing scope, and the type errors a mutant's
  * program has that the unmutated program does not (TypeDiagnostic), none for a mutant that types as its file's own
  * text does. A mutant with a type error is invalid: no one could commit it, so no property need kill it, and a red trial
- * of it says nothing (mutate/verdict.ts mutantCheckerOf, which reads it through this alone). Each file's mutants are
- * typed in the program that holds it (typingOf): the package's own tsconfig's, else the nearest one's that does, as a
- * package of its own beside the repository's is typed.
+ * of it says nothing; one whose only errors are directives it leaves unused is caught by those type tests
+ * (mutate/verdict.ts mutantCheckerOf, which reads it through this alone). Each file's mutants are typed in the program
+ * that holds it (typingOf): the package's own tsconfig's, else the nearest one's that does, as a package of its own
+ * beside the repository's is typed.
  *
  * A mutant is checked in its own file, and in the files whose types read it (readersIn) only when it changes what they
- * read, its file's surface: a mutant of a function's body that leaves every declaration's type as it was (most of
- * them) costs the check of one file. Nothing is checked that no verdict reads: the first mutant of a file reads the
- * file's errors and surface in the unmutated program, which must find no error in it, and readers' errors under a
- * mutant are read again in the unmutated program, which must find none there either; either finding refuses the run.
+ * read, its file's surface, and its own file raises no error but directives it leaves unused (UNUSED_DIRECTIVE), since
+ * a reader's error makes such a mutant untyped as well: a mutant of a function's body that leaves every declaration's
+ * type as it was (most of them) costs the check of one file. Nothing is checked that no verdict reads: the first mutant
+ * of a file reads the file's errors and surface in the unmutated program, which must find no error in it, and readers'
+ * errors under a mutant are read again in the unmutated program, which must find none there either; either finding
+ * refuses the run.
  *
  * The compiler starts when the first mutant is checked, so a run that types no mutant never starts it, and it ends
  * with the enclosing scope. The session holds one live snapshot, the package as it is, with every project a file was
@@ -396,8 +415,9 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 			catch: refused("the native compiler did not update the package")
 		})
 	/**
-	 * The type errors what the program of a mutant of `file` found make it bring: its own, or readers' errors the
-	 * unmutated program of the tsconfig that types it (`restored`'s, `typing`) does not have in the same files.
+	 * The type errors what the program of a mutant of `file` found make it bring: its own, or the directives its own
+	 * file leaves unused with readers' errors the unmutated program of the tsconfig that types it (`restored`'s,
+	 * `typing`) does not have in the same files.
 	 */
 	const addedOf = (
 		found: Found,
@@ -409,7 +429,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 			case "own":
 				return Effect.succeed(found.errors)
 			case "none":
-				return Effect.succeed([])
+				return Effect.succeed(found.own)
 			case "readers": {
 				const files = Arr.dedupe(
 					Arr.flatMap(found.errors, (error) =>
@@ -417,9 +437,10 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 					)
 				)
 				return Effect.flatMap(programOf(restored, typing), (program) =>
-					Effect.map(errorsOf(program, file, files), (before) =>
-						addedTo(countedOf(before), found.errors)
-					)
+					Effect.map(errorsOf(program, file, files), (before) => [
+						...found.own,
+						...addedTo(countedOf(before), found.errors)
+					])
 				)
 			}
 		}
