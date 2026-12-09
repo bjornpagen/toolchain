@@ -1,6 +1,6 @@
-import { Array as Arr, Console, Duration, Effect, Option, Random, Schema } from "effect"
+import { Array as Arr, Console, Effect, Option, Random, Schema } from "effect"
 import { servingOf } from "#coverage.ts"
-import { budgetOf, FuzzTime, spent } from "#fuzz.ts"
+import { FuzzTime, spent } from "#fuzz.ts"
 import { cpuMeter, cpuSpent } from "#live.ts"
 import { runNeedsOf } from "#property.ts"
 import { searchedAlone } from "#runner/alone.ts"
@@ -60,14 +60,12 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 	Effect.scoped(
 		Effect.gen(function* () {
 			const [fuzzTime, ...selected] = args
-			const budget = yield* Effect.mapBoth(Schema.decodeUnknownEffect(FuzzTime)(fuzzTime), {
-				onFailure: () =>
-					FuzzRefused.make({
-						message:
-							"fuzz takes its budget first, as Go's -fuzztime writes it (30m, 2h, 100000x): toolchain-test fuzz <fuzztime> [paths | ids]"
-					}),
-				onSuccess: budgetOf
-			})
+			const budget = yield* Effect.mapError(Schema.decodeUnknownEffect(FuzzTime)(fuzzTime), () =>
+				FuzzRefused.make({
+					message:
+						"fuzz takes its budget first, as Go's -fuzztime writes it (30m, 2h, 100000x): toolchain-test fuzz <fuzztime> [paths | ids]"
+				})
+			)
 			const { config, discovered } = yield* loadPackage(root, selected)
 			const sampled = Arr.filter(discovered, (found) => found.property.kind !== "exhaust")
 			if (!Arr.isReadonlyArrayNonEmpty(sampled)) {
@@ -95,10 +93,7 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 			const pool = yield* poolOf({ ...spec, places })
 			if (budget.kind === "cpu") {
 				yield* Effect.forkScoped(
-					Effect.andThen(
-						cpuSpent(cpuSince, Duration.toMillis(budget.duration), allowanceOf(cpuFactsAt(""))),
-						pool.cut
-					)
+					Effect.andThen(cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))), pool.cut)
 				)
 			}
 			let rounds = 0

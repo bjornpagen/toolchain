@@ -32,7 +32,9 @@ const main = Effect.gen(function* () {
 	)
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 	const env =
-		fuzzTime === undefined ? { TEST_FUZZ: suite } : { TEST_FUZZ: suite, TEST_FUZZTIME: fuzzTime }
+		fuzzTime === undefined
+			? { TEST_FUZZ: suite }
+			: { TEST_FUZZ: suite, TEST_FUZZTIME: yield* Schema.encodeEffect(FuzzTime)(fuzzTime) }
 	const run = (script: "test" | "test:network") =>
 		spawner.exitCode(
 			ChildProcess.make("pnpm", ["run", script], {

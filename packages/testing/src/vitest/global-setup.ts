@@ -45,8 +45,8 @@ export const setup = (project: TestProject) =>
 				? {
 						kind: "fuzz",
 						suite: fuzzed.value,
-						fuzzTime: Option.isSome(fuzzTime)
-							? { kind: "given", text: yield* Schema.decodeEffect(FuzzTime)(fuzzTime.value) }
+						budget: Option.isSome(fuzzTime)
+							? yield* Schema.decodeEffect(FuzzTime)(fuzzTime.value)
 							: { kind: "until-failure" }
 					}
 				: { kind: "none" }

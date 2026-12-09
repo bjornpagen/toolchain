@@ -3,7 +3,7 @@ import { regex } from "arkregex"
 import { Array as Arr, Effect, FileSystem, Option, Order, String as Str } from "effect"
 import { inject } from "vitest"
 import { type ProcessRun, Run } from "#explore.ts"
-import { budgetOf, type Corpus } from "#fuzz.ts"
+import type { Corpus, FuzzBudget } from "#fuzz.ts"
 import { fnv1a32 } from "#random.ts"
 import type { ReplayCase } from "#replay.ts"
 import { tokenOf, valuesFromToken } from "#tape.ts"
@@ -26,7 +26,7 @@ export type RunWire = Readonly<{
 		| Readonly<{
 				kind: "fuzz"
 				suite: string
-				fuzzTime: Readonly<{ kind: "until-failure" }> | Readonly<{ kind: "given"; text: string }>
+				budget: FuzzBudget
 		  }>
 }>
 
@@ -97,10 +97,7 @@ export const runOfProcess = Effect.gen(function* () {
 			wire.fuzz.kind === "fuzz"
 				? Option.some({
 						suite: wire.fuzz.suite,
-						budget:
-							wire.fuzz.fuzzTime.kind === "given"
-								? budgetOf(wire.fuzz.fuzzTime.text)
-								: { kind: "until-failure" },
+						budget: wire.fuzz.budget,
 						corpus: fileCorpus(fileSystem, wire.fuzz.suite)
 					})
 				: Option.none(),

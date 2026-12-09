@@ -16,6 +16,7 @@ import { overrunText } from "#runner/work.ts"
 import { notesOnly } from "#sense.ts"
 import { boundedShrink } from "#shrink.ts"
 import { sample } from "#source.ts"
+import type { RunWire } from "#vitest/run.ts"
 
 /**
  * The type tier of the witness verdict, checked by the package's typecheck: each `accepted` entry compiles, and each
@@ -104,5 +105,7 @@ export const refused = Object.freeze([
 	// @ts-expect-error -- an Overrun is a judge's verdict on the work it read, minted by the judge alone, never written
 	overrunText({ kind: "spent", spent: 30_000, budget: 30_000 }),
 	// @ts-expect-error -- an oracle judges every other side against its first, so one side alone is no check
-	agree([["only", 0]], exact)
+	agree([["only", 0]], exact),
+	// @ts-expect-error -- a test process's fuzz run carries the budget its fuzz time was decoded to, never text to read again
+	{ kind: "fuzz", suite: "a", fuzzTime: { kind: "given", text: "10d" } } satisfies RunWire["fuzz"]
 ])
