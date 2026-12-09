@@ -314,7 +314,9 @@ const shrinkingOf = (shrunk: Ordered<CaseResult, Unopened>): Shrinking => {
 }
 
 /** Shrink candidates' verdicts, judged together: each its values forced, under the steering its failure was drawn
- * under, alone in its evaluation; `ahead`, the rounds the shrink's budget leaves after them (shrink.ts shrinkInOrder). */
+ * under, alone in its evaluation, which only a candidate judged other than holding stops (judgedOf), so one that hangs,
+ * is misused or is lost drops none of the candidates after it; `ahead`, the rounds the shrink's budget leaves after
+ * them (shrink.ts shrinkInOrder). */
 const candidatesOf =
 	(run: SearchRun, drawn: Drawn) =>
 	(
@@ -326,7 +328,7 @@ const candidatesOf =
 				Arr.map(candidates, (values) => [
 					orderOf(run, { chooser: { kind: "forced", values }, drawn }, plainly("nothing"))
 				]),
-				stops,
+				(result) => judgedOf(result).kind !== "holds",
 				ahead
 			),
 			(batches) => Arr.map(Arr.flatten(batches), judgedOf)

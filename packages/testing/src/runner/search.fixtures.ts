@@ -32,6 +32,7 @@ import { inlineEvaluator, searchInline } from "#runner/inline.ts"
 import { type Limits, needStallMillis, runnerLimits } from "#runner/limits.ts"
 import {
 	type Batch,
+	type CaseOrder,
 	type CasePhase,
 	type CaseResult,
 	type Evaluator,
@@ -1638,4 +1639,66 @@ export const batchLossNamed = (shape: BatchLossShape, batches: number) =>
 				? Option.some({ where: found.where, witness: found.witness })
 				: Option.none()
 		)
+	})
+
+/** A case as an evaluator that loses every shrink candidate that would pass gives it back: lost where it held. */
+const lostWhereHeld = (order: CaseOrder, result: CaseResult): CaseResult =>
+	order.chooser.kind === "forced" && result.outcome.kind === "passed"
+		? lostResult(LOSES, lostOtherwise)
+		: result
+
+/** One evaluation of a shrink's candidates: how many it sent, how many came back, and whether one of them failed. */
+export type CandidateEvaluation = Readonly<{ sent: number; back: number; failed: boolean }>
+
+/**
+ * An inner search's verdict on an evaluator of the run's width on which every shrink candidate (a case of forced
+ * values, none kept) that would pass loses its worker instead, judged as holding (runner/search.ts judgedOf), each
+ * evaluation giving back its results through the first that its search's stop holds of: the verdict, and each of its
+ * evaluations of candidates.
+ */
+export const candidateEvaluationsAt = (
+	inner: Property,
+	run: InnerRun
+): Effect.Effect<
+	Readonly<{ verdict: Verdict; evaluations: ReadonlyArray<CandidateEvaluation> }>,
+	never,
+	InProcess
+> =>
+	Effect.gen(function* () {
+		const evaluator = yield* widthEvaluator(inner, run.width, run.stall)
+		const evaluations: Array<CandidateEvaluation> = []
+		const loser: Evaluator = {
+			...evaluator,
+			evaluate: (batches, stop, ahead) =>
+				Effect.map(
+					evaluator.evaluate(batches, () => false, ahead),
+					(judged) => {
+						const orders = Arr.flatten(batches)
+						const back = throughStop(
+							Arr.zipWith(batches, judged, (batch, results) =>
+								Arr.zipWith(batch, results, lostWhereHeld)
+							),
+							stop
+						)
+						const results = Arr.flatten(back)
+						if (Arr.every(orders, (order) => order.chooser.kind === "forced")) {
+							evaluations.push({
+								sent: orders.length,
+								back: results.length,
+								failed: Arr.some(results, (result) => result.outcome.kind === "failed")
+							})
+						}
+						return back
+					}
+				)
+		}
+		const verdict = yield* inner.search({
+			id: run.id,
+			seed: run.seed,
+			reach: run.reach,
+			limits: run.limits,
+			evaluator: loser,
+			bestSoFar: unwritten
+		})
+		return { verdict, evaluations }
 	})

@@ -56,6 +56,7 @@ import {
 	aimedSketches,
 	aimRecorder,
 	bestsSoFarAt,
+	candidateEvaluationsAt,
 	caseOf,
 	copiesOf,
 	cutOf,
@@ -368,6 +369,58 @@ export const shrunkDraws = property.explore(
 		},
 		kept: [],
 		kills: []
+	}
+)
+
+/**
+ * A shrink's evaluation of its speculated candidates stops only at one that fails or whose need fails it (runner/search.ts
+ * judgedOf, candidatesOf): a candidate that hangs, is misused or loses its worker holds, and every candidate after it
+ * comes back judged, never dropped to be sent again. The planted search fails at every draw of at least a threshold, on
+ * an evaluator of two to eight lanes that loses every candidate that would pass (search.fixtures.ts
+ * candidateEvaluationsAt). Oracle: the specification, each evaluation of candidates that comes back short holding a
+ * failing one.
+ */
+export const aShrinkStopsOnlyAtAFailingCandidate = property.explore(
+	(source) => ({
+		threshold: source.draw(int(1, 500)),
+		seed: source.draw(seeds),
+		width: source.draw(int(2, 8))
+	}),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			({ threshold, seed, width }) =>
+				Effect.gen(function* () {
+					const { verdict, evaluations } = yield* candidateEvaluationsAt(drawsFrom(threshold), {
+						...fullRun("shrink stops/inner", seed),
+						width
+					})
+					assert.deepEqual(
+						{
+							falsified: Option.isSome(falsifiedOf(verdict)),
+							cut: Arr.filter(
+								evaluations,
+								(evaluation) => evaluation.back < evaluation.sent && !evaluation.failed
+							)
+						},
+						{ falsified: true, cut: [] }
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a shrink's speculated candidates all come back judged unless one of them fails"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/search.ts",
+				original: '\t\t\t\t(result) => judgedOf(result).kind !== "holds",\n',
+				replacement: "\t\t\t\tstops,\n",
+				why: "A shrink's candidates stop at the first that does not pass, as before (neon tc-runner2.3 #2), so a candidate lost, judged holding, drops every candidate after it; the property fails on an evaluation cut short with none failing."
+			}
+		]
 	}
 )
 
