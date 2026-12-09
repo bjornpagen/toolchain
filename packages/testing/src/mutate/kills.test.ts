@@ -27,16 +27,18 @@ import { OVERRUNS, overrunSpace, overruns } from "#mutate/overrun.fixtures.ts"
 import { checkProperty, processPool } from "#mutate/processes.fixtures.ts"
 import type { Subject } from "#mutate/schedule.ts"
 import { treesOf } from "#mutate/tree.ts"
+import { mutantCheckerOf } from "#mutate/verdict.ts"
 import { property, PropertyId, withKills } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 /**
  * The kill gate (mutate/kills.ts), on real worker images: each kill is applied to its file in a checkout and its
  * property's check runs on a process started from the kill's image, the module hook for a property that loads the code
  * in process, a worker tree for one that needs Checkout.dir; a kill whose original stands anywhere but once is stale; a
- * kill whose mutant of a module does not parse is unparsed and never tried, though every check that loads it, in its own
- * process or a child's, would go red, but one of a file that is no module, or of a module whose own text does not
- * parse, is tried; a kill of a check that goes red with no mutant is unjudged, whatever its own trial would
- * show; a kill the check catches
+ * kill of a check that goes red with no mutant is unjudged, whatever its own trial would show; a kill whose mutant does
+ * not parse, does not type, or removes the export a module imports, is unloaded wherever its trial goes red, in process
+ * or written on disk, by its checks or by its run, since every check that loads it, in its own process or a child's,
+ * goes red by its load, never killed, outside or unjudged (the run's one checker of mutants, mutate/verdict.ts
+ * mutantCheckerOf, reading the checkout's tsconfig); a kill the check catches
  * is killed, whether the check runs the file in its own process or, from a tree, in a child; a kill the check catches
  * only in a child it starts, on workers in process, is outside, even when its own process loads the mutant too (it
  * passed in process and went red written on disk); a kill whose check's case is ended where it sees the bug is
@@ -73,6 +75,7 @@ export const killGate = property.explore(
 				const trees = yield* treesOf(checkout)
 				const images = yield* imagesOf(checkout, trees)
 				const pool = yield* processPool
+				const checker = yield* mutantCheckerOf(checkout)
 				const subject: Subject = {
 					id: PropertyId(gate.check),
 					property: checkProperty(
@@ -81,9 +84,14 @@ export const killGate = property.explore(
 					),
 					loading: gate.loading
 				}
-				const judged = yield* killsOf(pool, { seed: 1, limits: runnerLimits }, checkout, images, [
-					subject
-				])
+				const judged = yield* killsOf(
+					pool,
+					{ seed: 1, limits: runnerLimits },
+					checkout,
+					images,
+					checker,
+					[subject]
+				)
 				assert.deepEqual(
 					Arr.map(judged, reportOf),
 					Arr.map(gate.kills, (name) => expectedOf(gate, name))
@@ -91,20 +99,20 @@ export const killGate = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "stale unless the original stands once; unparsed when its mutant of a module whose own text parses does not; unjudged when the check goes red with no mutant where it runs, or written on disk where its workers run in process, or when its case is ended where it sees the bug; killed when the check catches it where its workers load the file; outside when it catches it only written on disk; survived otherwise"
+			name: "stale unless the original stands once; unjudged when the check goes red with no mutant where its workers run; unloaded when its trial goes red and its mutant does not parse, type or link; unjudged when the check goes red written on disk where its workers run in process and with no mutant there too, or when its case is ended where it sees the bug; killed when the check catches it where its workers load the file; outside when it catches it only written on disk; survived otherwise"
 		},
 		kept: [],
 		kills: [
 			{
 				file: "packages/testing/src/mutate/kills.ts",
-				original: "return red === undefined ? Result.succeed(one) : Result.fail({ ...one, red })",
-				replacement: "return Result.succeed(one)",
+				original: 'baseline.kind === "red" ? [[baseline.property, baseline.red] as const] : []',
+				replacement: "[]",
 				why: "A property red with no mutant has its kills tried anyway, so any red it shows reads as the kill's, and a kill of nothing is killed."
 			},
 			{
 				file: "packages/testing/src/mutate/kills.ts",
 				original: 'onDisk.kind === "green"',
-				replacement: "true",
+				replacement: 'onDisk.kind === "green" || onDisk.stage === "on disk"',
 				why: "A survivor on workers in process survives whatever its check sees on disk, so a check that runs the file only in a child it starts reads as one that misses the bug; the child case fails."
 			},
 			{
@@ -122,27 +130,9 @@ export const killGate = property.explore(
 			},
 			{
 				file: "packages/testing/src/mutate/kills.ts",
-				original: '\t\t\t\t\t\t\treturn red.kind === "checked"',
-				replacement: "\t\t\t\t\t\t\treturn true",
-				why: "A kill red on disk by its run, not its checks, has its baseline run on disk, which passes, so a kill whose check's case its pool ended there is called outside; the ended case on workers in process fails."
-			},
-			{
-				file: "packages/testing/src/mutate/kills.ts",
-				original: "Arr.isReadonlyArrayNonEmpty(owned) ? Option.none() : Option.some(errors)",
-				replacement: "Option.none()",
-				why: "A kill whose mutant does not parse is tried, and every check that loads it goes red by its load: a check's own process or a child it starts calls it killed, as N-CLIGEN-EMIT's and N-THEORY's syntax-error kills were; the unparsed case fails."
-			},
-			{
-				file: "packages/testing/src/mutate/kills.ts",
-				original: "Arr.isReadonlyArrayNonEmpty(owned) ? Option.none() : Option.some(errors)",
-				replacement: "Option.some(errors)",
-				why: "A kill whose mutant does not parse is unparsed even where its module's own text does not parse either, so a kill of a module the repository reads as text and loads nowhere is never tried; the unparsed-already case fails."
-			},
-			{
-				file: "packages/testing/src/mutate/kills.ts",
-				original: "Arr.some(MODULE_EXTENSIONS, (extension) => Str.endsWith(extension)(target))",
-				replacement: "true",
-				why: "A kill of a file that is no module (a script, a query, a document) is read as TypeScript, and one whose mutant does not parse as TypeScript is never tried; the no-module case fails."
+				original: "return unlessUnloaded(checker, mutated, red, () =>",
+				replacement: "return Effect.flatMap(Effect.void, () =>",
+				why: "A kill red written on disk is judged without its mutant read, so one whose mutant does not parse, type or link, which a child the check starts fails to load, is called outside, or unjudged where its run ended it; the parse, type and link cases on workers in process fail."
 			},
 			{
 				file: "packages/testing/src/mutants.ts",
@@ -168,6 +158,7 @@ export const killOverran = property.exhaust(overrunSpace, {
 				const trees = yield* treesOf(root)
 				const images = yield* imagesOf(root, trees)
 				const leased = yield* mutantPoolOf(root, root, workerEnvironmentOf([], process.env))
+				const checker = yield* mutantCheckerOf(root)
 				const pool = yield* loadedFor(
 					{ ...leased, width: widthOf(1) },
 					`${scratch}/load`,
@@ -183,6 +174,7 @@ export const killOverran = property.exhaust(overrunSpace, {
 					{ seed: 1, limits: { ...runnerLimits, deadline: OVERRUN_DEADLINE } },
 					root,
 					images,
+					checker,
 					[subject]
 				)
 				assert.deepEqual(Arr.map(judged, overranOf), [overranExpected(whose)])
@@ -210,12 +202,6 @@ export const killOverran = property.exhaust(overrunSpace, {
 			original: 'return { kind: "bound", overrun: ending.overrun }',
 			replacement: "return lostOtherwise",
 			why: "A unit lost with a worker the pool ended past its bound reads as any other loss, so a kill's overrun is reported with no word of its stall window or that its pool ended it; this property fails."
-		},
-		{
-			file: "packages/testing/src/mutate/kills.ts",
-			original: '\t\t: { kind: "unjudged", red, why: "red by its run" }',
-			replacement: '\t\t: { kind: "killed", red }',
-			why: "A kill red by its run is killed, so an equivalent kill whose trial the machine's load starved past its bound passes the gate, as grizzle's compute.ts kill did at load 200; this property fails."
 		}
 	]
 })

@@ -126,12 +126,6 @@ export const operatorMutation = property.explore(
 		kept: [],
 		kills: [
 			{
-				file: "packages/testing/src/mutate/operators.ts",
-				original: ': verdict.red.kind === "checked"',
-				replacement: ": true",
-				why: "A mutant only a check's run turned red, a case its pool ended, is killed, so a check that ends where its function answers wrong, and never asserts it, kills every mutant it ran."
-			},
-			{
 				file: "packages/testing/src/mutate/schedule.ts",
 				original: 'verdict.kind === "red" && verdict.red.kind === "checked"',
 				replacement: 'verdict.kind === "red"',

@@ -215,8 +215,8 @@ export const aConcurrencyIsReadAsItsPlaceMeansIt = property.exhaust(finite(placi
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\tif (!inTurboRun()) {\n\t\treturn widthOf(1)\n\t}\n",
-			replacement: "",
+			original: "\tif (!inTurboRun()) {\n",
+			replacement: "\tif (!inTurboRun() && allowance < 0) {\n",
 			why: "A process of no turbo run divides its share by the tasks its concurrency counts, as it did: toolchain-turbo started at 4 holds a quarter of its CPUs before turbo divides that among its tasks again, and a unit at 25% holds 4 CPUs of the 16 it names; the property fails outside a turbo run."
 		},
 		{

@@ -247,7 +247,7 @@ export const afterCycles = property.exhaust(finite(aftersGen), {
 			file: "packages/testing/src/interleave.ts",
 			original: "\t\t\t\t(name) => [name, Option.toArray(sessions[name].after)] as const",
 			replacement:
-				"\t\t\t\t(name) =>\n\t\t\t\t\t[name, Option.toArray(Option.filter(sessions[name].after, (after) => after !== name))] as const",
+				"\t\t\t\t(name) =>\n\t\t\t\t\t[name, sessions[name].after.pipe(Option.filter((after) => after !== name), Option.toArray)] as const",
 			why: "A self-loop among the afters unseen, so a session that starts after itself is run rather than refused."
 		}
 	]
@@ -358,7 +358,7 @@ export const drawnReplay = property.explore(followed(sessionSets, decisionsOver)
 			original:
 				"\t\t\t\t\t\t\t\tArr.getUnsafe(runnable, searching.nature.draw(int(0, runnable.length - 1)))",
 			replacement:
-				"\t\t\t\t\t\t\t\tArr.getUnsafe(runnable, Math.floor(Math.random() * runnable.length))",
+				"\t\t\t\t\t\t\t\tArr.getUnsafe(runnable, Math.floor(performance.now() * 1000) % runnable.length)",
 			why: "A drawn decision left off the tape, so a replay of the tape makes other decisions."
 		}
 	]
@@ -459,7 +459,7 @@ export const aMoveInFlightIsWaitedOutNotPolled = property.explore(turnSessions, 
 			file: "packages/testing/src/interleave.ts",
 			original:
 				'\t\t\t\t\t\t\t: pendingMove.fiber.pipe(\n\t\t\t\t\t\t\t\t\tFiber.await,\n\t\t\t\t\t\t\t\t\tEffect.map((settled): Settling<S, O, W> => ({\n\t\t\t\t\t\t\t\t\t\tkind: "ended",\n\t\t\t\t\t\t\t\t\t\tsettled\n\t\t\t\t\t\t\t\t\t})),\n\t\t\t\t\t\t\t\t\tEffect.raceFirst(\n\t\t\t\t\t\t\t\t\t\tEffect.map(\n\t\t\t\t\t\t\t\t\t\t\tdriver.waitOf(pendingMove.session, pendingMove.move),\n\t\t\t\t\t\t\t\t\t\t\t(seen): Settling<S, O, W> => ({ kind: "waiting", seen })\n\t\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t\t),\n\t\t\t\t\t\t\t\t\tEffect.flatMap((first) =>\n\t\t\t\t\t\t\t\t\t\tfirst.kind === "ended"\n\t\t\t\t\t\t\t\t\t\t\t? Effect.as(ended(pendingMove, first.settled), true)\n\t\t\t\t\t\t\t\t\t\t\t: seenWaiting(pendingMove, first.seen)\n\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t)',
-			replacement: `\t\t\t\t\t\t\t: Effect.gen(function* () {\n\t\t\t\t\t\t\t\t\tfor (;;) {\n\t\t\t\t\t\t\t\t\t\tconst settled = pendingMove.fiber.pollUnsafe()\n\t\t\t\t\t\t\t\t\t\tif (settled !== undefined) {\n\t\t\t\t\t\t\t\t\t\t\treturn yield* Effect.as(ended(pendingMove, settled), true)\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tconst first = yield* Effect.raceFirst(\n\t\t\t\t\t\t\t\t\t\t\tEffect.asSome(\n\t\t\t\t\t\t\t\t\t\t\t\tEffect.map(\n\t\t\t\t\t\t\t\t\t\t\t\t\tdriver.waitOf(pendingMove.session, pendingMove.move),\n\t\t\t\t\t\t\t\t\t\t\t\t\t(seen): Settling<S, O, W> => ({ kind: "waiting", seen })\n\t\t\t\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t\t\t\t),\n\t\t\t\t\t\t\t\t\t\t\tEffect.as(Effect.yieldNow, Option.none<Settling<S, O, W>>())\n\t\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t\t\tif (Option.isSome(first) && first.value.kind === "waiting") {\n\t\t\t\t\t\t\t\t\t\t\treturn yield* seenWaiting(pendingMove, first.value.seen)\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t})`,
+			replacement: `\t\t\t\t\t\t\t: Effect.gen(function* () {\n\t\t\t\t\t\t\t\t\tfor (;;) {\n\t\t\t\t\t\t\t\t\t\tconst settled = pendingMove.fiber.pollUnsafe()\n\t\t\t\t\t\t\t\t\t\tif (settled !== undefined) {\n\t\t\t\t\t\t\t\t\t\t\treturn yield* Effect.as(ended(pendingMove, settled), true)\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tconst first = yield* driver.waitOf(pendingMove.session, pendingMove.move).pipe(\n\t\t\t\t\t\t\t\t\t\t\tEffect.map((seen): Settling<S, O, W> => ({ kind: "waiting", seen })),\n\t\t\t\t\t\t\t\t\t\t\tEffect.asSome,\n\t\t\t\t\t\t\t\t\t\t\tEffect.raceFirst(Effect.as(Effect.yieldNow, Option.none<Settling<S, O, W>>()))\n\t\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t\t\tif (Option.isSome(first) && first.value.kind === "waiting") {\n\t\t\t\t\t\t\t\t\t\t\treturn yield* seenWaiting(pendingMove, first.value.seen)\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t})`,
 			why: "A watch that polls its driver back to back, asking waitOf on every turn of the scheduler while the move runs, spends CPU for the move's whole wall time."
 		}
 	]

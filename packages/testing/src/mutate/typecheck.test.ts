@@ -9,7 +9,7 @@
  * repository's own file reads the package's f0, its use breaks under any mutant of f0's declaration, so the package's
  * own readers decide no verdict and are noted as no situation.
  */
-import { Effect, FileSystem, Path } from "effect"
+import { Array as Arr, Effect, FileSystem, Path } from "effect"
 import { assert } from "#assert.ts"
 import { realPathOf } from "#mutate/mutated.ts"
 import {
@@ -94,14 +94,18 @@ export const mistypedMutants = property.explore(packageGen, {
 			const mistyped = yield* typecheckerOf(root)
 			const verdicts = yield* Effect.gen(function* () {
 				const target = yield* realPathOf(path.join(root, pathOf(pkg, "f0.ts")))
-				const invalid = yield* mistyped({ target, text: mutantText(pkg) })
+				const added = yield* mistyped({ target, text: mutantText(pkg) })
 				const userFile = pkg.user === -1 ? "stranger.ts" : `f${String(pkg.user)}.ts`
 				const user = yield* realPathOf(path.join(root, pathOf(pkg, userFile)))
 				const userText = yield* fs.readFileString(user)
-				const after = yield* mistyped({ target: user, text: userText })
+				const userAdded = yield* mistyped({ target: user, text: userText })
 				const own = yield* realPathOf(path.join(root, "own.ts"))
-				const ownInvalid = yield* mistyped({ target: own, text: ownMutantText(pkg) })
-				return { invalid, after, own: ownInvalid }
+				const ownAdded = yield* mistyped({ target: own, text: ownMutantText(pkg) })
+				return {
+					invalid: Arr.isReadonlyArrayNonEmpty(added),
+					after: Arr.isReadonlyArrayNonEmpty(userAdded),
+					own: Arr.isReadonlyArrayNonEmpty(ownAdded)
+				}
 			}).pipe(Effect.catchTag("TypecheckRefused", () => Effect.succeed("refused" as const)))
 			assert.deepEqual(verdicts, verdictsOf(pkg))
 		}),
@@ -131,20 +135,20 @@ export const mistypedMutants = property.explore(packageGen, {
 		},
 		{
 			file: "packages/testing/src/mutate/typecheck.ts",
-			original: "if (adds(unmutated.errors, typeErrorsIn(errors))) {",
-			replacement: "if (adds(unmutated.errors, typeErrorsIn([]))) {",
+			original: "const added = addedTo(unmutated.errors, typeErrorsIn(errors))",
+			replacement: "const added = addedTo(unmutated.errors, typeErrorsIn([]))",
 			why: "A mutant's own file is never read for its errors, so a mistyped body behind an annotated declaration, its surface kept, is judged valid."
 		},
 		{
 			file: "packages/testing/src/mutate/typecheck.ts",
-			original: "if (adds(unmutated.errors, typeErrorsIn(errors))) {",
-			replacement: "if (adds(new Map(), typeErrorsIn(errors))) {",
+			original: "const added = addedTo(unmutated.errors, typeErrorsIn(errors))",
+			replacement: "const added = addedTo(new Map(), typeErrorsIn(errors))",
 			why: "The mutant's own file is judged against no errors, so a file that held an error unmutated makes every mutant of it invalid."
 		},
 		{
 			file: "packages/testing/src/mutate/typecheck.ts",
-			original: "adds(countedOf(before), found.errors)",
-			replacement: "adds(new Map(), found.errors)",
+			original: "addedTo(countedOf(before), found.errors)",
+			replacement: "addedTo(new Map(), found.errors)",
 			why: "A reader's errors are judged against no errors, so a reader that held an error unmutated makes a mutant whose surface reaches it invalid."
 		},
 		{

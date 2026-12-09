@@ -120,7 +120,7 @@ export const catalogAgreementOf = property.explore(repositories, {
 		{
 			file: "packages/devtools/src/workspace/catalog-agreement.ts",
 			original: "\tif (!Arr.isReadonlyArrayNonEmpty(rest)) {\n",
-			replacement: "\tif (true) {\n",
+			replacement: "\tif (!Arr.isReadonlyArrayNonEmpty(rest) || pattern.length >= 0) {\n",
 			why: "A glob names no entry: `@effect/*` exempts no @effect package, so a root's `@effect/*` a vendored workspace lacks passes."
 		},
 		{

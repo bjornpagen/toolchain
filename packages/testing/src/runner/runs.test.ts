@@ -60,7 +60,8 @@ export const runNeedOpensOnce = property.exhaust(finite(int(1, 3)), {
 		{
 			file: "packages/testing/src/property.ts",
 			original: "\t\topen: Effect.flatMap(runValueOf(run), need.open)\n",
-			replacement: "\t\topen: Effect.flatMap(Effect.scoped(run.open(process.cwd())), need.open)\n",
+			replacement:
+				"\t\topen: runValueOf(run).pipe(Effect.andThen(run.open(process.cwd())), Effect.scoped, Effect.flatMap(need.open))\n",
 			why: "Each worker opens the run need itself, as metis's builtForRun had each worker build the app under a lock: it opens once a worker, in the workers' processes, never in the runner's; the property fails."
 		}
 	]

@@ -35,6 +35,12 @@ const refused = (message: string) => (cause: unknown) =>
 /** Diagnostics a mutant raises only by leaving code unused or unreachable: no type error. */
 const UNUSED: ReadonlySet<number> = new Set([6133, 6138, 6192, 6196, 6198, 6199, 6205, 7027])
 
+/**
+ * A type error a mutant brings that the unmutated program does not have: the file the compiler finds it in (the
+ * mutant's own, or a file that reads it), its offset in that file, its code and its message.
+ */
+export type TypeDiagnostic = Readonly<{ file: string; pos: number; code: number; message: string }>
+
 /** The compiler reads the package from disk and writes nothing. */
 const readOnlyHost: FileSystemCallbacks = {
 	directoryExists: serverFS.useOS,
@@ -133,22 +139,31 @@ const typeErrorsIn = (errors: ReadonlyArray<Diagnostic>) =>
  */
 type Counted = ReadonlyMap<string, number>
 
+/** What an error says, as Counted counts it. */
+const saidBy = (error: Diagnostic) =>
+	Arr.join([error.fileName ?? "", String(error.code), error.text], "\u0000")
+
 const countedOf = (errors: ReadonlyArray<Diagnostic>): Counted => {
 	const counts = new Map<string, number>()
 	for (const error of errors) {
-		const key = Arr.join([error.fileName ?? "", String(error.code), error.text], "\u0000")
+		const key = saidBy(error)
 		counts.set(key, (counts.get(key) ?? 0) + 1)
 	}
 	return counts
 }
 
 /**
- * Whether `errors` hold one the unmutated program's `before` does not: some error said more often than before. A
- * repository whose unmutated program carries errors (a ratchet of known findings) has each mutant judged by what it
- * adds; a clean one by whether it has any.
+ * The errors of `errors` the unmutated program's `before` does not hold: each that says what is said more often than
+ * before, every one of its saying. A repository whose unmutated program carries errors (a ratchet of known findings)
+ * has each mutant judged by what it adds; a clean one by whether it has any.
  */
-const adds = (before: Counted, errors: ReadonlyArray<Diagnostic>) =>
-	Arr.some(Arr.fromIterable(countedOf(errors)), ([key, count]) => count > (before.get(key) ?? 0))
+const addedTo = (before: Counted, errors: ReadonlyArray<Diagnostic>) => {
+	const after = countedOf(errors)
+	return Arr.filter(
+		errors,
+		(error) => (after.get(saidBy(error)) ?? 0) > (before.get(saidBy(error)) ?? 0)
+	)
+}
 
 /** Whether a file is the repository's own, not an installed package's: only the repository's files are mutated. */
 const isOwn = (file: string) => !Str.includes("/node_modules/")(file)
@@ -269,12 +284,12 @@ type Session = Readonly<{
 }>
 
 /**
- * What a mutant's program finds: a type error in the mutant's own file that the unmutated file does not have; type
+ * What a mutant's program finds: type errors in the mutant's own file that the unmutated file does not have; type
  * errors in readers its changed surface reaches, which only the unmutated program can tell the mutant's or the
  * package's; or no type error of its own.
  */
 type Found =
-	| Readonly<{ kind: "own" }>
+	| Readonly<{ kind: "own"; errors: Arr.NonEmptyReadonlyArray<Diagnostic> }>
 	| Readonly<{ kind: "readers"; errors: Arr.NonEmptyReadonlyArray<Diagnostic> }>
 	| Readonly<{ kind: "none" }>
 
@@ -286,8 +301,9 @@ type Found =
 const foundIn = (program: Program, file: RealPath, unmutated: Unmutated, known: Imports) =>
 	Effect.gen(function* () {
 		const errors = yield* errorsOf(program, file, [file])
-		if (adds(unmutated.errors, typeErrorsIn(errors))) {
-			const own: Found = { kind: "own" }
+		const added = addedTo(unmutated.errors, typeErrorsIn(errors))
+		if (Arr.isReadonlyArrayNonEmpty(added)) {
+			const own: Found = { kind: "own", errors: added }
 			return { found: own, imports: known }
 		}
 		const surface = yield* surfaceOf(program, file)
@@ -339,10 +355,12 @@ const sessionOf = (pkg: RealPath, config: string) =>
 	})
 
 /**
- * The package at `pkg` typed in one native compiler session for the enclosing scope, and whether a mutant's program has
- * a type error the unmutated program does not. A mutant with a type error is invalid: no one could commit it, so no
- * property need kill it. Each file's mutants are typed in the program that holds it (typingOf): the package's own
- * tsconfig's, else the nearest one's that does, as a package of its own beside the repository's is typed.
+ * The package at `pkg` typed in one native compiler session for the enclosing scope, and the type errors a mutant's
+ * program has that the unmutated program does not (TypeDiagnostic), none for a mutant that types as its file's own
+ * text does. A mutant with a type error is invalid: no one could commit it, so no property need kill it, and a red trial
+ * of it says nothing (mutate/verdict.ts mutantCheckerOf, which reads it through this alone). Each file's mutants are
+ * typed in the program that holds it (typingOf): the package's own tsconfig's, else the nearest one's that does, as a
+ * package of its own beside the repository's is typed.
  *
  * A mutant is checked in its own file, and in the files whose types read it (readersIn) only when it changes what they
  * read, its file's surface: a mutant of a function's body that leaves every declaration's type as it was (most of
@@ -378,20 +396,20 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 			catch: refused("the native compiler did not update the package")
 		})
 	/**
-	 * Whether what the program of a mutant of `file` found makes it invalid: an error of its own, or readers' errors the
+	 * The type errors what the program of a mutant of `file` found make it bring: its own, or readers' errors the
 	 * unmutated program of the tsconfig that types it (`restored`'s, `typing`) does not have in the same files.
 	 */
-	const invalidOf = (
+	const addedOf = (
 		found: Found,
 		restored: Snapshot,
 		file: RealPath,
 		typing: string
-	): Effect.Effect<boolean, TypecheckRefused> => {
+	): Effect.Effect<ReadonlyArray<Diagnostic>, TypecheckRefused> => {
 		switch (found.kind) {
 			case "own":
-				return Effect.succeed(true)
+				return Effect.succeed(found.errors)
 			case "none":
-				return Effect.succeed(false)
+				return Effect.succeed([])
 			case "readers": {
 				const files = Arr.dedupe(
 					Arr.flatMap(found.errors, (error) =>
@@ -400,7 +418,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 				)
 				return Effect.flatMap(programOf(restored, typing), (program) =>
 					Effect.map(errorsOf(program, file, files), (before) =>
-						adds(countedOf(before), found.errors)
+						addedTo(countedOf(before), found.errors)
 					)
 				)
 			}
@@ -434,7 +452,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 					return [unmutated, typing.live] as const
 				})
 		})
-	return (mutated: MutatedFile): Effect.Effect<boolean, TypecheckRefused> =>
+	return (mutated: MutatedFile): Effect.Effect<ReadonlyArray<TypeDiagnostic>, TypecheckRefused> =>
 		Effect.flatMap(opened, (session) =>
 			SynchronizedRef.modifyEffect(session, (state) =>
 				Effect.gen(function* () {
@@ -448,13 +466,21 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 						state.imports.get(unmutated.config) ?? new Map()
 					)
 					const restored = yield* succeeded(mutant, mutated.target, unmutated.text)
-					const invalid = yield* invalidOf(found, restored, mutated.target, unmutated.config)
+					const added = yield* addedOf(found, restored, mutated.target, unmutated.config)
 					const next: Session = {
 						live: restored,
 						files: new Map([...state.files, [mutated.target, unmutated]]),
 						imports: new Map([...state.imports, [unmutated.config, imports]])
 					}
-					return [invalid, next] as const
+					return [
+						Arr.map(added, (error): TypeDiagnostic => ({
+							file: error.fileName ?? mutated.target,
+							pos: error.pos,
+							code: error.code,
+							message: error.text
+						})),
+						next
+					] as const
 				})
 			)
 		)

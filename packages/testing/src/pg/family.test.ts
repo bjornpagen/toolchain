@@ -280,7 +280,8 @@ export const checkoutsAreWorkspaces = property.exhaust(
 			{
 				file: "packages/testing/src/pg/family.ts",
 				original: "\t\tconst workspace = yield* nearestHolding(path, workspaceMarker)\n",
-				replacement: "\t\treturn checkoutOf(path)\n",
+				replacement:
+					"\t\tconst workspace = yield* Effect.as(nearestHolding(path, workspaceMarker), Option.some(path))\n",
 				why: "A checkout is the package root a process runs from, as it was, so each package of one workspace reaches a family of its own and every suite but the settled package's fails unsettled (metis, 2026-11-23: three families of one checkout); the property fails."
 			},
 			{

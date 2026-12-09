@@ -64,9 +64,11 @@ export const awaitedFact = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/fact.ts",
-				original: "\t\twhile (Option.isNone(seen)) {\n\t\t\tyield* Effect.yieldNow",
-				replacement: "\t\tif (Option.isNone(seen)) {",
-				why: "The fact is read twice at most, back to back with no yield to the fibers that make it true, and its value returned though it does not hold; the property fails."
+				original:
+					"\t\twhile (Option.isNone(seen)) {\n\t\t\tyield* Effect.yieldNow\n\t\t\tseen = yield* fact\n\t\t}\n\t\treturn seen.value",
+				replacement:
+					"\t\tif (Option.isNone(seen)) {\n\t\t\tseen = yield* fact\n\t\t}\n\t\treturn Option.getOrThrow(seen)",
+				why: "The fact is read twice at most, back to back with no yield to the fibers that make it true, and the wait dies though it does not hold; the property fails."
 			}
 		]
 	}

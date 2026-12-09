@@ -51,7 +51,7 @@ export const setComparison = property.exhaust(
 				file: "packages/testing/src/oracle.ts",
 				original: "const repeated = difference.repeatedActual.pipe(",
 				replacement:
-					"const repeated = Option.none()\n\t\tconst unread = difference.repeatedActual.pipe(",
+					'const repeated = Option.none<readonly ["left" | "right", A]>()\n\t\tconst unread = difference.repeatedActual.pipe(',
 				why: "A set comparison never looks for a repeat, so two answers that each repeat an item agree as the set they are not."
 			}
 		]
@@ -93,7 +93,7 @@ export const setComparisonCost = property.explore(
 			{
 				file: "packages/testing/src/matcher.ts",
 				original: "const k = key(element)",
-				replacement: "const k = [key(element)][1]",
+				replacement: "const k = key(Arr.getUnsafe(items, 0))",
 				why: "Every item lands in one group, so each is compared with every class of its side and the other's, not only with those of its key's group."
 			}
 		]

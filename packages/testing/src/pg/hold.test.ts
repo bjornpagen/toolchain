@@ -87,11 +87,9 @@ export const aRunsEndLeavesNoMemberRunning = property.exhaust(finite(endings), {
 	kills: [
 		{
 			file: "packages/testing/src/pg/hold.ts",
-			original:
-				'\treturn Effect.andThen(leaseMade(family, name, at), whileLeased(family, name, "start", at))\n',
-			replacement:
-				'\treturn Effect.asVoid(succeeded(at, ChildProcess.make("systemctl", ["--user", "start", unitOf(name)])))\n',
-			why: "A member is started as a unit of its own, as toolchain-pg started postgres@<family>-<i> before leases, so a run that ends, fails or is killed leaves it running (2026-11-24: 379 members of grizzle's families idle in /dev/shm, 88 GB of its 124, metis's idle 3 to 40 hours after their runs); this property fails, the member left running."
+			original: "\t\t\t\t`PropagatesStopTo=",
+			replacement: "\t\t\t\t`Description=",
+			why: "A lease stops nothing as it stops, so its member runs on as a unit of its own, as toolchain-pg started postgres@<family>-<i> before leases, so a run that ends, fails or is killed leaves it running (2026-11-24: 379 members of grizzle's families idle in /dev/shm, 88 GB of its 124, metis's idle 3 to 40 hours after their runs); this property fails, the member left running."
 		},
 		{
 			file: "packages/testing/src/pg/hold.ts",

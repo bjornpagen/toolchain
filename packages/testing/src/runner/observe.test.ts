@@ -108,7 +108,7 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 			file: "packages/testing/src/runner/observe.ts",
 			original: "\t\t\tguard.live.delete(pid)\n\t\t\twatch.ended()\n",
 			replacement:
-				'\t\t\tguard.live.delete(pid)\n\t\t\tif (guard.window.kind === "closed") {\n\t\t\t\twatch.dropped()\n\t\t\t\tobserved({ kind: "child", call: "outlived", command: "?" }, 1)\n\t\t\t\treturn\n\t\t\t}\n\t\t\twatch.ended()\n',
+				'\t\t\tguard.live.delete(pid)\n\t\t\tif (guard.window.kind === "closed") {\n\t\t\t\twatch.dropped()\n\t\t\t\tobserved({ kind: "child", call: "outlived", command: "?" }, "?")\n\t\t\t\treturn\n\t\t\t}\n\t\t\twatch.ended()\n',
 			why: "A child that ends after its unit's window is an observation of that unit, though every read it made was drained, so a property whose worker keeps a child is never cached; both children that outlive their unit fail."
 		}
 	]

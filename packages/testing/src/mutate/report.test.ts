@@ -111,8 +111,8 @@ export const listedByFileAndOperator = property.explore(runs, {
 		},
 		{
 			file: "packages/testing/src/mutate/report.ts",
-			original: '\t\tcase "unjudged":\n\t\t\treturn [edit, ',
-			replacement: '\t\tcase "unjudged":\n\t\t\treturn []\n\t\t\treturn [edit, ',
+			original: `\t\tcase "unjudged":\n\t\t\treturn [edit, \`        \${verdict.property}: \${redText(verdict.red)}\`]\n`,
+			replacement: '\t\tcase "unjudged":\n',
 			why: "The unjudged mutants are counted and never named, so no one can tell which mutants only a property's run turned red, a case its pool ended, to judge them again; the property fails."
 		},
 		{

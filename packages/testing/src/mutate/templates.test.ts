@@ -157,7 +157,7 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 		{
 			file: "packages/testing/src/runner/lease.ts",
 			original: "served: image.served,",
-			replacement: "served: Option.none(),",
+			replacement: "served: Arr.head([]),",
 			why: "A lease drops its image's mutant: its workers load the file as it is, so a mutant's run reads the unmutated mark; this property fails."
 		},
 		{

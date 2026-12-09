@@ -65,8 +65,8 @@ export const aReplayHoldsNothingPastItsAnswer = property.exhaust(replayedTokens,
 			original:
 				"\t\t}).pipe(Effect.scoped)\n\t\treturn { label, oracle: property.oracle, verdict }\n",
 			replacement:
-				"\t\t}).pipe(Effect.orDie)\n\t\treturn { label, oracle: property.oracle, verdict }\n",
-			why: "The replay's pool is forked in its caller's scope, so its worker still runs as the replay answers, until that scope closes; the property fails."
+				"\t\t}).pipe(Effect.provideServiceEffect(Scope.Scope, Scope.make()))\n\t\treturn { label, oracle: property.oracle, verdict }\n",
+			why: "The replay's pool is forked in a scope nothing closes, as it was forked in its caller's scope before, so its worker still runs as the replay answers; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/run.ts",

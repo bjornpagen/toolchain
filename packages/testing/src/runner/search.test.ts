@@ -1277,10 +1277,10 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 		{
 			file: "packages/testing/src/runner/search.ts",
 			original:
-				"\t\t\treturn Effect.flatMap(run.evaluator.list(sent.series, ISOLATION_AFTER_LIST), (listed) =>\n",
+				"\t\t\t\t\t\t\tArr.map(listed.cases, (order, place) => ({ where: sent.whereAt(place), order })),\n",
 			replacement:
-				'\t\t\treturn Effect.flatMap(Effect.succeed({ kind: "listed" as const, cases: [] }), (listed) =>\n',
-			why: "A series' lost case is never isolated, so it is named by no token, as every lost case was before; the property fails on the rotating stream and the exhaustion."
+				"\t\t\t\t\t\t\tArr.map(Arr.take(listed.cases, 0), (order, place) => ({ where: sent.whereAt(place), order })),\n",
+			why: "A series' lost case is never isolated, its series listed and none of its cases run again alone, so it is named by no token, as every lost case was before; the property fails on the rotating stream and the exhaustion."
 		},
 		{
 			file: "packages/testing/src/runner/search.ts",
@@ -1306,9 +1306,9 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 		{
 			file: "packages/testing/src/runner/search.ts",
 			original:
-				"\t\tconst batches = yield* run.evaluator.evaluate(\n\t\t\tArr.map(cases, ({ order }) => [order]),\n\t\t\tstops,\n\t\t\t0\n\t\t)\n",
+				"\t\tconst batches = yield* run.evaluator.evaluate(\n\t\t\tArr.map(cases, ({ order }) => [order]),\n\t\t\tstops,\n\t\t\t0\n\t\t)\n\t\tconst results = Arr.flatten(batches)\n",
 			replacement:
-				"\t\tconst batches = Arr.flatten(\n\t\t\tyield* Effect.forEach(cases, ({ order }) => run.evaluator.evaluate([[order]], stops, 0))\n\t\t)\n",
+				"\t\tconst rounds = yield* Effect.forEach(cases, ({ order }) => run.evaluator.evaluate([[order]], stops, 0))\n\t\tconst results = Arr.flatten(Arr.flatten(rounds))\n",
 			why: "A series' cases are isolated each in an evaluation of its own, one round a case, as before (neon tc-runner2.3 #3); the property fails where a series' loss is isolated, in more than one round."
 		}
 	]

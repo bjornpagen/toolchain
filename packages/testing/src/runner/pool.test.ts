@@ -235,7 +235,7 @@ export const loadsNever = property.exhaust(finite(boolean), {
 			file: "packages/testing/src/runner/pool.ts",
 			original: "\t\t\treturn loadBoundOf(stall)\n",
 			replacement:
-				"\t\t\treturn { cpu: Number.POSITIVE_INFINITY, stall: Number.POSITIVE_INFINITY }\n",
+				"\t\t\treturn { cpu: Number.POSITIVE_INFINITY, stall: Number.POSITIVE_INFINITY, waited: Number.POSITIVE_INFINITY }\n",
 			why: "A unit's readying has no bound, so a worker whose module's load never ends is never ended and its search never returns; this property's case hangs past its deadline."
 		}
 	]
@@ -974,8 +974,9 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 		{
 			file: "packages/testing/src/runner/run.ts",
 			original: "}).pipe(Effect.scoped, collectedAround(config, request.root, declares))",
-			replacement: "}).pipe(collectedAround(config, request.root, declares))",
-			why: "A run's pool stays open in its caller's scope past its properties, as before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
+			replacement:
+				"}).pipe(Effect.provideServiceEffect(Scope.Scope, Scope.make()), collectedAround(config, request.root, declares))",
+			why: "A run's pool stays open past its properties, in a scope nothing closes, as it stayed open in its caller's scope before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
 		}
 	]
 })
@@ -1021,7 +1022,8 @@ export const aWorkerStillClosingIsWaitedForNeverEndedByAClock = property.exhaust
 			file: "packages/testing/src/runner/pool.ts",
 			original:
 				"\t\t\t\twatchedWork(worker).pipe(\n\t\t\t\t\tEffect.flatMap((work) => overrun(work, loadBoundOf(spec.stall))),\n",
-			replacement: "\t\t\t\tEffect.sleep(Duration.millis(SILENCE_GRACE_MILLIS)).pipe(\n",
+			replacement:
+				"\t\t\t\twatchedWork(worker).pipe(\n\t\t\t\t\tEffect.flatMap((work) =>\n\t\t\t\t\t\tEffect.raceFirst(\n\t\t\t\t\t\t\toverrun(work, loadBoundOf(spec.stall)),\n\t\t\t\t\t\t\tEffect.sleep(Duration.millis(SILENCE_GRACE_MILLIS)).pipe(Effect.andThen(overrun(work, boundOver(0, spec.stall))))\n\t\t\t\t\t\t)\n\t\t\t\t\t),\n",
 			why: "The pool's close ends a worker at a fixed grace, as before lane TEARDOWN: a worker whose release works longer than SILENCE_GRACE_MILLIS is killed mid-finalizer by SIGKILL on the normal path, what its services held never released; this property fails, no file written."
 		}
 	]

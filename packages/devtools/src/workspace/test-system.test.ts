@@ -175,7 +175,7 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
 			original: "\t\t\t\t\t\t\t\tline: lineAt(text, name.offset)\n",
-			replacement: `\t\t\t\t\t\t\t\tline: lineAt(text, text.indexOf(\`"\${name.value}"\`))\n`,
+			replacement: `\t\t\t\t\t\t\t\tline: lineAt(text, Option.getOrElse(Str.indexOf(\`"\${name.value}"\`)(text), () => name.offset))\n`,
 			why: "A script's line is the first line naming it, as the old lineHolding read it: a manifest named after its first script reports that script's finding at the name's line (neon tc-gate1.3 #3)."
 		},
 		{
@@ -660,9 +660,9 @@ export const loneVitestFindings = property.exhaust(loneVitestRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\tResult.mapError(reach, (why) =>\n",
+			original: `\t\t\t\t\t\t\t\t\t\tonSome: ([path, reach]) =>\n\t\t\t\t\t\t\t\t\t\t\tResult.mapError(reach, (why) =>\n\t\t\t\t\t\t\t\t\t\t\t\tDevtoolFailure.make({\n\t\t\t\t\t\t\t\t\t\t\t\t\tdetail: \`\${path} is a Vitest configuration the workspace gate cannot read as Vitest does: \${why}\`\n\t\t\t\t\t\t\t\t\t\t\t\t})\n\t\t\t\t\t\t\t\t\t\t\t)\n`,
 			replacement:
-				"\t\t\t\t\t\t\t\t\t\t\tResult.mapError(Result.orElse(reach, () => Result.succeed(DEFAULT_REACH)), (why) =>\n",
+				"\t\t\t\t\t\t\t\t\t\tonSome: ([, reach]) => Result.orElse(reach, () => Result.succeed(DEFAULT_REACH))\n",
 			why: "A configuration the gate cannot read reaches Vitest's defaults: a run that takes one whose include is a call passes."
 		},
 		{

@@ -84,8 +84,8 @@ export const loadsOnce = property.exhaust(packages, {
 		},
 		{
 			file: "packages/testing/src/runner/loads.ts",
-			original: '\t\t\t\tonNone: (): Loaded => ({\n\t\t\t\t\tmodule,\n\t\t\t\t\tkind: "failed",',
-			replacement: '\t\t\t\tonNone: (): Loaded => ({\n\t\t\t\t\tmodule,\n\t\t\t\t\tkind: "loads",',
+			original: `\t\t\t\tonNone: (): Loaded => ({\n\t\t\t\t\tmodule,\n\t\t\t\t\tkind: "failed",\n\t\t\t\t\tmessage: Str.trim(\n\t\t\t\t\t\t\`its process ended before it reported, having printed: \${stdout}\${stderr}\`\n\t\t\t\t\t)\n\t\t\t\t}),\n`,
+			replacement: '\t\t\t\tonNone: (): Loaded => ({ module, kind: "loads" }),\n',
 			why: "A process that ended before it reported is taken as loading, as the exit status 0 of a module's own process.exit was; the property fails on the module exiting as it loads."
 		},
 		{
@@ -169,8 +169,10 @@ export const loadsApartAtItsBound = property.exhaust(aparts, {
 		},
 		{
 			file: "packages/testing/src/runner/compile-cache.ts",
-			original: "\t\t\tReflect.deleteProperty(process.env, SWITCH)\n",
-			replacement: "",
+			original:
+				'\t\tconst enabled = yield* Effect.sync(() => {\n\t\t\tReflect.deleteProperty(process.env, SWITCH)\n\t\t\treturn process.getBuiltinModule("node:module").enableCompileCache(directory)\n\t\t})\n',
+			replacement:
+				'\t\tconst enabled = yield* Effect.sync(() => process.getBuiltinModule("node:module").enableCompileCache(directory))\n',
 			why: "The account's switch, which Node reads as the runner enables its cache, turns the runner's own cache off, as on every unit of cassowary's; the property fails on the parent's directory."
 		}
 	]

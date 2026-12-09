@@ -134,7 +134,8 @@ export const hangsOnTheLiveClock = property.explore(
 			{
 				file: "packages/testing/src/live.ts",
 				original: "\t\tliveSleepUntil(readAt).pipe(\n",
-				replacement: "\t\tEffect.sleep(Duration.millis(readAt - window.wall)).pipe(\n",
+				replacement:
+					"\t\tEffect.sleep(Duration.millis(readAt - window.last.wall)).pipe(\n\t\t\tEffect.andThen(liveSleepUntil(readAt)),\n",
 				why: "The case deadline's timer sleeps on the Effect clock, which a TestClock never moves, so a hanging case under one is never read and never stopped (hang-on-test-clock, re-anchored from guarded's race to live.ts overrun's reading timer); the hanging case property fails, red by its own case deadline."
 			}
 		]
@@ -356,8 +357,9 @@ export const aBatchHoldsItsResourcesThroughAHungCleanup = property.exhaust(finit
 		},
 		{
 			file: "packages/testing/src/runner/case.ts",
-			original: "\t\t\t\tEffect.map((closing) => stopped.keep(closing))\n",
-			replacement: "\t\t\t\tEffect.map(() => undefined)\n",
+			original: "\t\t\tEffect.onExit((exit) => closedAfter(scope, exit, held, stopped))\n",
+			replacement:
+				"\t\t\tEffect.onExit((exit) => closedAfter(scope, exit, held, { ...stopped, keep: () => undefined }))\n",
 			why: "A batch's close after its stopped cases is let go, never kept for the process to drain, so its search returns before the hung verdict's cleanup and the batch's release have run; the batch-holding property fails past the grace."
 		}
 	]
@@ -464,8 +466,10 @@ export const unopenedOnce = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original: "\t\topenAll(needs),",
-				replacement: "\t\tEffect.ignore(openAll(needs)),",
+				original:
+					"\tEffect.as(\n\t\topenAll(needs),\n\t\tevaluationOf(drawing, (batch) => Effect.forEach(batch, evaluateCase(drawing, needs, check)))\n\t)\n",
+				replacement:
+					"\topenAll(needs).pipe(\n\t\tEffect.ignore,\n\t\tEffect.as(evaluationOf(drawing, (batch) => Effect.forEach(batch, evaluateCase(drawing, needs, check))))\n\t)\n",
 				why: "A need that did not open is left to the cases, as 3714090 left it: each case takes it and fails on its failure, so the property is falsified case by case instead of failing once as unopened, and its cases run; the property fails."
 			},
 			{
@@ -633,8 +637,8 @@ export const aCaseHoldsWhatItTakes = property.exhaust(
 			{
 				file: "packages/testing/src/runner/case.ts",
 				original: "\t\t\tScope.provide(scope),\n\t\t\tDeferred.into(taken),\n",
-				replacement: "\t\t\tDeferred.into(taken),\n",
-				why: "A take runs in whatever scope encloses its first yield, as `once` took it (neon tc-runner2.1 #3), so a check that first takes a resource inside a scope of its own releases it there and goes on with a released resource; this property fails."
+				replacement: "\t\t\tEffect.scoped,\n\t\t\tDeferred.into(taken),\n",
+				why: "A take runs in a scope of its own, closed as the take returns, as a take `once` ran inside a check's own scope was (neon tc-runner2.1 #3), so the check goes on with a released resource; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/case.ts",
@@ -858,8 +862,9 @@ export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 			{
 				file: "packages/testing/src/runner/backends.ts",
 				original:
-					'\t\tpid === "self" && ledger.root === "/proc" ? guardSockets() : { kind: "unregistered" }\n',
-				replacement: '\t\t{ kind: "unregistered" }\n',
+					'\treturn own.kind === "registered" ? Arr.fromIterable(own.inodes) : socketsAt(ledger.root, pid)\n',
+				replacement:
+					'\treturn own.kind === "registered" && own.inodes.size < 0 ? Arr.fromIterable(own.inodes) : socketsAt(ledger.root, pid)\n',
 				why: "A guard reads this process's sockets off its descriptors, a link read a descriptor at each yielding case's first refresh, so a worker holding many descriptors pays each case a read of every one; the cases with more descriptors open read more files, and the property fails."
 			}
 		]

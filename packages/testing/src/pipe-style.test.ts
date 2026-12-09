@@ -95,7 +95,7 @@ export const aPipeIsWrittenOnlyWhereTheCheckerReadsItsModuleAsItDid = property.e
 			{
 				file: "packages/testing/scripts/codemod/pipe-style.ts",
 				original: "Arr.difference(before.armed, after.armed),",
-				replacement: "[],",
+				replacement: "Arr.difference(before.armed, before.armed),",
 				why: "A pipe that disarms a kill its checkout states is kept, so the census finds the kill's original nowhere."
 			},
 			{

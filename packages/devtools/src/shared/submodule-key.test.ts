@@ -97,7 +97,7 @@ export const submoduleKeys = property.exhaust(keyedTrees, {
 		{
 			file: "packages/devtools/src/shared/submodule-key.ts",
 			original: "\t\tif (Result.isSuccess(link)) {\n",
-			replacement: "\t\tif (false) {\n",
+			replacement: "\t\tif (Result.isSuccess(link) && relative.length < 0) {\n",
 			why: "An untracked link is read as the file it names, a directory there, which no stream reads; the cases writing an untracked link fail."
 		},
 		{

@@ -63,8 +63,9 @@ export const aFailureNamesOnlyATokenThatFailsSoAlone = property.exhaust(finite(a
 		},
 		{
 			file: "packages/testing/src/runner/alone.ts",
-			original: '\t\t\treturn finding.witness.kind === "token"\n',
-			replacement: "\t\t\treturn false\n",
+			original:
+				'\t\t\treturn finding.witness.kind === "token"\n\t\t\t\t? Option.some({ finding, token: finding.witness.token })\n\t\t\t\t: Option.none()\n',
+			replacement: "\t\t\treturn Option.none()\n",
 			why: "A misused or lost case's token is never judged alone, so a run names it as the failure's replay whatever it does replayed; the property fails."
 		}
 	]

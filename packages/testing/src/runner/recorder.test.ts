@@ -71,8 +71,8 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: `		if (!firstWalk(\`scoped\\u0000\${start}\\u0000\${found ?? ""}\`)) {\n`,
-			replacement: "		if (start !== undefined) {\n",
+			original: `\t\tif (!firstWalk(\`scoped\\u0000\${start}\\u0000\${found ?? ""}\`)) {\n`,
+			replacement: "\t\tif (start.length >= 0) {\n",
 			why: "A module's package scope lookup goes unrecorded: the package.json that decides its format, and each absent one below it, are no key's; the property fails."
 		},
 		{
@@ -108,9 +108,9 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		{
 			file: "packages/testing/src/runner/recorder.ts",
 			original:
-				'			return recording.by === "another"\n				? new Original(filename, options)\n',
+				'\t\t\treturn recording.by === "another"\n\t\t\t\t? new Original(filename, options)\n',
 			replacement:
-				'			return recording.by === "another" || true\n				? new Original(filename, options)\n',
+				'\t\t\treturn recording.by === "another" || execArgv.length >= 0\n\t\t\t\t? new Original(filename, options)\n',
 			why: "A worker thread started with arguments of its own runs unrecorded: what it reads goes unkeyed; the property fails."
 		},
 		{
@@ -204,7 +204,8 @@ export const aRecordedChildRunsUnstopped = property.exhaust(programs, {
 		{
 			file: "packages/testing/src/runner/recorder.ts",
 			original: "\t\tconst worker = launchedWorkerOf(start)\n",
-			replacement: "\t\tconst worker = undefined\n",
+			replacement:
+				"\t\tconst worker = start.command.length < 0 ? launchedWorkerOf(start) : undefined\n",
 			why: "A pool's worker through its launch runs under strace with its shell, as any other program: stopped at every file call it makes, each case of a consumer's run a case starts many times slower, and its pool's wait for its end held by strace's for the pool's parent's life; the property fails on the pool's worker."
 		}
 	]

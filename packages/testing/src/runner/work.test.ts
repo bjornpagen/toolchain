@@ -648,7 +648,7 @@ export const boundedOutsideACase = property.exhaust(finite(outsides), {
 		{
 			file: "packages/testing/src/live.ts",
 			original: "Effect.sync(() => work.effort().cpu - work.began.cpu)",
-			replacement: "Effect.sync(() => 0)",
+			replacement: "Effect.sync(() => work.began.cpu - work.began.cpu)",
 			why: "The work's spending reads nothing, so a caller that bounds a trial by its baseline's spending bounds it by nothing; this property fails."
 		},
 		{

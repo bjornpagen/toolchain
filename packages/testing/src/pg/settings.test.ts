@@ -156,7 +156,8 @@ export const predicateSettingsHoldTheRoom = property.explore(
 			{
 				file: "packages/testing/src/pg/settings.ts",
 				original: '\t\troom.kind === "perBackend"\n\t\t\t? predicateLocksPerTransaction\n',
-				replacement: '\t\troom.kind !== "perBackend"\n\t\t\t? predicateLocksPerTransaction\n',
+				replacement:
+					'\t\troom.kind === "perBackend" || share > 0\n\t\t\t? predicateLocksPerTransaction\n',
 				why: "A room's member holds production's 2048 for every backend, the table that grows with its connections and senders, which every DROP INDEX of the member walks under every SSI LWLock (5.6 ms a drop at 3.19 million targets, 2026-11-22); the property fails."
 			},
 			{

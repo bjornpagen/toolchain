@@ -59,7 +59,7 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 			file: "packages/testing/src/resources/isolate.ts",
 			original: "\t\t\t\tconst answer = yield* answerOf(thread)\n",
 			replacement:
-				'\t\t\t\tconst answer: IsolateAnswer | Readonly<{ kind: "ended"; message: string }> = { kind: "returned", value: yield* Effect.promise(() => at.step(value)), acts: { reads: [], observed: undefined } }\n',
+				'\t\t\t\tconst answer = yield* Effect.promise(() => at.step(value)).pipe(\n\t\t\t\t\tEffect.map(\n\t\t\t\t\t\t(returned): IsolateAnswer | Readonly<{ kind: "ended"; message: string }> => ({\n\t\t\t\t\t\t\tkind: "returned",\n\t\t\t\t\t\t\tvalue: returned,\n\t\t\t\t\t\t\tacts: { reads: [], observed: undefined }\n\t\t\t\t\t\t})\n\t\t\t\t\t)\n\t\t\t\t)\n',
 			why: "The entry runs in the worker's own isolate, so its heap read counts the worker's probes beside its own, as every heap property did before isolates; the count case fails."
 		},
 		{
@@ -194,7 +194,7 @@ export const aCensusWalksTheHeapOnceForAllItsClasses = property.exhaust(finite(i
 			file: "packages/testing/src/resources/census.ts",
 			original: "\t\tconst found = named(\n",
 			replacement:
-				'\t\tfor (const _asked of asked) {\n\t\t\tanswered<Runtime.QueryObjectsReturnType>((reply) => session.post("Runtime.queryObjects", { prototypeObjectId: prototype }, reply))\n\t\t}\n\t\tconst found = named(\n',
+				'\t\tfor (const _key of Rec.keys(classes)) {\n\t\t\tanswered<Runtime.QueryObjectsReturnType>((reply) =>\n\t\t\t\tsession.post("Runtime.queryObjects", { prototypeObjectId: prototype }, reply)\n\t\t\t)\n\t\t}\n\t\tconst found = named(\n',
 			why: "A census walks the heap once more for each class it counts, as a node:v8 query per class did; three to five walks cost three to five times one; the property fails."
 		}
 	]

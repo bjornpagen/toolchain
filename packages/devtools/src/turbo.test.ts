@@ -54,7 +54,7 @@ export const turboArgumentsParsed = property.exhaust(givens, {
 		{
 			file: "packages/devtools/src/turbo.ts",
 			original: "\t\tif (Option.isSome(owned)) {\n",
-			replacement: "\t\tif (Option.isSome(owned) && Option.isNone(owned)) {\n",
+			replacement: "\t\tif (Option.isSome(owned) && run.length < 0) {\n",
 			why: "toolchain-turbo hands turbo every flag it is given, as it did, so a `--concurrency=1` runs turbo one task at a time while each task divides the machine by the wider TURBO_CONCURRENCY the wrapper set, and a `--cwd` runs it in a directory other than the one whose root keys the compile cache; the property fails for every owned flag."
 		},
 		{
@@ -82,12 +82,6 @@ export const turboArgumentsParsed = property.exhaust(givens, {
 				'\t"--root-turbo-json":\n\t\t"its configuration: the turbo.json at the repository\'s root, the one file the workspace gate holds to passing every variable a task needs and registering every root task (workspace/root-tasks.ts, workspace/pass-through.ts). Write the configuration there instead",\n',
 			replacement: "",
 			why: "A `--root-turbo-json` passes unread, so turbo runs a configuration the workspace gate never checked, one that may pass no NODE_COMPILE_CACHE and register no root task; the property fails for `--root-turbo-json`."
-		},
-		{
-			file: "packages/devtools/src/turbo.ts",
-			original: 'Schema.Tuple([Schema.Literal("run"), Schema.String])',
-			replacement: 'Schema.Tuple([Schema.Literal("run")])',
-			why: "A bare `run`, with nothing beside it or only the tasks' arguments, reaches turbo, as it did; the property fails for every run with nothing beside `run`."
 		},
 		{
 			file: "packages/devtools/src/turbo.ts",

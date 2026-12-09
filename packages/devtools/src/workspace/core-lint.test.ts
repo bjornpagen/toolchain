@@ -95,7 +95,8 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 			file: "packages/devtools/src/workspace/core-lint.ts",
 			original:
 				"\tSchema.String,\n\tSchema.Struct({ name: Schema.String, specifier: Schema.String })\n",
-			replacement: "\tSchema.String\n",
+			replacement:
+				"\tSchema.String,\n\tSchema.Struct({ name: Schema.Never, specifier: Schema.String })\n",
 			why: "A plugin entry of oxlint's `{ name, specifier }` form is no entry the reader decodes: the aliased configuration's resolution is refused as no configuration the gate reads, as qti-pie's was."
 		},
 		{
@@ -140,8 +141,9 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 		},
 		{
 			file: "packages/devtools/src/workspace/core-lint-stated.ts",
-			original: "\tjsdoc: true,\n",
-			replacement: "",
+			original: "\tplugins: Record.keys(BUILT_IN_PLUGINS),\n",
+			replacement:
+				'\tplugins: Arr.filter(Record.keys(BUILT_IN_PLUGINS), (plugin) => plugin !== "jsdoc"),\n',
 			why: "The stated configuration loads no jsdoc: it drops the jsdoc rules a configuration names as oxlint drops them, and the commented configuration's jsdoc rule, which its plugin does not run, is no fault (a module's stated configuration is the module oxlint's own process loads, which a kill does not reach; a JSON configuration's is written from STATED as the gate reads it)."
 		},
 		{

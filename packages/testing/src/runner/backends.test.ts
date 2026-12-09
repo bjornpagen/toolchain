@@ -293,9 +293,9 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 		},
 		{
 			file: "packages/testing/src/runner/backends.ts",
-			original: "\t\t\t\tOption.map(reading, (read) => {\n",
+			original: "\t\t\tconst reading = yield* tables\n",
 			replacement:
-				"\t\t\t\tOption.map(Option.some(Option.getOrElse(reading, () => ({ unix: unixTableOf([], false), tcp: [] }))), (read) => {\n",
+				"\t\t\tconst tabled = yield* tables\n\t\t\tconst reading = Option.orElseSome(tabled, () => ({ unix: unixTableOf([], false), tcp: [] }))\n",
 			why: "A reading the helper could not make is a table of no socket, as its ended helper's empty answer was: every socket it was asked for is foreign for its life, so a case's sessions met then are never its tree's; the property fails on no reading, no backend found."
 		},
 		{

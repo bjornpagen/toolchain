@@ -60,7 +60,7 @@ export const rootTaskFindingsOf = property.explore(repositories, {
 			original:
 				"\t\t\t\tEffect.succeed(Option.none<Readonly<{ text: string; tasks: ReadonlyArray<string> }>>()),",
 			replacement:
-				'\t\t\t\tEffect.succeed(Option.some({ text: "", tasks: Record.keys(manifest.scripts ?? {}) })),',
+				'\t\t\t\tEffect.succeedSome({ text: "", tasks: Record.keys(manifest.scripts ?? {}) }),',
 			why: "A repository with no turbo.json is read as one whose every root script is a generic task turbo registers, so each script of its own is reported; the property's repositories with no turbo.json fail."
 		},
 		{

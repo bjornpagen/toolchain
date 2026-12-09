@@ -15,6 +15,7 @@ import { LOAD_FILE, OVERRUN_FILE, type Whose } from "#mutate/overrun.fixtures.ts
 import type { MutantPool } from "#mutate/pool.ts"
 import { shell } from "#mutate/processes.fixtures.ts"
 import { type Red, redText } from "#mutate/schedule.ts"
+import type { Unloaded } from "#mutate/verdict.ts"
 import type { Kill } from "#property.ts"
 import { SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 
@@ -22,12 +23,6 @@ import { SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 const TARGET = "src/f.ts"
 
 const TARGET_TEXT = "export const f = (x: number): number => x + 1\n"
-
-/** A file that is no module, whose text parses as TypeScript and whose kill's mutant does not. */
-const NOTES = "notes.txt"
-
-/** A module whose own text does not parse, which no check loads. */
-const UNPARSED = "src/g.ts"
 
 /** The kills a case draws from, by what each is. */
 export const KILL_NAMES = [
@@ -37,9 +32,19 @@ export const KILL_NAMES = [
 	"an original standing nowhere",
 	"a file not in the checkout",
 	"a replacement that does not parse",
-	"a replacement that does not parse in a file that is no module",
-	"a replacement in a module that does not parse"
+	"a replacement that does not type",
+	"a replacement that does not link"
 ] as const
+
+/**
+ * The kills whose mutant loads nowhere, by why (mutate/verdict.ts Unloaded): one that does not parse, one whose own file
+ * does not type, and one whose reader, src/run-f.ts, does not link, the export it imports gone.
+ */
+const UNLOADED: Readonly<Partial<Record<KillName, Unloaded["kind"]>>> = {
+	"a replacement that does not parse": "unparsed",
+	"a replacement that does not type": "untyped",
+	"a replacement that does not link": "untyped"
+}
 
 type KillName = (typeof KILL_NAMES)[number]
 
@@ -66,17 +71,17 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 		replacement: "x +",
 		why: "unparsed"
 	},
-	"a replacement that does not parse in a file that is no module": {
-		file: NOTES,
-		original: "notes",
-		replacement: "notes +",
-		why: "no module"
+	"a replacement that does not type": {
+		file: TARGET,
+		original: "x + 1",
+		replacement: "String(x + 2)",
+		why: "untyped"
 	},
-	"a replacement in a module that does not parse": {
-		file: UNPARSED,
-		original: "(",
-		replacement: "((",
-		why: "unparsed already"
+	"a replacement that does not link": {
+		file: TARGET,
+		original: "export const f =",
+		replacement: "export const h =",
+		why: "unlinked"
 	}
 }
 
@@ -124,16 +129,19 @@ const childOf = (red: "red" | "ended") =>
 const CHILD = childOf("red")
 
 /**
- * The checkout: the target, a check of each kind (CHECKS), and a file git ignores (local.txt), which its committed
- * checkout holds and a worker tree, every file git shows, lacks.
+ * The checkout: the target, a check of each kind (CHECKS), a file git ignores (local.txt), which its committed checkout
+ * holds and a worker tree, every file git shows, lacks, and a tsconfig typing the target and its reader, src/run-f.ts,
+ * which the checker of a red trial's mutant reads them by.
  */
 const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	["package.json", `{"type":"module"}`],
+	[
+		"tsconfig.json",
+		`{"compilerOptions":{"strict":true,"noEmit":true,"target":"esnext","module":"nodenext","allowImportingTsExtensions":true,"types":[],"lib":["esnext","dom"]},"include":["src/*.ts"]}`
+	],
 	[".gitignore", "local.txt\n"],
 	["local.txt", "local\n"],
 	[TARGET, TARGET_TEXT],
-	[NOTES, "notes\n"],
-	[UNPARSED, "export const g = (\n"],
 	["src/run-f.ts", `import { f } from "./f.ts"\nconsole.log(f(1))\n`],
 	["direct.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 2 ? "green" : "red")\n`],
 	["broken.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 3 ? "green" : "red")\n`],
@@ -154,22 +162,23 @@ export const reportOf = (judged: Judged) => {
 			return `${judged.kill.why}: outside`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(judged.verdict.stale.found)}`
-		case "unparsed":
-			return `${judged.kill.why}: unparsed`
+		case "unloaded":
+			return `${judged.kill.why}: unloaded, ${judged.verdict.unloaded.kind}`
 		case "unjudged":
 			return `${judged.kill.why}: unjudged, ${judged.verdict.why}`
 	}
 }
 
 /**
- * What the gate must say of a kill: by the count of its original in its file, whether its mutant parses, whether the
- * check passes with no mutant where it runs, and where it runs the file. A mutant of a module that does not parse is
- * unparsed under every check and loading, never tried, though every check that loads it would go red; a mutant that
- * does not parse of a file that is no module, or of a module whose own text does not parse, is tried, and no check
- * reads either. A check that reads the ignored file passes in its checkout and fails in a
- * tree, so with workers in process its kills pass and go red written on disk, as its baseline does there. A check whose
- * child's red ends its case goes red by its run wherever it sees the bug, in process only written on disk, so its kill
- * is unjudged, never outside.
+ * What the gate must say of a kill: by the count of its original in its file, whether the check passes with no mutant
+ * where it runs, whether its mutant loads, and where it runs the file. A kill of a check that goes red with no mutant
+ * where its workers load the code is unjudged, never tried. A mutant that does not parse, does not type or does not link
+ * goes red under every other check and loading, by its checks, as a check's own process or a child it starts fails to
+ * load it, or by its run, as a check that ends where it sees f answer wrong does, and is unloaded whatever its red,
+ * never killed, outside or unjudged. A check that reads the ignored file passes in its checkout and fails in a tree, so
+ * with workers in process its kills pass and go red written on disk, as its baseline does there. A check whose child's
+ * red ends its case goes red by its run wherever it sees the bug, in process only written on disk, so its kill is
+ * unjudged, never outside.
  */
 export const expectedOf = (gate: Gate, name: KillName) => {
 	const kill = KILLS[name]
@@ -180,11 +189,12 @@ export const expectedOf = (gate: Gate, name: KillName) => {
 	if (found !== 1) {
 		return `${kill.why}: stale, found ${String(found)}`
 	}
-	if (name === "a replacement that does not parse") {
-		return `${kill.why}: unparsed`
-	}
 	if (gate.check === "broken" || (gate.check === "ignored" && gate.loading === "tree")) {
 		return `${kill.why}: unjudged, red with no mutant`
+	}
+	const unloaded = UNLOADED[name]
+	if (unloaded !== undefined) {
+		return `${kill.why}: unloaded, ${unloaded}`
 	}
 	if (gate.check === "ignored") {
 		return `${kill.why}: unjudged, red on disk with no mutant`
@@ -319,8 +329,8 @@ export const overranOf = (judged: Judged): string => {
 			return `${judged.kill.why}: outside, ${endedOf(verdict.red)}`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(verdict.stale.found)}`
-		case "unparsed":
-			return `${judged.kill.why}: unparsed`
+		case "unloaded":
+			return `${judged.kill.why}: unloaded, ${verdict.unloaded.kind}`
 		case "unjudged":
 			return `${judged.kill.why}: unjudged, ${verdict.why}, ${endedOf(verdict.red)}`
 	}

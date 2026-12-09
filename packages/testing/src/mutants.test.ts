@@ -404,7 +404,7 @@ export const elementMutants = property.explore(literalGen, {
 			file: "packages/testing/src/mutants.ts",
 			original: '\t\t\tadd("element", { start: left.end, end: right.end }, "")',
 			replacement:
-				'\t\t\tadd("element", { start: node.getStart(source), end: node.end }, "[" + Arr.join(Arr.remove(Arr.map(node.elements, (e) => source.text.slice(e.getStart(source), e.end)), index + 1), ", ") + "]")',
+				'\t\t\tadd("element", { start: node.getStart(source), end: node.end }, "[" + Arr.join(Arr.remove(Arr.map(node.elements, (e) => Str.slice(e.getStart(source), e.end)(source.text)), index + 1), ", ") + "]")',
 			why: "A later element's mutant replaces the whole literal, so a literal of n elements yields n copies of itself and a table of thousands exhausts the heap."
 		},
 		{

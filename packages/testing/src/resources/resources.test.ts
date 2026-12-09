@@ -600,7 +600,7 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 			file: "packages/testing/src/runner/run.ts",
 			original: '\t\t\t\t\t\t\tcollectedBy(cluster, "before"),\n',
 			replacement:
-				'\t\t\t\t\t\t\tEffect.scoped(Effect.flatMap(collectorOf(config, root), (alone) => collectedBy(alone, "before"))),\n',
+				'\t\t\t\t\t\t\tcollectorOf(config, root).pipe(\n\t\t\t\t\t\t\t\tEffect.flatMap(\n\t\t\t\t\t\t\t\t\tOption.match({ onNone: () => Effect.void, onSome: (alone) => collectedBy(alone, "before") })\n\t\t\t\t\t\t\t\t),\n\t\t\t\t\t\t\t\tEffect.scoped\n\t\t\t\t\t\t\t),\n',
 			why: "Each collection builds its cluster alone, as it did, so the hold the collection before the run takes ends with it and the one after the run is taken only once the run's last worker has let the family go; the property fails, every member stopping before the collection after the run."
 		},
 		{

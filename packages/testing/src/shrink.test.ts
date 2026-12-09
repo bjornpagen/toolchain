@@ -336,7 +336,7 @@ export const shrinkStopsUnjudged = property.explore(followed(unjudgedProblems, f
 		{
 			file: "packages/testing/src/shrink.ts",
 			original: '\t\t\t\tif (judged.kind === "unjudged") {',
-			replacement: "\t\t\t\tif (false) {",
+			replacement: '\t\t\t\tif (judged.kind === "unjudged" && candidates < 0) {',
 			why: "A candidate the judge could not judge is read as one that holds, so the shrink goes on past it, judging every later candidate by the same broken means (CALLERROR's write oracle: 749 candidates, each a clone of a missing template); the stopping property fails."
 		}
 	]

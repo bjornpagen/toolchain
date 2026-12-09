@@ -87,7 +87,7 @@ export const consumersRunInEveryLayout = property.exhaust(layouts, {
 			original:
 				'const toplevel = yield* Effect.map(\n\t\t\tgitOf(packageRoot, ["rev-parse", "--show-toplevel"]),\n\t\t\tResult.getSuccess\n\t\t)',
 			replacement:
-				'const toplevel = Option.some(yield* required(packageRoot, ["rev-parse", "--show-toplevel"], "no git repository"))',
+				'const toplevel = yield* Effect.asSome(\n\t\t\trequired(packageRoot, ["rev-parse", "--show-toplevel"], "no git repository")\n\t\t)',
 			why: "a package in no git repository fails its run"
 		},
 		{

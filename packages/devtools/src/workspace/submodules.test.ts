@@ -54,7 +54,7 @@ export const submoduleCheckouts = property.exhaust(checkoutTrees, {
 		{
 			file: "packages/devtools/src/workspace/submodules.ts",
 			original: "\t\t\t\t\t...(checkout.head === gitlink\n",
-			replacement: "\t\t\t\t\t...(true\n",
+			replacement: "\t\t\t\t\t...(checkout.head === gitlink || checkout.head.length >= 0\n",
 			why: "A checkout at another commit than its gitlink records passes, as every one did: a jj workspace's vendored toolchain left behind a rebased bump ran its gates on the old commit unseen; the trees whose toolchain or grizzle moved, or stayed behind a bump, fail."
 		},
 		{

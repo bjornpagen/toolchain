@@ -53,7 +53,8 @@ export const noWallClockVerdict = ruleProperty("no-wall-clock-verdict", clockCas
 	{
 		file: "packages/testing/src/oxlint/rules/no-wall-clock-verdict.ts",
 		original: "\t\t\tif (Arr.contains(LIVE_MODULES, node.source.value)) {\n",
-		replacement: "\t\t\tif (false) {\n",
+		replacement:
+			"\t\t\tif (Arr.contains(LIVE_MODULES, node.source.value) && node.specifiers.length < 0) {\n",
 		why: "An import of the live clock's readers is no read of the clock, so a module outside live.ts holds one and judges by it unseen, as explore.ts's case guard raced its case against liveSleepUntil and judged the machine (QP-GATE, 2026-11-25); the property fails."
 	},
 	{
@@ -313,7 +314,7 @@ export const noSortedComparison = ruleProperty(
 		{
 			file: "packages/testing/src/oxlint/rules/no-sorted-comparison.ts",
 			original: '\t\t\tstatement.type === "ReturnStatement" &&',
-			replacement: '\t\t\tstatement.type === "ReturnStatement" && false &&',
+			replacement: '\t\t\tstatement.type === "ReturnStatement" && body.body.length < 0 &&',
 			why: "no-sorted-comparison reads a sorting helper's block as returning no sorted value."
 		},
 		{
@@ -395,7 +396,7 @@ export const noExampleTable = ruleProperty("no-example-table", inTests(programOf
 	{
 		file: "packages/testing/src/oxlint/rules/no-example-table.ts",
 		original: "\t\t\tparent.object === node &&\n",
-		replacement: "\t\t\tfalse &&\n",
+		replacement: "\t\t\tparent.object === parent &&\n",
 		why: "An effect piped on is no body: the generator of `Effect.gen(function* () { for … }).pipe(Effect.scoped)` a test's arrow returns passes, as 28 of qti-pie's reported tables would."
 	},
 	{
@@ -408,7 +409,8 @@ export const noExampleTable = ruleProperty("no-example-table", inTests(programOf
 	{
 		file: "packages/testing/src/oxlint/rules/no-example-table.ts",
 		original: "\t\t(!Arr.contains(FUNCTIONS, node.type) &&\n",
-		replacement: "\t\t(false &&\n",
+		replacement:
+			"\t\t(Arr.contains(FUNCTIONS, node.type) && !Arr.contains(FUNCTIONS, node.type) &&\n",
 		why: "A body's declaration runs nothing: the generator of an `Effect.gen` a declaration of a test's callback runs (`const ran = Effect.runSync(Effect.gen(function* () { for … }))`) passes."
 	},
 	{

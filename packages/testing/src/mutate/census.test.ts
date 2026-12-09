@@ -154,16 +154,10 @@ export const censusOfChecks = property.explore(
 				why: "A mutant that turns a check red by its run alone, a case its pool ended, counts as its catch, so a check that ends where the product answers wrong, and never asserts it, is kept as one that caught a bug."
 			},
 			{
-				file: "packages/testing/src/mutate/kills.ts",
-				original: '\t\t: { kind: "unjudged", red, why: "red by its run" }',
-				replacement: '\t\t: { kind: "killed", red }',
-				why: "A kill that turns a check red by its run alone, a case its pool ended, is killed, so a check that ends where the product answers wrong, and never asserts it, is counted as caught by its kill."
-			},
-			{
 				file: "packages/testing/src/mutate/operators.ts",
 				original: '\t\t\t\tif (verdict.kind === "red") {',
-				replacement: "\t\t\t\tif (false) {",
-				why: "A check red with no mutant passes its coverage pass and is pursued with mutants, each of whose trials it fails for reasons of its own, so it is counted as catching."
+				replacement: '\t\t\t\tif (verdict.kind === "red" && verdict.red.kind !== "checked") {',
+				why: "A check its checks turn red with no mutant passes its coverage pass and is pursued with mutants, each of whose trials it fails for reasons of its own, so it is counted as catching."
 			}
 		]
 	}

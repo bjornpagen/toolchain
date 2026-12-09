@@ -52,7 +52,7 @@ export const landingsCarryTheirVerdicts = property.explore(landingGen, {
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original: "Effect.map(stands(one), (passed) => !passed)",
-			replacement: "Effect.map(stands(one), () => true)",
+			replacement: "Effect.as(stands(one), true)",
 			why: "A touched property is refused though its pass stands, so no landing that touches a property can ever land."
 		},
 		{

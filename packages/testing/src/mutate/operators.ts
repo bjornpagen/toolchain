@@ -6,6 +6,7 @@ import {
 	Order,
 	Path,
 	type PlatformError,
+	Result,
 	Schema,
 	type Scope
 } from "effect"
@@ -39,10 +40,12 @@ import {
 	type WitnessRun
 } from "#mutate/schedule.ts"
 import type { TreeFailed } from "#mutate/tree.ts"
-import { type TypecheckRefused, typecheckerOf } from "#mutate/typecheck.ts"
+import type { TypecheckRefused } from "#mutate/typecheck.ts"
+import { mutantCheckerOf } from "#mutate/verdict.ts"
 import type { PropertyId } from "#property.ts"
 import { fnv1a32, mix } from "#random.ts"
 import { processScratch } from "#resources/scratch.ts"
+import type { SyntaxUnread } from "#syntax.ts"
 
 /**
  * A mutation run refused to measure: an equivalent judgment names a mutant its file no longer has, a property is red
@@ -342,8 +345,9 @@ const staleOf = <O extends string>(
 }
 
 /**
- * Operator mutation, a measurement: every chosen mutant of the run's files, typed by the package's own tsconfig through
- * TypeScript 7's native compiler in one session that ends before any trial starts (a mutant with a type error is
+ * Operator mutation, a measurement: every chosen mutant of the run's files, read by the run's one checker of mutants
+ * (mutate/verdict.ts mutantCheckerOf), which parses it and types it by the package's own tsconfig through TypeScript 7's
+ * native compiler in one session that ends before any trial starts (a mutant that does not parse or has a type error is
  * invalid and runs nowhere), and each valid one run against the properties whose witnesses ran its place (the coverage
  * map), in order until one's checks go red, each mutant on workers of its own and every mutant at once across the pool.
  * A mutant no property ran is uncovered; a mutant the run's judgments call equivalent is neither typed nor run; a
@@ -363,6 +367,7 @@ export const mutationOf = <E, O extends string>(
 	| MutationRefused
 	| DumpUnread
 	| TypecheckRefused
+	| SyntaxUnread
 	| MutationSourceRefused
 	| PlatformError.PlatformError,
 	FileSystem.FileSystem | Path.Path | Scope.Scope
@@ -410,17 +415,17 @@ export const mutationOf = <E, O extends string>(
 			Arr.map(sources, (source) => source.target)
 		)
 		yield* probed(pool, run.witnesses, images, map, sources)
-		const plans = yield* typecheckerOf(run.pkg).pipe(
-			Effect.flatMap((mistyped) =>
+		const plans = yield* mutantCheckerOf(run.pkg).pipe(
+			Effect.flatMap((checker) =>
 				Effect.forEach(chosen, ({ source, mutant }) => {
 					const why = equivalentWhy.get(judgedKey(source.file, mutant.id))
 					if (why !== undefined) {
 						return Effect.succeed<Plan>({ kind: "equivalent", why })
 					}
 					const mutated: MutatedFile = { target: source.target, text: applied(mutant) }
-					return Effect.map(mistyped(mutated), (invalid): Plan => {
+					return Effect.map(checker(mutated), (checked): Plan => {
 						const covering = map.covering(source.target, mutant.start)
-						if (invalid) {
+						if (Result.isFailure(checked)) {
 							return { kind: "invalid" }
 						}
 						return Arr.isReadonlyArrayNonEmpty(covering)

@@ -183,7 +183,7 @@ export const setOfIsEqualityOfSets = property.exhaust(
 				file: "packages/testing/src/matcher.ts",
 				original: "const repeated = difference.repeatedActual.pipe(",
 				replacement:
-					"const repeated = Option.none()\n\t\t\tconst unread = difference.repeatedActual.pipe(",
+					'const repeated = Option.none<readonly [E, "actual" | "expected"]>()\n\t\t\tconst unread = difference.repeatedActual.pipe(',
 				why: "A side that repeats an element is read as the multiset it is, so [1, 1] and [1, 1] are taken for one set."
 			}
 		]
@@ -256,14 +256,14 @@ export const containerMatchersAgreeWithTheirDefinitions = property.exhaust(
 				file: "packages/testing/src/matcher.ts",
 				original: "for (const [i, e] of listOf(actual).entries()) {",
 				replacement:
-					"for (const [i] of listOf(actual).entries()) {\n\t\t\t\tconst e = listOf(actual)[0]",
+					"for (const [i] of listOf(actual).entries()) {\n\t\t\t\tconst e = Arr.getUnsafe(listOf(actual), 0)",
 				why: "each reads only the first element, so a list whose later element fails matches."
 			},
 			{
 				file: "packages/testing/src/matcher.ts",
 				original: "for (const [i, [e, m]] of Arr.zip(items, inner).entries()) {",
 				replacement:
-					"for (const [i, [, m]] of Arr.zip(items, inner).entries()) {\n\t\t\t\tconst e = items[0]",
+					"for (const [i, [, m]] of Arr.zip(items, inner).entries()) {\n\t\t\t\tconst e = Arr.getUnsafe(items, 0)",
 				why: "elementsAre holds every matcher to the first element, so an order that differs past it matches."
 			},
 			{

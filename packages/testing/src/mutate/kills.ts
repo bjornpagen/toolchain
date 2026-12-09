@@ -1,19 +1,18 @@
 import {
 	Array as Arr,
 	Effect,
-	FileSystem,
+	type FileSystem,
 	Option,
 	Order,
-	Path,
+	type Path,
 	type PlatformError,
 	Result,
-	type Scope,
-	String as Str
+	type Scope
 } from "effect"
-import { killApplied, killMissing, type KillStale } from "#mutants.ts"
+import type { KillStale } from "#mutants.ts"
 import type { Loading } from "#mutate/checkout.ts"
 import type { Images } from "#mutate/image.ts"
-import { type MutatedFile, type RealPath, realPathOf } from "#mutate/mutated.ts"
+import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
 import type { MutantPool } from "#mutate/pool.ts"
 import {
 	type Checked,
@@ -28,9 +27,10 @@ import {
 	type WitnessRun
 } from "#mutate/schedule.ts"
 import type { TreeFailed } from "#mutate/tree.ts"
-import type { RedVerdict } from "#mutate/verdict.ts"
+import type { TypecheckRefused } from "#mutate/typecheck.ts"
+import { type Loads, type MutantChecker, mutatedBy, type RedVerdict } from "#mutate/verdict.ts"
 import type { Kill, PropertyId } from "#property.ts"
-import { type SyntaxDiagnostic, syntaxDiagnosticsOf, type SyntaxUnread } from "#syntax.ts"
+import type { SyntaxUnread } from "#syntax.ts"
 
 /**
  * What a kill's trial decided. Killed: the property's checks went red with the kill applied (Checked), its workers
@@ -39,23 +39,29 @@ import { type SyntaxDiagnostic, syntaxDiagnosticsOf, type SyntaxUnread } from "#
  * property reaches the bug, which fails the gate. Outside: every witness passed with it applied in-process and its
  * checks went red with it written on disk (`red`, that red): the check runs the file in a process its workers start,
  * which their module hook never reaches, so the property needs Checkout.dir, which fails the gate. Stale: the kill's
- * original no longer stands once in its file, which fails the gate. Unparsed (`errors`, TypeScript's, in its order):
- * the kill's mutant of a module brings syntax errors its file's own text does not (unparsedOf), so no process loads it
- * and it is no defect anyone could commit; it is never tried, which fails the gate. Unjudged (`red` and `why`, Unjudged): the property
+ * original no longer stands once in its file, which fails the gate. Unjudged (`red` and `why`, Unjudged): the property
  * goes red with no mutant at all, on the same image and workers (its baseline's red), or its trial went red by its run
  * and not its checks (its own red), so its witnesses going red says nothing about the kill, which fails the gate.
- * Killed and unjudged are a red trial's verdicts (mutate/verdict.ts RedVerdict), as every runner of kill trials states
- * them.
+ * Unloaded (`red` and `unloaded`, Unloaded): its trial went red, in process or on disk, and its mutant loads nowhere,
+ * since it does not parse or does not type (the run's MutantChecker), so the red is its load's and says nothing of the
+ * kill, which fails the gate. Killed, unjudged and unloaded are a red trial's verdicts (mutate/verdict.ts RedVerdict),
+ * as every runner of kill trials states them.
  */
 type KillVerdict =
 	| RedVerdict<Checked, Red>
 	| Readonly<{ kind: "survived" }>
 	| Readonly<{ kind: "outside"; red: Checked }>
 	| Readonly<{ kind: "stale"; stale: KillStale }>
-	| Readonly<{ kind: "unparsed"; errors: Arr.NonEmptyReadonlyArray<SyntaxDiagnostic> }>
 
-/** The verdict of a kill no trial tries: stale, or unparsed. */
-type Untried = Extract<KillVerdict, Readonly<{ kind: "stale" | "unparsed" }>>
+/** The verdict of a kill no trial tries: stale. */
+type Untried = Extract<KillVerdict, Readonly<{ kind: "stale" }>>
+
+/**
+ * Why a kill gate judges nothing, its pool's failures (`E`) aside: a worker tree not made, a file not read, or the
+ * run's one checker of mutants refusing a red trial's mutant (a native compiler that did not start, a file no tsconfig
+ * holds, a text the parser could not read).
+ */
+type Judgeless<E> = E | TreeFailed | PlatformError.PlatformError | SyntaxUnread | TypecheckRefused
 
 /** One kill of one property, judged. */
 export type Judged = Readonly<{ property: PropertyId; kill: Kill; verdict: KillVerdict }>
@@ -67,76 +73,52 @@ export type Judged = Readonly<{ property: PropertyId; kill: Kill; verdict: KillV
  */
 type KillStage = "baseline" | "kill" | "on disk"
 
-/** The extensions of a module: a file Node loads as JavaScript or TypeScript, and a .d.ts, which TypeScript reads as one. */
-const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const
-
 /**
- * The syntax errors TypeScript's parser finds in `text`, the mutant of `target` whose own text is `own`, that make it a
- * module no process loads: every one, where `target` is a module and the parser finds none in `own`; none where it
- * finds one in `own` too (a module the repository reads as text and loads nowhere, whose mutant its trial judges), or
- * where `target` is no module (a script, a query, a document, which the parser does not read). A trial of a mutant that
- * does not parse goes red wherever it loads it, and where the load is a check's own (a child process the check starts,
- * a check of the whole run, a need whose open imports it, a dynamic import) its failing is the check's red, which read
- * as killed (N-CLIGEN-EMIT and N-THEORY, 2026-12-09); a worker's own load failing is a red by its run, unjudged.
- */
-const unparsedOf = (target: RealPath, own: string, text: string) =>
-	Arr.some(MODULE_EXTENSIONS, (extension) => Str.endsWith(extension)(target))
-		? Effect.flatMap(syntaxDiagnosticsOf(target, text), (errors) =>
-				Arr.isReadonlyArrayNonEmpty(errors)
-					? Effect.map(syntaxDiagnosticsOf(target, own), (owned) =>
-							Arr.isReadonlyArrayNonEmpty(owned) ? Option.none() : Option.some(errors)
-						)
-					: Effect.succeedNone
-			)
-		: Effect.succeedNone
-
-/**
- * The mutant a kill makes of its file in the checkout, with the file's own text, or why no trial tries it: stale, its
- * file not there or its original not standing once in it, or unparsed (unparsedOf).
+ * The mutant a kill makes of its file in the checkout, or why no trial tries it: stale, its file not there or its
+ * original not standing once in it (mutate/verdict.ts mutatedBy, a consumer's own trials' door as well).
  */
 const appliedIn = (checkout: RealPath, kill: Kill) =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const path = yield* Path.Path
-		const target = yield* realPathOf(path.join(checkout, kill.file))
-		const own = yield* fs.readFileString(target)
-		return { target, own }
-	}).pipe(
-		Effect.option,
-		Effect.flatMap((read): Effect.Effect<Result.Result<MutatedFile, Untried>, SyntaxUnread> =>
-			Option.match(read, {
-				onNone: () => Effect.succeed(Result.fail({ kind: "stale", stale: killMissing(kill) })),
-				onSome: ({ target, own }) =>
-					Result.match(killApplied(kill, own), {
-						onFailure: (stale) => Effect.succeed(Result.fail({ kind: "stale", stale })),
-						onSuccess: (text) =>
-							Effect.map(
-								unparsedOf(target, own, text),
-								Option.match({
-									onNone: () => Result.succeed({ target, text }),
-									onSome: (errors) => Result.fail({ kind: "unparsed", errors })
-								})
-							)
-					})
-			})
-		)
+	Effect.map(
+		mutatedBy(checkout, kill),
+		Result.mapError((stale): Untried => ({ kind: "stale", stale }))
 	)
 
 /**
- * A kill's verdict once its trial went red (`red`): killed when its property's checks went red, and else unjudged, red
- * by its run, for a red its bound, its workers or the machine's load brought about says nothing of the kill.
+ * A red trial's verdict (`red`, in process or on disk) of the mutant `mutated`: unloaded when the checker finds it
+ * loads nowhere, whatever the red, which is then its load's; else what `loaded` makes of it, with the checker's word.
  */
-const judgedRed = (red: Red): KillVerdict =>
+const unlessUnloaded = <X>(
+	checker: MutantChecker,
+	mutated: MutatedFile,
+	red: Red,
+	loaded: (loads: Loads) => Effect.Effect<KillVerdict, X>
+) =>
+	Effect.flatMap(
+		checker(mutated),
+		Result.match({
+			onFailure: (unloaded) => Effect.succeed<KillVerdict>({ kind: "unloaded", red, unloaded }),
+			onSuccess: loaded
+		})
+	)
+
+/**
+ * A kill's verdict once its trial went red (`red`) and its mutant loads: killed when its property's checks went red, and
+ * else unjudged, red by its run, for a red its bound, its workers or the machine's load brought about says nothing of
+ * the kill.
+ */
+const judgedRed = (red: Red, loads: Loads): KillVerdict =>
 	red.kind === "checked"
-		? { kind: "killed", red }
+		? { kind: "killed", red, loads }
 		: { kind: "unjudged", red, why: "red by its run" }
 
 /**
  * The kill gate: every kill of every subject applied to its file in the checkout (killApplied), and the subject's
  * witnesses run with it on workers that serve that mutant alone, every kill at once across the pool (trialsOn). A kill
- * passes when the witnesses' checks go red (Checked); a surviving, outside, stale, unparsed or unjudged kill fails. A kill
- * whose mutant of a module does not parse (unparsedOf) is never tried: whatever red its trial showed would be its
- * module's load failing, not a check catching a bug anyone could commit. A survivor on
+ * passes when the witnesses' checks go red (Checked) and `checker`, the run's one checker of mutants, finds its mutant
+ * loads; a surviving, outside, stale, unloaded or unjudged kill fails. A kill whose trial went red, in process or on
+ * disk, of a mutant that does not parse or does not type is unloaded: whatever red its trial showed may be its load
+ * failing, not a check catching a bug anyone could commit. Only a red trial's mutant is checked, since a survivor fails
+ * either way, which keeps the checker's one session off the trials' path. A survivor on
  * workers that load the code in-process is tried again with the kill written on disk, on fresh workers of its tree, to
  * say whether a check that runs the file in a process its workers start would catch it (survivedOf). First, each
  * subject's baseline runs its witnesses on its image with no mutant: a subject red there has every kill unjudged, and
@@ -151,10 +133,11 @@ export const killsOf = <E>(
 	run: WitnessRun,
 	checkout: RealPath,
 	images: Images,
+	checker: MutantChecker,
 	subjects: ReadonlyArray<Subject>
 ): Effect.Effect<
 	ReadonlyArray<Judged>,
-	E | TreeFailed | PlatformError.PlatformError | SyntaxUnread,
+	Judgeless<E>,
 	FileSystem.FileSystem | Path.Path | Scope.Scope
 > =>
 	Effect.gen(function* () {
@@ -199,12 +182,13 @@ export const killsOf = <E>(
 		/**
 		 * A kill its witnesses survived as its workers load the code: survived where they load it from a tree, the
 		 * mutant written on disk; where they load it in-process, the kill written on disk too, so a check that runs
-		 * the file in a process the workers start sees it: survived when the witnesses pass there as well, outside
-		 * when their checks go red there and they pass on disk with no mutant, unjudged when they go red on disk with
-		 * no mutant too, the tree missing what the check reads, and unjudged when they go red there by their run.
+		 * the file in a process the workers start sees it: survived when the witnesses pass there as well, unloaded
+		 * when they go red there and its mutant loads nowhere, outside when their checks go red there and they pass on
+		 * disk with no mutant, unjudged when they go red on disk with no mutant too, the tree missing what the check
+		 * reads, and unjudged when they go red there by their run.
 		 */
 		const survivedOf = (
-			staged: Staged<E | TreeFailed, KillStage>,
+			staged: Staged<Judgeless<E>, KillStage>,
 			subject: Subject,
 			mutated: MutatedFile
 		) => {
@@ -224,23 +208,25 @@ export const killsOf = <E>(
 								return Effect.succeed<KillVerdict>({ kind: "survived" })
 							}
 							const { red } = onDisk
-							return red.kind === "checked"
-								? Effect.map(staged(baselineOf(subject, "tree")), (baseline): KillVerdict =>
-										baseline.kind === "green"
-											? { kind: "outside", red }
-											: { kind: "unjudged", red: baseline.red, why: "red on disk with no mutant" }
-									)
-								: Effect.succeed<KillVerdict>({ kind: "unjudged", red, why: "red by its run" })
+							return unlessUnloaded(checker, mutated, red, () =>
+								red.kind === "checked"
+									? Effect.map(staged(baselineOf(subject, "tree")), (baseline): KillVerdict =>
+											baseline.kind === "green"
+												? { kind: "outside", red }
+												: { kind: "unjudged", red: baseline.red, why: "red on disk with no mutant" }
+										)
+									: Effect.succeed<KillVerdict>({ kind: "unjudged", red, why: "red by its run" })
+							)
 						}
 					)
 			}
 		}
-		const verdicts = yield* judgingsOn<E | TreeFailed, KillStage, KillVerdict>(
+		const verdicts = yield* judgingsOn<Judgeless<E>, KillStage, KillVerdict>(
 			pool,
 			run,
 			Arr.map(
 				tryable,
-				({ subject, mutated }): Judging<E | TreeFailed, KillStage, KillVerdict> =>
+				({ subject, mutated }): Judging<Judgeless<E>, KillStage, KillVerdict> =>
 					(staged) =>
 						Effect.flatMap(
 							staged({
@@ -251,7 +237,9 @@ export const killsOf = <E>(
 							}),
 							(killed) =>
 								killed.kind === "red"
-									? Effect.succeed(judgedRed(killed.red))
+									? unlessUnloaded(checker, mutated, killed.red, (loads) =>
+											Effect.succeed(judgedRed(killed.red, loads))
+										)
 									: survivedOf(staged, subject, mutated)
 						)
 			),

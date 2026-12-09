@@ -33,7 +33,8 @@ import {
 	type WitnessRun
 } from "#mutate/schedule.ts"
 import type { TreeFailed } from "#mutate/tree.ts"
-import { typecheckerOf } from "#mutate/typecheck.ts"
+import type { TypecheckRefused } from "#mutate/typecheck.ts"
+import { mutantCheckerOf } from "#mutate/verdict.ts"
 import { type Kill, type PropertyId, withKills } from "#property.ts"
 import { fnv1a32, mix } from "#random.ts"
 import type { EditVerdicts, KillVerdicts } from "#runner/affected.ts"
@@ -203,12 +204,14 @@ export const censusOf = <E, O extends string>(
 	| MutationSourceRefused
 	| VerdictCacheUnusable
 	| SyntaxUnread
+	| TypecheckRefused
 	| PlatformError.PlatformError,
 	FileSystem.FileSystem | Path.Path | Scope.Scope | Digest.Digest | ModuleSyntax
 > =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const path = yield* Path.Path
+		const checker = yield* mutantCheckerOf(run.pkg)
 		const productKills = (subject: Subject) =>
 			Arr.filter(subject.property.kills, (kill) => run.product(kill.file))
 		const { fresh, cached } = yield* run.kills.split(
@@ -217,7 +220,7 @@ export const censusOf = <E, O extends string>(
 				property: withKills(subject.property, productKills(subject))
 			}))
 		)
-		const judged = yield* killsOf(pool, run.witnesses, run.checkout, images, fresh)
+		const judged = yield* killsOf(pool, run.witnesses, run.checkout, images, checker, fresh)
 		yield* run.kills.record(judged)
 		const killedBy = (id: PropertyId): ReadonlyArray<Kill> => [
 			...Arr.flatMap(cached, (one) => (one.property === id ? [one.kill] : [])),
@@ -368,7 +371,6 @@ export const censusOf = <E, O extends string>(
 				untyped: Option.none()
 			}
 		})
-		const mistyped = yield* typecheckerOf(run.pkg)
 		const settledFound = (pursuit: Pursuit) =>
 			Option.isSome(pursuit.found) && pursuit.flying === 0
 				? run.settled(
@@ -400,14 +402,14 @@ export const censusOf = <E, O extends string>(
 				if (verdict?.kind !== "red" || verdict.red.kind !== "checked") {
 					return
 				}
-				const typed = yield* Effect.result(mistyped(faced.mutated))
+				const typed = yield* Effect.result(checker(faced.mutated))
 				if (Result.isFailure(typed)) {
 					pursuit.untyped = Option.some(
 						`the mutants of ${faced.mutant.file} could not be typed: ${typed.failure.message}`
 					)
 					return
 				}
-				if (!typed.success) {
+				if (Result.isSuccess(typed.success)) {
 					if (Option.isSome(edit)) {
 						yield* run.edits.record(pursuit.subject.id, edit.value, true)
 					}

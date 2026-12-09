@@ -59,12 +59,6 @@ export const aRunOfNoTestFails = property.exhaust(runs, {
 			original: "\t\t\tpassWithNoTests: false,\n",
 			replacement: "\t\t\tpassWithNoTests: true,\n",
 			why: "A run whose include matches no file passes; the property fails."
-		},
-		{
-			file: "packages/testing/src/runner/run.ts",
-			original: "\t\tif (!Arr.isReadonlyArrayNonEmpty(discovered)) {\n",
-			replacement: "\t\tif (discovered.length < 0) {\n",
-			why: "A runner config whose include holds no property loads, so `run` runs none and exits 0; the property fails."
 		}
 	]
 })

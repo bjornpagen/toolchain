@@ -29,8 +29,8 @@ export const rebasedFiles = property.explore(rebasingGen, {
 	kills: [
 		{
 			file: "packages/testing/src/mutate/pool.ts",
-			original: "\t\tif (file === checkout) {\n\t\t\treturn root\n\t\t}\n",
-			replacement: "",
+			original: "\t\tif (file === checkout) {",
+			replacement: "\t\tif (file === checkout && root === checkout) {",
 			why: "A package whose root is the checkout keeps the checkout's root, so a tree's workers load the checkout's test.config.ts (grizzle's kills of properties that need Checkout.dir)."
 		},
 		{

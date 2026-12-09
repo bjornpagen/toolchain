@@ -531,7 +531,7 @@ export const alphabets = property.exhaust(finite(firstLetters), {
 		{
 			file: "packages/testing/src/gen.ts",
 			original: "\t\treturn [Arr.getUnsafe(letters, kept), ...others]",
-			replacement: "\t\treturn [...others, Arr.getUnsafe(letters, kept)]",
+			replacement: "\t\treturn Arr.append(others, Arr.getUnsafe(letters, kept))",
 			why: "alphabet puts its kept letter last, after the others, so the letters after the first leave their order; the alphabet exhaustion fails."
 		}
 	]
@@ -583,7 +583,7 @@ export const cloneTwins = property.explore(cloneCase, {
 		{
 			file: "packages/testing/src/gen.ts",
 			original: "\t\t\ttwins.push(generator(replayed))",
-			replacement: "\t\t\tgenerator(replayed)\n\t\t\ttwins.push(Arr.headNonEmpty(twins))",
+			replacement: "\t\t\ttwins.push(Arr.getUnsafe(twins, 0))",
 			why: "clone hands out the first twin again for every other, so the twins share their objects; the clone property fails."
 		}
 	]
@@ -1021,7 +1021,7 @@ export const lswShrink = property.explore(seeds, {
 		{
 			file: "packages/testing/src/shrink.ts",
 			original: "\t\t\tif (cursor.cursor < 0) {",
-			replacement: "\t\t\tif (true) {",
+			replacement: "\t\t\tif (cursor.cursor < best.items.length) {",
 			why: "The shrinker never deletes an item, so a list failing for its wild value keeps the live value before it; the lsw shrink property fails."
 		}
 	]

@@ -198,7 +198,7 @@ export const treeIsWhatGitRecords = property.exhaust(checkouts, {
 		{
 			file: "packages/devtools/src/workspace/vendoring.ts",
 			original: "\tif (Result.isSuccess(link)) {\n",
-			replacement: "\tif (false) {\n",
+			replacement: "\tif (Result.isSuccess(link) && file.length < 0) {\n",
 			why: "A symbolic link added to a dest is hashed as its target's bytes at 100644, not as git records a link; the checkouts adding one fail."
 		},
 		{

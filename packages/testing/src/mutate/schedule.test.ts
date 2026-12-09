@@ -175,13 +175,6 @@ export const scheduledTrials = property.explore(scheduleGen, {
 		},
 		{
 			file: "packages/testing/src/mutate/schedule.ts",
-			original: '\t\tcase "misused":\n\t\t\treturn { kind: "checked", finding }',
-			replacement:
-				'\t\tcase "misused":\n\t\tcase "lost":\n\t\t\treturn { kind: "checked", finding }',
-			why: "A case lost with its worker reads as the checks' red, so a worker ended for time kills its mutant, as a red by its run must never."
-		},
-		{
-			file: "packages/testing/src/mutate/schedule.ts",
 			original: 'verdict.kind === "red" && verdict.red.kind === "checked"',
 			replacement: 'verdict.kind === "red"',
 			why: "A red by its run stops its trial, so a later property's checks never run on the mutant and a kill that they would make is left unjudged."

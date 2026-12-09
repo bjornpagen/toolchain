@@ -71,7 +71,7 @@ export const agreesBySide = property.explore(agreements, {
 			file: "packages/testing/src/oracle.ts",
 			original: "const repeated = difference.repeatedActual.pipe(",
 			replacement:
-				"const repeated = Option.none()\n\t\tconst unread = difference.repeatedActual.pipe(",
+				'const repeated = Option.none<readonly ["left" | "right", A]>()\n\t\tconst unread = difference.repeatedActual.pipe(',
 			why: "Two sides repeating an item alike agree as a set; the agree property fails."
 		},
 		{

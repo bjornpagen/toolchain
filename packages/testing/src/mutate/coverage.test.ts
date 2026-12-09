@@ -108,7 +108,7 @@ export const ranSpans = property.explore(
 			{
 				file: "packages/testing/src/mutate/coverage.ts",
 				original: "\t\tif (last?.end === start) {",
-				replacement: "\t\tif (last?.end === start && false) {",
+				replacement: "\t\tif (last?.end === start && end < start) {",
 				why: "Adjacent spans that ran are never merged, so the spans are not maximal."
 			}
 		]

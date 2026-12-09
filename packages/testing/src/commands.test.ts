@@ -186,8 +186,8 @@ export const verdicts = property.explore(
 			{
 				file: "packages/testing/src/commands.ts",
 				original: "\t\tif (predicted !== answered) {",
-				replacement: '\t\tif (predicted.split(" ")[0] !== answered.split(" ")[0]) {',
-				why: "A step's answer is held against its prediction by its command alone, so a system that answers otherwise than its model passes."
+				replacement: "\t\tif (stepFeature<P, V>(command, answer) !== answered) {",
+				why: "A step's answer is held against itself, never its prediction, so a system that answers otherwise than its model passes."
 			}
 		]
 	}
@@ -388,8 +388,8 @@ export const inapplicableRefused = property.explore(anyProgram, {
 	kills: [
 		{
 			file: "packages/testing/src/commands.ts",
-			original: `\t\tif (!machine.commands[command].applies(model)) {\n\t\t\treturn yield* StepInapplicable.make({\n\t\t\t\tat,\n\t\t\t\tcommand,\n\t\t\t\tmessage: \`step \${at} runs \${command}, which the model does not allow in its state there\`\n\t\t\t})\n\t\t}\n`,
-			replacement: "",
+			original: "\t\tif (!machine.commands[command].applies(model)) {",
+			replacement: "\t\tif (!machine.commands[command].applies(model) && at < 0) {",
 			why: "A step its model does not allow there runs instead of refusing the program at it."
 		}
 	]
