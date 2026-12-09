@@ -32,7 +32,8 @@ export type Stage<E, L> = Readonly<{
 /**
  * A trial: one mutant (or probe, or coverage pass) against properties, in stages run in order on fresh workers of each
  * stage's image until a property goes red: a mutant's stages are the ways its properties load the repository's code
- * (checkout.ts Loading), and a kill's are its mutant and then its file's probe.
+ * (checkout.ts Loading), and a kill's are its mutant and then, a survivor on workers that load the code in-process, its
+ * mutant written on disk.
  */
 export type Trial<E, L> = Arr.NonEmptyReadonlyArray<Stage<E, L>>
 
@@ -136,7 +137,7 @@ const trialOn = <E, L>(
  * How a trial runs one of its stages: on fresh workers of the stage's image, a lease of the trial's own width for the
  * stage's scope, which no other stage's case ever runs on, to the first of its properties to go red, or green.
  */
-type Staged<E, L> = (stage: Stage<E, L>) => Effect.Effect<TrialVerdict<L>, E>
+export type Staged<E, L> = (stage: Stage<E, L>) => Effect.Effect<TrialVerdict<L>, E>
 
 /**
  * A trial that decides its own stages: given how it runs one (Staged), it runs the stages it decides, one after

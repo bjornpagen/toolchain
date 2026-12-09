@@ -10,14 +10,16 @@ import {
 	type Scope
 } from "effect"
 import { killApplied, killMissing, type KillStale } from "#mutants.ts"
+import type { Loading } from "#mutate/checkout.ts"
 import type { Images } from "#mutate/image.ts"
-import { type MutatedFile, probeOf, type RealPath, realPathOf } from "#mutate/mutated.ts"
+import { type MutatedFile, type RealPath, realPathOf } from "#mutate/mutated.ts"
 import type { MutantPool } from "#mutate/pool.ts"
 import {
 	type Judging,
 	judgingsOn,
 	type Red,
 	type Stage,
+	type Staged,
 	type Subject,
 	type Trial,
 	type TrialVerdict,
@@ -30,28 +32,32 @@ import type { Kill, PropertyId } from "#property.ts"
 import { findingLines, headlineOf } from "#runner/report.ts"
 
 /**
- * What a kill's trial decided. Killed: the property's witnesses went red with the kill applied, and the gate passes it.
- * Survived: every witness passed, which fails the gate; `loaded` says whether the property's workers loaded the
- * mutated text at all (the file's probe, a mutant that throws as the module loads, went red), so a property that runs
- * the file only in a child process without needing Checkout.dir is told apart from one that runs it and misses the bug.
- * Stale: the kill's original no longer stands once in its file, which fails the gate. Unjudged: the property goes red
- * with no mutant at all, on the same image and workers (`red`, its baseline's, and `why`, Unjudged), so its witnesses
- * going red with the kill applied says nothing about the kill, which fails the gate. Killed and unjudged are a red
- * trial's verdicts (mutate/verdict.ts RedVerdict), as every runner of kill trials states them.
+ * What a kill's trial decided. Killed: the property's witnesses went red with the kill applied, its workers loading the
+ * code as the property's needs say (its Loading), and the gate passes it. Survived: every witness passed with it
+ * applied, and with it written on disk too where the workers load the code in-process, so no check of the property
+ * reaches the bug, which fails the gate. Outside: every witness passed with it applied in-process and went red with it
+ * written on disk (`red`, that red): the check runs the file in a process its workers start, which their module hook
+ * never reaches, so the property needs Checkout.dir, which fails the gate. Stale: the kill's original no longer stands
+ * once in its file, which fails the gate. Unjudged: the property goes red with no mutant at all, on the same image and
+ * workers (`red`, its baseline's, and `why`, Unjudged), so its witnesses going red with the kill applied says nothing
+ * about the kill, which fails the gate. Killed and unjudged are a red trial's verdicts (mutate/verdict.ts RedVerdict),
+ * as every runner of kill trials states them.
  */
 type KillVerdict =
 	| RedVerdict<Red>
-	| Readonly<{ kind: "survived"; loaded: boolean }>
+	| Readonly<{ kind: "survived" }>
+	| Readonly<{ kind: "outside"; red: Red }>
 	| Readonly<{ kind: "stale"; stale: KillStale }>
 
 /** One kill of one property, judged. */
 export type Judged = Readonly<{ property: PropertyId; kill: Kill; verdict: KillVerdict }>
 
 /**
- * The stages of a kill's judging: its property's baseline, with no mutant; the kill applied; then, when the kill
- * survives, its file's probe, or, when the pool ended the kill's worker past its bound, the baseline again.
+ * The stages of a kill's judging: its property's baseline, with no mutant; the kill applied; then, when the pool ended
+ * the kill's worker past its bound, the baseline again; or, when the kill survives on workers that load the code
+ * in-process, the kill written on disk, and, when that goes red, the baseline on disk.
  */
-type KillStage = "baseline" | "kill" | "probe"
+type KillStage = "baseline" | "kill" | "on disk"
 
 /** The mutant a kill makes of its file in the checkout, with the file's own text; a file not there is stale. */
 const appliedIn = (checkout: RealPath, kill: Kill) =>
@@ -63,36 +69,14 @@ const appliedIn = (checkout: RealPath, kill: Kill) =>
 		return { target, own }
 	}).pipe(
 		Effect.option,
-		Effect.map(
-			(
-				read
-			): Result.Result<
-				Readonly<{
-					mutated: MutatedFile
-					probe: MutatedFile
-				}>,
-				KillStale
-			> =>
-				Option.match(read, {
-					onNone: () => Result.fail(killMissing(kill)),
-					onSome: ({ target, own }) =>
-						Result.map(killApplied(kill, own), (text) => ({
-							mutated: { target, text },
-							probe: probeOf(target, own)
-						}))
-				})
+		Effect.map((read): Result.Result<MutatedFile, KillStale> =>
+			Option.match(read, {
+				onNone: () => Result.fail(killMissing(kill)),
+				onSome: ({ target, own }) =>
+					Result.map(killApplied(kill, own), (text) => ({ target, text }))
+			})
 		)
 	)
-
-/** A surviving kill's verdict from its probe's: loaded when the probe, a mutant that throws as it loads, went red. */
-const survivorOf = (probed: TrialVerdict<KillStage>): KillVerdict => {
-	switch (probed.kind) {
-		case "green":
-			return { kind: "survived", loaded: false }
-		case "red":
-			return { kind: "survived", loaded: true }
-	}
-}
 
 /**
  * Whether a red is the pool's ending its worker past its bound (protocol.ts LostBy), which the machine's load can bring
@@ -117,8 +101,9 @@ export const redText = (red: Red): string =>
 /**
  * The kill gate: every kill of every subject applied to its file in the checkout (killApplied), and the subject's
  * witnesses run with it on workers that serve that mutant alone, every kill at once across the pool (trialsOn). A kill
- * passes when the witnesses go red; a surviving or stale kill fails. A survivor's trial goes on to its file's probe on
- * fresh workers, to say whether the property's workers loaded the mutant at all. First, each subject's baseline runs
+ * passes when the witnesses go red; a surviving, outside or stale kill fails. A survivor on workers that load the code
+ * in-process is tried again with the kill written on disk, on fresh workers of its tree, to say whether a check that
+ * runs the file in a process its workers start would catch it (survivedOf). First, each subject's baseline runs
  * its witnesses on its image with no mutant: a subject red there has every kill unjudged, and none of its kills is
  * tried. A kill whose witnesses go red only because the pool ended their worker past its bound (protocol.ts LostBy) has
  * its subject's baseline run again at once, on a lease as wide under the same bound (the mutator's leases bound each
@@ -148,20 +133,22 @@ export const killsOf = <E>(
 			{ concurrency: "unbounded" }
 		)
 		const live = Arr.flatMap(applied, ({ at, subject, kill, mutant }) =>
-			Result.isSuccess(mutant) ? [{ at, subject, kill, ...mutant.success }] : []
+			Result.isSuccess(mutant) ? [{ at, subject, kill, mutated: mutant.success }] : []
 		)
 		const judging: ReadonlyArray<Subject> = [
 			...new Map(Arr.map(live, ({ subject }) => [subject.id, subject] as const)).values()
 		]
-		const baselineOf = (subject: Subject): Stage<TreeFailed, KillStage> => ({
-			image: images.open(subject.loading, Option.none()),
+		const baselineOf = (subject: Subject, loading: Loading): Stage<TreeFailed, KillStage> => ({
+			image: images.open(loading, Option.none()),
 			properties: [subject],
 			label: "baseline"
 		})
 		const baselines = yield* trialsOn<E | TreeFailed, KillStage>(
 			pool,
 			run,
-			Arr.map(judging, (subject): Trial<TreeFailed, KillStage> => [baselineOf(subject)]),
+			Arr.map(judging, (subject): Trial<TreeFailed, KillStage> => [
+				baselineOf(subject, subject.loading)
+			]),
 			"spread"
 		)
 		const baselineRed: ReadonlyMap<PropertyId, Red> = new Map(
@@ -173,12 +160,45 @@ export const killsOf = <E>(
 			const red = baselineRed.get(one.subject.id)
 			return red === undefined ? Result.succeed(one) : Result.fail({ ...one, red })
 		})
+		/**
+		 * A kill its witnesses survived as its workers load the code: survived where they load it from a tree, the
+		 * mutant written on disk; where they load it in-process, the kill written on disk too, so a check that runs
+		 * the file in a process the workers start sees it: survived when the witnesses pass there as well, outside
+		 * when they go red there and pass on disk with no mutant, and unjudged when they go red on disk with no mutant
+		 * too, the tree missing what the check reads.
+		 */
+		const survivedOf = (
+			staged: Staged<E | TreeFailed, KillStage>,
+			subject: Subject,
+			mutated: MutatedFile
+		) => {
+			switch (subject.loading) {
+				case "tree":
+					return Effect.succeed<KillVerdict>({ kind: "survived" })
+				case "in-process":
+					return Effect.flatMap(
+						staged({
+							image: images.open("tree", Option.some(mutated)),
+							properties: [subject],
+							label: "on disk"
+						}),
+						(onDisk) =>
+							onDisk.kind === "green"
+								? Effect.succeed<KillVerdict>({ kind: "survived" })
+								: Effect.map(staged(baselineOf(subject, "tree")), (baseline): KillVerdict =>
+										baseline.kind === "green"
+											? { kind: "outside", red: onDisk.red }
+											: { kind: "unjudged", red: baseline.red, why: "red on disk with no mutant" }
+									)
+					)
+			}
+		}
 		const verdicts = yield* judgingsOn<E | TreeFailed, KillStage, KillVerdict>(
 			pool,
 			run,
 			Arr.map(
 				tryable,
-				({ subject, mutated, probe }): Judging<E | TreeFailed, KillStage, KillVerdict> =>
+				({ subject, mutated }): Judging<E | TreeFailed, KillStage, KillVerdict> =>
 					(staged) =>
 						Effect.flatMap(
 							staged({
@@ -191,16 +211,9 @@ export const killsOf = <E>(
 									? verdictOfRed(
 											killed.red,
 											overran(killed.red),
-											Effect.map(staged(baselineOf(subject)), redOfTrial)
+											Effect.map(staged(baselineOf(subject, subject.loading)), redOfTrial)
 										)
-									: Effect.map(
-											staged({
-												image: images.open(subject.loading, Option.some(probe)),
-												properties: [subject],
-												label: "probe"
-											}),
-											survivorOf
-										)
+									: survivedOf(staged, subject, mutated)
 						)
 			),
 			"spread"

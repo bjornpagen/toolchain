@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Path, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Path, String as Str } from "effect"
 import type { Loading } from "#mutate/checkout.ts"
 import { type Judged, redText } from "#mutate/kills.ts"
 import { type RealPath, realPathOf } from "#mutate/mutated.ts"
@@ -45,12 +45,17 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 }
 
 /**
- * How a property's check runs the file: in its own process, or in a child process it starts; or a check that goes red
- * with no mutant at all (a property the run cannot judge, as one whose need the run's width cannot serve).
+ * How a property's check runs the file: in its own process; in a child process it starts; in its own process for what
+ * it shows and in a child for what it asserts, so its workers load the file and its assertion never sees what they
+ * load; or in a child, reading a file git ignores, which a worker tree lacks. Or a check that goes red with no mutant
+ * at all (a property the run cannot judge, as one whose need the run's width cannot serve).
  */
-export const CHECKS = ["direct", "child", "broken"] as const
+export const CHECKS = ["direct", "child", "both", "ignored", "broken"] as const
 
 type CheckKind = (typeof CHECKS)[number]
+
+/** How a case's workers load the code: in-process, or from a tree. */
+export const LOADINGS = ["in-process", "tree"] as const satisfies ReadonlyArray<Loading>
 
 /** A case: the property's check, how its workers load the code, and its kills. */
 export type Gate = Readonly<{
@@ -59,17 +64,36 @@ export type Gate = Readonly<{
 	kills: readonly [KillName, ...ReadonlyArray<KillName>]
 }>
 
-/** The checkout: the target, a check that imports it, and one that runs it in a child process. */
+/**
+ * Where a bug meets a check: each check under each loading, a situation of the gate's property, reached by a case with
+ * a bug among its kills, so each verdict expectedOf gives a kill that applies and changes what f returns is a witness's.
+ */
+export const PLACES = Arr.flatMap(CHECKS, (check) =>
+	Arr.map(LOADINGS, (loading) => `a bug, ${check}, ${loading}` as const)
+)
+
+/** The place a case's bug meets its check, when a bug is among its kills (PLACES). */
+export const placesMet = (gate: Gate) =>
+	Arr.contains(gate.kills, "a bug") ? [`a bug, ${gate.check}, ${gate.loading}` as const] : []
+
+/** A check's lines that run the file in a child process and print green when it printed f(1). */
+const CHILD = `import { spawnSync } from "node:child_process"\nconst ran = spawnSync(process.execPath, ["src/run-f.ts"], { encoding: "utf8" })\nconsole.log(ran.status === 0 && ran.stdout.trim() === "2" ? "green" : "red")\n`
+
+/**
+ * The checkout: the target, a check of each kind (CHECKS), and a file git ignores (local.txt), which its committed
+ * checkout holds and a worker tree, every file git shows, lacks.
+ */
 const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	["package.json", `{"type":"module"}`],
+	[".gitignore", "local.txt\n"],
+	["local.txt", "local\n"],
 	[TARGET, TARGET_TEXT],
 	["src/run-f.ts", `import { f } from "./f.ts"\nconsole.log(f(1))\n`],
 	["direct.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 2 ? "green" : "red")\n`],
 	["broken.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 3 ? "green" : "red")\n`],
-	[
-		"child.ts",
-		`import { spawnSync } from "node:child_process"\nconst ran = spawnSync(process.execPath, ["src/run-f.ts"], { encoding: "utf8" })\nconsole.log(ran.status === 0 && ran.stdout.trim() === "2" ? "green" : "red")\n`
-	]
+	["child.ts", CHILD],
+	["both.ts", `import { f } from "./src/f.ts"\nconsole.error(f(1))\n${CHILD}`],
+	["ignored.ts", `import { readFileSync } from "node:fs"\nreadFileSync("local.txt")\n${CHILD}`]
 ]
 
 /** A judged kill, as the gate reports it. */
@@ -78,29 +102,39 @@ export const reportOf = (judged: Judged) => {
 		case "killed":
 			return `${judged.kill.why}: killed`
 		case "survived":
-			return `${judged.kill.why}: survived, ${judged.verdict.loaded ? "loaded" : "never loaded"}`
+			return `${judged.kill.why}: survived`
+		case "outside":
+			return `${judged.kill.why}: outside`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(judged.verdict.stale.found)}`
 		case "unjudged":
-			return `${judged.kill.why}: unjudged`
+			return `${judged.kill.why}: unjudged, ${judged.verdict.why}`
 	}
 }
 
-/** What the gate must say of a kill: by the count of its original in its file, and where the check runs it. */
+/**
+ * What the gate must say of a kill: by the count of its original in its file, whether the check passes with no mutant
+ * where it runs, and where it runs the file. A check that reads the ignored file passes in its checkout and fails in a
+ * tree, so with workers in process its kills pass and go red written on disk, as its baseline does there.
+ */
 export const expectedOf = (gate: Gate, name: KillName) => {
 	const kill = KILLS[name]
 	const found = kill.file === TARGET ? Str.split(kill.original)(TARGET_TEXT).length - 1 : 0
 	if (found !== 1) {
 		return `${kill.why}: stale, found ${String(found)}`
 	}
-	if (gate.check === "broken") {
-		return `${kill.why}: unjudged`
+	if (gate.check === "broken" || (gate.check === "ignored" && gate.loading === "tree")) {
+		return `${kill.why}: unjudged, red with no mutant`
 	}
-	const reaches = gate.check === "direct" || gate.loading === "tree"
-	if (name === "a bug" && reaches) {
-		return `${kill.why}: killed`
+	if (gate.check === "ignored") {
+		return `${kill.why}: unjudged, red on disk with no mutant`
 	}
-	return `${kill.why}: survived, ${reaches ? "loaded" : "never loaded"}`
+	if (name !== "a bug") {
+		return `${kill.why}: survived`
+	}
+	return gate.check === "direct" || gate.loading === "tree"
+		? `${kill.why}: killed`
+		: `${kill.why}: outside`
 }
 
 /** A checkout of CHECKOUT, committed, in a directory of the scope's. */
@@ -184,7 +218,9 @@ export const overranOf = (judged: Judged): string => {
 		case "killed":
 			return `${judged.kill.why}: killed, ${endedOf(verdict.red)}`
 		case "survived":
-			return `${judged.kill.why}: survived, ${verdict.loaded ? "loaded" : "never loaded"}`
+			return `${judged.kill.why}: survived`
+		case "outside":
+			return `${judged.kill.why}: outside, ${endedOf(verdict.red)}`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(verdict.stale.found)}`
 		case "unjudged":

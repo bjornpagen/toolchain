@@ -10,10 +10,13 @@ import {
 	type Gate,
 	KILL_NAMES,
 	KILLS,
+	LOADINGS,
 	OVERRUN_DEADLINE,
 	OVERRUN_KILLS,
 	overranExpected,
 	overranOf,
+	PLACES,
+	placesMet,
 	reportOf,
 	withEnv
 } from "#mutate/kills.fixtures.ts"
@@ -30,13 +33,14 @@ import { Scratch } from "#resources/scratch.ts"
  * property's check runs on a process started from the kill's image, the module hook for a property that loads the code
  * in process, a worker tree for one that needs Checkout.dir; a kill whose original stands anywhere but once is stale; a
  * kill of a check that goes red with no mutant is unjudged, whatever its own trial would show; a kill the check catches
- * is killed, whether the check runs the file in its own process or, from a tree, in a child; a
- * kill it misses survives, its probe saying whether the property's process loaded the mutant at all, which a check
- * that runs the file in a child without a tree never does. The check starts processes that load the hook (hook.ts),
- * so the property needs Checkout.dir. And on leases of the mutator's own pool (runner/lease.ts), a kill that freezes its
- * case, its guard with it, has its worker ended by the pool within that case's deadline and the grace, never every
- * case's of its unit, and is killed when the overrun is its own, unjudged when its subject's baseline, run again at
- * once, overruns too.
+ * is killed, whether the check runs the file in its own process or, from a tree, in a child; a kill the check catches
+ * only in a child it starts, on workers in process, is outside, even when its own process loads the mutant too (it
+ * passed in process and went red written on disk); a kill it misses survives; and a kill whose check reads a file git
+ * ignores is unjudged on disk, where the tree lacks it with no mutant as well. The check starts processes that load the
+ * hook (hook.ts), so the property needs Checkout.dir. And on leases of the mutator's own pool (runner/lease.ts), a kill
+ * that freezes its case, its guard with it, has its worker ended by the pool within that case's deadline and the
+ * grace, never every case's of its unit, and is killed when the overrun is its own, unjudged when its subject's
+ * baseline, run again at once, overruns too.
  */
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { mutantPoolOf } from "#runner/lease.ts"
@@ -45,7 +49,7 @@ import { runnerLimits } from "#runner/limits.ts"
 export const killGate = property.explore(
 	(source): Gate => ({
 		check: source.draw(element(CHECKS)),
-		loading: source.draw(element(["in-process", "tree"])),
+		loading: source.draw(element(LOADINGS)),
 		kills: Arr.prepend(
 			source.draw(array(element(KILL_NAMES), { min: 0, max: 2 })),
 			source.draw(element(KILL_NAMES))
@@ -53,10 +57,10 @@ export const killGate = property.explore(
 	}),
 	{
 		needs: { checkout: Checkout.dir },
-		situations: [...KILL_NAMES, ...CHECKS, "in-process", "tree"],
+		situations: [...KILL_NAMES, ...PLACES],
 		check: (_resources, c) => (gate) =>
 			Effect.gen(function* () {
-				c.noteAll([...gate.kills, gate.check, gate.loading])
+				c.noteAll([...gate.kills, ...placesMet(gate)])
 				const checkout = yield* checkoutOf
 				const trees = yield* treesOf(checkout)
 				const images = yield* imagesOf(checkout, trees)
@@ -79,7 +83,7 @@ export const killGate = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "stale unless the original stands once; unjudged when the check goes red with no mutant; killed when the check catches it where it runs the file; a survivor loaded exactly when the check runs the file in its process or from a tree"
+			name: "stale unless the original stands once; unjudged when the check goes red with no mutant where it runs, or written on disk where its workers run in process; killed when the check catches it where its workers load the file; outside when it catches it only written on disk; survived otherwise"
 		},
 		kept: [],
 		kills: [
@@ -91,15 +95,22 @@ export const killGate = property.explore(
 			},
 			{
 				file: "packages/testing/src/mutate/kills.ts",
-				original: 'return { kind: "survived", loaded: true }',
-				replacement: 'return { kind: "survived", loaded: false }',
-				why: "A survivor whose probe went red is reported as never loaded."
+				original: 'onDisk.kind === "green"',
+				replacement: "true",
+				why: "A survivor on workers in process survives whatever its check sees on disk, so a check that runs the file only in a child it starts reads as one that misses the bug; the child case fails."
 			},
 			{
 				file: "packages/testing/src/mutate/kills.ts",
-				original: "image: images.open(subject.loading, Option.some(probe)),",
+				original: 'image: images.open("tree", Option.some(mutated)),',
 				replacement: "image: images.open(subject.loading, Option.some(mutated)),",
-				why: "The probe stage runs the kill again instead of the probe."
+				why: "The on-disk stage serves the kill in process again, so the child it starts never sees it; the child case survives."
+			},
+			{
+				file: "packages/testing/src/mutate/kills.ts",
+				original: 'Effect.map(staged(baselineOf(subject, "tree")), (baseline): KillVerdict =>',
+				replacement:
+					"Effect.map(staged(baselineOf(subject, subject.loading)), (baseline): KillVerdict =>",
+				why: "A kill red on disk has its baseline run in process, where a file git ignores is there, so a red the tree's missing file makes reads as the kill's; the ignored case is outside."
 			},
 			{
 				file: "packages/testing/src/mutants.ts",

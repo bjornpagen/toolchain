@@ -77,6 +77,14 @@ const subjectsOf = (discovered: ReadonlyArray<Discovered>): ReadonlyArray<Subjec
 		loading: loadingOf(found.property.needs)
 	}))
 
+/** What a surviving kill's line says of it. */
+const SURVIVED =
+	"every witness passed with it applied, written on disk too where the property's workers load the code in-process"
+
+/** What an outside kill's line says of it. */
+const OUTSIDE =
+	"every witness passed with it applied in the property's workers and went red only with it written on disk: the check runs the file in a process its workers start, which their module hook never reaches, so the property needs Checkout.dir"
+
 /** A judged kill on one line: killed, or why it fails the gate. */
 export const judgedLine = (judged: Judged): string => {
 	const { verdict, kill, property } = judged
@@ -84,7 +92,9 @@ export const judgedLine = (judged: Judged): string => {
 		case "killed":
 			return `${property}: killed: ${kill.why}`
 		case "survived":
-			return `${property}: SURVIVED: ${kill.why} (${kill.file}), ${verdict.loaded ? "every witness passed with it applied" : "its workers never loaded the file: a check that runs it in a child process needs Checkout.dir"}`
+			return `${property}: SURVIVED: ${kill.why} (${kill.file}), ${SURVIVED}`
+		case "outside":
+			return `${property}: OUTSIDE: ${kill.why} (${kill.file}), ${OUTSIDE} (${redText(verdict.red)})`
 		case "stale":
 			return `${property}: STALE: ${verdict.stale.message}`
 		case "unjudged":
@@ -99,11 +109,12 @@ const failingLine = (judged: Judged): ReadonlyArray<string> => {
 		case "killed":
 			return []
 		case "survived":
+			return [`  SURVIVED ${kill.file}: ${kill.why}`, `    ${SURVIVED}`]
+		case "outside":
 			return [
-				`  SURVIVED ${kill.file}: ${kill.why}`,
-				verdict.loaded
-					? "    every witness passed with the kill applied"
-					: "    its workers never loaded the file: a check that runs it in a child process needs Checkout.dir"
+				`  OUTSIDE ${kill.file}: ${kill.why}`,
+				`    ${OUTSIDE}`,
+				`    on disk: ${redText(verdict.red)}`
 			]
 		case "stale":
 			return [`  STALE ${verdict.stale.message}`]
@@ -122,7 +133,7 @@ const failingLine = (judged: Judged): ReadonlyArray<string> => {
  * (mutate/kills.ts), every kill at once over the pool, but a kill the verdict cache answers (runner/affected.ts: it
  * turned its property red under the same closure, kill and file content) is not run again, and each judged kill's
  * verdict is recorded. One line per property with kills, each failing kill under it, each cached kill, and a summary;
- * 1 when any kill survives, is stale or is unjudged.
+ * 1 when any kill survives, is outside, is stale or is unjudged.
  */
 export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -170,7 +181,7 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 							(one) => `${one.property}: killed (a cached verdict): ${one.kill.why}`
 						),
 						"",
-						`${String(judged.length)} kills of ${String(subjects.length)} properties: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("stale"))} stale, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${String(pool.width)} workers; ${String(cached.length)} kills a cached verdict answered`
+						`${String(judged.length)} kills of ${String(subjects.length)} properties: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${String(pool.width)} workers; ${String(cached.length)} kills a cached verdict answered`
 					],
 					"\n"
 				)
