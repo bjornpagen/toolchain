@@ -24,6 +24,7 @@ import {
 	noWaits,
 	type Overrun,
 	overrunText,
+	overspent,
 	ownUsage,
 	mainThreadWork,
 	ownWork,
@@ -867,6 +868,19 @@ export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> =>
 		watch(window, work.began.wall + Math.min(bound.cpu, bound.stall))
 	)
 }
+
+/**
+ * `work`'s CPU leg read once, now, after a refresh as each of overrun's readings is: the Overrun of a tree that has spent
+ * `bound`'s CPU (runner/work.ts overspent), or none. What a judge of work reads as the work ends (runner/opening.ts
+ * judgedGroup), since overrun first reads its work at its beginning plus the least of its budget and its stall window of
+ * wall time, and again as though its CPU were spent on one CPU: a tree that spends its budget on more CPUs than one, or
+ * on a main thread it holds, and ends before that reading was never judged.
+ */
+export const overspentNow = (work: TreeWork, bound: Bound): Effect.Effect<Option.Option<Overrun>> =>
+	Effect.andThen(
+		work.refresh,
+		Effect.sync(() => overspent(work.began, work.effort(), bound))
+	)
 
 /**
  * `effect`'s outcome with the CPU this process's work spent from now to its end, in milliseconds: runner/work.ts

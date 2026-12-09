@@ -422,9 +422,9 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: '\t\treturn judged({ kind: "spent", spent, budget: bound.cpu })',
+			original: '\t\treturn Option.some(judged({ kind: "spent", spent, budget: bound.cpu }))',
 			replacement:
-				'\t\treturn judged({ kind: "stalled", moved: spent, queued: 0, over: 0, waited: 0, window: bound.stall })',
+				'\t\treturn Option.some(judged({ kind: "stalled", moved: spent, queued: 0, over: 0, waited: 0, window: bound.stall }))',
 			why: "A CPU runaway reported as a stall, so the report names the wrong leg; the spinning worker's case fails."
 		},
 		{

@@ -92,6 +92,92 @@ export const groupOf = (group: Group): Arr.NonEmptyReadonlyArray<Need<void>> => 
 	)
 }
 
+/**
+ * The worker threads a threaded need's open spends on: none, its main thread spending; or one or four of its own, its
+ * main thread held in Atomics.wait until they have spent.
+ */
+const THREADS = [0, 1, 4] as const
+
+/** A threaded need: the threads of its own its open spends on, and whether it spends under its budget or over it. */
+type Threaded = Readonly<{ threads: (typeof THREADS)[number]; spends: Spends }>
+
+/** Every threaded need: on its main thread, or on one or four threads of its own, spending under or over its budget. */
+export const threadeds = finite((source): Threaded => ({
+	threads: source.draw(element(THREADS)),
+	spends: source.draw(element(SPENDS))
+}))
+
+/**
+ * The budget (ms of CPU) a threaded need states, and so the wall time from its open's beginning its judge's timer first
+ * reads it at, which the open's main thread, held until its spending ends, never lets it.
+ */
+const THREADED_BUDGET = 500
+
+/** What a threaded need's open spends (ms of CPU): a fifth of its budget beside its threads' starts, or twice it. */
+const threadedSpentOf = (threaded: Threaded): number =>
+	(threaded.spends === "under" ? 0.2 : 2) * THREADED_BUDGET
+
+/**
+ * The program a threaded need's worker thread runs: whole-number sums until its thread has spent `micros` of CPU in
+ * user mode, between its readings of it, then one more on the count `done` shares, which wakes the main thread waiting
+ * on it, whatever the sums did. Written without types, since the thread evaluates its text.
+ */
+const THREAD_PROGRAM = `const { workerData } = require("node:worker_threads")
+const done = new Int32Array(workerData.done)
+let sum = 0
+try {
+	while (process.threadCpuUsage().user < workerData.micros) {
+		for (let at = 0; at < 100000; at += 1) {
+			sum += at
+		}
+	}
+} finally {
+	Atomics.add(done, 0, 1)
+	Atomics.notify(done, 0)
+}`
+
+/**
+ * `millis` of CPU spent on this process's main thread, which it holds until they are spent, or on `threads` worker
+ * threads, an even share each, started with no arguments of the process's and the main thread held in Atomics.wait
+ * until every one has spent its share.
+ */
+const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
+	Effect.asVoid(
+		Effect.sync(() => {
+			if (threads === 0) {
+				const until = ownCpu() + millis
+				let spins = 0
+				while (ownCpu() < until) {
+					spins += 1
+				}
+				return spins
+			}
+			const { Worker } = process.getBuiltinModule("node:worker_threads")
+			const done = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+			const started = Array.from(
+				{ length: threads },
+				() =>
+					new Worker(THREAD_PROGRAM, {
+						eval: true,
+						execArgv: [],
+						workerData: { done: done.buffer, micros: (millis / threads) * 1000 }
+					})
+			)
+			for (let seen = Atomics.load(done, 0); seen < threads; seen = Atomics.load(done, 0)) {
+				Atomics.wait(done, 0, seen)
+			}
+			return started.length
+		})
+	)
+
+/** A threaded need: THREADED_BUDGET, its open spending as `threaded` says on the threads it says. */
+export const threadedNeed = (threaded: Threaded): Need<void> => ({
+	key: `opening.fixtures.ts on ${String(threaded.threads)} threads, ${threaded.spends}`,
+	budget: THREADED_BUDGET,
+	runNeeds: [],
+	open: Effect.as(threadSpending(threaded.threads, threadedSpentOf(threaded)), Effect.void)
+})
+
 /** How long a declared wait of a waiting need's open waits, in stall windows of WAIT_STALL. */
 const WAIT_WINDOWS = 3
 

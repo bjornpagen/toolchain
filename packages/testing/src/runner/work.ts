@@ -1526,6 +1526,24 @@ const membersChanged = (before: Reading, after: Reading): boolean =>
 	Arr.some(Arr.fromIterable(before.members), (key) => !after.members.has(key))
 
 /**
+ * A guard's CPU leg alone, standingOf's first: the Overrun of a work whose tree's CPU from `began` to `now` reached
+ * `bound`'s budget (`spent`, a runaway), or none. Its other legs are wall time, which a guard's timer reads in time; its
+ * CPU a tree of several threads or processes spends faster than one CPU's, the pace standingOf reads it again at, so a
+ * judge reads this leg once more as the work ends (live.ts overspentNow).
+ */
+export const overspent = (
+	began: Pick<Reading, "cpu">,
+	now: Pick<Effort, "cpu">,
+	bound: Bound
+): Option.Option<Overrun> => {
+	const spent = now.cpu - began.cpu
+	if (spent >= bound.cpu) {
+		return Option.some(judged({ kind: "spent", spent, budget: bound.cpu }))
+	}
+	return Option.none()
+}
+
+/**
  * A piece of work's standing at `now`, having begun at `began` (its CPU and its declared waits then), its stall window
  * carried to its last reading (`window`, StallWindow), under `bound`: its CPU budget, its stall window and its waits'
  * bound. Its budget counts its tree's work (cpu.ts Cpu: what it ran in user mode, never what the kernel ran for it,
@@ -1557,10 +1575,11 @@ export const standingOf = (
 	}>
 ): Standing => {
 	const { began, window, now, bound } = input
-	const spent = now.cpu - began.cpu
-	if (spent >= bound.cpu) {
-		return judged({ kind: "spent", spent, budget: bound.cpu })
+	const runaway = overspent(began, now, bound)
+	if (Option.isSome(runaway)) {
+		return runaway.value
 	}
+	const spent = now.cpu - began.cpu
 	const waitedAll = now.waited - began.waited
 	if (waitedAll >= bound.waited) {
 		return judged({ kind: "waited", waited: waitedAll, bound: bound.waited, on: now.holding })

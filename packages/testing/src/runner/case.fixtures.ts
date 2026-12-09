@@ -37,6 +37,7 @@ import { guardInstalled, unwatched } from "#runner/observe.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { fullRun, searchedAt, widths } from "#runner/search.fixtures.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
+import { ownCpu } from "#runner/work.ts"
 
 /**
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
@@ -633,12 +634,14 @@ export const cycledReleases = (cycles: number, kept: number) =>
 
 /**
  * Where a need's open ends before it opens: a release overtakes it while its process's services build, or inside its own
- * open, past what it acquired first; or it fails there.
+ * open, past what it acquired first; or it fails there; or it opens, every acquire made, over its budget, which its
+ * group's judge reads as it ends (runner/opening.ts judgedGroup).
  */
 const OPEN_ENDS = [
 	"released while its services build",
 	"released inside its open",
-	"failed inside its open"
+	"failed inside its open",
+	"over its budget as it ends"
 ] as const
 
 type OpenEnd = (typeof OPEN_ENDS)[number]
@@ -648,6 +651,26 @@ export const openEnds: Gen<OpenEnd> = element(OPEN_ENDS)
 
 /** The key of the need whose open ends before it opens. */
 const ENDED_KEY = "ended early"
+
+/**
+ * The budget (ms of CPU) of a need whose open ends over it: a need that spends twice it on its main thread, which it
+ * holds, so its judge's timer, which reads it first at its beginning plus this of wall time, never reads it before its
+ * open ends.
+ */
+const OVERSPENT_BUDGET = 20
+
+/** `millis` of this process's CPU, its main thread held until they are spent. */
+const heldSpending = (millis: number): Effect.Effect<void> =>
+	Effect.asVoid(
+		Effect.sync(() => {
+			const until = ownCpu() + millis
+			let spins = 0
+			while (ownCpu() < until) {
+				spins += 1
+			}
+			return spins
+		})
+	)
 
 /**
  * A need of process cache whose open ends as `end` says (OpenEnd), its property's ask given up as a refused property's
@@ -691,6 +714,12 @@ export const openEndedEarly = (end: OpenEnd) =>
 				cache.opened([
 					NeedFailed.make({ need: ENDED_KEY, message: "planted" }).pipe(Effect.fail, need)
 				])
+			)
+			return { acquiredAfter: 0, held: counts.acquired - counts.released }
+		}
+		if (end === "over its budget as it ends") {
+			yield* Effect.exit(
+				cache.opened([{ ...need(heldSpending(2 * OVERSPENT_BUDGET)), budget: OVERSPENT_BUDGET }])
 			)
 			return { acquiredAfter: 0, held: counts.acquired - counts.released }
 		}

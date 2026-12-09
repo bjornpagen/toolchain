@@ -474,9 +474,11 @@ export const unopenedOnce = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/opening.ts",
-				original: "\t\t\tEffect.flatMap(ownWorkNow, (work) => overrun(work, bound)),",
-				replacement: "\t\t\tEffect.never,",
-				why: "A need's open has no bound, so one that never ends holds its process forever, and one past the bound opens late instead of failing its property; the outrunning need's property passes, and this property fails."
+				original:
+					"\t\tconst judge = yield* Effect.forkDetach(overrun(work, bound), { startImmediately: true })",
+				replacement:
+					"\t\tconst judge = yield* Effect.forkDetach(Effect.never, { startImmediately: true })",
+				why: "A need's open is judged only as it ends, on its CPU: one that never ends holds its process forever, and one that stalls past its stall window and then ends opens instead of failing its property; the stalling need's property passes, and this property fails."
 			}
 		]
 	}
@@ -560,8 +562,8 @@ export const releasedNeedsClose = property.exhaust(
 			{
 				file: "packages/testing/src/runner/case.ts",
 				original:
-					"\t\t\t\t\t\t\t\t\t\tScope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),",
-				replacement: "\t\t\t\t\t\t\t\t\t\tEffect.void,",
+					"\t\t\t\t\t\t\t\t\t\t\tScope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(",
+				replacement: "\t\t\t\t\t\t\t\t\t\t\tEffect.void.pipe(",
 				why: "An open's scope is no part of its entry's hold, so a release ends nothing an open that opened acquired (the side table of scopes the hold replaced, neon tc-runner2.1 #1, lost its entry the same way); this property fails."
 			}
 		]
@@ -569,7 +571,7 @@ export const releasedNeedsClose = property.exhaust(
 )
 
 export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
-	box: "a need's open its release overtakes while its process's services build, or inside its open past its first acquire, and one that fails there, its property's ask given up",
+	box: "a need's open its release overtakes while its process's services build, or inside its open past its first acquire, its property's ask given up; one that fails there; and one that opens, every acquire made, having spent twice its budget on its main thread, which it holds",
 	needs: {},
 	situations: [],
 	check: () => (end) =>
@@ -579,7 +581,7 @@ export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a release stops the open it overtakes, which acquires nothing after it, and nothing an open that ended before it opened acquired stays held"
+		name: "a release stops the open it overtakes, which acquires nothing after it, and nothing an open that ended before it opened acquired stays held, an open its judge fails as it ends among them"
 	},
 	kept: [],
 	kills: [
@@ -591,9 +593,15 @@ export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
 		},
 		{
 			file: "packages/testing/src/runner/case.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t(cause) => Scope.close(scope, Exit.failCause(cause))",
-			replacement: "\t\t\t\t\t\t\t\t\t\t\t() => Effect.void",
+			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\t(cause) => Scope.close(scope, Exit.failCause(cause))",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\t() => Effect.void",
 			why: "An open that fails keeps what it acquired before it failed until a release, and forever when no property retires to release it (neon tc-runner2.1 #1); this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "onSome: (scope) => Scope.close(scope, Exit.failCause(cause))",
+			replacement: "onSome: () => Effect.void",
+			why: "An open its judge fails as it ends, over its budget, keeps what it acquired until a release, and forever when no property retires to release it: it fails once its open has returned, past the close its open's own failure makes; this property fails."
 		}
 	]
 })

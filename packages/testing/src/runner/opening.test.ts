@@ -2,10 +2,11 @@
  * How a process judges the needs it opens at once (runner/opening.ts judgedGroup, runner/case.ts NeedCache): as one
  * piece of work, since a process states its CPU and not a fiber's. A group whose opens spend under their budgets summed
  * opens, however its members share the spending, and one that spends over them fails, unopened, naming the bound: a need
- * that opens alone is judged by its own budget, never the runner's. A need's open that waits past the stall window in a
- * declared wait on another process's work (live.ts waitingOn) opens, and one that waits as long undeclared stalls and
- * fails. A readying is judged by its work alone (cpu.ts Cpu), so load, which spends the kernel's CPU on its tree,
- * never changes its verdict. Oracles are stated per property.
+ * that opens alone is judged by its own budget, never the runner's, and is judged as its open ends as well as on its
+ * judge's timer, so one that spends over its budget on threads of its own fails, however soon it ends. A need's open
+ * that waits past the stall window in a declared wait on another process's work (live.ts waitingOn) opens, and one that
+ * waits as long undeclared stalls and fails. A readying is judged by its work alone (cpu.ts Cpu), so load, which spends
+ * the kernel's CPU on its tree, never changes its verdict. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
@@ -19,6 +20,8 @@ import {
 	loadedNeed,
 	loadeds,
 	RUNNER_STALL,
+	threadedNeed,
+	threadeds,
 	WAIT_STALL,
 	waitingNeed
 } from "#runner/opening.fixtures.ts"
@@ -52,6 +55,41 @@ export const groupsByTheirBudgets = property.exhaust(groups, {
 			original: "\tArr.reduce(members, 0, (total, member) => total + member.budget)\n",
 			replacement: "\tArr.reduce(members, 0, (most, member) => Math.max(most, member.budget))\n",
 			why: "A group opened at once is held to its largest member's budget, not to their sum: a group of two or three spending three fifths of its budgets summed, more than any one of them, fails; the property fails."
+		}
+	]
+})
+
+/**
+ * A need's open is judged as it ends, not only on its judge's timer, which reads it first at its beginning plus its
+ * budget of wall time: an open that spends twice its budget on its main thread, which it holds, or on one or four
+ * threads of its own, its main thread held until they end, ends before that reading, and fails, unopened, over its
+ * budget, and one that spends a fifth of it opens. Read on its timer alone, such an open opened however far over its
+ * budget it was, as a type-checking open whose workers spend on several CPUs at once does (lane S-TYPECLI, 2026-12-09).
+ * Oracle: the specification.
+ */
+export const anOpenIsJudgedAsItEnds = property.exhaust(threadeds, {
+	box: "a need's open spending a fifth of its budget or twice it on its main thread, which it holds, or on one or four threads of its own, its main thread held until they end",
+	needs: {},
+	situations: [],
+	check: () => (threaded) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const cache = yield* cacheOf(RUNNER_STALL)
+				const opened = yield* Effect.result(cache.opened([threadedNeed(threaded)]))
+				assert.equal(endingOf(opened), threaded.spends === "under" ? "opened" : "over its budget")
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a need's open that spends over its budget fails, unopened, though it ends before its judge's timer first reads it, and one under its budget opens"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/opening.ts",
+			original: "\t\t\t\t\t\t\toverspentNow(work, bound),\n",
+			replacement: "\t\t\t\t\t\t\tEffect.succeedNone,\n",
+			why: "A need's open is judged on its judge's timer alone, first at its beginning plus its budget of wall time, as it was: an open that spends twice its budget on threads of its own, or on a main thread it holds, and ends before then opens; the property fails."
 		}
 	]
 })

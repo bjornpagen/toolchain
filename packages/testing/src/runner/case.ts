@@ -158,34 +158,47 @@ export const needCacheOf = (
 	let entries: Context.Context<never> = Context.empty()
 	/**
 	 * A need's open, judged as a member of its group, in a scope of its own under the process's: its entry's hold closes
-	 * it, and it closes at once when the open fails or is stopped, so what a failed open acquired waits for no release.
+	 * it, and it closes at once when the open fails or is stopped, or when its judge fails it once it has opened (its
+	 * group's CPU read as it ends, runner/opening.ts judgedGroup), so what a failed open acquired waits for no release.
 	 */
 	const openOf = <A>(
 		need: Need<A>,
 		entry: NeedEntry<A>,
 		judging: Effect.Effect<Judged>
 	): Effect.Effect<Taker<A>, NeedFailed> =>
-		judging.pipe(
-			Effect.flatMap((judged) =>
-				judged.within(
-					need.key,
-					services.pipe(
-						Effect.mapError((failed) =>
-							NeedFailed.make({ need: need.key, message: failed.message })
-						),
-						Effect.flatMap((context) =>
-							Effect.uninterruptibleMask((restore) =>
-								context.pipe(
-									Context.get(Scope.Scope),
-									Scope.fork,
-									Effect.flatMap((scope) =>
-										Effect.andThen(
-											Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),
-											Effect.onError(
-												restore(
-													Effect.provideContext(need.open, Context.add(context, Scope.Scope, scope))
+		Effect.suspend(() => {
+			let opened: Option.Option<Scope.Closeable> = Option.none()
+			return judging.pipe(
+				Effect.flatMap((judged) =>
+					judged.within(
+						need.key,
+						services.pipe(
+							Effect.mapError((failed) =>
+								NeedFailed.make({ need: need.key, message: failed.message })
+							),
+							Effect.flatMap((context) =>
+								Effect.uninterruptibleMask((restore) =>
+									context.pipe(
+										Context.get(Scope.Scope),
+										Scope.fork,
+										Effect.flatMap((scope) =>
+											Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(
+												Effect.andThen(
+													Effect.onError(
+														restore(
+															Effect.provideContext(
+																need.open,
+																Context.add(context, Scope.Scope, scope)
+															)
+														),
+														(cause) => Scope.close(scope, Exit.failCause(cause))
+													)
 												),
-												(cause) => Scope.close(scope, Exit.failCause(cause))
+												Effect.tap(() =>
+													Effect.sync(() => {
+														opened = Option.some(scope)
+													})
+												)
 											)
 										)
 									)
@@ -193,20 +206,26 @@ export const needCacheOf = (
 							)
 						)
 					)
+				),
+				Effect.onError((cause) =>
+					Option.match(opened, {
+						onNone: () => Effect.void,
+						onSome: (scope) => Scope.close(scope, Exit.failCause(cause))
+					})
+				),
+				Effect.catchCauseIf(
+					(cause) => !Cause.hasInterruptsOnly(cause),
+					(cause) =>
+						cause.pipe(
+							Cause.findErrorOption,
+							Option.getOrElse(() =>
+								NeedFailed.make({ need: need.key, message: failureText(cause) })
+							),
+							Effect.fail
+						)
 				)
-			),
-			Effect.catchCauseIf(
-				(cause) => !Cause.hasInterruptsOnly(cause),
-				(cause) =>
-					cause.pipe(
-						Cause.findErrorOption,
-						Option.getOrElse(() =>
-							NeedFailed.make({ need: need.key, message: failureText(cause) })
-						),
-						Effect.fail
-					)
 			)
-		)
+		})
 	/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
 	const askOf = <A>(need: Need<A>): Readonly<{ entry: NeedEntry<A>; owed: Option.Option<Owed> }> =>
 		entries.pipe(
