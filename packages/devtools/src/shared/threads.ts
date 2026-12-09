@@ -41,7 +41,7 @@ const turboConcurrency = Effect.try({
  * The command turbo's dry run names for a task whose package has no script of its name, which it plans and never
  * runs.
  *
- * @formatConstant turbo 2.11.13's `turbo run --dry=json`: each task's `command`, this text for a package without the
+ * @formatConstant turbo 2.11.14's `turbo run --dry=json`: each task's `command`, this text for a package without the
  *   script
  */
 const NONEXISTENT = "<NONEXISTENT>"
@@ -119,7 +119,7 @@ const NO_VARIABLES: Environment = Effect.succeed({})
 
 /**
  * The variable oxlint takes its type-aware linter from, ahead of any search: a file, or a directory holding one
- * (oxlint 1.94.0, crates/oxc_linter/src/tsgolint.rs). Without it oxlint takes the nearest node_modules/.bin above its
+ * (oxlint 1.96.0, crates/oxc_linter/src/tsgolint.rs). Without it oxlint takes the nearest node_modules/.bin above its
  * working directory that holds `tsrs-lint` or `tsgolint`, then the PATH's, so a package of its own listing
  * oxlint-tsgolint, a `tsgolint` on the PATH, or the variable left in a caller's environment chose the linter, and the
  * checker it reads, for every file it lints.

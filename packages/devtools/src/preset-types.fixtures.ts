@@ -10,8 +10,9 @@ import { nativeSession, openProject } from "#shared/native-api.ts"
  * The rule names' box (preset-types.test.ts): names a block's rules hold and names a toolchain rejects, each refused or
  * not, and the program that writes each in a line of its own, a block's in an `active` call of a standard that rejects
  * REJECTED, a rejection in a `standard` call of a toolchain that rejects it alone, checked by the native compiler
- * against the checkout's preset. Every respelling in the box is one oxlint 1.94.0 reads as the rule it names
- * (`oxlint --print-config` over a configuration of every built-in plugin, one rule at a time).
+ * against the checkout's preset. Every respelling in the box is one oxlint 1.96.0 reads as the rule it names
+ * (`oxlint --print-config` over a configuration of every built-in plugin, one rule at a time; a bare name two plugins'
+ * rules share reads as the first's, `no-focused-tests` as jest's).
  */
 
 /** What a case is: a block's rules naming a rule, or a toolchain rejecting one. */

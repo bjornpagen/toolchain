@@ -9,7 +9,7 @@
  * without tsrs-lint failed only once oxlint had searched. Each case runs toolchain-oxlint from the checkout in a
  * package's directory over a file a type-aware rule reads, oxlint the checkout's, each linter it could take a stub
  * that writes down its name. Oracle: the specification, toolchain-oxlint's statement that the lint reads tsrs's
- * TypeScript, the root's, and oxlint 1.94.0's documented OXLINT_TSGOLINT_PATH (crates/oxc_linter/src/tsgolint.rs).
+ * TypeScript, the root's, and oxlint 1.96.0's documented OXLINT_TSGOLINT_PATH (crates/oxc_linter/src/tsgolint.rs).
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"

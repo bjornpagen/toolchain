@@ -21,7 +21,7 @@ export const TURBO_CONFIG = "turbo.json"
 /**
  * The other name turbo reads the root's configuration by, turbo.json with comments, read where no turbo.json is: the
  * gate reads turbo.json alone, so a repository configured by turbo.jsonc would read as one that runs no turbo task, its
- * root tasks and its pass-through unchecked while turbo runs them (turbo 2.11.13, a probe: a task ran from a
+ * root tasks and its pass-through unchecked while turbo runs them (turbo 2.11.14, a probe: a task ran from a
  * turbo.jsonc holding a comment, NODE_COMPILE_CACHE stripped in strict mode).
  */
 export const TURBO_JSONC = "turbo.jsonc"
