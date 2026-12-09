@@ -53,14 +53,7 @@ import type { Reach, Verdict } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
-import {
-	type RunUsage,
-	summed,
-	type Timeline,
-	timelineOf,
-	timelineText,
-	unused
-} from "#runner/usage.ts"
+import { type RunUsage, type Timeline, timelineText } from "#runner/usage.ts"
 import { runWorkers, widthOf } from "#workers.ts"
 
 /**
@@ -554,15 +547,8 @@ export const runPackage = (
 							spec,
 							pool.retire(label)
 						)
-						const usage = yield* pool.usage
+						const timeline = yield* pool.timeline(label)
 						const observed = yield* pool.observed(label)
-						const timeline = timelineOf(
-							Arr.reduce(
-								Arr.filter(usage.properties, (one) => one.label === label),
-								unused(label),
-								summed
-							)
-						)
 						yield* Console.log(
 							Arr.join(
 								[

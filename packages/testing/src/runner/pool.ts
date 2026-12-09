@@ -75,6 +75,8 @@ import {
 	type PoolUsage,
 	type PropertyUsage,
 	summed,
+	type Timeline,
+	timelineOf,
 	unused
 } from "#runner/usage.ts"
 import {
@@ -328,13 +330,13 @@ type Bounding = "summed" | "per case"
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
  * worker that ended while it ran it again, the workers it tells those ready when it runs, whenever it was built (a run
  * builds it before its search, runner/alone.ts searchedAlone's `ended`); how many cases each worker finished, how many
- * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); what
- * each property observed (runner/observe.ts), by its label (Observed); and `cut`, which ends its run's sample (its
- * fuzz budget spent, runner/fuzz.ts): from then on no case of it starts (protocol.ts sampledSeries), as every worker,
- * those forked later too, is told (ToWorker `cut`), so each series of it running stops before its next case, its
- * summary through the cases it ran, and every one it is sent and has not started is answered unstarted (protocol.ts
- * unsampled), its property not readied for it; nothing else stops, so every finished case's verdict and any failure
- * stand, and a search's next round reads the cut (Evaluator `sampling`).
+ * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); a
+ * property's timeline (runner/usage.ts Timeline) and what it observed (runner/observe.ts), each by its label (Observed);
+ * and `cut`, which ends its run's sample (its fuzz budget spent, runner/fuzz.ts): from then on no case of it starts
+ * (protocol.ts sampledSeries), as every worker, those forked later too, is told (ToWorker `cut`), so each series of it
+ * running stops before its next case, its summary through the cases it ran, and every one it is sent and has not
+ * started is answered unstarted (protocol.ts unsampled), its property not readied for it; nothing else stops, so every
+ * finished case's verdict and any failure stand, and a search's next round reads the cut (Evaluator `sampling`).
  */
 type Pool = Readonly<{
 	evaluator: Evaluator
@@ -343,6 +345,7 @@ type Pool = Readonly<{
 	cases: Effect.Effect<ReadonlyArray<number>>
 	held: Effect.Effect<ReadonlyArray<number>>
 	usage: Effect.Effect<PoolUsage>
+	timeline: (label: string) => Effect.Effect<Timeline>
 	observed: (label: string) => Effect.Effect<Observed>
 }>
 
@@ -1584,6 +1587,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				workers: Arr.map(processes, (usage) => ({ ...usage })),
 				children: childrenStated
 			})),
+			timeline: (label) => Effect.sync(() => timelineOf(properties.get(label) ?? unused(label))),
 			observed: (label) =>
 				Effect.sync((): Observed => ({
 					unclean: Option.fromUndefinedOr(uncleanBy.get(label)),
