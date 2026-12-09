@@ -163,7 +163,8 @@ export const fakePool = (
 						),
 					width: Effect.succeed(workers),
 					workers,
-					ended: () => Effect.void
+					ended: () => Effect.void,
+					sampling: Effect.succeed(true)
 				}
 			),
 			() => Ref.update(seen, (s) => ({ ...s, live: s.live - workers }))

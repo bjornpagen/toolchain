@@ -12,6 +12,7 @@ import {
 	type SeriesFrom,
 	type SeriesOrder,
 	type SeriesRan,
+	sampledSeries,
 	stops
 } from "#runner/protocol.ts"
 import { recorder } from "#source.ts"
@@ -69,21 +70,23 @@ const sketchesOf = (
 }
 
 /**
- * A round's results: its orders evaluated `group` to an evaluation, in order, and none after the first evaluation that
- * holds a case that did not pass.
+ * A round's results: its orders evaluated `group` to an evaluation, in order, none after the first evaluation that
+ * holds a case that did not pass, and none once `going` says no before an evaluation starts (its run's sample cut,
+ * seriesRun), so the cases it ran are kept and only unstarted ones dropped.
  */
 const roundOf = <R>(
 	orders: ReadonlyArray<CaseOrder>,
 	group: number,
 	evaluate: (
 		batch: Arr.NonEmptyReadonlyArray<CaseOrder>
-	) => Effect.Effect<ReadonlyArray<CaseResult>, never, R>
+	) => Effect.Effect<ReadonlyArray<CaseResult>, never, R>,
+	going: () => boolean
 ): Effect.Effect<ReadonlyArray<CaseResult>, never, R> =>
 	Effect.gen(function* () {
 		const results: Array<CaseResult> = []
 		for (const batch of Arr.chunksOf(orders, Math.max(1, group))) {
-			if (!Arr.isReadonlyArrayNonEmpty(batch)) {
-				continue
+			if (!Arr.isReadonlyArrayNonEmpty(batch) || !going()) {
+				break
 			}
 			const evaluated = yield* evaluate(batch)
 			for (const result of evaluated) {
@@ -145,9 +148,10 @@ const summaryOf = (
 
 /**
  * Runs a series' cases here in order, `group` to an evaluation, each with its tape kept only when it fails, through
- * the first evaluation that holds a case that did not pass: an exhaustion's sketches, each one case of its space, its
- * branch's decisions forced and nothing after them (a property's check draws nothing, so its space's case is the whole
- * case), or a stream's cases, one a seed, each drawn from its case seed under the stream's steering.
+ * the first evaluation that holds a case that did not pass, or the last before `going` said no: an exhaustion's
+ * sketches, each one case of its space, its branch's decisions forced and nothing after them (a property's check draws
+ * nothing, so its space's case is the whole case), or a stream's cases, one a seed, each drawn from its case seed under
+ * the stream's steering.
  */
 const casesRun = <R>(
 	evaluate: (
@@ -155,10 +159,11 @@ const casesRun = <R>(
 	) => Effect.Effect<ReadonlyArray<CaseResult>, never, R>,
 	judged: (order: CaseOrder, result: CaseResult) => CaseResult,
 	series: SeriesOrder,
-	orders: ReadonlyArray<CaseOrder>
+	orders: ReadonlyArray<CaseOrder>,
+	going: () => boolean
 ): Effect.Effect<SeriesRan, never, R> =>
 	Effect.gen(function* () {
-		const evaluated = yield* roundOf(orders, series.group, evaluate)
+		const evaluated = yield* roundOf(orders, series.group, evaluate, going)
 		const results = Arr.map(evaluated, (result, at): CaseResult =>
 			Option.match(Arr.get(orders, at), {
 				onNone: () => result,
@@ -201,9 +206,15 @@ export const listOf = (space: Gen<unknown>, series: SeriesOrder): Listed => ({
 	cases: ordersOf(space, series)
 })
 
+/** Whether a series whose run's sample this process never cuts goes on: always. */
+export const uncut = (): boolean => true
+
 /**
  * Runs a series here, as its source says: an exhaustion's sketches over `space`, or a stream's cases. A passing case its
- * property used after it ended (`lateOf`, by its order) is misused, which stops its series.
+ * property used after it ended (`lateOf`, by its order) is misused, which stops its series. A series of its run's sample
+ * (protocol.ts sampledSeries) stops before its next evaluation once `sampling` says this process starts no more of it
+ * (its run's sample cut, protocol.ts ToWorker `cut`), its summary through the cases it ran (`ran` fewer than its
+ * seeds, none stopped); every other series runs whole, whatever `sampling` says.
  */
 export const seriesRun = <R>(
 	space: Gen<unknown>,
@@ -211,6 +222,15 @@ export const seriesRun = <R>(
 		batch: Arr.NonEmptyReadonlyArray<CaseOrder>
 	) => Effect.Effect<ReadonlyArray<CaseResult>, never, R>,
 	lateOf: (order: CaseOrder) => Option.Option<Printed>,
-	series: SeriesOrder
+	series: SeriesOrder,
+	sampling: () => boolean
 ): Effect.Effect<SeriesRan, never, R> =>
-	Effect.suspend(() => casesRun(evaluate, judgedOf(lateOf), series, ordersOf(space, series)))
+	Effect.suspend(() =>
+		casesRun(
+			evaluate,
+			judgedOf(lateOf),
+			series,
+			ordersOf(space, series),
+			sampledSeries(series) ? sampling : uncut
+		)
+	)

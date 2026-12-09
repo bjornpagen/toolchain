@@ -267,6 +267,14 @@ const SeriesOrder = Schema.Struct({
 
 export type SeriesOrder = typeof SeriesOrder.Type
 
+/**
+ * Whether a series is of its run's sample: a rotating stream's, the one stream drawn unsteered (SeriesFrom), whose cases
+ * a fuzz budget bounds (runner/fuzz.ts); the only series a cut stops before its end (Evaluator `sampling`, ToWorker
+ * `cut`). An exhaustion's sketches and a floor stream are a verdict's witnesses, and always run whole.
+ */
+export const sampledSeries = (series: SeriesOrder): boolean =>
+	series.from.kind === "stream" && series.from.drawn.kind === "unsteered"
+
 /** How many cases a series' source names: its sketches (one deadline each), or its stream's seeds. */
 const seriesCases = (from: SeriesFrom): number => {
 	switch (from.kind) {
@@ -388,6 +396,28 @@ const Done = Schema.Union([
 ])
 
 export type Done = typeof Done.Type
+
+/** Whether a unit's work is a series of its run's sample (sampledSeries), which a cut stops. */
+export const sampledWork = (work: Work): boolean =>
+	work.kind === "series" && sampledSeries(work.series)
+
+/**
+ * A series of its run's sample answered once the sample is cut before the series started (Evaluator `sampling`): no
+ * case of it run, none stopped, its every case unstarted.
+ */
+export const unsampled: Done = {
+	kind: "series",
+	ran: {
+		ran: 0,
+		passed: 0,
+		notes: [],
+		measures: [],
+		millis: 0,
+		cpu: 0,
+		first: 0,
+		stopped: { kind: "none" }
+	}
+}
 
 /** The result of a case that never ran: no decision made, nothing noted, measured or traced, and why. */
 const unranResult = (outcome: CaseOutcome): CaseResult => ({
@@ -639,7 +669,11 @@ export const unopenedResult = (need: string, message: string): CaseResult =>
  * independent units, and a worker that ran a round's last unit, with rounds ahead, keeps to its search until the next
  * round is queued. It moves when work runs, never what it finds. `ended` says a property's search, replay or
  * migration ran its last round (its id, the property its units name): with rounds still ahead in its plan (a shrink
- * that reached its minimum, a search stopped by a failure), no worker keeps to it any longer.
+ * that reached its minimum, a search stopped by a failure), no worker keeps to it any longer. `sampling` says whether
+ * it still starts its run's sample's cases (sampledSeries): until its run's fuzz budget is spent (runner/fuzz.ts, Pool
+ * `cut`), after which every series of the sample it holds stops before its next case and gives back its summary
+ * through the cases it ran, every finished case's verdict kept, so a rotating stream ends with the cases its last
+ * round ran (runner/search.ts exploreSearch).
  */
 export type Evaluator = Readonly<{
 	evaluate: (
@@ -656,6 +690,7 @@ export type Evaluator = Readonly<{
 	width: Effect.Effect<number>
 	workers: number
 	ended: (property: string) => Effect.Effect<void>
+	sampling: Effect.Effect<boolean>
 }>
 
 /**
@@ -821,7 +856,9 @@ export type RunValue = typeof RunValue.Type
  * parent (runner/work.ts helpersKnown), the first message a worker is sent once it is ready, before any unit; evaluate these units, each a batch under its id; give back these unstarted units; the
  * closure hash of a module it asked for (runner/closure-requests.ts); or a property retired, its search ended, so no
  * unit of it comes after the ones already sent, which a worker that ran a case of it answers (FromWorker `retired`)
- * once it ran the first evaluation it ran of it again, warm, before any unit sent after.
+ * once it ran the first evaluation it ran of it again, warm, before any unit sent after; or the run's sample cut (Pool
+ * `cut`), so every series of it (sampledSeries) the worker runs or holds stops before its next case, the one it runs
+ * giving back its summary through the cases it ran and every one it has not started none (`unsampled`).
  */
 export const ToWorker = Schema.Union([
 	Schema.Struct({
@@ -835,7 +872,8 @@ export const ToWorker = Schema.Union([
 	}),
 	Schema.Struct({ kind: Schema.Literal("revoke"), units: Schema.Array(Schema.Finite) }),
 	Schema.Struct({ kind: Schema.Literal("closure"), module: Schema.String, answer: ClosureAnswer }),
-	Schema.Struct({ kind: Schema.Literal("retire"), property: Schema.String })
+	Schema.Struct({ kind: Schema.Literal("retire"), property: Schema.String }),
+	Schema.Struct({ kind: Schema.Literal("cut") })
 ])
 
 export type ToWorker = typeof ToWorker.Type

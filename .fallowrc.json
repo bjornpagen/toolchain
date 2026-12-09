@@ -11,6 +11,7 @@
 		"packages/testing/src/resources/cluster.fixtures.ts",
 		"packages/testing/src/resources/isolate.fixtures.ts",
 		"packages/testing/src/runner/cli-entry.ts",
+		"packages/testing/src/runner/fuzz.fixtures.ts",
 		"packages/testing/src/runner/load-entry.ts",
 		"packages/testing/src/runner/loops.fixtures.ts",
 		"packages/testing/src/runner/nested.fixtures.ts",

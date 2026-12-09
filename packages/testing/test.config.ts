@@ -108,6 +108,7 @@ export default defineRunner({
 		"src/runner/case.test.ts",
 		"src/explore.test.ts",
 		"src/runner/pool.test.ts",
+		"src/runner/fuzz.test.ts",
 		"src/runner/budget.test.ts",
 		"src/runner/nested.test.ts",
 		"src/runner/session-backends.test.ts",

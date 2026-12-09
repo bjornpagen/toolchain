@@ -31,6 +31,7 @@ import {
 	type Work
 } from "#runner/protocol.ts"
 import { openedRuns, runValuesOf } from "#runner/runs.ts"
+import { uncut } from "#runner/series.ts"
 import { type ModuleClosure, providedOf, RunValues, type WorkerIndex } from "#runner/services.ts"
 
 /**
@@ -49,7 +50,7 @@ type InlineContext = Exclude<NeedContext, WorkerIndex | ModuleClosure | RunValue
  * on it exactly what it finds on the pool. Evaluations take turns, in the order they were asked for (a search that sends
  * two streams at once has them run one after the other, as one process runs them), and every one, however it ends
  * (interrupted included), waits for the cleanups of the cases it stopped as hung (Stopped) before it returns, so none
- * outlives it.
+ * outlives it. No fuzz budget bounds a search run here, so its sample is never cut (Evaluator `sampling`).
  */
 export const inlineEvaluator = (
 	property: Property,
@@ -83,7 +84,7 @@ export const inlineEvaluator = (
 			})
 		)
 		const done = (work: Work) =>
-			Effect.flatMap(readiedHere, (made) => doneOf(made, work)).pipe(
+			Effect.flatMap(readiedHere, (made) => doneOf(made, work, uncut)).pipe(
 				Effect.provideService(NeedCache, cache),
 				Effect.provideService(Perception, perception),
 				Effect.provideService(CallCounter, processCalls),
@@ -140,7 +141,8 @@ export const inlineEvaluator = (
 				Effect.map(done({ kind: "list", list: series }), listedOf).pipe(turn.withPermits(1)),
 			width: Effect.succeed(1),
 			workers: 1,
-			ended: () => Effect.void
+			ended: () => Effect.void,
+			sampling: Effect.succeed(true)
 		}
 		return evaluator
 	})

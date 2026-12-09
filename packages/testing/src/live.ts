@@ -785,6 +785,27 @@ export const cpuMeter: Effect.Effect<Effect.Effect<number>> = Effect.map(ownWork
 )
 
 /**
+ * Ends once `meter` (a cpuMeter's) reads `budget` milliseconds of CPU or more. It reads the meter again when the rest
+ * could first be spent: the rest over `cpus`, the most CPUs the tree keeps busy at once (workers.ts allowanceOf), so it
+ * never reads after the budget ran out by more than the CPU that moved since; and a tick at least (TICK_MILLIS, the
+ * grain a process's CPU is read in), as no sooner reading could move. What cuts a fuzz run's round once its CPU budget
+ * is spent (runner/fuzz.ts), the run's cases those it finished.
+ */
+export const cpuSpent = (
+	meter: Effect.Effect<number>,
+	budget: number,
+	cpus: number
+): Effect.Effect<void> =>
+	Effect.flatMap(meter, (spent) =>
+		spent >= budget
+			? Effect.void
+			: Effect.andThen(
+					liveSleep(Duration.millis(Math.max((budget - spent) / cpus, TICK_MILLIS))),
+					cpuSpent(meter, budget, cpus)
+				)
+	)
+
+/**
  * What another process tells its parent of its work (runner/protocol.ts FromWorker waiting, waited and observing, as
  * runner/work.ts Told states them): `entered` when its first declared wait opens, `left` when its last closes, each at
  * the live clock's reading then, and `waited` the wall milliseconds they held it by a reading (runner/work.ts

@@ -330,8 +330,10 @@ export const casesToTarget = (discoveries: number, sinceNew: number): number =>
 /**
  * Runs a rotating stream until its bound meets RISK_TARGET: each round asks casesToTarget of the tally how many cases
  * are still needed at least, and `round(from, count)` runs the stream's cases `from` to `from + count`, each adding to
- * the tally as it passes (its notes one by one, or a series' summary at once), or stops at the first that fails with
- * what it found. Its length is a function of the stream's labels alone, whatever runs a round or summarizes its cases:
+ * the tally as it passes (its notes one by one, or a series' summary at once), and gives back what ends the stream
+ * when anything does (the finding of a case that failed, or its run's sample cut, runner/search.ts exploreSearch),
+ * which it stops at. Short of that, its length is a function of the stream's labels alone, whatever runs a round or
+ * summarizes its cases:
  * the first case after which riskBoundOf meets RISK_TARGET (casesToTarget). It ends on every stream whose cases note
  * situations of a finite vocabulary of K keys (a property's features are a closed union, FiniteVocabulary): at most K
  * cases reach something new, each round that ends without one is the last, so at most K + 1 rounds run.

@@ -1,18 +1,18 @@
-import { Array as Arr, Console, Effect, Option, Random, Schema } from "effect"
+import { Array as Arr, Console, Duration, Effect, Option, Random, Schema } from "effect"
 import { servingOf } from "#coverage.ts"
 import { budgetOf, FuzzTime, spent } from "#fuzz.ts"
-import { cpuMeter } from "#live.ts"
+import { cpuMeter, cpuSpent } from "#live.ts"
 import { runNeedsOf } from "#property.ts"
 import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { needStallMillis, runnerLimits } from "#runner/limits.ts"
-import { type PoolSpec, placesOf, poolOf } from "#runner/pool.ts"
+import { type Places, type PoolSpec, placesOf, poolOf } from "#runner/pool.ts"
 import type { Verdict } from "#runner/protocol.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
 import { loadPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { openedRuns } from "#runner/runs.ts"
-import { testWorkers } from "#workers.ts"
+import { allowanceOf, cpuFactsAt, testWorkers } from "#workers.ts"
 
 /**
  * `toolchain-test fuzz <fuzztime> [paths | property ids]`, the scheduled fuzz budget: the package's sampled properties
@@ -21,8 +21,11 @@ import { testWorkers } from "#workers.ts"
  * and steered phase are the same on every seed, and every run and push already checks them), until a case fails or
  * the budget is spent. The budget is Go's `-fuzztime`, which the scheduler that runs the command states: `30m` or `2h`
  * of the run's CPU (its own, its workers' and their children's: live.ts cpuMeter, begun before its pool forks a worker),
- * never of wall time, so it reaches the same cases however loaded the machine is; or `100000x` cases, checked after
- * each round. It never reads or writes the verdict cache and never runs
+ * never of wall time, so it reaches the same cases however loaded the machine is, read as the round runs (live.ts
+ * cpuSpent): once it is spent the round's sample is cut (runner/pool.ts Pool `cut`), each series running stops before
+ * its next case and every one not started is dropped, so the round ends with every case it finished, its verdict and
+ * any failure kept and reported, and only unstarted cases lost; or `100000x` cases, checked after each round. It never
+ * reads or writes the verdict cache and never runs
  * in the push gate: a failure prints the round's TEST_SEED, which `toolchain-test run` reproduces, and each failing
  * case's replay token, judged alone in a fresh process first (runner/alone.ts searchedAlone).
  *
@@ -49,8 +52,11 @@ const casesOf = (verdict: Verdict): number => {
 	}
 }
 
-/** `fuzz <fuzztime> [paths | ids]` in the package at `root`: 1 when a case fails, 0 when the budget is spent. */
-export const fuzz = (root: string, args: ReadonlyArray<string>) =>
+/**
+ * `fuzz <fuzztime> [paths | ids]` in the package at `root`, its workers at `places`: 1 when a case fails, 0 when the
+ * budget is spent.
+ */
+export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const [fuzzTime, ...selected] = args
@@ -86,7 +92,15 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 				stall: needStallMillis,
 				bounding: "summed"
 			}
-			const pool = yield* poolOf({ ...spec, places: placesOf(testWorkers) })
+			const pool = yield* poolOf({ ...spec, places })
+			if (budget.kind === "cpu") {
+				yield* Effect.forkScoped(
+					Effect.andThen(
+						cpuSpent(cpuSince, Duration.toMillis(budget.duration), allowanceOf(cpuFactsAt(""))),
+						pool.cut
+					)
+				)
+			}
 			let rounds = 0
 			let cases = 0
 			for (;;) {
@@ -143,3 +157,7 @@ export const fuzz = (root: string, args: ReadonlyArray<string>) =>
 			}
 		})
 	)
+
+/** `fuzz <fuzztime> [paths | ids]` in the package at `root`, on the machine's test workers (workers.ts testWorkers). */
+export const fuzz = (root: string, args: ReadonlyArray<string>) =>
+	fuzzOn(root, args, placesOf(testWorkers))

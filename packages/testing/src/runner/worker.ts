@@ -50,11 +50,14 @@ import {
 	lostResult,
 	type Printed,
 	type Rerun,
+	sampledWork,
 	ToWorker,
+	unsampled,
 	type Work,
 	workOf
 } from "#runner/protocol.ts"
 import { runValuesOf } from "#runner/runs.ts"
+import { uncut } from "#runner/series.ts"
 import { providedOf, RunValues } from "#runner/services.ts"
 import { runOfLabel } from "#runner/stack.ts"
 import { childrenCpuNow, childrenSince } from "#runner/usage.ts"
@@ -147,6 +150,7 @@ const main = Effect.gen(function* () {
 	const stopped = stoppedOf()
 	const perception = yield* perceptionOf
 	const pending: Array<Next> = []
+	let cut = false
 	const holdings = holdingsOf()
 	const work = Latch.makeUnsafe(false)
 	const inbox = yield* Queue.unbounded<unknown>()
@@ -204,6 +208,9 @@ const main = Effect.gen(function* () {
 					pending.push({ kind: "retire", property: order.property })
 					work.openUnsafe()
 					break
+				case "cut":
+					cut = true
+					break
 			}
 		}
 	})
@@ -247,11 +254,16 @@ const main = Effect.gen(function* () {
 		}).pipe(Effect.provideContext(platform))
 
 	/**
-	 * `given` run as the property `made` readied it, a late use of one of its cases reported by `report` (the case's
-	 * place in the unit's batch).
+	 * `given` run as the property `made` readied it, a series of its run's sample stopping before its next case once
+	 * `sampling` says no, a late use of one of its cases reported by `report` (the case's place in the unit's batch).
 	 */
-	const doneFor = (made: Readied, given: Work, report: (at: number, printed: Printed) => void) =>
-		doneOf(made, given).pipe(
+	const doneFor = (
+		made: Readied,
+		given: Work,
+		sampling: () => boolean,
+		report: (at: number, printed: Printed) => void
+	) =>
+		doneOf(made, given, sampling).pipe(
 			Effect.provideService(NeedCache, cache),
 			Effect.provideService(Perception, perception),
 			Effect.provideService(CallCounter, processCalls),
@@ -270,7 +282,8 @@ const main = Effect.gen(function* () {
 	/**
 	 * A property's first evaluation here run again, warm, inside its unit's window (so what it observes is the
 	 * property's): what its first case spent cold beyond what it spends now, and the run again's own cost. Its verdict
-	 * is no one's (the first run's was its search's), so a late use of its cases goes unreported.
+	 * is no one's (the first run's was its search's), so a late use of its cases goes unreported, and it runs whole
+	 * whether or not its run's sample was cut, since what it measures is its case.
 	 */
 	const rerunOf = (first: First): Effect.Effect<Rerun> =>
 		Effect.acquireUseRelease(
@@ -280,7 +293,7 @@ const main = Effect.gen(function* () {
 					const cpu = process.cpuUsage()
 					const children = childrenCpuNow()
 					const [took, done] = yield* Effect.timed(
-						doneFor(first.readied, first.work, () => undefined)
+						doneFor(first.readied, first.work, uncut, () => undefined)
 					)
 					return {
 						warmUp: first.cold - firstCaseCpuOf(done),
@@ -369,13 +382,32 @@ const main = Effect.gen(function* () {
 			() => Effect.sync(() => guardWindow({ kind: "closed" }))
 		)
 
+	/**
+	 * A unit's work done here and given back: a series of its run's sample (protocol.ts sampledWork) that comes after
+	 * the sample's cut is answered unstarted (protocol.ts unsampled), its property not readied for it, and one cut while
+	 * it runs stops before its next case; every other unit runs as its work says.
+	 */
 	const evaluated = (unit: Unit) =>
 		Effect.gen(function* () {
+			if (cut && sampledWork(unit.work)) {
+				return yield* send({
+					kind: "done",
+					unit: unit.unit,
+					done: unsampled,
+					cpu: millisOf(process.cpuUsage()),
+					children: childrenSince(childrenCpuNow()),
+					backends: sessionsSpent(),
+					drained: guardDrain()
+				})
+			}
 			const made = yield* readiedFor(unit)
 			yield* send({ kind: "started", unit: unit.unit })
 			const children = childrenCpuNow()
-			const done = yield* doneFor(made, unit.work, (at, printed) =>
-				sendNow({ kind: "misused", unit: unit.unit, at, printed })
+			const done = yield* doneFor(
+				made,
+				unit.work,
+				() => !cut,
+				(at, printed) => sendNow({ kind: "misused", unit: unit.unit, at, printed })
 			)
 			noteFirst(unit, made, done)
 			yield* send({

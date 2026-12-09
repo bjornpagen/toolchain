@@ -1120,10 +1120,18 @@ export type Batching = Readonly<{ window: number; group: number }>
 export const oneByOne: Batching = { window: 1, group: 1 }
 
 /**
+ * What ends a rotating stream before its bound meets the target: a failing case's finding, or its run's sample cut
+ * (protocol.ts Evaluator `sampling`, a fuzz budget spent), the stream's cases those its last round ran.
+ */
+type RotatingEnd = Readonly<{ kind: "found"; finding: Finding }> | Readonly<{ kind: "cut" }>
+
+/**
  * An exploration's search, its cases drawn and checked as `batching` says: kept tokens first, all sent at once; then the witnesses, the floor stream and, while
  * a required situation is unreached, the steered phase grown from it, both fixed by the property's identity; then,
  * for a full run, the rotating stream, fresh each run seed, in rounds until its bound meets the runner's target
- * (features.ts rotatingRounds), so its length is a function of its cases' labels alone. A property that requires
+ * (features.ts rotatingRounds), so its length is a function of its cases' labels alone, unless its run's sample is cut
+ * (a fuzz budget spent, protocol.ts Evaluator `sampling`): the round that ran then is its last, its cases every one it
+ * finished, a failure among them its verdict. A property that requires
  * situations runs its witnesses in windows of the runner's steering window, each drawn under the snapshot of what was
  * pending when its window began, since each window's aims read the tallies before it. Its rotating stream's opening
  * round, which no stream runs fewer cases than (casesToTarget(0, 0)), and both streams of a property that requires none
@@ -1313,7 +1321,7 @@ export const exploreSearch =
 
 				if (phases.rotating) {
 					const opened = yield* Fiber.join(openingSent)
-					const found = yield* rotatingRounds(independentTally, (from, count) =>
+					const ended = yield* rotatingRounds(independentTally, (from, count) =>
 						Effect.gen(function* () {
 							const series = from === 0 ? openingSeries : rotatingSeriesOf(from, count)
 							const summaries = yield* Option.match(from === 0 ? opened : Option.none(), {
@@ -1333,11 +1341,16 @@ export const exploreSearch =
 								measures
 							)
 							cases += independent.passed
-							return independent.found
+							if (Option.isSome(independent.found)) {
+								return Option.some<RotatingEnd>({ kind: "found", finding: independent.found.value })
+							}
+							return (yield* run.evaluator.sampling)
+								? Option.none()
+								: Option.some<RotatingEnd>({ kind: "cut" })
 						})
 					)
-					if (Option.isSome(found)) {
-						return failed(found.value)
+					if (Option.isSome(ended) && ended.value.kind === "found") {
+						return failed(ended.value.finding)
 					}
 				}
 				return {

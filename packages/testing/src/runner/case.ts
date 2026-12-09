@@ -346,14 +346,15 @@ const resourcesOf = <N extends Needs>(
 /**
  * A property's evaluations on a process where its needs are open: of a batch of its cases (the results, one an order,
  * in the batch's order); of a series of them, which the process draws itself, an exhaustion's sketches over the
- * property's space or a stream's cases from their seeds, and runs as the search's window (runner/series.ts); and the
- * count of its unsteered space, every case of which an exhaustion runs.
+ * property's space or a stream's cases from their seeds, and runs as the search's window (runner/series.ts), one of its
+ * run's sample stopping before its next case once `sampling` says no; and the count of its unsteered space, every case
+ * of which an exhaustion runs.
  */
 export type Evaluation = Readonly<{
 	cases: (
 		batch: Arr.NonEmptyReadonlyArray<CaseOrder>
 	) => Effect.Effect<ReadonlyArray<CaseResult>, never, CaseEnv>
-	series: (series: SeriesOrder) => Effect.Effect<SeriesRan, never, CaseEnv>
+	series: (series: SeriesOrder, sampling: () => boolean) => Effect.Effect<SeriesRan, never, CaseEnv>
 	count: (order: CountOrder) => Effect.Effect<CountAnswer>
 	list: (series: SeriesOrder) => Effect.Effect<Listed>
 }>
@@ -381,7 +382,7 @@ const evaluationOf = <S, F extends string>(
 				})
 			})
 		),
-	series: (series) =>
+	series: (series, sampling) =>
 		Effect.suspend(() => {
 			const late = new Map<CaseOrder, Printed>()
 			return seriesRun(
@@ -395,7 +396,8 @@ const evaluationOf = <S, F extends string>(
 						})
 					),
 				(order) => Option.fromUndefinedOr(late.get(order)),
-				series
+				series,
+				sampling
 			)
 		})
 })
@@ -754,10 +756,15 @@ export const readiedOf = (ready: Readying): Effect.Effect<Readied, never, NeedCa
 	})
 
 /**
- * A unit's work done on a process: its batch evaluated, or its series, when its property is ready; the refusal for each
- * of its cases otherwise.
+ * A unit's work done on a process: its batch evaluated, or its series, when its property is ready, one of its run's
+ * sample stopping before its next case once `sampling` says no (runner/series.ts seriesRun); the refusal for each of
+ * its cases otherwise.
  */
-export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never, CaseEnv> => {
+export const doneOf = (
+	readied: Readied,
+	work: Work,
+	sampling: () => boolean
+): Effect.Effect<Done, never, CaseEnv> => {
 	switch (readied.kind) {
 		case "ready":
 			switch (work.kind) {
@@ -767,7 +774,7 @@ export const doneOf = (readied: Readied, work: Work): Effect.Effect<Done, never,
 						results
 					}))
 				case "series":
-					return Effect.map(readied.evaluate.series(work.series), (ran) => ({
+					return Effect.map(readied.evaluate.series(work.series, sampling), (ran) => ({
 						kind: "series",
 						ran
 					}))

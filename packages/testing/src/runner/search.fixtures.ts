@@ -155,7 +155,8 @@ const widthEvaluator = (
 				}),
 			width: Effect.succeed(width),
 			workers: width,
-			ended: () => Effect.void
+			ended: () => Effect.void,
+			sampling: Effect.succeed(true)
 		}
 		return evaluator
 	})

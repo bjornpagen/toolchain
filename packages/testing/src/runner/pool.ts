@@ -327,11 +327,17 @@ export type Bounding = "summed" | "per case"
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
  * worker that ended while it ran it again, the workers it tells those ready when it runs, whenever it was built (a run
  * builds it before its search, runner/alone.ts searchedAlone's `ended`); how many cases each worker finished, how many
- * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); and
- * what each property observed (runner/observe.ts), by its label (Observed).
+ * modules each holds (readied a property of), and what its workers measured of their CPU (runner/usage.ts); what
+ * each property observed (runner/observe.ts), by its label (Observed); and `cut`, which ends its run's sample (its
+ * fuzz budget spent, runner/fuzz.ts): from then on no case of it starts (protocol.ts sampledSeries), as every worker,
+ * those forked later too, is told (ToWorker `cut`), so each series of it running stops before its next case, its
+ * summary through the cases it ran, and every one it is sent and has not started is answered unstarted (protocol.ts
+ * unsampled), its property not readied for it; nothing else stops, so every finished case's verdict and any failure
+ * stand, and a search's next round reads the cut (Evaluator `sampling`).
  */
 export type Pool = Readonly<{
 	evaluator: Evaluator
+	cut: Effect.Effect<void>
 	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>
 	cases: Effect.Effect<ReadonlyArray<number>>
 	held: Effect.Effect<ReadonlyArray<number>>
@@ -651,6 +657,8 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		let intake = (unit: Unit): void => {
 			scheduler.enqueue(unit)
 		}
+		/** Whether the pool still starts its run's sample's cases: until it is cut (Pool `cut`). */
+		let sampling = true
 		/** Each answered unit's span on its worker, its readying included (heldBy's span), until its round reads it. */
 		const spans = new Map<number, number>()
 
@@ -1198,6 +1206,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								worker.ready = true
 								yield* startJudged(worker)
 								send(worker, { kind: "runs", values: spec.runs, helpers: helpersKnown() })
+								if (!sampling) {
+									send(worker, { kind: "cut" })
+								}
 								feedAll()
 								return
 							case "failed":
@@ -1523,10 +1534,19 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						scheduler.ended(property)
 						feedAll()
 					})
-				)
+				),
+			sampling: Effect.sync(() => sampling)
 		}
 		return {
 			evaluator,
+			cut: Effect.sync(() => {
+				sampling = false
+				for (const worker of workers) {
+					if (worker.ready) {
+						send(worker, { kind: "cut" })
+					}
+				}
+			}),
 			retire: (property) =>
 				Effect.suspend(() =>
 					Effect.flatMap(
