@@ -1,4 +1,5 @@
 import { layerDigest } from "@effect/platform-node/NodeCrypto"
+import { regex } from "arkregex"
 import {
 	Array as Arr,
 	Context,
@@ -218,7 +219,7 @@ const originKey = (origin: Origin): string => {
  */
 const strategy = "FILE_COPY"
 
-/** The settings whose stored value is a list of quoted names, which a replay writes as it is stored (pg_dump's own list). */
+/** The settings whose stored value is a list of quoted names, which a replay writes element by element (listLiteralsOf). */
 const listQuoted: ReadonlySet<string> = new Set([
 	"local_preload_libraries",
 	"oauth_validator_libraries",
@@ -267,11 +268,32 @@ SELECT ((SELECT datacl::text FROM pg_catalog.pg_database WHERE datname = $1::nam
 		IS NOT DISTINCT FROM (SELECT datacl::text FROM pg_catalog.pg_database WHERE datname = $2::name)
 	AND (SELECT settings FROM s WHERE datname = $1::name) = (SELECT settings FROM s WHERE datname = $2::name))::text`
 
-/** `ALTER target SET` of a stored setting, its value written as it is stored where the setting is a list of names. */
+/**
+ * An element of a stored list of quoted names (listQuoted), as flatten_set_variable_args stores each: a double-quoted
+ * name, its own quotes doubled in the text within (its group), or a bare one, the elements parted by a comma and the
+ * whitespace around it; PostgreSQL's SplitGUCList, by which pg_dump reads such a list.
+ */
+const LIST_ELEMENT = regex('"((?:[^"]|"")*)"|[^\\s,]+', "g")
+
+/**
+ * A stored list of quoted names (listQuoted) as a list of string literals, one an element, as pg_dump writes one
+ * (makeAlterConfigCommand): its stored text, which names each element as an identifier, is refused where an element is
+ * empty (search_path = '' stores `""`, a zero-length delimited identifier) and an element past NAMEDATALEN truncated to
+ * 63 bytes, where a literal reaches the setting whole (a scratch PostgreSQL 19, 2026-12-08).
+ */
+const listLiteralsOf = (stored: string): string =>
+	Arr.join(
+		Arr.map(Arr.fromIterable(Str.matchAll(LIST_ELEMENT)(stored)), ([element, within]) =>
+			quoteLiteral(within === undefined ? element : Str.replaceAll('""', '"')(within))
+		),
+		", "
+	)
+
+/** `ALTER target SET` of a stored setting: a list of quoted names as its elements' literals, any other one literal. */
 const settingOf = (target: string, setting: string | null, value: string | null): string => {
 	const name = setting ?? ""
 	const stored = value ?? ""
-	return `ALTER ${target} SET ${name} = ${listQuoted.has(name) ? stored : quoteLiteral(stored)}`
+	return `ALTER ${target} SET ${name} = ${listQuoted.has(name) ? listLiteralsOf(stored) : quoteLiteral(stored)}`
 }
 
 /**

@@ -16,7 +16,8 @@ import {
 } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import pg from "pg"
-import { boolean, characterOf, type Gen, int, map, string } from "#gen.ts"
+import { dictionary, word } from "#dictionary.ts"
+import { array, boolean, characterOf, followed, type Gen, int, map, string } from "#gen.ts"
 import testingCluster from "#pg.config.ts"
 import { bootstrapSuperuser, serverBin } from "#pg/server.ts"
 import { pgOwnerSession, pgSuperuserSession } from "#pg/session.ts"
@@ -43,6 +44,14 @@ import { defineRunner, noMutation, type RunnerConfig } from "#runner/config.ts"
 import { runnerLimits } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import { ModuleClosure, NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
+import {
+	deadlineBound,
+	type Reading,
+	readingOf,
+	type Standing,
+	standingOf,
+	type TreeWork
+} from "#runner/work.ts"
 
 /** A database name the fixture read back from the cluster. */
 const databaseNameOf = Brand.nominal<DatabaseName>()
@@ -173,11 +182,69 @@ export const busyFor = (millis: number): string =>
 	`DO $$ DECLARE stop timestamptz := pg_catalog.clock_timestamp() + ${String(millis)} * interval '1 millisecond'; BEGIN WHILE pg_catalog.clock_timestamp() < stop LOOP END LOOP; END $$`
 
 /**
+ * How long resources.test.ts anOutsideSessionEndsWithItsScope's outside session works where it is active as its scope
+ * closes, in ms: a minute, long past the scope's close, so a session left to end only once its input closed is still in
+ * the clone when the property counts. A test's own time, no limit.
+ */
+const OUTSIDE_BUSY_MILLIS = 60_000
+
+/**
+ * The states of pg_stat_activity an outside session (outsideSession) stands in as its scope closes, every state a
+ * psql's backend reaches: idle; active, a statement working (busyFor); idle in a transaction; and idle in one a
+ * statement's error aborted. PostgreSQL's two others are no psql's: `fastpath function call` is libpq's fast-path
+ * interface, which psql never calls, and `disabled` a backend's under track_activities off, which no member sets.
+ */
+const OUTSIDE_STATES = dictionary([
+	"idle",
+	"active",
+	"idle in transaction",
+	"idle in transaction (aborted)"
+])
+
+/** A state an outside session stands in as its scope closes (OUTSIDE_STATES). */
+type OutsideState = (typeof OUTSIDE_STATES)[number]
+
+/** Each state an outside session stands in as its scope closes (OUTSIDE_STATES). */
+export const outsideStates: Gen<OutsideState> = word(OUTSIDE_STATES)
+
+/** The statements an outside session is handed to stand in each state (OUTSIDE_STATES), in order. */
+export const statementsInto: Readonly<Record<OutsideState, ReadonlyArray<string>>> = {
+	idle: [],
+	active: [busyFor(OUTSIDE_BUSY_MILLIS)],
+	"idle in transaction": ["BEGIN"],
+	"idle in transaction (aborted)": ["BEGIN", "SELECT pg_catalog.int4div(1, 0)"]
+}
+
+/**
  * How long resources.test.ts carriedFromItsNaming's holder works, in ms, before the property cancels it once it has read the work: long
  * past any setup the case's load can delay, so the holder still works when the work is read. A test's own time, no
  * limit.
  */
 export const HOLDER_BUSY_MILLIS = 600_000
+
+/**
+ * A stall window of an hour, in ms, which windowStandingAfter (resources.test.ts
+ * aProcessLeavingOrFirstCountedMovesItsWindow) judges a case's first window under at two of them past its work's
+ * beginning: whole whatever its processes waited on a runqueue, and moved by no CPU they spent in the few seconds the
+ * property takes (progressOver: 3.6 s), so a process first counted or leaving moves it alone.
+ */
+const AN_HOUR = 3_600_000
+
+/** Where `work`'s first window (`window`) stands, read again and judged at two stall windows of an hour past its beginning. */
+export const windowStandingAfter = (
+	work: TreeWork,
+	window: Reading
+): Effect.Effect<Standing["kind"]> =>
+	Effect.map(
+		work.refresh,
+		() =>
+			standingOf({
+				began: work.began,
+				window,
+				now: readingOf(work, work.began.wall + 2 * AN_HOUR),
+				bound: deadlineBound(AN_HOUR)
+			}).kind
+	)
 
 /**
  * A backend's own CPU so far, its user and system time off /proc/<pid>/stat (at 100 ticks a second), in ms: what a
@@ -377,17 +444,29 @@ const building =
 			})
 		})
 
+/** The marks table: tokens and values, one row a mark. */
+const marksTable = "CREATE TABLE public.marks (token text NOT NULL, value int4 NOT NULL)"
+
+/** The marks template's database settings, which CREATE DATABASE does not copy: one a literal, one a list of names. */
+const marksSettings = [
+	"DO $$ BEGIN EXECUTE pg_catalog.format('ALTER DATABASE %I SET default_transaction_isolation = %L', pg_catalog.current_database(), 'serializable'); END $$",
+	"DO $$ BEGIN EXECUTE pg_catalog.format('ALTER DATABASE %I SET search_path = \"$user\", public, pg_catalog', pg_catalog.current_database()); END $$"
+] as const
+
+/** TEMPORARY taken from PUBLIC, the first of the marks template's privileges. */
+const temporaryRevoked =
+	"DO $$ BEGIN EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', pg_catalog.current_database()); END $$"
+
 /**
  * The statements of the marks template: a table of tokens and values holding one seed row, and what CREATE DATABASE
- * does not copy, so every clone must get it again: the database's own settings (one a list of names, written as stored)
- * and privileges (TEMPORARY taken from PUBLIC and given to pg_monitor).
+ * does not copy, so every clone must get it again: the database's own settings (marksSettings) and privileges
+ * (TEMPORARY taken from PUBLIC and given to pg_monitor).
  */
 const marksSchema = [
-	"CREATE TABLE public.marks (token text NOT NULL, value int4 NOT NULL)",
+	marksTable,
 	"INSERT INTO public.marks VALUES ('seed', 0)",
-	"DO $$ BEGIN EXECUTE pg_catalog.format('ALTER DATABASE %I SET default_transaction_isolation = %L', pg_catalog.current_database(), 'serializable'); END $$",
-	"DO $$ BEGIN EXECUTE pg_catalog.format('ALTER DATABASE %I SET search_path = \"$user\", public, pg_catalog', pg_catalog.current_database()); END $$",
-	"DO $$ BEGIN EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', pg_catalog.current_database()); END $$",
+	...marksSettings,
+	temporaryRevoked,
 	"DO $$ BEGIN EXECUTE pg_catalog.format('GRANT TEMPORARY ON DATABASE %I TO pg_monitor', pg_catalog.current_database()); END $$"
 ] as const
 
@@ -415,9 +494,6 @@ export const derivedTemplate = (origin: DatabaseTemplate, token: string) =>
 		budget: plantedBudget,
 		build: building(["CREATE TABLE public.derived (value int4 NOT NULL)"])
 	})
-
-/** A template built from the marks template (derivedTemplate), of the case's own `token`. */
-export const derivedMarksTemplate = (token: string) => derivedTemplate(marksTemplate, token)
 
 /**
  * A case of the fresh-locale property: a locale the member has (the `pick`-th, modulo their count, of its libc
@@ -471,6 +547,101 @@ export const tokenTemplate = (
 		budget: plantedBudget,
 		build
 	})
+
+/**
+ * The states of a database's privileges a replay writes apart (template.ts replayOf), which resources.test.ts
+ * derivedKeepsItsOrigin's origin stands in: never set, its datacl null, whose defaults it writes nothing of; set, each
+ * privilege given again once all are taken; and set with a grant option, a privilege given WITH GRANT OPTION.
+ */
+const ORIGIN_PRIVILEGES = dictionary(["default", "granted", "granted with grant option"])
+
+/** A state of an origin's privileges (ORIGIN_PRIVILEGES). */
+type OriginPrivileges = (typeof ORIGIN_PRIVILEGES)[number]
+
+/** Each state of an origin's privileges (ORIGIN_PRIVILEGES). */
+export const originPrivileges: Gen<OriginPrivileges> = word(ORIGIN_PRIVILEGES)
+
+/**
+ * The statements that leave a database's privileges in each state (ORIGIN_PRIVILEGES): TEMPORARY taken from PUBLIC and
+ * given to pg_monitor, with its grant option or without.
+ */
+const privilegesInto: Readonly<Record<OriginPrivileges, ReadonlyArray<string>>> = {
+	default: [],
+	granted: [
+		temporaryRevoked,
+		"DO $$ BEGIN EXECUTE pg_catalog.format('GRANT TEMPORARY ON DATABASE %I TO pg_monitor', pg_catalog.current_database()); END $$"
+	],
+	"granted with grant option": [
+		temporaryRevoked,
+		"DO $$ BEGIN EXECUTE pg_catalog.format('GRANT TEMPORARY ON DATABASE %I TO pg_monitor WITH GRANT OPTION', pg_catalog.current_database()); END $$"
+	]
+}
+
+/**
+ * A template of the marks table and the marks template's settings (marksSettings), its privileges in the state
+ * `privileges` names (ORIGIN_PRIVILEGES), whose identity is `token`, unique to the case that declares it: an origin to
+ * derive a template from (derivedTemplate).
+ */
+export const originTemplate = (privileges: OriginPrivileges, token: string) =>
+	tokenTemplate(
+		`origin ${privileges} ${token}`,
+		building([marksTable, ...marksSettings, ...privilegesInto[privileges]])
+	)
+
+/**
+ * A database's privileges and its own settings, as text, read where any session of its member reads them: its datacl,
+ * and its database-wide pg_db_role_setting's settings (setrole 0) in their order, each null where it has none.
+ */
+export const privilegesAndSettingsOf =
+	"SELECT d.datacl::text, pg_catalog.array_to_string(s.setconfig, ',') FROM pg_catalog.pg_database AS d LEFT JOIN pg_catalog.pg_db_role_setting AS s ON s.setdatabase = d.oid AND s.setrole = 0::oid WHERE d.datname = $1::name"
+
+/** Which state of ORIGIN_PRIVILEGES the database named `$1` stands in, read where any session of its member reads it. */
+export const privilegesStateOf =
+	"SELECT CASE WHEN d.datacl IS NULL THEN 'default' WHEN pg_catalog.has_database_privilege('pg_monitor', d.oid, 'TEMPORARY WITH GRANT OPTION') THEN 'granted with grant option' ELSE 'granted' END FROM pg_catalog.pg_database AS d WHERE d.datname = $1::name"
+
+/**
+ * The settings resources.test.ts roleSettingCloned gives a role in a template's database, by how a replay writes each
+ * (template.ts settingOf): every list of quoted names (listQuoted) a role may set in one database, which it writes
+ * element by element, the other three the server's alone (shared_preload_libraries and unix_socket_directories set at
+ * its start, oauth_validator_libraries in its configuration: postgres --describe-config, PostgreSQL 19); and
+ * application_name, a setting of one text, which it writes whole, as it writes every setting that is no list.
+ */
+const ROLE_SETTINGS = dictionary([
+	"search_path",
+	"temp_tablespaces",
+	"local_preload_libraries",
+	"session_preload_libraries",
+	"output_plugin_libraries",
+	"application_name"
+])
+
+/** The bytes of a name, past which PostgreSQL truncates an identifier: NAMEDATALEN, 64, less its terminator. */
+export const NAME_BYTES = 63
+
+/**
+ * A case of roleSettingCloned: a setting (ROLE_SETTINGS) and the texts it is set to, one to three elements of a list
+ * and one text of application_name, each of up to 70 characters among a name's letters and digit, a space, a quote of
+ * either kind, a comma and a dollar sign, all of one byte, so an element may be empty, need quoting, or run past the
+ * bytes of a name (NAME_BYTES).
+ */
+type RoleSettingCase = Readonly<{
+	setting: (typeof ROLE_SETTINGS)[number]
+	elements: ReadonlyArray<string>
+}>
+
+/** An element a role's setting is set to (RoleSettingCase). */
+const settingElement = string(characterOf(["a", "Z", "0", " ", '"', "'", ",", "$"]), {
+	min: 0,
+	max: 70
+})
+
+/** The cases of roleSettingCloned (RoleSettingCase). */
+export const roleSettingCases: Gen<RoleSettingCase> = map(
+	followed(word(ROLE_SETTINGS), (setting) =>
+		array(settingElement, { min: 1, max: setting === "application_name" ? 1 : 3 })
+	),
+	([setting, elements]) => ({ setting, elements })
+)
 
 /** `spec`'s cluster as a program outside any worker builds it: worker 0 of 1, on the platform's services. */
 const builtAlone = (spec: PgClusterSpec): Layer.Layer<PgCluster> =>

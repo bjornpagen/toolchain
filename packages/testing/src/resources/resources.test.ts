@@ -27,7 +27,7 @@ import { ChildProcessSpawner } from "effect/process"
 import { assert } from "#assert.ts"
 import { awaitFact } from "#fact.ts"
 import type { Reached } from "#features.ts"
-import { array, boolean, constant, element, finite, int } from "#gen.ts"
+import { array, boolean, element, finite, int } from "#gen.ts"
 import { overrun, ownWorkNow } from "#live.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { memberNames } from "#pg/family.ts"
@@ -40,7 +40,14 @@ import {
 	settledWhole
 } from "#pg/settle.fixtures.ts"
 import { type Case, property } from "#property.ts"
-import { PgCluster, quoteIdent, required, run as runIn, single } from "#resources/cluster.ts"
+import {
+	PgCluster,
+	quoteIdent,
+	quoteLiteral,
+	required,
+	run as runIn,
+	single
+} from "#resources/cluster.ts"
 import {
 	type CollectionPhase,
 	collect,
@@ -57,7 +64,6 @@ import {
 	caseRunner,
 	claimedBy,
 	claimsGone,
-	derivedMarksTemplate,
 	derivedTemplate,
 	dropTemplate,
 	exists,
@@ -65,7 +71,13 @@ import {
 	inDatabase,
 	localeCases,
 	marksTemplate,
+	NAME_BYTES,
+	originPrivileges,
+	originTemplate,
 	ownCluster,
+	privilegesAndSettingsOf,
+	privilegesStateOf,
+	roleSettingCases,
 	ownRunner,
 	runsOf,
 	services,
@@ -74,8 +86,11 @@ import {
 	HOLDER_BUSY_MILLIS,
 	busyFor,
 	outsideSession,
+	outsideStates,
+	statementsInto,
 	superuserSessionIn,
 	superuserSessions,
+	windowStandingAfter,
 	fixturesModule,
 	freshHex,
 	removedElsewhere,
@@ -92,16 +107,7 @@ import { collectedAround } from "#runner/run.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { deadlocks, heldFor, pollOfWaits } from "#runner/work.fixtures.ts"
-import {
-	deadlineBound,
-	firstWindowOf,
-	overrunText,
-	type Reading,
-	readingOf,
-	type Standing,
-	standingOf,
-	type TreeWork
-} from "#runner/work.ts"
+import { deadlineBound, firstWindowOf, overrunText, readingOf } from "#runner/work.ts"
 import { testWorkers } from "#workers.ts"
 
 export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 6 }), {
@@ -192,13 +198,13 @@ export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 
 	]
 })
 
-export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)), {
-	box: "one template derived from another, its clone read: the case draws nothing, each run's template its own by a fresh token",
+export const derivedKeepsItsOrigin = property.exhaust(finite(originPrivileges), {
+	box: "each state of an origin template's privileges a replay writes apart (left at their defaults, granted, granted with a grant option), the origin holding the marks template's settings, a template derived from it, its clone read: each run's templates their own by a fresh token",
 	needs: { services },
 	situations: [],
 	check:
 		({ services: context }) =>
-		() =>
+		(privileges) =>
 			Effect.gen(function* () {
 				const ctx = yield* context
 				const seen = yield* Effect.provideContext(
@@ -211,15 +217,17 @@ export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)
 							),
 							Effect.scoped
 						)
-						const template = derivedMarksTemplate(token ?? "")
+						const origin = originTemplate(privileges, token ?? "")
+						const template = derivedTemplate(origin, token ?? "")
 						const read = yield* Effect.scoped(
 							Effect.gen(function* () {
 								const opened = yield* template.open
 								const clone = yield* opened.clone
+								const originName = (yield* (yield* origin.open).clone).template
 								const session = yield* cluster.connect(clone.member, clone.name)
 								const settings = yield* runIn(
 									session,
-									"SELECT pg_catalog.current_setting('default_transaction_isolation'), pg_catalog.current_setting('search_path'), pg_catalog.has_database_privilege('pg_monitor', pg_catalog.current_database(), 'TEMPORARY')::text, pg_catalog.has_database_privilege('public', pg_catalog.current_database(), 'TEMPORARY')::text",
+									"SELECT pg_catalog.current_setting('default_transaction_isolation'), pg_catalog.current_setting('search_path')",
 									[]
 								)
 								const tables = yield* single(
@@ -227,22 +235,43 @@ export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)
 									"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename IN ('marks', 'derived')",
 									[]
 								)
-								return { settings, tables, template: clone.template }
+								const kept = yield* cluster.connect(member, cluster.maintenance).pipe(
+									Effect.flatMap((maintenance) =>
+										Effect.all({
+											clone: runIn(maintenance, privilegesAndSettingsOf, [clone.name]),
+											origin: runIn(maintenance, privilegesAndSettingsOf, [originName]),
+											state: single(maintenance, privilegesStateOf, [originName])
+										})
+									)
+								)
+								return {
+									settings,
+									tables,
+									kept,
+									templates: [clone.template, originName] as const
+								}
 							})
 						)
-						yield* dropTemplate({ member, name: read.template })
-						return { settings: read.settings, tables: read.tables }
+						yield* dropTemplate({ member, name: read.templates[0] })
+						yield* dropTemplate({ member, name: read.templates[1] })
+						return { settings: read.settings, tables: read.tables, kept: read.kept }
 					}),
 					ctx
 				)
-				assert.deepEqual(seen, {
-					settings: [["serializable", '"$user", public, pg_catalog', "true", "false"]],
-					tables: "2"
-				})
+				assert.deepEqual(
+					{ settings: seen.settings, tables: seen.tables },
+					{ settings: [["serializable", '"$user", public, pg_catalog']], tables: "2" }
+				)
+				assert.equal(seen.kept.state, privileges, `the origin's privileges stand ${privileges}`)
+				assert.deepEqual(
+					seen.kept.clone,
+					seen.kept.origin,
+					`a clone of a template derived from an origin whose privileges are ${privileges} holds the origin's privileges and settings`
+				)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a template built from another keeps its origin's database settings and privileges, which CREATE DATABASE does not copy, and so does every clone of it"
+		name: "a template built from another keeps its origin's database settings and privileges, which CREATE DATABASE does not copy, whatever state its privileges are in, and so does every clone of it"
 	},
 	kept: [],
 	kills: [
@@ -252,6 +281,18 @@ export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)
 				"\t\t\t\t\tEffect.flatMap(replayOf(owner, origin.name), (inherited) =>\n\t\t\t\t\t\treplayedOn(cluster, member, gate, inherited(quoteIdent(building)))\n\t\t\t\t\t)\n",
 			replacement: "\t\t\t\t\tEffect.void\n",
 			why: "A template built from another is copied without its origin's settings and privileges, as before: grizzle's installTemplate over its base lost default_transaction_isolation and deadlock_timeout, and a build that writes failed (GZ-PG-RUNTIME); this property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: '...(unset === "true"',
+			replacement: '...(unset !== "true"',
+			why: "A replay takes every privilege of a database whose privileges are at their defaults (its datacl null) and gives none back, and writes nothing of one whose privileges are set, so every copy's privileges are unlike those of what it was copied from: a clone is refused by its replay's check, or a derived template's clone holds privileges unlike its origin's; the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: 'grantable === "true" ? " WITH GRANT OPTION" : ""',
+			replacement: '""',
+			why: "A replay gives a privilege held with its grant option without it: the clone of a template derived from an origin that granted TEMPORARY to pg_monitor WITH GRANT OPTION holds it without, its datacl unlike the origin's; the property fails."
 		}
 	]
 })
@@ -1771,32 +1812,25 @@ export const siblingWorkIsNoCases = property.exhaust(finite(backendShapes), {
 	]
 })
 
-/**
- * How long anOutsideSessionEndsWithItsScope's outside session works, in ms: a minute, long past the scope's close, so
- * a session left to end only once its input closed is still in the clone when the property counts. A test's own
- * time, no limit.
- */
-const OUTSIDE_BUSY_MILLIS = 60_000
-
-export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(constant(undefined)), {
-	box: "an outside session in a case's clone (resources.fixtures.ts outsideSession), its statement working a minute, its scope closed mid-statement: the case draws nothing",
+export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(outsideStates), {
+	box: "an outside session in a case's clone (resources.fixtures.ts outsideSession), its scope closed as it stands in each state of pg_stat_activity its psql reaches: idle, active (its statement working a minute, closed mid-statement), idle in a transaction, and idle in one an error aborted",
 	needs: { services },
 	situations: [],
 	check:
 		({ services: context }) =>
-		() =>
+		(state) =>
 			Effect.flatMap(context, (ctx) =>
 				Effect.gen(function* () {
 					const cluster = yield* PgCluster
 					const opened = yield* marksTemplate.open
 					const clone = yield* opened.clone
 					const member = clone.member
-					const working = cluster.superuser(member, cluster.maintenance).pipe(
+					const standing = cluster.superuser(member, cluster.maintenance).pipe(
 						Effect.flatMap((superuser) =>
 							single(
 								superuser,
-								"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = $1::name AND state = 'active' AND query LIKE 'DO %'",
-								[clone.name]
+								"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = $1::name AND state = $2::text",
+								[clone.name, state]
 							)
 						),
 						Effect.scoped
@@ -1804,8 +1838,8 @@ export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(constant
 					yield* Effect.scoped(
 						Effect.gen(function* () {
 							const sibling = yield* outsideSession(member, clone.name)
-							yield* sibling(busyFor(OUTSIDE_BUSY_MILLIS))
-							yield* working.pipe(
+							yield* Effect.forEach(statementsInto[state], sibling, { discard: true })
+							yield* standing.pipe(
 								Effect.map((count) => (count === "1" ? Option.some(true) : Option.none())),
 								awaitFact
 							)
@@ -1821,7 +1855,7 @@ export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(constant
 			),
 	oracle: {
 		kind: "specification",
-		name: "an outside session's session ends as its scope closes, whatever statement it is running, so none outlives its case to hold its clone past the clone's drop and the run's collection, whose forced drop the owner may not end it by"
+		name: "an outside session's session ends as its scope closes, whatever state it stands in and whatever statement it is running, so none outlives its case to hold its clone past the clone's drop and the run's collection, whose forced drop the owner may not end it by"
 	},
 	kept: [],
 	kills: [
@@ -2184,26 +2218,6 @@ export const aFreshCarrierCountsFromItsNaming = property.exhaust(finite(int(1, 2
 })
 
 /**
- * A stall window of an hour, in ms, which windowStandingAfter judges a case's first window under at two of them past
- * its work's beginning: whole whatever its processes waited on a runqueue, and moved by no CPU they spent in the few
- * seconds the property takes (progressOver: 3.6 s), so a process first counted or leaving moves it alone.
- */
-const AN_HOUR = 3_600_000
-
-/** Where `work`'s first window (`window`) stands, read again and judged at two stall windows of an hour past its beginning. */
-const windowStandingAfter = (work: TreeWork, window: Reading): Effect.Effect<Standing["kind"]> =>
-	Effect.map(
-		work.refresh,
-		() =>
-			standingOf({
-				began: work.began,
-				window,
-				now: readingOf(work, work.began.wall + 2 * AN_HOUR),
-				bound: deadlineBound(AN_HOUR)
-			}).kind
-	)
-
-/**
  * A case's first window over which a process it counts beside its tree left or was first counted (runner/work.ts
  * membersChanged): `ended`, the backend of a session it opened before its work began, which worked half a second over
  * the window, read by no reading, and ended, its session closed; `carried`, the holder of an advisory lock, another
@@ -2381,13 +2395,17 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 	]
 })
 
-export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
-	box: "one template whose build sets a role's setting in its database, its clone read: the case draws nothing, each run's role its own by a fresh token",
+/** What a role setting's case reaches: a list holding an empty element, or one past the 63 bytes of a name. */
+type RoleSettingFeature = "an empty element" | "an element past NAMEDATALEN"
+
+export const roleSettingCloned = property.explore(roleSettingCases, {
 	needs: { services },
-	situations: [],
+	situations: ["an empty element", "an element past NAMEDATALEN"] satisfies ReadonlyArray<
+		Reached<RoleSettingFeature>
+	>,
 	check:
-		({ services: context }) =>
-		() =>
+		({ services: context }, c: Case<RoleSettingFeature>) =>
+		(asked) =>
 			Effect.flatMap(context, (ctx) =>
 				Effect.provideContext(
 					Effect.gen(function* () {
@@ -2398,6 +2416,14 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 							Effect.scoped
 						)
 						const login = `tcl_${token ?? ""}`
+						if (asked.setting !== "application_name") {
+							if (Arr.some(asked.elements, Str.isEmpty)) {
+								c.note("an empty element")
+							}
+							if (Arr.some(asked.elements, (text) => text.length > NAME_BYTES)) {
+								c.note("an element past NAMEDATALEN")
+							}
+						}
 						const asSuperuser = (statements: ReadonlyArray<string>) =>
 							cluster.superuser(member, cluster.maintenance).pipe(
 								Effect.flatMap((superuser) =>
@@ -2410,18 +2436,23 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 						const template = tokenTemplate(`role setting ${login}`, (target) =>
 							asSuperuser([
 								`CREATE ROLE ${quoteIdent(login)} LOGIN`,
-								`ALTER ROLE ${quoteIdent(login)} IN DATABASE ${quoteIdent(target.name)} SET search_path = ${quoteIdent(login)}, public`
+								`ALTER ROLE ${quoteIdent(login)} IN DATABASE ${quoteIdent(target.name)} SET ${asked.setting} = ${Arr.join(Arr.map(asked.elements, quoteLiteral), ", ")}`
 							])
 						)
 						const read = yield* Effect.gen(function* () {
 							const opened = yield* template.open
 							const clone = yield* opened.clone
 							const session = yield* cluster.connect(clone.member, cluster.maintenance)
-							const set = yield* single(
-								session,
-								"SELECT pg_catalog.array_to_string(s.setconfig, ',') FROM pg_catalog.pg_db_role_setting AS s JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase WHERE d.datname = $1::name AND s.setrole = $2::regrole",
-								[clone.name, login]
-							)
+							const setOn = (database: string) =>
+								single(
+									session,
+									"SELECT pg_catalog.array_to_string(s.setconfig, ',') FROM pg_catalog.pg_db_role_setting AS s JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase WHERE d.datname = $1::name AND s.setrole = $2::regrole",
+									[database, login]
+								)
+							const set = yield* Effect.all({
+								clone: setOn(clone.name),
+								template: setOn(clone.template)
+							})
 							return { set, template: clone.template }
 						}).pipe(
 							Effect.scoped,
@@ -2430,14 +2461,22 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 							)
 						)
 						yield* dropTemplate({ member, name: read.template })
-						assert.equal(read.set, `search_path=${login}, public`)
+						assert.ok(
+							Str.startsWith(`${asked.setting}=`)(read.set.template ?? ""),
+							`the template's database holds the role's ${asked.setting}`
+						)
+						assert.equal(
+							read.set.clone,
+							read.set.template,
+							`a clone holds the role's ${asked.setting} as its template stores it`
+						)
 					}),
 					ctx
 				)
 			),
 	oracle: {
 		kind: "specification",
-		name: "a template whose build sets a role's setting in it, on a login the bootstrap superuser made, clones with the setting in place"
+		name: "a template whose build sets a role's setting in it, on a login the bootstrap superuser made, clones with the setting as the template stores it, whatever setting and texts: a list's empty element and one past a name's 63 bytes included"
 	},
 	kept: [],
 	kills: [
@@ -2446,6 +2485,30 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 			original: "\t\t\t\tcluster.superuser(member, cluster.maintenance).pipe(\n",
 			replacement: "\t\t\t\tEffect.succeed(session).pipe(\n",
 			why: "A clone's role settings are made again on the owner's session, as they were: a role the build's superuser made is none the owner holds the ADMIN option on, and the server refuses its setting, so every clone of the template fails (5442, 2026-11-20: grizzle's laws/families and laws/projections, 42501); the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "? listLiteralsOf(stored) :",
+			replacement: "? stored :",
+			why: "A list replays as it is stored, its elements identifiers, as it did: PostgreSQL refuses an empty one (zero-length delimited identifier) and truncates one past 63 bytes, so the clone fails or holds another setting; the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "listQuoted.has(name) ? listLiteralsOf(stored) : quoteLiteral(stored)",
+			replacement: "quoteLiteral(stored)",
+			why: "A list replays as one literal of its whole stored text, which the server takes as one element, its quotes and commas within: the clone's list is one name where its template's holds its elements; the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "within === undefined ? element : Str.replaceAll('\"\"', '\"')(within)",
+			replacement: "element",
+			why: "A quoted element replays with its quotes as part of its text: the clone's element is quoted again, unlike its template's; the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/template.ts",
+			original: "Str.replaceAll('\"\"', '\"')(within)",
+			replacement: "within",
+			why: "A quoted element replays with each of its quotes doubled, as stored: the clone's element holds two quotes where its template's holds one; the property fails."
 		}
 	]
 })
