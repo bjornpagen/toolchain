@@ -46,14 +46,15 @@ export type Classified = Readonly<{ key: string; session: "continues" | "ends" }
  * - `release` ends whatever a session still holds once it will run no more moves (its open transaction, by a
  *   ROLLBACK), and does nothing for a session that holds nothing. The engine releases every session a run started,
  *   exactly once: at once when a failed move ends it before its last move, so the sessions waiting on it go on, and
- *   otherwise when the run ends, however it ends (finished, pruned, stopped, refused by the judgment, failed or
- *   interrupted), every such session at once, after the run's moves in flight are interrupted and its judgment ran.
- *   So no run leaves a session open for the next reset to wait on, whatever a driver forgets, and one session's
- *   release queued behind its own cancelled statement ends once another's frees the lock it waits on. It never fails:
- *   a session that cannot be released is a defect;
+ *   otherwise when the run's decisions end, however they end (finished, pruned, stopped, failed or interrupted), every
+ *   such session at once, after the run's moves in flight are interrupted and before its state is read and it is
+ *   judged. So no run leaves a session open for the next reset or the state's read to wait on, whatever a driver
+ *   forgets, and one session's release queued behind its own cancelled statement ends once another's frees the lock
+ *   it waits on. It never fails: a session that cannot be released is a defect;
  * - `commute` says whether two moves issued in either order are the same execution;
  * - `onWait` says whether a move seen waiting is left to wait or cancelled;
- * - `read` answers a query from outside every session, for a script's reads and the final state.
+ * - `read` answers a query from outside every session, for a script's reads and the final state, which it reads once
+ *   every session the run started is released, and never for a run `every` prunes.
  *
  * It is an interface, so a driver's type keeps its arguments: property.interleave reads the types of the runs its judge
  * reads from the driver the property builds.
@@ -158,7 +159,11 @@ export type Deadlock<S extends string> = Readonly<{
 /** A read a script made, and when. */
 export type Read<Q, A> = Readonly<{ query: Q; value: A; at: number }>
 
-/** One decision as made: what the system showed, who could move, and the choice. */
+/**
+ * One decision as made: what the system showed (who can move, who waits on whom, and the outcome key of every move that
+ * has ended, so a move that ended otherwise is another sight, whether or not it ended its session), who could move, and
+ * the choice.
+ */
 export type Decision<S extends string, Q> = Readonly<{
 	seen: string
 	runnable: ReadonlyArray<S>
@@ -176,13 +181,13 @@ export type Replay =
 	| Readonly<{ kind: "diverged"; at: number; nature: "chose" | "had no choice" }>
 
 /**
- * How a run ended: every session done; a script's decision that could not be made; or pruned, when every session
- * that could move was asleep, so the rest of the run is equivalent to one already judged and it stops unjudged.
+ * How a judged run ended: every session done, or a script's decision that could not be made. A run `every` prunes,
+ * where every session that could move was asleep so the rest of it is equivalent to one already judged, stops unjudged
+ * and is never an Interleaving.
  */
 export type Ending<S extends string, Q> =
 	| Readonly<{ kind: "finished" }>
 	| Readonly<{ kind: "stopped"; at: number; choice: Choice<S, Q>; why: string }>
-	| Readonly<{ kind: "pruned"; at: number }>
 
 /** How a session ended: done, ended early by a failed move's outcome, or left unfinished by a stopped script. */
 export type SessionEnd =
@@ -339,8 +344,6 @@ const describeEnding = <S extends string, Q>(ending: Ending<S, Q>): string => {
 			return "finished"
 		case "stopped":
 			return `stopped at decision ${ending.at}, ${describeChoice(ending.choice)}: ${ending.why}`
-		case "pruned":
-			return `pruned at decision ${ending.at}`
 	}
 }
 
@@ -401,8 +404,9 @@ type Live<S extends string, M, O, W> = Readonly<{
  * observations of waits and its quiescence are the only clocks, and a run is bounded by the runner's case deadline. A
  * session seen waiting is not moved again until its move ends, so orders that differ only in where its later moves go
  * are one execution and run once. A defect or an interruption of a move ends the run as a defect, never as an outcome.
- * However a run ends, every session it started is released before the next run's reset (Driver's `release`). Its start
- * is counted as a search's (searchStarted), whatever its strategy, so the test that runs it is a search.
+ * However a run ends, every session it started is released before its state is read and before the next run's reset
+ * (Driver's `release`). Its start is counted as a search's (searchStarted), whatever its strategy, so the test that
+ * runs it is a search.
  */
 export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 	driver: Driver<S, M, O, Q, A, W, E, R>,
@@ -447,6 +451,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 				const next = new Map<S, number>()
 				const done = new Set<S>()
 				const ends = new Map<S, SessionEnd>()
+				const outcomes = new Map<S, Array<string>>()
 				const woken = new Set<S>()
 				const order: Array<Recorded<S, M, O, W>> = []
 				const deadlocks: Array<Deadlock<S>> = []
@@ -474,6 +479,10 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 						const classified = driver.outcome(pendingMove.move, how)
 						pendingMove.record.ended = Option.some(clock)
 						pendingMove.record.result = Option.some({ ended: how, key: classified.key })
+						outcomes.set(pendingMove.session, [
+							...(outcomes.get(pendingMove.session) ?? []),
+							classified.key
+						])
 						pending.delete(pendingMove.session)
 						if (Option.isSome(pendingMove.waiting)) {
 							woken.add(pendingMove.session)
@@ -651,10 +660,10 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 								),
 								","
 							)}`,
-							`ended ${Arr.join(
+							`outcomes ${Arr.join(
 								Arr.flatMap(names, (name) =>
-									Option.fromNullishOr(ends.get(name)).pipe(
-										Option.map((end) => `${name}:${describeEnd(end)}`),
+									Option.fromNullishOr(outcomes.get(name)).pipe(
+										Option.map((keys) => `${name}:${Arr.join(keys, "/")}`),
 										Option.toArray
 									)
 								),
@@ -871,8 +880,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 					} else if (Arr.isReadonlyArrayNonEmpty(runnable)) {
 						const decided = decide(strategy, runnable, seen)
 						if (Option.isNone(decided)) {
-							ending = { kind: "pruned", at: tape.length }
-							break
+							return { run: Option.none(), path }
 						}
 						choice = { kind: "move", session: decided.value }
 					} else if (pending.size > 0) {
@@ -903,9 +911,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 							break
 					}
 				}
-				for (const pendingMove of pending.values()) {
-					yield* Fiber.interrupt(pendingMove.fiber)
-				}
+				yield* endOf(live)
 				const state = yield* Option.match(spec.state, {
 					onNone: () => Effect.succeed(Option.none<A>()),
 					onSome: (query) => Effect.asSome(driver.read(query))
@@ -922,7 +928,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 					replay,
 					ending
 				}
-				return { run, path }
+				return { run: Option.some(run), path }
 			})
 		}
 
@@ -965,11 +971,11 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 			const live: Live<S, M, O, W> = { pending: new Map(), started: new Set(), released: new Set() }
 			return Effect.gen(function* () {
 				const { run, path } = yield* runOnce(plan, live)
-				if (run.ending.kind === "pruned") {
-					report.pruned += 1
+				if (Option.isSome(run)) {
+					tally(run.value)
+					yield* judge(run.value)
 				} else {
-					tally(run)
-					yield* judge(run)
+					report.pruned += 1
 				}
 				return path
 			}).pipe(Effect.ensuring(endOf(live)))

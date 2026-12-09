@@ -453,7 +453,6 @@ const endingOf = (ending: Ending<"a" | "b", "state">): Followed["ending"] => {
 		case "stopped":
 			return { kind: "stopped", at: ending.at, choice: ending.choice }
 		case "finished":
-		case "pruned":
 			return { kind: "finished" }
 	}
 }
@@ -701,5 +700,106 @@ export const turnTaker = (): Readonly<{
 		},
 		asked: () => asked,
 		issued: () => issued
+	}
+}
+
+/** A move of the tossing driver: a toss of its coin. */
+type Toss = Readonly<{ kind: "toss" }>
+
+/** How a toss lands. */
+type Side = "heads" | "tails"
+
+/** Sessions of one or two tosses each, every one ending at once and never waiting. */
+export const tossSessions: Gen<Sessions<Named, Toss>> = (source) => {
+	const movesOf = (): Arr.NonEmptyReadonlyArray<Toss> =>
+		source.draw(int(0, 1)) === 1 ? [{ kind: "toss" }, { kind: "toss" }] : [{ kind: "toss" }]
+	return {
+		a: { moves: movesOf(), after: Option.none() },
+		b: { moves: movesOf(), after: Option.none() },
+		c: { moves: movesOf(), after: Option.none() }
+	}
+}
+
+/**
+ * A driver whose tosses land heads, but for the one it issues `flipped`-th (counted from zero), which lands tails: a
+ * system that decided one move otherwise, the move continuing its session either way, as a served call that commits in
+ * one run and meets a stale snapshot in another.
+ */
+const tosser = (
+	flipped: Option.Option<number>
+): Driver<Named, Toss, Side, never, never, never, never, never> => {
+	let issued = 0
+	return {
+		reset: Effect.sync(() => {
+			issued = 0
+		}),
+		run: () =>
+			Effect.sync(() => {
+				issued += 1
+				return Option.contains(flipped, issued - 1) ? "tails" : "heads"
+			}),
+		waitOf: () => Effect.never,
+		quiesce: () => Effect.void,
+		outcome: (_move, ended) => ({
+			key: ended.kind === "ended" ? ended.outcome : "cancelled",
+			session: "continues"
+		}),
+		release: () => Effect.void,
+		commute: () => false,
+		onWait: () => "wait",
+		read: () => Effect.never
+	}
+}
+
+/** One run of `sessions` on a tosser flipping `flipped`, its decisions drawn by `nature`. */
+export const oneTossedRun = (
+	sessions: Sessions<Named, Toss>,
+	flipped: Option.Option<number>,
+	nature: Nature
+) =>
+	Effect.gen(function* () {
+		const runs: Array<Interleaving<Named, Toss, Side, never, never, never>> = []
+		yield* interleave(
+			tosser(flipped),
+			{ sessions, exclusive: [], state: Option.none() },
+			{ kind: "drawn", nature },
+			(run) => Effect.sync(() => runs.push(run))
+		)
+		return Option.getOrThrow(Arr.head(runs))
+	})
+
+/**
+ * A lock manager whose runs, releases and reads are watched: `openAtReads` gives, for each read, the sessions that had
+ * run a move and were not released when it was asked.
+ */
+export const releaseWatched = (): Readonly<{
+	driver: ReturnType<typeof lockManager<Named>>
+	openAtReads: () => ReadonlyArray<ReadonlyArray<Named>>
+}> => {
+	const locks = lockManager<Named>()
+	const open = new Set<Named>()
+	const openAtReads: Array<ReadonlyArray<Named>> = []
+	return {
+		driver: {
+			...locks,
+			run: (session, move) =>
+				Effect.suspend(() => {
+					open.add(session)
+					return locks.run(session, move)
+				}),
+			release: (session) =>
+				Effect.andThen(
+					locks.release(session),
+					Effect.sync(() => {
+						open.delete(session)
+					})
+				),
+			read: (query) =>
+				Effect.suspend(() => {
+					openAtReads.push([...open])
+					return locks.read(query)
+				})
+		},
+		openAtReads: () => openAtReads
 	}
 }

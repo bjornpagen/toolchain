@@ -4,7 +4,7 @@
  */
 import { Array as Arr, Effect, Option, String as Str, Struct } from "effect"
 import { assert } from "#assert.ts"
-import { aimed, finite, followed } from "#gen.ts"
+import { aimed, finite, followed, int } from "#gen.ts"
 import {
 	aftersGen,
 	afterSessions,
@@ -24,16 +24,19 @@ import {
 	natureOf,
 	onLocks,
 	oneDrawnRun,
+	oneTossedRun,
 	releaseCases,
+	releaseWatched,
 	resultsOf,
 	sameMembers,
 	scriptedCases,
 	sessionSets,
+	tossSessions,
 	turnSessions,
 	turnTaker,
 	walkScript
 } from "#interleave.fixtures.ts"
-import { interleave, type Strategy } from "#interleave.ts"
+import { interleave, movesOf, type Strategy } from "#interleave.ts"
 import { assertThat, multisetOf, setOf } from "#matcher.ts"
 import { property } from "#property.ts"
 import { forcedChooser, recording } from "#source.ts"
@@ -364,7 +367,58 @@ export const drawnReplay = property.explore(followed(sessionSets, decisionsOver)
 	]
 })
 
-/** Every session a run started is released, however the run ends, so no reset meets one left open. */
+/**
+ * A replay whose system decided a move otherwise is told apart from its tape at the next decision, though the move
+ * continued its session either way: what a run sees holds every ended move's outcome, so the replay is diverged, never
+ * as taped, where the one move in flight left nature no choice.
+ */
+export const aMoveDecidedOtherwiseDiverges = property.explore(
+	followed(tossSessions, (sessions) =>
+		followed(decisionsOver(sessions), () => int(0, movesOf(sessions) - 2))
+	),
+	{
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			([sessions, [decisions, flipped]]) =>
+				Effect.gen(function* () {
+					const drawnOn = recording(decisionsChooser(decisions))
+					yield* oneTossedRun(sessions, Option.none(), natureOf(drawnOn))
+					const taped = drawnOn.tape()
+					const again = yield* oneTossedRun(
+						sessions,
+						Option.some(flipped),
+						natureOf(recording(forcedChooser(taped.values, taped.length)))
+					)
+					assert.deepEqual(again.replay, {
+						kind: "diverged",
+						at: flipped + 1,
+						nature: "had no choice"
+					})
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a replay meets another sight at the first decision after a move its system decided otherwise"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/interleave.ts",
+				original:
+					"\t\t\t\t\t\toutcomes.set(pendingMove.session, [\n\t\t\t\t\t\t\t...(outcomes.get(pendingMove.session) ?? []),\n\t\t\t\t\t\t\tclassified.key\n\t\t\t\t\t\t])\n",
+				replacement:
+					'\t\t\t\t\t\tif (classified.session === "ends") {\n\t\t\t\t\t\t\toutcomes.set(pendingMove.session, [classified.key])\n\t\t\t\t\t\t}\n',
+				why: "Only a move that ended its session is seen, as before: a continuing move decided otherwise replays as taped."
+			}
+		]
+	}
+)
+
+/**
+ * Every session a run started is released, however the run ends, so no reset meets one left open; and before its state
+ * is read, which is read once for each run judged and never for a run pruned, so no read waits on a session's locks.
+ */
 export const everyStartedSessionReleased = property.explore(
 	aimed(releaseCases(Option.none()), {
 		"a run pruned": releaseCases(Option.some("every order")),
@@ -375,7 +429,8 @@ export const everyStartedSessionReleased = property.explore(
 		needs: {},
 		check: (_resources, c) => (released) =>
 			Effect.gen(function* () {
-				const driver = lockManager<Named>()
+				const watched = releaseWatched()
+				const driver = watched.driver
 				let judged = 0
 				const strategy: Strategy<Named, "state"> =
 					released.ending === "a script"
@@ -407,11 +462,21 @@ export const everyStartedSessionReleased = property.explore(
 				if (Option.exists(report, (ran) => ran.pruned > 0)) {
 					c.note("a run pruned")
 				}
+				assert.equal(
+					watched.openAtReads().length,
+					judged,
+					"the state is read once for each run judged"
+				)
+				assert.deepEqual(
+					Arr.filter(watched.openAtReads(), Arr.isReadonlyArrayNonEmpty),
+					[],
+					"no state is read while a session the run started is unreleased"
+				)
 				yield* driver.reset
 			}),
 		oracle: {
 			kind: "specification",
-			name: "every session a run started is released, however the run ends"
+			name: "every session a run started is released, however the run ends, before its state is read"
 		},
 		kept: [],
 		kills: [
@@ -422,6 +487,20 @@ export const everyStartedSessionReleased = property.explore(
 				replacement:
 					"\t\t\t\t\t\tArr.filter([...live.started], (session) => live.released.has(session)),",
 				why: "No session released when its run ends, so the next reset meets its locks."
+			},
+			{
+				file: "packages/testing/src/interleave.ts",
+				original:
+					"\t\t\t\tyield* endOf(live)\n\t\t\t\tconst state = yield* Option.match(spec.state, {",
+				replacement: "\t\t\t\tconst state = yield* Option.match(spec.state, {",
+				why: "The state read before the run's sessions are released, so a read from outside waits on a lock a part-way session holds."
+			},
+			{
+				file: "packages/testing/src/interleave.ts",
+				original: "\t\t\t\t\t\t\treturn { run: Option.none(), path }",
+				replacement:
+					"\t\t\t\t\t\t\tyield* Option.match(spec.state, { onNone: () => Effect.void, onSome: (query) => Effect.asVoid(driver.read(query)) })\n\t\t\t\t\t\t\treturn { run: Option.none(), path }",
+				why: "A pruned run's state read, which nothing judges, and which waits on every lock its sessions still hold."
 			}
 		]
 	}
