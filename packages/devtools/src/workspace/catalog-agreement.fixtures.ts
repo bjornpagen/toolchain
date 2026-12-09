@@ -2,7 +2,6 @@ import { element, type Gen, subset, weighted } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, Option, Order, Result, String as Str } from "effect"
 import { WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import {
-	CATALOG_AGREEMENT_RULE,
 	catalogAgreementFindings,
 	type Disagreement,
 	disagreementsOf,
@@ -644,9 +643,7 @@ export const outcomeOf = (repository: Repository) =>
 						Effect.map((disagreements): Outcome => ({
 							kind: "judged",
 							disagreements: sorted(disagreements),
-							placed: placesOf(
-								Arr.filter(findings, (finding) => finding.rule === CATALOG_AGREEMENT_RULE)
-							)
+							placed: placesOf(findings)
 						}))
 					)
 			})

@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option, Record, Result, Schema, String as Str } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The root's tasks: turbo runs the root package's script for a task only when turbo.json registers the task as
@@ -76,7 +76,7 @@ const keyLine = (text: string, name: string): number =>
  */
 export const rootTaskFindings = (
 	input: Readonly<{ root: string; manifest: string; turbo: Option.Option<string> }>
-): Effect.Effect<ReadonlyArray<Finding>, DevtoolFailure> =>
+): Effect.Effect<ReadonlyArray<WorkspaceFinding<"root-tasks">>, DevtoolFailure> =>
 	Effect.gen(function* () {
 		const manifest = yield* Schema.decodeEffect(Manifest)(input.manifest).pipe(
 			Effect.mapError((cause) =>
@@ -103,7 +103,7 @@ export const rootTaskFindings = (
 			onSome: ({ text, tasks }) =>
 				Arr.filterMap(
 					Record.toEntries(manifest.scripts ?? {}),
-					([name, command]): Result.Result<Finding, void> =>
+					([name, command]): Result.Result<WorkspaceFinding<"root-tasks">, void> =>
 						Arr.contains(tasks, name) &&
 						!Arr.contains(tasks, `${ROOT_TASK}${name}`) &&
 						!runsTurbo(command)

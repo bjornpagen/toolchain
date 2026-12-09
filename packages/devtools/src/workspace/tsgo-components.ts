@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, FileSystem, Option, Path, Predicate, Record, Schema } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The components law (tsgo-components): every component @effect/tsgo patches that the repository installs is at a
@@ -15,9 +15,6 @@ import type { Finding } from "#shared/finding.ts"
  * A component the table names that the repository installs no copy of, other than tsrs, is no law's to judge. A table
  * that cannot be found or read fails the gate: an unknown table is never a pass. No exception excuses a finding.
  */
-
-/** The rule's id, as its findings name it. */
-export const TSGO_COMPONENTS_RULE = "tsgo-components"
 
 /** The component the typecheck runs through @effect/tsgo, which must be installed. */
 const TYPECHECKER = "tsrs"
@@ -73,15 +70,17 @@ const unsupportedOf = (components: Components): ReadonlyArray<Unsupported> => [
 const listed = (versions: ReadonlyArray<string>): string => Arr.join(versions, ", ")
 
 /** The law's findings over `components`, each at the manifest of the component it judges, or at the table. */
-export const tsgoComponentFindings = (components: Components): ReadonlyArray<Finding> =>
-	Arr.map(unsupportedOf(components), (unsupported): Finding => {
+export const tsgoComponentFindings = (
+	components: Components
+): ReadonlyArray<WorkspaceFinding<"tsgo-components">> =>
+	Arr.map(unsupportedOf(components), (unsupported): WorkspaceFinding<"tsgo-components"> => {
 		switch (unsupported.kind) {
 			case "unsupported":
 				return {
 					file: unsupported.component.file,
 					line: 1,
 					column: 1,
-					rule: TSGO_COMPONENTS_RULE,
+					rule: "tsgo-components",
 					message: `${unsupported.component.name} ${unsupported.component.version} is installed, and @effect/tsgo ${components.tsgo} ships no patched build of it (it ships ${listed(unsupported.supported)}), so it runs another version of ${unsupported.component.name} than the lockfile names.`,
 					suggestion: `State ${unsupported.component.name} at one of ${listed(unsupported.supported)} in the catalog, or move @effect/tsgo to a release that ships ${unsupported.component.name} ${unsupported.component.version}, in one commit.`
 				}
@@ -90,7 +89,7 @@ export const tsgoComponentFindings = (components: Components): ReadonlyArray<Fin
 					file: components.table,
 					line: 1,
 					column: 1,
-					rule: TSGO_COMPONENTS_RULE,
+					rule: "tsgo-components",
 					message: `${unsupported.name} is not installed, so the typecheck (effect-tsgo ${unsupported.name}) runs the latest build @effect/tsgo ${components.tsgo} ships, a version no lockfile names.`,
 					suggestion: `Install ${unsupported.name} at one of ${listed(unsupported.supported)}.`
 				}

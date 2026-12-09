@@ -1,12 +1,7 @@
 import { boolean, element, type Gen, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, Option, Order, String as Str } from "effect"
 import { BANNED_PACKAGES } from "#preset.ts"
-import {
-	BANNED_PACKAGES_RULE,
-	bannedPackageFindings,
-	LOCKFILE,
-	WORKSPACE_MANIFEST
-} from "#workspace/banned-packages.ts"
+import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 
 /**
  * The repositories the banned-packages property draws (banned-packages.test.ts), from a grammar of the law's contract:
@@ -232,8 +227,9 @@ const lockfileOf = (repository: Repository): Written =>
 
 const ROOT = "/repository"
 
-/** What the law gives a repository: each finding's file and line, and whether every one is its rule's. */
-export type Outcome = Readonly<{ found: ReadonlyArray<string>; placed: boolean }>
+/** What the law gives a repository: each finding's file and line. Each finding is its rule's by its type
+ * (WorkspaceFinding<"banned-packages">). */
+export type Outcome = Readonly<{ found: ReadonlyArray<string> }>
 
 const sorted = (found: ReadonlyArray<string>): ReadonlyArray<string> =>
 	Arr.sort(found, Order.String)
@@ -258,12 +254,11 @@ export const outcomeOf = (repository: Repository) =>
 			lockfile: Option.some(lockfileOf(repository).text)
 		}),
 		(findings): Outcome => ({
-			found: sorted(Arr.map(findings, (finding) => `${finding.file}:${finding.line}`)),
-			placed: Arr.every(findings, (finding) => finding.rule === BANNED_PACKAGES_RULE)
+			found: sorted(Arr.map(findings, (finding) => `${finding.file}:${finding.line}`))
 		})
 	)
 
-/** What the contract gives a repository: a finding at every refused edge, each its rule's. */
+/** What the contract gives a repository: a finding at every refused edge. */
 export const expectedOf = (repository: Repository): Outcome => {
 	const at = (path: string, written: Written) =>
 		Arr.map(written.refused, (line) => `${ROOT}/${path}:${line}`)
@@ -275,8 +270,7 @@ export const expectedOf = (repository: Repository): Outcome => {
 			}),
 			...at(WORKSPACE_MANIFEST, workspaceOf(repository)),
 			...at(LOCKFILE, lockfileOf(repository))
-		]),
-		placed: true
+		])
 	}
 }
 

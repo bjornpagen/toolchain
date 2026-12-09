@@ -2,6 +2,20 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every workspace gate rule is on one roster, and an exception may name turbo-pnpm-verified (2026-12-08)
+
+Every rule the workspace gate runs is now on one of two rosters of `workspace/rules.ts`: the rules an exception may
+excuse, and the rules none excuses (core-lint, banned-packages, catalog-agreement, tsgo-components, vendoring), and each
+check names its findings' rule from them, so a rule id no roster holds fails the toolchain's typecheck. turbo-pnpm-verified,
+which the gate already filtered through the exceptions as it does turbo-compile-cache, was on neither roster, so
+toolchain.config.ts refused an exception naming it; it is now on the exemptable roster.
+
+Before you move `vendor/toolchain` past this section: nothing to do. An exception may now name `turbo-pnpm-verified`;
+every exception that was read before is read alike. The dev tools' `Finding` type takes its rule as a type parameter,
+`string` by default, so `@bjornpagen/devtools/style` and `@bjornpagen/devtools/oxlint/fixtures` read as they did; the
+rule-id constants the checks exported (`BANNED_PACKAGES_RULE`, `CATALOG_AGREEMENT_RULE`, `TSGO_COMPONENTS_RULE`) are
+gone, and no entry of the package exported them.
+
 ## Consumer migration: the quarantine is gone, and the test system's gates read each file as its tool reads it (2026-12-08)
 
 The test system's gates let a package keep its unconverted test modules on Vitest under one
@@ -38,6 +52,18 @@ Before you move `vendor/toolchain` past this section, in the same commit:
    the top of the configuration it exports (through `defineConfig`, `mergeConfig`, a function's `return`, a spread or a
    name declared at the module's top), is a no-vitest-config finding at the line of its first such mark. A comment or a
    plugin's own option that names Vitest or `test` no longer draws one.
+
+In grizzle, metis, qti-pie and edullm there is nothing to remove: none holds a quarantine, an oxlint override that names
+`testing/test-module-shape` or a toolchain.config.ts key for either, none runs the properties pack, every manifest of
+each is one Node reads, and none holds a worker flag the gate now reads. Once one turns the properties pack on, steps 1
+and 5 hold it: qti-pie deletes `packages/specimen/vitest.config.ts`, `suites/vitest.config.ts` and
+`tools/vitest.config.ts`, and drops Vitest from the `vite.config.ts` of `packages/` afa-pnp, checks, crust, ledger,
+pantry, plan-budget, plate, processing and processing-oracle; edullm deletes
+`packages/data/retest-loop-analysis/vitest.retest-loop.config.ts`, `packages/platform/enrollment/vitest.enrollment.config.ts`
+and the `vitest.decisions.config.ts` of `packages/platform/` enrollment, pipeline, sign-in and timeback, and in its copy
+of qti-pie `packages/qti-pie/packages/specimen/vitest.ui.config.ts` and `packages/qti-pie/suites/vitest.config.ts`, and
+drops Vitest from the `vite.config.ts` of that copy's crust, pantry, plate and specimen; and metis merges its one
+numbered shard, `packages/syzkaller-callers/readers/api-2.test.ts`, as no-test-shards always asked.
 
 ## Consumer migration: core-lint reads what a configuration states as oxlint reads it, scope by scope (2026-12-08)
 

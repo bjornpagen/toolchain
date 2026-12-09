@@ -16,10 +16,9 @@ import type { API } from "typescript/sync"
 import type { PackName } from "#config.ts"
 import type { LintConfig } from "#shared/config.ts"
 import { type DevtoolFailure, failureFrom } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { jsonTreeOf, memberOf } from "#shared/jsonc.ts"
 import { nativeSession, syntaxOf } from "#shared/native-api.ts"
-import { TEST_SYSTEM_RULES, type TestSystemRule } from "#workspace/rules.ts"
+import { TEST_SYSTEM_RULES, type TestSystemRule, type WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The workspace gate's checks of the test system, over the repository's file list, the files they read, each read once
@@ -444,13 +443,13 @@ export const readFilesOf = (
 	)
 
 /** A finding at a repository-relative path and line. */
-const findingAt = (
+const findingAt = <Rule extends TestSystemRule>(
 	tree: Tree,
 	path: string,
 	line: number,
-	rule: TestSystemRule,
+	rule: Rule,
 	message: string
-): Finding => ({ file: `${tree.root}/${path}`, line, column: 1, rule, message })
+): WorkspaceFinding<Rule> => ({ file: `${tree.root}/${path}`, line, column: 1, rule, message })
 
 /** The commands a file runs, each with its line: a manifest's scripts, and lefthook's configuration's and a shell
  * script's lines but their comments; a Vite configuration runs none. */
@@ -516,42 +515,48 @@ const isPlant = (path: string): boolean =>
 const RULES = {
 	"no-vitest-config": {
 		part: "properties",
-		check: (tree: Tree): ReadonlyArray<Finding> => [
-			...Arr.filterMap(tree.files, (path): Result.Result<Finding, void> =>
-				isVitestConfigName(baseNameOf(path))
-					? Result.succeed(findingAt(tree, path, 1, "no-vitest-config", VITEST_GONE))
-					: Result.failVoid
+		check: (tree: Tree): ReadonlyArray<WorkspaceFinding<"no-vitest-config">> => [
+			...Arr.filterMap(
+				tree.files,
+				(path): Result.Result<WorkspaceFinding<"no-vitest-config">, void> =>
+					isVitestConfigName(baseNameOf(path))
+						? Result.succeed(findingAt(tree, path, 1, "no-vitest-config", VITEST_GONE))
+						: Result.failVoid
 			),
-			...Arr.filterMap(tree.read, (file): Result.Result<Finding, void> =>
-				file.kind === "vite-config"
-					? Option.match(file.vitest, {
-							onNone: () => Result.failVoid,
-							onSome: (line) =>
-								Result.succeed(findingAt(tree, file.path, line, "no-vitest-config", VITEST_GONE))
-						})
-					: Result.failVoid
+			...Arr.filterMap(
+				tree.read,
+				(file): Result.Result<WorkspaceFinding<"no-vitest-config">, void> =>
+					file.kind === "vite-config"
+						? Option.match(file.vitest, {
+								onNone: () => Result.failVoid,
+								onSome: (line) =>
+									Result.succeed(findingAt(tree, file.path, line, "no-vitest-config", VITEST_GONE))
+							})
+						: Result.failVoid
 			),
 			...Arr.flatMap(tree.lint.overrides, (override) =>
-				Arr.filterMap(MODULE_RULE_NAMES, (rule): Result.Result<Finding, void> =>
-					Record.has(override.rules, rule) && !isAtError(override.rules[rule])
-						? Result.succeed(
-								findingAt(
-									tree,
-									tree.lint.path,
-									1,
-									"no-vitest-config",
-									`The override for ${Arr.join(override.files, ", ")} holds ${rule} at less than error, which the preset holds every test module to: a test module keeps its shape, and none waits on another runner. Delete the statement.`
+				Arr.filterMap(
+					MODULE_RULE_NAMES,
+					(rule): Result.Result<WorkspaceFinding<"no-vitest-config">, void> =>
+						Record.has(override.rules, rule) && !isAtError(override.rules[rule])
+							? Result.succeed(
+									findingAt(
+										tree,
+										tree.lint.path,
+										1,
+										"no-vitest-config",
+										`The override for ${Arr.join(override.files, ", ")} holds ${rule} at less than error, which the preset holds every test module to: a test module keeps its shape, and none waits on another runner. Delete the statement.`
+									)
 								)
-							)
-						: Result.failVoid
+							: Result.failVoid
 				)
 			)
 		]
 	},
 	"no-plants": {
 		part: "core",
-		check: (tree: Tree): ReadonlyArray<Finding> => [
-			...Arr.filterMap(tree.files, (path): Result.Result<Finding, void> =>
+		check: (tree: Tree): ReadonlyArray<WorkspaceFinding<"no-plants">> => [
+			...Arr.filterMap(tree.files, (path): Result.Result<WorkspaceFinding<"no-plants">, void> =>
 				isPlant(path)
 					? Result.succeed(
 							findingAt(
@@ -564,20 +569,22 @@ const RULES = {
 						)
 					: Result.failVoid
 			),
-			...Arr.flatMap(tree.read, (file): ReadonlyArray<Finding> =>
+			...Arr.flatMap(tree.read, (file): ReadonlyArray<WorkspaceFinding<"no-plants">> =>
 				file.kind === "manifest"
-					? Arr.filterMap(file.scripts, (script): Result.Result<Finding, void> =>
-							isPlantScript(script.name)
-								? Result.succeed(
-										findingAt(
-											tree,
-											file.path,
-											script.line,
-											"no-plants",
-											`The script ${script.name} runs or checks plants, which are gone: delete it.`
+					? Arr.filterMap(
+							file.scripts,
+							(script): Result.Result<WorkspaceFinding<"no-plants">, void> =>
+								isPlantScript(script.name)
+									? Result.succeed(
+											findingAt(
+												tree,
+												file.path,
+												script.line,
+												"no-plants",
+												`The script ${script.name} runs or checks plants, which are gone: delete it.`
+											)
 										)
-									)
-								: Result.failVoid
+									: Result.failVoid
 						)
 					: []
 			)
@@ -585,8 +592,8 @@ const RULES = {
 	},
 	"no-test-shards": {
 		part: "properties",
-		check: (tree: Tree): ReadonlyArray<Finding> =>
-			Arr.filterMap(tree.files, (path): Result.Result<Finding, void> =>
+		check: (tree: Tree): ReadonlyArray<WorkspaceFinding<"no-test-shards">> =>
+			Arr.filterMap(tree.files, (path): Result.Result<WorkspaceFinding<"no-test-shards">, void> =>
 				isShard(baseNameOf(path))
 					? Result.succeed(
 							findingAt(
@@ -602,29 +609,31 @@ const RULES = {
 	},
 	"no-worker-flags": {
 		part: "core",
-		check: (tree: Tree): ReadonlyArray<Finding> =>
+		check: (tree: Tree): ReadonlyArray<WorkspaceFinding<"no-worker-flags">> =>
 			Arr.flatMap(tree.read, (file) =>
-				Arr.filterMap(commandsOf(file), (command): Result.Result<Finding, void> =>
-					Option.match(Arr.findFirst(wordsOf(command.command), isWorkerFlag), {
-						onNone: () => Result.failVoid,
-						onSome: (word) =>
-							Result.succeed(
-								findingAt(
-									tree,
-									file.path,
-									command.line,
-									"no-worker-flags",
-									`${flagOf(word)} sizes a test runner's workers or runs its files one at a time: the runner runs every case at full width, and no script narrows it. Delete the flag.`
+				Arr.filterMap(
+					commandsOf(file),
+					(command): Result.Result<WorkspaceFinding<"no-worker-flags">, void> =>
+						Option.match(Arr.findFirst(wordsOf(command.command), isWorkerFlag), {
+							onNone: () => Result.failVoid,
+							onSome: (word) =>
+								Result.succeed(
+									findingAt(
+										tree,
+										file.path,
+										command.line,
+										"no-worker-flags",
+										`${flagOf(word)} sizes a test runner's workers or runs its files one at a time: the runner runs every case at full width, and no script narrows it. Delete the flag.`
+									)
 								)
-							)
-					})
+						})
 				)
 			)
 	}
 } as const satisfies {
 	readonly [R in TestSystemRule]: Readonly<{
 		part: "core" | Extract<PackName, "properties">
-		check: (tree: Tree) => ReadonlyArray<Finding>
+		check: (tree: Tree) => ReadonlyArray<WorkspaceFinding<R>>
 	}>
 }
 
@@ -633,8 +642,8 @@ const RULES = {
 export const testSystemFindings = (
 	tree: Tree,
 	packs: ReadonlyArray<PackName>
-): ReadonlyArray<Finding> =>
-	Arr.flatMap(TEST_SYSTEM_RULES, (rule) =>
+): ReadonlyArray<WorkspaceFinding<TestSystemRule>> =>
+	Arr.flatMap(TEST_SYSTEM_RULES, (rule): ReadonlyArray<WorkspaceFinding<TestSystemRule>> =>
 		RULES[rule].part === "core" || Arr.contains(packs, RULES[rule].part)
 			? RULES[rule].check(tree)
 			: []

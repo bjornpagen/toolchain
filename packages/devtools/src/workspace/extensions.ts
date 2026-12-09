@@ -1,5 +1,5 @@
 import { Array as Arr, Option, Result, String as Str } from "effect"
-import type { Finding } from "#shared/finding.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /** A repository as the rule reads it: its root, every file git shows by its path from the root, and the text of each
  * file the rule reads (readsLoaderText), none for a file the repository does not hold. */
@@ -88,8 +88,10 @@ const loaded = (tree: Tree, json: string): boolean => {
 /** Every file git shows that holds code is TypeScript: a JavaScript extension is refused, except on a piece of a JSON
  * file's loader that stands whole. The repository is its root and its files at the working tree, with the text of each
  * file the rule reads (readsLoaderText). */
-export const tsOnlyExtensionFindings = (tree: Tree): ReadonlyArray<Finding> =>
-	Arr.filterMap(tree.files, (file): Result.Result<Finding, void> =>
+export const tsOnlyExtensionFindings = (
+	tree: Tree
+): ReadonlyArray<WorkspaceFinding<"ts-only-extensions">> =>
+	Arr.filterMap(tree.files, (file): Result.Result<WorkspaceFinding<"ts-only-extensions">, void> =>
 		Arr.some(JAVASCRIPT_EXTENSIONS, (extension) => Str.endsWith(extension)(file)) &&
 		!Option.exists(jsonOf(file), (json) => loaded(tree, json))
 			? Result.succeed({

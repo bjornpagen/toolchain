@@ -1,6 +1,5 @@
 import { Array as Arr, Effect, FileSystem, Option, Order, Result, String as Str } from "effect"
 import { failureFrom } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { lsFilesIn } from "#shared/git.ts"
 import {
 	VENDORED_MANIFEST,
@@ -8,7 +7,7 @@ import {
 	type VendoredManifest,
 	vendoredManifestUnder
 } from "#shared/vendored.ts"
-import type { MandatoryWorkspaceRule } from "#workspace/rules.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The vendoring rule (vendoring), for a repository that vendors by snapshot (shared/vendored.ts): one holding
@@ -31,8 +30,6 @@ import type { MandatoryWorkspaceRule } from "#workspace/rules.ts"
  * the tree, so the gate writes nothing to the repository's objects and reads no unchanged file. A nested repository
  * git has not been told of is no part of it: it is refused instead. No exception excuses any of it.
  */
-
-const VENDORING = "vendoring" satisfies MandatoryWorkspaceRule
 
 /** The directory a repository that vendors by snapshot keeps its vendored trees in, with their manifest. */
 const VENDOR = "vendor/"
@@ -92,11 +89,11 @@ const lineOf = (text: string, value: string, occurrence: number): number => {
 }
 
 /** A finding of the rule at a file's first line. */
-const at = (file: string, message: string, suggestion: string): Finding => ({
+const at = (file: string, message: string, suggestion: string): WorkspaceFinding<"vendoring"> => ({
 	file,
 	line: 1,
 	column: 1,
-	rule: VENDORING,
+	rule: "vendoring",
 	message,
 	suggestion
 })
@@ -107,7 +104,7 @@ const entryFindings = (
 	input: VendoringInput,
 	entry: VendoredEntry,
 	index: number
-): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<"vendoring">> => {
 	const manifest = `${input.root}/${VENDORED_MANIFEST}`
 	const earlier = Arr.take(input.manifest.entries, index)
 	const destLine = lineOf(
@@ -122,11 +119,11 @@ const entryFindings = (
 	)
 	const others = Arr.filter(input.manifest.entries, (_other, other) => other !== index)
 	const overlapping = Arr.filter(others, (other) => isAtOrUnder(other.dest)(entry.dest))
-	const overlaps = Arr.map(overlapping, (other): Finding => ({
+	const overlaps = Arr.map(overlapping, (other): WorkspaceFinding<"vendoring"> => ({
 		file: manifest,
 		line: destLine,
 		column: 1,
-		rule: VENDORING,
+		rule: "vendoring",
 		message: `${entry.name}'s dest ${entry.dest} lies at or under ${other.name}'s, ${other.dest}: each vendored tree has a directory of its own.`,
 		suggestion: `Give ${entry.name} a directory outside ${other.dest}, or vendor what it copies as a source of ${other.name}.`
 	}))
@@ -134,17 +131,17 @@ const entryFindings = (
 	return [
 		...overlaps,
 		...Option.match(tree, {
-			onNone: (): ReadonlyArray<Finding> => [
+			onNone: (): ReadonlyArray<WorkspaceFinding<"vendoring">> => [
 				{
 					file: manifest,
 					line: destLine,
 					column: 1,
-					rule: VENDORING,
+					rule: "vendoring",
 					message: `${entry.name}'s dest ${entry.dest} is no directory: the tree its entry records was never copied there, or was removed.`,
 					suggestion: "Copy the tree again with the repository's vendoring script."
 				}
 			],
-			onSome: ({ tree: actual }): ReadonlyArray<Finding> =>
+			onSome: ({ tree: actual }): ReadonlyArray<WorkspaceFinding<"vendoring">> =>
 				actual === entry.treeSha
 					? []
 					: [
@@ -152,7 +149,7 @@ const entryFindings = (
 								file: manifest,
 								line: treeShaLine,
 								column: 1,
-								rule: VENDORING,
+								rule: "vendoring",
 								message: `${entry.dest}'s tree is ${actual}, where ${entry.name}'s entry records ${entry.treeSha}: a vendored tree's bytes, names and modes change only by copying it again, never by an edit here.`,
 								suggestion:
 									"Copy the tree again with the repository's vendoring script, which restores it; a fix goes to the tree's repository upstream, and a copy of the commit that carries it here."
@@ -167,7 +164,9 @@ const entryFindings = (
  * nested repository's directory and each directory holding a .git, each file under vendor/ in no dest but the
  * manifest, and each entry's (entryFindings), files at the repository's root.
  */
-export const vendoringFindingsOf = (input: VendoringInput): ReadonlyArray<Finding> => {
+export const vendoringFindingsOf = (
+	input: VendoringInput
+): ReadonlyArray<WorkspaceFinding<"vendoring">> => {
 	const located = (path: string) => `${input.root}/${path}`
 	const dests = Arr.map(input.manifest.entries, (entry) => entry.dest)
 	return [

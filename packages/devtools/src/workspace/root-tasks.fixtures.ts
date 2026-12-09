@@ -147,7 +147,8 @@ const turboOf = (repository: Repository): string =>
 		"\n"
 	)
 
-/** What the gate gives a repository: the line of each finding, and whether every one is root-tasks' at turbo.json. */
+/** What the gate gives a repository: the line of each finding, and whether every one is at turbo.json (each is
+ * root-tasks' by its type, WorkspaceFinding<"root-tasks">). */
 export type Outcome = Readonly<{ lines: ReadonlyArray<number>; placed: boolean }>
 
 const sortedLines = (lines: ReadonlyArray<number>): ReadonlyArray<number> =>
@@ -163,10 +164,7 @@ export const outcomeOf = (repository: Repository) =>
 		}),
 		(findings): Outcome => ({
 			lines: sortedLines(Arr.map(findings, (finding) => finding.line)),
-			placed: Arr.every(
-				findings,
-				(finding) => finding.rule === "root-tasks" && finding.file === `${ROOT}/${TURBO_CONFIG}`
-			)
+			placed: Arr.every(findings, (finding) => finding.file === `${ROOT}/${TURBO_CONFIG}`)
 		})
 	)
 

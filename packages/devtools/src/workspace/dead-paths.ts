@@ -1,8 +1,7 @@
 import { Array as Arr, Option, Result, Schema, String as Str } from "effect"
 import plugin from "#oxlint-plugin.ts"
 import { listedFilesOf, sideEffectFree } from "#oxlint/rules/side-effect-free.ts"
-import type { Finding } from "#shared/finding.ts"
-import type { Exceptions } from "#workspace/rules.ts"
+import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The dead-paths gate: every path a repository states about its files names one. An oxlint override whose globs match
@@ -136,32 +135,35 @@ export type Stated = Readonly<{
 }>
 
 /** Every glob of an override, every path of an exception and every side-effect-free listing that names no file. */
-export const deadPathFindings = (stated: Stated): ReadonlyArray<Finding> => {
+export const deadPathFindings = (stated: Stated): ReadonlyArray<WorkspaceFinding<"dead-paths">> => {
 	const globs = Arr.dedupe(
 		Arr.filter(stated.lint.globs, (glob) => !Arr.contains(stated.standard, glob))
 	)
-	const deadGlobs = Arr.filterMap(globs, (glob): Result.Result<Finding, void> => {
-		if (Arr.some(UNREAD, (mark) => Str.includes(mark)(glob))) {
-			return Result.succeed({
-				file: `${stated.root}/${stated.lint.path}`,
-				line: lineOf(stated.lint.text, glob),
-				column: 1,
-				rule: "dead-paths",
-				message: `The override glob ${glob} holds a character class or a negation, which the gate cannot read: name the files with *, ** and {a,b}.`
-			})
-		}
-		return Arr.some(stated.files, (file) => globMatches(glob, file))
-			? Result.failVoid
-			: Result.succeed({
+	const deadGlobs = Arr.filterMap(
+		globs,
+		(glob): Result.Result<WorkspaceFinding<"dead-paths">, void> => {
+			if (Arr.some(UNREAD, (mark) => Str.includes(mark)(glob))) {
+				return Result.succeed({
 					file: `${stated.root}/${stated.lint.path}`,
 					line: lineOf(stated.lint.text, glob),
 					column: 1,
 					rule: "dead-paths",
-					message: `The override glob ${glob} names no file of the repository: it lints nothing. Delete it, or name the files it was written for.`
+					message: `The override glob ${glob} holds a character class or a negation, which the gate cannot read: name the files with *, ** and {a,b}.`
 				})
-	})
+			}
+			return Arr.some(stated.files, (file) => globMatches(glob, file))
+				? Result.failVoid
+				: Result.succeed({
+						file: `${stated.root}/${stated.lint.path}`,
+						line: lineOf(stated.lint.text, glob),
+						column: 1,
+						rule: "dead-paths",
+						message: `The override glob ${glob} names no file of the repository: it lints nothing. Delete it, or name the files it was written for.`
+					})
+		}
+	)
 	const deadExceptions = Arr.flatMap(stated.toolchain.exceptions, (exception) =>
-		Arr.filterMap(exception.files, (path): Result.Result<Finding, void> =>
+		Arr.filterMap(exception.files, (path): Result.Result<WorkspaceFinding<"dead-paths">, void> =>
 			exceptionNames(path, stated.files)
 				? Result.failVoid
 				: Result.succeed({
@@ -175,7 +177,7 @@ export const deadPathFindings = (stated: Stated): ReadonlyArray<Finding> => {
 	)
 	const deadListings = Arr.map(
 		Arr.filter(stated.lint.listed, (path) => !Arr.contains(stated.files, path)),
-		(path): Finding => ({
+		(path): WorkspaceFinding<"dead-paths"> => ({
 			file: `${stated.root}/${stated.lint.path}`,
 			line: lineOf(stated.lint.text, path),
 			column: 1,

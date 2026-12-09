@@ -1,8 +1,8 @@
 import { Array as Arr, Effect, Option, Order, Record, Result, Schema, String as Str } from "effect"
 import { Yaml } from "effect/encoding"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { isLine, lineOf, yamlKey } from "#workspace/banned-packages.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The catalog agreement (catalog-agreement): one package, one version, through every pnpm workspace a repository holds.
@@ -28,9 +28,6 @@ import { isLine, lineOf, yamlKey } from "#workspace/banned-packages.ts"
  * override of a catalog that states no version of its target, an exclusion naming an empty version (`name@`). A
  * repository whose root holds no pnpm workspace has no versions to agree with. No exception excuses a finding.
  */
-
-/** The rule's id, as its findings name it. */
-export const CATALOG_AGREEMENT_RULE = "catalog-agreement"
 
 /** A catalog's entries, each a version or a specifier. */
 const Catalog = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Finite]))
@@ -435,19 +432,22 @@ const wordsOf = (disagreement: Disagreement): Readonly<{ message: string; sugges
  */
 export const catalogAgreementFindings = (
 	input: Readonly<{ root: Option.Option<WorkspaceText>; vendored: ReadonlyArray<WorkspaceText> }>
-): Effect.Effect<ReadonlyArray<Finding>, DevtoolFailure> =>
+): Effect.Effect<ReadonlyArray<WorkspaceFinding<"catalog-agreement">>, DevtoolFailure> =>
 	Option.match(input.root, {
 		onNone: () => Effect.succeed([]),
 		onSome: (manifest) =>
 			Effect.gen(function* () {
 				const root = yield* resolvedWorkspace(manifest)
 				const vendored = yield* Effect.forEach(input.vendored, resolvedWorkspace)
-				return Arr.map(disagreementsOf(root, vendored), (disagreement): Finding => ({
-					file: disagreement.file,
-					line: disagreement.line,
-					column: 1,
-					rule: CATALOG_AGREEMENT_RULE,
-					...wordsOf(disagreement)
-				}))
+				return Arr.map(
+					disagreementsOf(root, vendored),
+					(disagreement): WorkspaceFinding<"catalog-agreement"> => ({
+						file: disagreement.file,
+						line: disagreement.line,
+						column: 1,
+						rule: "catalog-agreement",
+						...wordsOf(disagreement)
+					})
+				)
 			})
 	})

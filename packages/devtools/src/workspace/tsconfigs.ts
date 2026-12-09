@@ -10,10 +10,9 @@ import {
 	String as Str
 } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { jsoncValueOf } from "#shared/jsonc.ts"
 import { relativeTo } from "#shared/repository.ts"
-import { EffectFree } from "#workspace/rules.ts"
+import { EffectFree, type TsconfigRule, type WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The repository's tsconfig gate, run by the workspace gate at the repository root: the Effect diagnostics every
@@ -383,7 +382,7 @@ type Standard = Readonly<{ chain: Chain; off: ReadonlyArray<string>; shipped: bo
 const standardFindings = (
 	tsconfigs: Tsconfigs,
 	rejected: ReadonlyArray<string>
-): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const shown = relativeTo(tsconfigs.root)
 	const listed = listedIn(tsconfigs.base)
 	const dropped = Record.keys(DROPPED_DIAGNOSTICS)
@@ -403,7 +402,7 @@ const standardFindings = (
 		return Arr.flatMap(severitiesIn(config), (severities) => [
 			...Arr.filterMap(
 				Arr.dedupe([...listed, ...standard.off]),
-				(diagnostic): Result.Result<Finding, void> => {
+				(diagnostic): Result.Result<WorkspaceFinding<TsconfigRule>, void> => {
 					const set = Record.get(severities, diagnostic)
 					if (Option.contains(set, expected(diagnostic))) {
 						return Result.failVoid
@@ -427,14 +426,17 @@ const standardFindings = (
 					})
 				}
 			),
-			...Arr.map(Arr.difference(Record.keys(severities), listed), (diagnostic): Finding => ({
-				file,
-				line: 1,
-				column: 1,
-				rule: "rejected-diagnostics",
-				message: `${shown(file)} lists the Effect diagnostic ${diagnostic}, which the shared base does not.`,
-				suggestion: "List every diagnostic in the shared base, and only those."
-			}))
+			...Arr.map(
+				Arr.difference(Record.keys(severities), listed),
+				(diagnostic): WorkspaceFinding<TsconfigRule> => ({
+					file,
+					line: 1,
+					column: 1,
+					rule: "rejected-diagnostics",
+					message: `${shown(file)} lists the Effect diagnostic ${diagnostic}, which the shared base does not.`,
+					suggestion: "List every diagnostic in the shared base, and only those."
+				})
+			)
 		])
 	})
 }
@@ -581,9 +583,9 @@ export const rosterFindings = (
 		listed: ReadonlyArray<string>
 		roster: ReadonlyArray<string>
 	}>
-): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const shown = relativeTo(input.root)(input.base)
-	const at = (message: string, suggestion: string): Finding => ({
+	const at = (message: string, suggestion: string): WorkspaceFinding<TsconfigRule> => ({
 		file: input.base,
 		line: 1,
 		column: 1,
@@ -705,11 +707,11 @@ const carriesEffect = (found: PluginBlock): boolean =>
 
 /** A finding the workspace gate reports at the top of a file. */
 const workspaceFinding = (
-	input: Readonly<{ file: string; rule: string; message: string; suggestion: string }>
-): Finding => ({ ...input, line: 1, column: 1 })
+	input: Readonly<{ file: string; rule: TsconfigRule; message: string; suggestion: string }>
+): WorkspaceFinding<TsconfigRule> => ({ ...input, line: 1, column: 1 })
 
 /** A chain the gate cannot follow, where it is written. */
-const unreadFinding = (unread: Unread): Finding =>
+const unreadFinding = (unread: Unread): WorkspaceFinding<TsconfigRule> =>
 	workspaceFinding({
 		file: unread.file,
 		rule: "effect-plugin-block",
@@ -718,7 +720,7 @@ const unreadFinding = (unread: Unread): Finding =>
 	})
 
 /** The root tsconfig declares the Effect plugin exactly once: it is the one plugin block every package inherits. */
-const rootBlockFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+const rootBlockFindings = (tsconfigs: Tsconfigs): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const declared = severitiesIn(tsconfigs.rootTsconfig.config).length
 	if (declared === 1) {
 		return []
@@ -736,7 +738,9 @@ const rootBlockFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
 
 /** The base the dev tools ship for an Effect-free package carries no Effect plugin, so a package that extends it
  * carries none either. */
-const effectFreeBaseFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+const effectFreeBaseFindings = (
+	tsconfigs: Tsconfigs
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const { file } = tsconfigs.effectFreeBase
 	return Result.match(pluginBlockOf(tsconfigs.effectFreeBase), {
 		onFailure: (unread) => [unreadFinding(unread)],
@@ -756,7 +760,7 @@ const effectFreeBaseFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> =>
 }
 
 /** Every directory the toolchain's effectFree lists is a workspace package. */
-const listedFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> => {
+const listedFindings = (tsconfigs: Tsconfigs): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const shown = Arr.map(tsconfigs.packages, (one) => relativeTo(tsconfigs.root)(one.leaf))
 	return Arr.filterMap(tsconfigs.effectFree, (directory) =>
 		Arr.contains(shown, directory)
@@ -780,7 +784,7 @@ const packageBlockFindings = (
 	chain: Chain,
 	one: Package,
 	found: PluginBlock
-): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const shown = relativeTo(tsconfigs.root)
 	if (one.listed) {
 		return carriesEffect(found)
@@ -813,7 +817,10 @@ const packageBlockFindings = (
  * `tsconfig.<name>.json` beside the root's may be the root's own base, which the root's block extends, so it is held to
  * the first two alone.
  */
-const heldFindings = (tsconfigs: Tsconfigs, held: Held): ReadonlyArray<Finding> => {
+const heldFindings = (
+	tsconfigs: Tsconfigs,
+	held: Held
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const { chain, role } = held
 	const listed = role.kind !== "root-variant" && role.package.listed
 	const declared =
@@ -845,7 +852,7 @@ const heldFindings = (tsconfigs: Tsconfigs, held: Held): ReadonlyArray<Finding> 
 }
 
 /** An own package with no tsconfig.json, which nothing type-checks. */
-const bareFinding = (tsconfigs: Tsconfigs, one: Package): Finding =>
+const bareFinding = (tsconfigs: Tsconfigs, one: Package): WorkspaceFinding<TsconfigRule> =>
 	workspaceFinding({
 		file: `${one.leaf}/package.json`,
 		rule: "effect-plugin-block",
@@ -860,7 +867,7 @@ const bareFinding = (tsconfigs: Tsconfigs, one: Package): Finding =>
 const manifestFindings = (
 	tsconfigs: Tsconfigs,
 	read: Tsconfigs["manifests"][number]
-): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<TsconfigRule>> => {
 	const loaded = loadedEffectOf(read.manifest)
 	return Arr.isReadonlyArrayNonEmpty(loaded)
 		? [
@@ -877,7 +884,7 @@ const manifestFindings = (
 
 /** Every finding of the one plugin block and the Effect-free list over a workspace's tsconfigs, each once: a broken
  * extends is reported where it is written, however many held tsconfigs extend through it. */
-const workspaceFindings = (tsconfigs: Tsconfigs): ReadonlyArray<Finding> =>
+const workspaceFindings = (tsconfigs: Tsconfigs): ReadonlyArray<WorkspaceFinding<TsconfigRule>> =>
 	Arr.dedupeWith(
 		[
 			...rootBlockFindings(tsconfigs),

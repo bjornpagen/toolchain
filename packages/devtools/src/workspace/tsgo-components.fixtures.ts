@@ -1,9 +1,8 @@
 import { constant, element, type Gen, option, subset, weighted } from "@bjornpagen/testing/gen"
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Option, Order } from "effect"
 import {
 	type Components,
 	type InstalledComponent,
-	TSGO_COMPONENTS_RULE,
 	tsgoComponentFindings
 } from "#workspace/tsgo-components.ts"
 
@@ -91,27 +90,31 @@ const componentsOf = (install: Install): Components => ({
 	)
 })
 
-/** Where the law must report, by the specification: each shipped component installed at a version not shipped, and tsrs shipped but not installed. */
+/**
+ * Where the law must report, by the specification, in file order (the contract names a set of findings, not their
+ * order): each shipped component installed at a version not shipped, and tsrs shipped but not installed.
+ */
 export const expectedAt = (install: Install): ReadonlyArray<string> =>
-	Arr.flatMap(install.components, (component) =>
-		Option.match(component.shipped, {
-			onNone: () => [],
-			onSome: (shipped) =>
-				Option.match(component.installed, {
-					onNone: () => (component.name === "tsrs" ? [TABLE] : []),
-					onSome: (version) => (Arr.contains(shipped, version) ? [] : [manifestOf(component.name)])
-				})
-		})
+	Arr.sort(
+		Arr.flatMap(install.components, (component) =>
+			Option.match(component.shipped, {
+				onNone: () => [],
+				onSome: (shipped) =>
+					Option.match(component.installed, {
+						onNone: () => (component.name === "tsrs" ? [TABLE] : []),
+						onSome: (version) =>
+							Arr.contains(shipped, version) ? [] : [manifestOf(component.name)]
+					})
+			})
+		),
+		Order.String
 	)
 
-/** Where the law reports over an install, each finding of its rule. */
+/** Where the law reports over an install, in file order. */
 export const reportedAt = (install: Install): ReadonlyArray<string> =>
-	Arr.map(
-		Arr.filter(
-			tsgoComponentFindings(componentsOf(install)),
-			(finding) => finding.rule === TSGO_COMPONENTS_RULE
-		),
-		(finding) => finding.file
+	Arr.sort(
+		Arr.map(tsgoComponentFindings(componentsOf(install)), (finding) => finding.file),
+		Order.String
 	)
 
 /** What an install reaches, as the property names its situations. */

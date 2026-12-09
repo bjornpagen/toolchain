@@ -13,9 +13,9 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CORE_RULES, PLUGIN_MODULE } from "#preset.ts"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { jsoncValueOf } from "#shared/jsonc.ts"
 import { pluginFileOf, STATED, STATED_MODULE } from "#workspace/core-lint-stated.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The core lint set (core-lint): every oxlint configuration a repository holds loads the dev tools' plugin and holds
@@ -38,9 +38,6 @@ import { pluginFileOf, STATED, STATED_MODULE } from "#workspace/core-lint-stated
  * deny that oxlint's resolution of the same scope does not hold is silent there: the configuration's top, which every
  * file reads, or one of its overrides, in the order oxlint's resolution lists them, an extended configuration's first.
  */
-
-/** The rule's id, as its findings name it. */
-const CORE_LINT = "core-lint"
 
 /**
  * An oxlint configuration of the repository's, by how oxlint reads it: JSON with comments (`.oxlintrc.json` or
@@ -206,10 +203,10 @@ const silentText = ({ rule, place }: SilentRule): string =>
 export const coreLintFindings = (
 	configurations: ReadonlyArray<JudgedConfiguration>,
 	core: ReadonlyArray<string>
-): ReadonlyArray<Finding> =>
-	Arr.flatMap(configurations, (configuration): ReadonlyArray<Finding> => {
+): ReadonlyArray<WorkspaceFinding<"core-lint">> =>
+	Arr.flatMap(configurations, (configuration): ReadonlyArray<WorkspaceFinding<"core-lint">> => {
 		const { noPlugin, missing, silent } = coreFaults(configuration, core)
-		const at = { file: configuration.file, line: 1, column: 1, rule: CORE_LINT }
+		const at = { file: configuration.file, line: 1, column: 1, rule: "core-lint" } as const
 		const suggestion =
 			"Build the configuration with @bjornpagen/devtools/preset's standard(toolchain).lintConfig(project), which loads the plugin and holds every core rule; never name the plugin or its rules by hand."
 		return [

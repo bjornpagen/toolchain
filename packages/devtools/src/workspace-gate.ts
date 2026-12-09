@@ -11,7 +11,7 @@ import {
 	repositoryToolchain
 } from "#shared/config.ts"
 import { failureFrom } from "#shared/devtool.ts"
-import { type Finding, renderFindings, statusOf } from "#shared/finding.ts"
+import { renderFindings, statusOf } from "#shared/finding.ts"
 import { filesNamedUnder, gitFilesUnder } from "#shared/git.ts"
 import { relativeTo, Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
@@ -23,7 +23,7 @@ import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.
 import { passThroughFindings } from "#workspace/pass-through.ts"
 import { rootFileFindings, rootIncludeIn } from "#workspace/root-files.ts"
 import { ROOT_MANIFEST, rootTaskFindings, TURBO_CONFIG } from "#workspace/root-tasks.ts"
-import type { Exceptions } from "#workspace/rules.ts"
+import type { Exceptions, WorkspaceFinding } from "#workspace/rules.ts"
 import { readFilesOf, testSystemFindings } from "#workspace/test-system.ts"
 import {
 	loadedTsconfigs,
@@ -84,8 +84,9 @@ const isAt =
 		return Str.endsWith("/")(path) ? Str.startsWith(named)(folded) : folded === named
 	}
 
-/** Whether the repository's exceptions excuse a finding: one names its rule and a path at or above its file. */
-const isExcepted = (exceptions: Exceptions, root: string, finding: Finding): boolean =>
+/** Whether the repository's exceptions excuse a finding: one names its rule and a path at or above its file. An
+ * exception names an exemptable rule alone (Exceptions), so none excuses a mandatory rule's finding. */
+const isExcepted = (exceptions: Exceptions, root: string, finding: WorkspaceFinding): boolean =>
 	Arr.some(
 		exceptions,
 		(exception) =>
@@ -205,25 +206,25 @@ const checkRepository = Effect.gen(function* () {
 		vendored: vendoredWorkspaces
 	})
 	const components = yield* installedComponents
-	const findings = [
-		...Arr.filter(
-			[
-				...tsconfigGate,
-				...extensions,
-				...testSystem,
-				...deadPaths,
-				...rootTasks,
-				...passThrough,
-				...rootFiles
-			],
-			(finding) => !isExcepted(config.exceptions, root, finding)
-		),
-		...bannedPackages,
-		...catalogAgreement,
-		...tsgoComponentFindings(components),
-		...(yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])),
-		...(yield* vendoringFindings(root, files))
-	]
+	const coreLint = yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])
+	const vendoring = yield* vendoringFindings(root, files)
+	const findings = Arr.filter(
+		[
+			...tsconfigGate,
+			...extensions,
+			...testSystem,
+			...deadPaths,
+			...rootTasks,
+			...passThrough,
+			...rootFiles,
+			...bannedPackages,
+			...catalogAgreement,
+			...tsgoComponentFindings(components),
+			...coreLint,
+			...vendoring
+		],
+		(finding: WorkspaceFinding) => !isExcepted(config.exceptions, root, finding)
+	)
 	yield* Console.log(renderFindings({ tool: "workspace-gate", root, findings }))
 	return statusOf(findings)
 })

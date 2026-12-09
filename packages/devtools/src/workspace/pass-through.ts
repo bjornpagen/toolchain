@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Option, Schema, String as Str } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { TURBO_CONFIG } from "#workspace/root-tasks.ts"
+import type { PassThroughRule, WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The variables a turbo task must get as they are, where turbo's strict environment hands a task only what turbo.json's
@@ -32,7 +32,7 @@ export const COMPILE_CACHE = "NODE_COMPILE_CACHE"
 export const PNPM_VERIFIED = "pnpm_config_verify_deps_before_run"
 
 /** A variable turbo.json must pass through, the rule that holds it there and what its finding says. */
-type Passed = Readonly<{ variable: string; rule: string; message: string }>
+type Passed = Readonly<{ variable: string; rule: PassThroughRule; message: string }>
 
 /** Every variable turbo.json must pass through, in the order the gate reports them. */
 const PASSED: ReadonlyArray<Passed> = [
@@ -67,13 +67,13 @@ const passThroughLine = (text: string): number =>
  */
 export const passThroughFindings = (
 	input: Readonly<{ root: string; turbo: Option.Option<string> }>
-): Effect.Effect<ReadonlyArray<Finding>, DevtoolFailure> =>
+): Effect.Effect<ReadonlyArray<WorkspaceFinding<PassThroughRule>>, DevtoolFailure> =>
 	Option.match(input.turbo, {
 		onNone: () => Effect.succeed([]),
 		onSome: (text) =>
 			Schema.decodeEffect(Turbo)(text).pipe(
 				Effect.mapBoth({
-					onSuccess: (config): ReadonlyArray<Finding> =>
+					onSuccess: (config): ReadonlyArray<WorkspaceFinding<PassThroughRule>> =>
 						Arr.flatMap(PASSED, (passed) =>
 							Arr.contains(config.globalPassThroughEnv ?? [], passed.variable)
 								? []

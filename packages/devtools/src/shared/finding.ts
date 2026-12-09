@@ -2,13 +2,13 @@ import { Array as Arr, Order } from "effect"
 import { relativeTo } from "#shared/repository.ts"
 
 /** One report of a dev tool (the workspace gate, the style linter, a repository's own style rules): the rule that
- * fired, where, what is wrong, and how to fix it when the rule knows. Lines and columns are 1-based, as an editor shows
- * them. */
-export type Finding = Readonly<{
+ * fired, among the rules the tool names (a workspace gate rule is one of workspace/rules.ts's rosters), where, what is
+ * wrong, and how to fix it when the rule knows. Lines and columns are 1-based, as an editor shows them. */
+export type Finding<Rule extends string = string> = Readonly<{
 	file: string
 	line: number
 	column: number
-	rule: string
+	rule: Rule
 	message: string
 	suggestion?: string
 }>

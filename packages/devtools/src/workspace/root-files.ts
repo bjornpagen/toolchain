@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Option, Result, Schema, String as Str } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
 import { ROOT_MANIFEST } from "#workspace/root-tasks.ts"
+import type { WorkspaceFinding } from "#workspace/rules.ts"
 import { readTsconfig } from "#workspace/tsconfigs.ts"
 
 /**
@@ -95,7 +95,7 @@ export const rootFileFindings = (
 		tsconfig: string
 		manifest: string
 	}>
-): Effect.Effect<ReadonlyArray<Finding>, DevtoolFailure> =>
+): Effect.Effect<ReadonlyArray<WorkspaceFinding<"root-files">>, DevtoolFailure> =>
 	Effect.gen(function* () {
 		const manifest = yield* Schema.decodeEffect(Manifest)(input.manifest).pipe(
 			Effect.mapError((cause) =>
@@ -110,33 +110,37 @@ export const rootFileFindings = (
 				Arr.some(TYPESCRIPT_EXTENSIONS, (extension) => Str.endsWith(extension)(file)) &&
 				!Arr.some(packages, (directory) => under(directory, file))
 		)
-		const unnamed = Arr.filterMap(rootFiles, (file): Result.Result<Finding, void> =>
-			Arr.some(entries, (entry) => under(entry, file))
-				? Result.failVoid
-				: Result.succeed({
-						file: `${input.root}/${file}`,
-						line: 1,
-						column: 1,
-						rule: "root-files",
-						message: `${file} is a root file, in no workspace package, and the root tsconfig's include names neither it nor a directory above it, so neither the root's typecheck nor its lint reads it.`,
-						suggestion: `Add "${file}", or the directory that holds it, to ${ROOT_TSCONFIG}'s include.`
-					})
+		const unnamed = Arr.filterMap(
+			rootFiles,
+			(file): Result.Result<WorkspaceFinding<"root-files">, void> =>
+				Arr.some(entries, (entry) => under(entry, file))
+					? Result.failVoid
+					: Result.succeed({
+							file: `${input.root}/${file}`,
+							line: 1,
+							column: 1,
+							rule: "root-files",
+							message: `${file} is a root file, in no workspace package, and the root tsconfig's include names neither it nor a directory above it, so neither the root's typecheck nor its lint reads it.`,
+							suggestion: `Add "${file}", or the directory that holds it, to ${ROOT_TSCONFIG}'s include.`
+						})
 		)
-		const globs = Arr.filterMap(input.include, (entry): Result.Result<Finding, void> =>
-			Arr.some(WILDCARDS, (wildcard) => Str.includes(wildcard)(entry))
-				? Result.succeed({
-						file: `${input.root}/${ROOT_TSCONFIG}`,
-						line: lineHolding(input.tsconfig, `"${entry}"`),
-						column: 1,
-						rule: "root-files",
-						message: `The include entry ${entry} is a glob: the root lint passes each entry to oxlint as a path, so a glob lints nothing.`,
-						suggestion: "Name the root's files and directories by path."
-					})
-				: Result.failVoid
+		const globs = Arr.filterMap(
+			input.include,
+			(entry): Result.Result<WorkspaceFinding<"root-files">, void> =>
+				Arr.some(WILDCARDS, (wildcard) => Str.includes(wildcard)(entry))
+					? Result.succeed({
+							file: `${input.root}/${ROOT_TSCONFIG}`,
+							line: lineHolding(input.tsconfig, `"${entry}"`),
+							column: 1,
+							rule: "root-files",
+							message: `The include entry ${entry} is a glob: the root lint passes each entry to oxlint as a path, so a glob lints nothing.`,
+							suggestion: "Name the root's files and directories by path."
+						})
+					: Result.failVoid
 		)
 		const lint = Option.fromUndefinedOr(manifest.scripts?.[LINT_SCRIPT])
 		const linted = Option.exists(lint, (command) => Arr.contains(wordsOf(command), ROOT_LINT))
-		const script: ReadonlyArray<Finding> =
+		const script: ReadonlyArray<WorkspaceFinding<"root-files">> =
 			Arr.isReadonlyArrayNonEmpty(rootFiles) && !linted
 				? [
 						{

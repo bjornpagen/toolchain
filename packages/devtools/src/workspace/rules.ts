@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { Finding } from "#shared/finding.ts"
 
 /**
  * The test system's gates (workspace/test-system.ts): another runner's configuration or an override that holds a test
@@ -13,46 +14,75 @@ export const TEST_SYSTEM_RULES = [
 
 export type TestSystemRule = (typeof TEST_SYSTEM_RULES)[number]
 
-/**
- * The rules the workspace gate runs over the repository as a whole: the tsconfig gate's (the Effect diagnostics every
- * tsconfig sets, the shared base's roster, the one plugin block, the Effect-free packages' tsconfigs and manifests),
- * the TypeScript-only extensions, the test system's gates, the dead paths (an oxlint override's glob, an exception's
- * path or a side-effect-free listing's file that names no file of the repository's own), the root's tasks (a root
- * script turbo would pass over), turbo's way for the compile cache into its tasks (turbo-compile-cache), and the root's
- * files (each named by the root tsconfig's include, which the root's typecheck and lint both read). They are the only
- * rules toolchain.config.ts's exceptions name: a lint rule's exception is an override block in oxlint.config.ts, and a
- * style rule's is the web pack app's.
- */
-const WORKSPACE_RULES = [
+/** The tsconfig gate's rules (workspace/tsconfigs.ts): the Effect diagnostics every tsconfig sets, the shared base's
+ * roster, the one plugin block, the Effect-free packages' tsconfigs and manifests. */
+const TSCONFIG_RULES = [
 	"rejected-diagnostics",
 	"diagnostic-roster",
 	"effect-plugin-block",
-	"effect-free-packages",
+	"effect-free-packages"
+] as const
+
+export type TsconfigRule = (typeof TSCONFIG_RULES)[number]
+
+/** turbo.json's pass-through rules (workspace/pass-through.ts): the compile cache and pnpm's verified install, each a
+ * variable every task gets as it is. */
+const PASS_THROUGH_RULES = ["turbo-compile-cache", "turbo-pnpm-verified"] as const
+
+export type PassThroughRule = (typeof PASS_THROUGH_RULES)[number]
+
+/**
+ * The workspace gate rules an exception may excuse: the tsconfig gate's, the TypeScript-only extensions, the test
+ * system's gates, the dead paths (an oxlint override's glob, an exception's path or a side-effect-free listing's file
+ * that names no file of the repository's own), the root's tasks (a root script turbo would pass over), turbo's
+ * pass-through of the compile cache and of pnpm's verified install into its tasks, and the root's files (each named by
+ * the root tsconfig's include, which the root's typecheck and lint both read). They are the only rules
+ * toolchain.config.ts's exceptions name: a lint rule's exception is an override block in oxlint.config.ts, and a style
+ * rule's is the web pack app's.
+ */
+const EXEMPTABLE_WORKSPACE_RULES = [
+	...TSCONFIG_RULES,
 	"ts-only-extensions",
 	"dead-paths",
 	"root-tasks",
 	"root-files",
-	"turbo-compile-cache",
+	...PASS_THROUGH_RULES,
 	...TEST_SYSTEM_RULES
 ] as const
+
+export type ExemptableWorkspaceRule = (typeof EXEMPTABLE_WORKSPACE_RULES)[number]
+
+/**
+ * The workspace gate rules no exception excuses: the core lint set (workspace/core-lint.ts), the banned-packages law
+ * (workspace/banned-packages.ts), the catalog agreement (workspace/catalog-agreement.ts), the components law
+ * (workspace/tsgo-components.ts) and the vendoring rule (workspace/vendoring.ts). No exception names one, since
+ * Exceptions reads EXEMPTABLE_WORKSPACE_RULES alone.
+ */
+const MANDATORY_WORKSPACE_RULES = [
+	"core-lint",
+	"banned-packages",
+	"catalog-agreement",
+	"tsgo-components",
+	"vendoring"
+] as const
+
+export type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]
+
+/** Every rule the workspace gate runs, each on one of the two rosters. */
+export type WorkspaceRule = ExemptableWorkspaceRule | MandatoryWorkspaceRule
+
+/** A finding of the workspace gate: its rule is one of the rosters', so a check that names a rule by an id neither
+ * roster holds fails the typecheck where it names it. */
+export type WorkspaceFinding<Rule extends WorkspaceRule = WorkspaceRule> = Finding<Rule>
 
 /** Repository-relative paths: one ending in "/" names a directory and every file beneath it, any other one file. */
 const Paths = Schema.Array(Schema.String)
 
-/**
- * Workspace gate rules that no exception excuses, registered here so that the check running one types its findings'
- * rule from the roster and a misspelled id fails the typecheck: the vendoring rule (workspace/vendoring.ts). No
- * exception names one, since Exceptions reads WORKSPACE_RULES alone.
- */
-const MANDATORY_WORKSPACE_RULES = ["vendoring"] as const
-
-export type MandatoryWorkspaceRule = (typeof MANDATORY_WORKSPACE_RULES)[number]
-
 /** The repository's exceptions: files a workspace gate rule does not hold, by its id. Exceptions live in the
- * repository's toolchain.config.ts, never inline, and naming a rule the gate does not run is refused, by type and when
- * the toolchain is read. */
+ * repository's toolchain.config.ts, never inline, and naming a rule the gate does not run, or one no exception
+ * excuses, is refused, by type and when the toolchain is read. */
 export const Exceptions = Schema.Array(
-	Schema.Struct({ rule: Schema.Literals(WORKSPACE_RULES), files: Paths })
+	Schema.Struct({ rule: Schema.Literals(EXEMPTABLE_WORKSPACE_RULES), files: Paths })
 )
 
 export type Exceptions = typeof Exceptions.Type

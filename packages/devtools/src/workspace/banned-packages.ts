@@ -1,8 +1,7 @@
 import { Array as Arr, Effect, Option, Record, Schema, String as Str } from "effect"
 import { Yaml } from "effect/encoding"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import type { Finding } from "#shared/finding.ts"
-import type { BannedPackages } from "#workspace/rules.ts"
+import type { BannedPackages, WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
  * The banned-packages law: no edge the repository states itself reaches a banned package (the preset's
@@ -16,9 +15,6 @@ import type { BannedPackages } from "#workspace/rules.ts"
  * third party's, which no file of the repository may import all the same (the preset's import ban). This law takes no
  * exception: toolchain.config.ts's exceptions name no rule of it.
  */
-
-/** The rule's id, which no exception names. */
-export const BANNED_PACKAGES_RULE = "banned-packages"
 
 /** The workspace's package list and catalogs. */
 export const WORKSPACE_MANIFEST = "pnpm-workspace.yaml"
@@ -153,11 +149,11 @@ const unreadable = (path: string, what: string) => (cause: unknown) =>
 /** One stated edge to a banned package, reported where it is written. */
 const findingOf = (
 	input: Readonly<{ file: string; line: number; edge: string; banned: BannedPackages[number] }>
-): Finding => ({
+): WorkspaceFinding<"banned-packages"> => ({
 	file: input.file,
 	line: input.line,
 	column: 1,
-	rule: BANNED_PACKAGES_RULE,
+	rule: "banned-packages",
 	message: `${input.edge} names the banned package ${input.banned.name}. ${input.banned.message}`,
 	suggestion: `Delete the edge, and admit what it was for without ${input.banned.name}.`
 })
@@ -196,14 +192,14 @@ export type StatedEdges = Readonly<{
 /** Every edge the repository states to a banned package. */
 export const bannedPackageFindings = (
 	stated: StatedEdges
-): Effect.Effect<ReadonlyArray<Finding>, DevtoolFailure> =>
+): Effect.Effect<ReadonlyArray<WorkspaceFinding<"banned-packages">>, DevtoolFailure> =>
 	Effect.gen(function* () {
 		const named = bannedOf(stated.banned)
 		const manifests = yield* Effect.forEach(stated.manifests, ({ path, text }) =>
 			Schema.decodeEffect(Manifest)(text).pipe(
 				Effect.mapBoth({
 					onFailure: unreadable(path, "a manifest"),
-					onSuccess: (manifest): ReadonlyArray<Finding> =>
+					onSuccess: (manifest): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
 						Arr.flatMap(MANIFEST_FIELDS, (field) =>
 							Arr.flatMap(Record.toEntries(manifest[field] ?? {}), ([name, specifier]) =>
 								Option.match(named(name, specifier), {
@@ -223,7 +219,7 @@ export const bannedPackageFindings = (
 			)
 		)
 		const catalogs = yield* Option.match(stated.workspace, {
-			onNone: () => Effect.succeed<ReadonlyArray<Finding>>([]),
+			onNone: () => Effect.succeed<ReadonlyArray<WorkspaceFinding<"banned-packages">>>([]),
 			onSome: (text) =>
 				Effect.map(
 					Effect.try({
@@ -236,7 +232,7 @@ export const bannedPackageFindings = (
 							)
 						)
 					),
-					(workspace): ReadonlyArray<Finding> =>
+					(workspace): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
 						Arr.flatMap(
 							[
 								{
@@ -250,7 +246,7 @@ export const bannedPackageFindings = (
 									entries: entries ?? {}
 								}))
 							],
-							({ anchors, catalog, entries }): ReadonlyArray<Finding> =>
+							({ anchors, catalog, entries }): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
 								Arr.flatMap(Record.toEntries(entries), ([name, version]) =>
 									Option.match(named(name, String(version)), {
 										onNone: () => [],
@@ -268,7 +264,7 @@ export const bannedPackageFindings = (
 				)
 		})
 		const importers = yield* Option.match(stated.lockfile, {
-			onNone: () => Effect.succeed<ReadonlyArray<Finding>>([]),
+			onNone: () => Effect.succeed<ReadonlyArray<WorkspaceFinding<"banned-packages">>>([]),
 			onSome: (text) =>
 				Effect.forEach(LOCKFILE_SECTIONS, (section) =>
 					Effect.try({
@@ -280,7 +276,7 @@ export const bannedPackageFindings = (
 								Effect.mapError(unreadable(LOCKFILE, "a lockfile"))
 							)
 						),
-						Effect.map((read): ReadonlyArray<Finding> =>
+						Effect.map((read): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
 							Arr.flatMap(Record.toEntries(read[section] ?? {}), ([entry, edges]) =>
 								Arr.flatMap(IMPORTER_FIELDS, (field) =>
 									Arr.flatMap(Record.toEntries(edges[field] ?? {}), ([name, edge]) =>
