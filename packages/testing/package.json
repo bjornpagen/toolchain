@@ -57,6 +57,7 @@
 		"./pg-session": "./src/pg/session.ts",
 		"./property": "./src/property.ts",
 		"./runner": "./src/runner/config.ts",
+		"./runner/include": "./src/runner/include.ts",
 		"./resources": "./src/resources/resources.ts",
 		"./oxlint": "./src/oxlint/plugin.ts",
 		"./workers": "./src/workers.ts",

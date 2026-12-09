@@ -13,6 +13,7 @@ import {
 } from "effect"
 import { Family, Property, type PropertyId, PropertyId as propertyId } from "#property.ts"
 import { HARDENED_FLAGS, RunnerConfig } from "#runner/config.ts"
+import { CONFIG_FILE, globMatches, isUnsupportedGlob } from "#runner/include.ts"
 
 /**
  * What the runner loads at run time, by paths it learns only then: a package's runner config and its test modules.
@@ -25,9 +26,6 @@ export class LoadFailed extends Schema.TaggedError<LoadFailed, { readonly brand:
 	"LoadFailed",
 	{ path: Schema.String, message: Schema.String }
 ) {}
-
-/** The file a package's runner config is in, at its root. */
-const CONFIG_FILE = "test.config.ts"
 
 /** A module's namespace, imported from its path under `root`. */
 const imported = (root: string, path: string): Effect.Effect<object, LoadFailed, Path.Path> =>
@@ -198,50 +196,6 @@ const propertiesOf = (
 		)
 	}).pipe(Effect.map(Arr.flatten))
 
-/** Whether one path segment matches one glob segment, whose `*` stands for any run of characters. */
-const segmentMatches = (pattern: string, segment: string): boolean => {
-	const pieces = Str.split(pattern, "*")
-	const first = Arr.headNonEmpty(pieces)
-	const last = Arr.lastNonEmpty(pieces)
-	if (pieces.length === 1) {
-		return pattern === segment
-	}
-	if (
-		!Str.startsWith(first)(segment) ||
-		!Str.endsWith(last)(segment) ||
-		first.length + last.length > segment.length
-	) {
-		return false
-	}
-	let rest = Str.slice(first.length, segment.length - last.length)(segment)
-	for (const piece of Arr.drop(Arr.dropRight(pieces, 1), 1)) {
-		const found = Str.indexOf(piece)(rest)
-		if (Option.isNone(found)) {
-			return false
-		}
-		rest = Str.slice(found.value + piece.length)(rest)
-	}
-	return true
-}
-
-/** Whether path segments match glob segments, `**` standing for any number of segments, none included. */
-const globMatches = (pattern: ReadonlyArray<string>, path: ReadonlyArray<string>): boolean =>
-	Option.match(Arr.head(pattern), {
-		onNone: () => path.length === 0,
-		onSome: (first) =>
-			first === "**"
-				? globMatches(Arr.drop(pattern, 1), path) ||
-					(path.length > 0 && globMatches(pattern, Arr.drop(path, 1)))
-				: Option.match(Arr.head(path), {
-						onNone: () => false,
-						onSome: (segment) =>
-							segmentMatches(first, segment) && globMatches(Arr.drop(pattern, 1), Arr.drop(path, 1))
-					})
-	})
-
-/** The glob syntax a config's include may use: literal segments, `*` within one, and `**` across them. */
-const UNSUPPORTED = ["?", "[", "]", "{", "}", "!"] as const
-
 /** Every leading run of `segments`, joined by `/`, the shortest first: none of the empty run, the whole run last. */
 const leadingOf = (segments: ReadonlyArray<string>): ReadonlyArray<string> =>
 	Arr.drop(
@@ -265,7 +219,7 @@ const globbed = (
 	glob: string
 ): Effect.Effect<ReadonlyArray<string>, LoadFailed, FileSystem.FileSystem> =>
 	Effect.gen(function* () {
-		if (Arr.some(UNSUPPORTED, (sign) => Str.includes(sign)(glob))) {
+		if (isUnsupportedGlob(glob)) {
 			return yield* LoadFailed.make({
 				path: CONFIG_FILE,
 				message: `${CONFIG_FILE}: the include glob ${glob} uses syntax beyond * and **`

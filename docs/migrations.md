@@ -2,6 +2,25 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every test module a runner config's include reaches (2026-12-09)
+
+The workspace gate has a core rule, no-orphan-test-modules: in a repository that states a runner config
+(`test.config.ts`), every test module (`.test.ts`, `.test.tsx`, outside node_modules) is a finding unless the include
+of its runner, the config nearest above it, holds a glob that matches its path from that config's directory, as
+`toolchain-test` matches it. A test module under no runner config is a finding too. A module no include reaches is one
+no run ever runs, so its properties and their kills prove nothing; the toolchain's own `tsgo-components.test.ts` was one
+from 4581da9 to bd9e715. The gate reads each runner config by its syntax (TypeScript's native compiler, as it reads a
+Vite configuration), its include the `include` member of the configuration its default export builds: an array of
+string literals, spreads of declared arrays and declared names; a runner config whose include it cannot read so (a
+call, a computed glob, an imported name, a getter, none at all), or one holding a glob beyond `*` and `**`, which the
+runner refuses, fails the workspace gate (exit 2), naming the file. `@bjornpagen/testing/runner/include` exports the
+runner's include grammar (`CONFIG_FILE`, `isUnsupportedGlob`, `globMatches`, `includes`) that both read.
+
+Before you move `vendor/toolchain` past this section: nothing to do in grizzle (1 runner config, 1468 test modules,
+each one its include reaches) or metis (60 runner configs, 521 test modules, each reached). qti-pie and edullm state no
+runner config, so the rule holds nothing there; once either states its first `test.config.ts`, every test module of the
+repository that no runner config's include reaches is a finding, those Vitest still runs among them.
+
 ## Consumer migration: every workspace gate rule is on one roster, and an exception may name turbo-pnpm-verified (2026-12-08)
 
 Every rule the workspace gate runs is now on one of two rosters of `workspace/rules.ts`: the rules an exception may

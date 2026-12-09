@@ -16,14 +16,27 @@
  * a malformed manifest fails on that manifest, and every other gets exactly the findings its files and overrides draw,
  * each at its line and by its rule, the properties pack's only where the repository runs it (neon tc-gate2.4 #1-#4 and
  * tc-gate1.3 #3, #4 and #7: the quarantine is gone, a manifest is read as Node reads it, a flag is read as a runner's
- * CLI reads it, and a Vite configuration by its syntax).
+ * CLI reads it, and a Vite configuration by its syntax). And repositories of runner configs and test modules
+ * (runnerRepositories): a runner config at the root or none, one in packages/a or none, each stating its include in a
+ * form the gate reads (a literal array, string-keyed, through `satisfies` or `as const`, of template literals, a
+ * shorthand, a declared name, a spread, a declared configuration, an include stated twice) or one it fails on (a call,
+ * an element that is no string literal, an undeclared or self-naming name, a getter, none, a glob beyond `*` and `**`),
+ * beside test modules at the root, under src/ and test/, a `.test.tsx`, two in packages/a, one under node_modules and a
+ * fixtures module: each test module no runner config's include reaches, by the runner nearest above it and its path
+ * from that runner's directory, is a finding where the repository states a runner config, and none is where it states
+ * none.
  *
  * Oracle: the specification, the gates' JSDoc read over the flags, directories and scripts the module exports
- * (WORKER_FLAGS, WORKER_FLAG_PREFIXES, PLANTS_DIRECTORY, TEST_PLANTS, PLANT_SCRIPT) and the preset's MODULE_RULES.
- * Features: a plant, a shard, a Vitest configuration by its name, a Vite configuration Vitest's, a Vite configuration
- * left alone, a worker flag, a kebab-case worker flag, a flag against punctuation, a file written with CRLF, a script
- * named before its manifest's scripts, a malformed manifest, an override below error, an override at error, a file the
- * gates leave alone, a repository with the properties pack, a repository without it.
+ * (WORKER_FLAGS, WORKER_FLAG_PREFIXES, PLANTS_DIRECTORY, TEST_PLANTS, PLANT_SCRIPT) and the preset's MODULE_RULES; and
+ * the runner's include grammar and nested runners (runner/include.ts, runner/load.ts globbed), each glob's matches
+ * written by hand. Features: a plant, a shard, a Vitest configuration by its name, a Vite configuration Vitest's, a
+ * Vite configuration left alone, a worker flag, a kebab-case worker flag, a flag against punctuation, a file written
+ * with CRLF, a script named before its manifest's scripts, a malformed manifest, an override below error, an override
+ * at error, a file the gates leave alone, a repository with the properties pack, a repository without it; a test module
+ * its runner includes, a test module its runner's include misses, a test module under a nested runner, a test module
+ * under no runner, a test module under node_modules, a repository with no runner config, an include read through a
+ * name or a spread, an include stated twice, an include the gate cannot read, an include glob the runner refuses, a
+ * file that is no test module.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { property } from "@bjornpagen/testing/property"
@@ -33,7 +46,9 @@ import {
 	featuresOf,
 	loneRepositories,
 	outcomeOf,
-	repositories
+	repositories,
+	runnerFeaturesOf,
+	runnerRepositories
 } from "#workspace/test-system.fixtures.ts"
 
 /** Give each repository exactly the findings its files and overrides draw, or fail it on its malformed manifest. */
@@ -222,15 +237,14 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\treturn ts.isIdentifier(node) && !followed.has(node.text)\n",
-			replacement: "\treturn ts.isIdentifier(node)\n",
+			original: "\tts.isIdentifier(node) && !followed.has(node.text)\n",
+			replacement: "\tts.isIdentifier(node)\n",
 			why: "A name is followed again: two declarations that spread each other recurse until the stack overflows."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original:
-				"\t\t\t\tonSome: (held) => membersOf(declared, new Set([...followed, node.text]), held)\n",
-			replacement: "\t\t\t\tonSome: () => []\n",
+			original: "\t\tonSome: ([held, names]) => membersOf(declared, names, held)\n",
+			replacement: "\t\tonSome: () => []\n",
 			why: "What a declared name holds is not read: `export default config` and `defineConfig({ test })` of a declared `test` pass."
 		},
 		{
@@ -288,6 +302,155 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 			original: "\t\t\t\t\t\t\t\t\t\t\tscript.line,\n",
 			replacement: "\t\t\t\t\t\t\t\t\t\t\t1,\n",
 			why: "A plants script is reported at its manifest's first line, not its own."
+		}
+	]
+})
+
+/** Give each repository of runner configs and test modules a finding at each test module that no runner config stands
+ * above or whose nearest runner config's include holds no glob matching it from the config's directory, where it
+ * states one, and none where it states none; or fail it on a runner config whose include the gate cannot read as the
+ * runner does. */
+export const orphanFindings = property.explore(runnerRepositories, {
+	needs: {},
+	situations: [
+		"a test module its runner includes",
+		"a test module its runner's include misses",
+		"a test module under a nested runner",
+		"a test module under no runner",
+		"a test module under node_modules",
+		"a repository with no runner config",
+		"an include read through a name or a spread",
+		"an include stated twice",
+		"an include the gate cannot read",
+		"an include glob the runner refuses",
+		"a file that is no test module",
+		"a repository with the properties pack",
+		"a repository without it"
+	],
+	check: (_resources, c) => (repository) =>
+		Effect.gen(function* () {
+			c.noteAll(runnerFeaturesOf(repository))
+			const outcome = yield* outcomeOf(repository)
+			assert.deepEqual(outcome, expectedOf(repository))
+		}),
+	oracle: {
+		kind: "specification",
+		name: "the runner's include grammar and nested runners as runner/include.ts and runner/load.ts state them, each glob's matches written by hand"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\tArr.join(Arr.dropRight(segments, dropped), "/")\n',
+			replacement: '\t\tArr.join(Arr.take(segments, dropped), "/")\n',
+			why: "A module's directories are read the root's first: the outermost runner config judges every module, so packages/a's include goes unread and the root's misses or reaches its modules."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\treturn Array.from({ length: segments.length + 1 }, (_, dropped) =>\n",
+			replacement: "\treturn Array.from({ length: segments.length }, (_, dropped) =>\n",
+			why: "The root is no directory a module lies in: a runner config at the root runs nothing, and each module under it alone is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\tconst relative = pathFrom(runner.directory, path)\n",
+			replacement: "\t\t\tconst relative = path\n",
+			why: "A module is matched by its path from the repository's root, not from its runner config's directory: packages/a's `src/**/*.test.ts` misses packages/a/src/f.test.ts, and its `packages/a/**/*.test.ts` reaches it."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\tconst modules = Arr.filter(tree.files, isTestModule)\n",
+			replacement:
+				"\t\t\tconst modules = Arr.filter(tree.files, (path) => isTestModule(path) && Option.isSome(runnerOf(runners, path)))\n",
+			why: "A test module no runner config stands above is no finding: a module outside packages/a, where only packages/a states a runner, passes."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\treturn runners.size === 0\n",
+			replacement: "\t\t\treturn false\n",
+			why: "A repository that states no runner config is judged as one: each test module of a repository whose tests another runner runs is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t"no-orphan-test-modules": {\n\t\tpart: "core",\n',
+			replacement: '\t"no-orphan-test-modules": {\n\t\tpart: "properties",\n',
+			why: "The rule holds only a repository that runs the properties pack: a runner config's orphans go unjudged where it runs none."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t!Arr.contains(Str.split("/")(path), "node_modules")\n',
+			replacement: "\ttrue\n",
+			why: "A test module under node_modules, which no runner walks, is a finding where no glob of its runner matches it."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\tArr.some(TEST_SUFFIXES, (suffix) => Str.endsWith(suffix)(path)) &&\n",
+			replacement: '\tStr.endsWith(".test.ts")(path) &&\n',
+			why: "A `.test.tsx` module is no test module: one its runner's include misses is no finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "include"\n',
+			replacement: '\tts.isIdentifier(name) && name.text === "include"\n',
+			why: 'A string-keyed `"include"` is no include: the gate fails a runner config that states its include so.'
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\tArr.findLast(members, (member) => isIncludeName(member.name)),\n",
+			replacement: "\t\tArr.findFirst(members, (member) => isIncludeName(member.name)),\n",
+			why: "The first of two includes is read: a configuration that spreads a later include over an earlier is judged by the one it overrides."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t? globsOf(declared, new Set(), member.name)\n",
+			replacement: '\t\t\t\t\t? Result.fail("a shorthand")\n',
+			why: "A shorthand `include` is no include the gate reads: the gate fails a runner config that declares its globs by that name."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\tonSome: ([held, names]) => globsOf(declared, names, held)\n",
+			replacement: '\t\tonSome: () => Result.fail("a name")\n',
+			why: "What a name declared at the module's top holds is not read: `include: modules` and a declared configuration fail the gate."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\t\t\t? of(element.expression)\n",
+			replacement: '\t\t\t\t\t\t? Result.fail("a spread")\n',
+			why: 'A spread of a declared array is not read: `include: [...shared, "src/**/*.test.ts"]` fails the gate.'
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\tts.isAsExpression(node) ||\n\t\tts.isSatisfiesExpression(node) ||\n\t\tts.isNonNullExpression(node) ||\n\t\tts.isTypeAssertion(node)\n\t) {\n",
+			replacement: "\t\tts.isNonNullExpression(node) ||\n\t\tts.isTypeAssertion(node)\n\t) {\n",
+			why: "An include through `as` or `satisfies` is not read: `[...] as const` and `([...] satisfies ReadonlyArray<string>)` fail the gate."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				"\t\t\t\t\tif (ts.isStringLiteral(element) || ts.isNoSubstitutionTemplateLiteral(element)) {\n",
+			replacement: "\t\t\t\t\tif (ts.isStringLiteral(element)) {\n",
+			why: "A glob written as a template literal without substitutions is no string literal: the gate fails a runner config that states one."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\t\t\t\t: Result.fail("an element of its include is no string literal")\n',
+			replacement: "\t\t\t\t\t\t: Result.succeed([])\n",
+			why: "An element that is no string literal is dropped: an include of a glob and a number, or of a concatenation, reads as its literal globs, where only running the module knows what the runner takes."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t\t\tonNone: () => Result.fail("its default export\'s configuration holds no include"),\n',
+			replacement: "\t\t\tonNone: () => Result.succeed([]),\n",
+			why: "A configuration that holds no include reads as one of none: each module under it is a finding where the runner fails its load."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\tOption.match(Arr.findFirst(globs, isUnsupportedGlob), {\n",
+			replacement: "\t\tOption.match(Arr.findFirst(globs, () => false), {\n",
+			why: "A glob the runner refuses is read as one: `src/**/*.test.{ts,tsx}` matches no module, and each is a finding where the runner fails its load."
 		}
 	]
 })

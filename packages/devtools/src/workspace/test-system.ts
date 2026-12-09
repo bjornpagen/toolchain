@@ -1,4 +1,5 @@
 import { MODULE_RULES } from "@bjornpagen/testing/oxlint"
+import { CONFIG_FILE, includes, isUnsupportedGlob } from "@bjornpagen/testing/runner/include"
 import { TEST_SUFFIXES } from "@bjornpagen/testing/scope"
 import {
 	Array as Arr,
@@ -15,7 +16,7 @@ import * as ts from "typescript/ast"
 import type { API } from "typescript/sync"
 import type { PackName } from "#config.ts"
 import type { LintConfig } from "#shared/config.ts"
-import { type DevtoolFailure, failureFrom } from "#shared/devtool.ts"
+import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { jsonTreeOf, memberOf } from "#shared/jsonc.ts"
 import { nativeSession, syntaxOf } from "#shared/native-api.ts"
 import { TEST_SYSTEM_RULES, type TestSystemRule, type WorkspaceFinding } from "#workspace/rules.ts"
@@ -24,9 +25,10 @@ import { TEST_SYSTEM_RULES, type TestSystemRule, type WorkspaceFinding } from "#
  * The workspace gate's checks of the test system, over the repository's file list, the files they read, each read once
  * by what its name makes it (ReadFile), and its oxlint configuration's overrides: the toolchain's runner is the one test
  * runner and the case is its unit of parallelism, so no file of the repository configures another runner, splits a
- * test module into numbered shards, asks a runner for fewer workers, or keeps a plant, and no override holds a test
- * module to less than its shape. The rules of the properties pack (another runner's configuration, a shard) hold a
- * repository once its tests are properties; the core's (a worker flag, a plant) hold every repository.
+ * test module into numbered shards, asks a runner for fewer workers, keeps a plant, or is a test module no runner
+ * runs, and no override holds a test module to less than its shape. The rules of the properties pack (another runner's
+ * configuration, a shard) hold a repository once its tests are properties; the core's (a worker flag, a plant, a test
+ * module no runner config's include reaches in a repository that states one) hold every repository.
  */
 
 /** A package script: its name, its command, and the line of its manifest its name is written on. */
@@ -38,12 +40,14 @@ type Command = Readonly<{ line: number; command: string }>
 /**
  * A file a check reads, read once by what its name makes it: a package manifest, as its scripts; lefthook's
  * configuration or a shell script, as its commands, every line but a comment; a Vite configuration, as the line of the
- * first mark that makes it Vitest's, none where nothing does.
+ * first mark that makes it Vitest's, none where nothing does; a runner config (test.config.ts), as the globs of its
+ * include.
  */
 export type ReadFile =
 	| Readonly<{ kind: "manifest"; path: string; scripts: ReadonlyArray<Script> }>
 	| Readonly<{ kind: "commands"; path: string; commands: ReadonlyArray<Command> }>
 	| Readonly<{ kind: "vite-config"; path: string; vitest: Option.Option<number> }>
+	| Readonly<{ kind: "runner-config"; path: string; include: ReadonlyArray<string> }>
 
 /** What a file is read as. */
 type ReadKind = ReadFile["kind"]
@@ -62,14 +66,15 @@ type Tree = Readonly<{
 const baseNameOf = (path: string): string => Arr.lastNonEmpty(Str.split("/")(path))
 
 /** What each kind of file a check reads is named: package.json is a manifest, lefthook's configuration and a shell
- * script hold commands, and a name beginning `vite.config.` is Vite's configuration. */
+ * script hold commands, a name beginning `vite.config.` is Vite's configuration, and test.config.ts is a runner's. */
 const READ_KINDS: ReadonlyArray<readonly [kind: ReadKind, named: (name: string) => boolean]> = [
 	["manifest", (name) => name === "package.json"],
 	[
 		"commands",
 		(name) => name === "lefthook.yml" || name === "lefthook.yaml" || Str.endsWith(".sh")(name)
 	],
-	["vite-config", Str.startsWith("vite.config.")]
+	["vite-config", Str.startsWith("vite.config.")],
+	["runner-config", (name) => name === CONFIG_FILE]
 ]
 
 /** What a file is read as, by its name; none for a file no check reads. */
@@ -284,6 +289,19 @@ const declaredOf = (tree: ts.SourceFile): Declared =>
 		})
 	)
 
+/** What a name declared at a module's top holds, and the names followed to reach it, this one among them: none for a
+ * node that is no name, a name followed already, which names itself through another, or one the top declares not. */
+const heldOf = (
+	declared: Declared,
+	followed: ReadonlySet<string>,
+	node: ts.Node
+): Option.Option<readonly [held: ts.Node, followed: ReadonlySet<string>]> =>
+	ts.isIdentifier(node) && !followed.has(node.text)
+		? Option.fromUndefinedOr(declared.get(node.text)).pipe(
+				Option.map((held) => [held, new Set([...followed, node.text])] as const)
+			)
+		: Option.none()
+
 /** The expressions a function's body returns: each `return`'s, at any depth of its statements but within no function
  * of its own. */
 const returnsOf = (node: ts.Node): ReadonlyArray<ts.Expression> => {
@@ -300,7 +318,7 @@ const returnsOf = (node: ts.Node): ReadonlyArray<ts.Expression> => {
  * literal's own and those of each object it spreads; through parentheses, `as`, `satisfies`, `!`, a type assertion and
  * `await`; every argument of a call (`defineConfig(…)`, `mergeConfig(…, …)`), both branches of a conditional, what a
  * function returns (its expression body, or each `return` of its block), and what a name declared at the module's top
- * holds, each name followed once.
+ * holds (heldOf).
  */
 const membersOf = (
 	declared: Declared,
@@ -335,12 +353,10 @@ const membersOf = (
 			onSome: (body) => (ts.isBlock(body) ? Arr.flatMap(returnsOf(body), of) : of(body))
 		})
 	}
-	return ts.isIdentifier(node) && !followed.has(node.text)
-		? Option.match(Option.fromUndefinedOr(declared.get(node.text)), {
-				onNone: () => [],
-				onSome: (held) => membersOf(declared, new Set([...followed, node.text]), held)
-			})
-		: []
+	return Option.match(heldOf(declared, followed, node), {
+		onNone: () => [],
+		onSome: ([held, names]) => membersOf(declared, names, held)
+	})
 }
 
 /** Whether a member's name is `test`, as an identifier, a string literal or a shorthand spells it. */
@@ -385,10 +401,97 @@ const vitestLineOf = (tree: ts.SourceFile): Option.Option<number> =>
 		(position) => tree.getLineAndCharacterOfPosition(position).line + 1
 	)
 
+/** Whether a member's name is `include`, as an identifier, a string literal or a shorthand spells it. */
+const isIncludeName = (name: ts.PropertyName): boolean =>
+	(ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "include"
+
+/** The globs an include's value states: an array, each element a string literal or the globs of an array it spreads,
+ * through parentheses, `as`, `satisfies`, `!`, a type assertion and what a name declared at the module's top holds
+ * (heldOf); why the gate cannot read them where the value is anything else, which only running the module knows. */
+const globsOf = (
+	declared: Declared,
+	followed: ReadonlySet<string>,
+	node: ts.Node
+): Result.Result<ReadonlyArray<string>, string> => {
+	const of = (inner: ts.Node): Result.Result<ReadonlyArray<string>, string> =>
+		globsOf(declared, followed, inner)
+	if (ts.isArrayLiteralExpression(node)) {
+		return Result.map(
+			Result.all(
+				Arr.map(node.elements, (element): Result.Result<ReadonlyArray<string>, string> => {
+					if (ts.isStringLiteral(element) || ts.isNoSubstitutionTemplateLiteral(element)) {
+						return Result.succeed([element.text])
+					}
+					return ts.isSpreadElement(element)
+						? of(element.expression)
+						: Result.fail("an element of its include is no string literal")
+				})
+			),
+			Arr.flatten
+		)
+	}
+	if (
+		ts.isParenthesizedExpression(node) ||
+		ts.isAsExpression(node) ||
+		ts.isSatisfiesExpression(node) ||
+		ts.isNonNullExpression(node) ||
+		ts.isTypeAssertion(node)
+	) {
+		return of(node.expression)
+	}
+	return Option.match(heldOf(declared, followed, node), {
+		onNone: () =>
+			Result.fail(
+				"its include is neither an array nor a name the module's top declares holding one"
+			),
+		onSome: ([held, names]) => globsOf(declared, names, held)
+	})
+}
+
+/**
+ * A runner config's include as its syntax states it: the `include` member at the top of the configuration its default
+ * export builds (membersOf: `export default defineRunner({ include: [...] })`), the last where it states several, as
+ * an object literal keeps its last, its globs read by globsOf; why the gate cannot read it where the configuration
+ * holds none, or one it would have to run the module to know.
+ */
+const includeOf = (tree: ts.SourceFile): Result.Result<ReadonlyArray<string>, string> => {
+	const declared = declaredOf(tree)
+	const members = Arr.flatMap(tree.statements, (statement): ReadonlyArray<Member> =>
+		ts.isExportAssignment(statement) ? membersOf(declared, new Set(), statement.expression) : []
+	)
+	return Option.match(
+		Arr.findLast(members, (member) => isIncludeName(member.name)),
+		{
+			onNone: () => Result.fail("its default export's configuration holds no include"),
+			onSome: (member) => {
+				if (ts.isPropertyAssignment(member)) {
+					return globsOf(declared, new Set(), member.initializer)
+				}
+				return ts.isShorthandPropertyAssignment(member)
+					? globsOf(declared, new Set(), member.name)
+					: Result.fail("its include is no property")
+			}
+		}
+	)
+}
+
+/** A runner config's include as the runner takes it: every glob of `*` and `**` alone, or why the runner refuses it. */
+const runnerIncludeOf = (tree: ts.SourceFile): Result.Result<ReadonlyArray<string>, string> =>
+	Result.flatMap(includeOf(tree), (globs) =>
+		Option.match(Arr.findFirst(globs, isUnsupportedGlob), {
+			onNone: () => Result.succeed(globs),
+			onSome: (glob) =>
+				Result.fail(
+					`its include glob ${glob} uses syntax beyond * and **, which the runner refuses`
+				)
+		})
+	)
+
 /** A file a check reads, with what its name makes it and its text. */
 type Named = Readonly<{ path: string; kind: ReadKind; text: string }>
 
-/** A file read as its kind reads it; a Vite configuration parsed by the native compiler's session. */
+/** A file read as its kind reads it; a Vite configuration and a runner config parsed by the native compiler's
+ * session. */
 const readFileOf = (
 	session: Effect.Effect<API, DevtoolFailure, Scope.Scope>,
 	root: string,
@@ -410,13 +513,35 @@ const readFileOf = (
 					(vitest): ReadFile => ({ kind: "vite-config", path: file.path, vitest })
 				)
 			)
+		case "runner-config":
+			return Effect.flatMap(session, (api) =>
+				Effect.flatMap(
+					syntaxOf({ api, file: `${root}/${file.path}`, text: file.text, read: runnerIncludeOf }),
+					(include) =>
+						include.pipe(
+							Result.mapBoth({
+								onSuccess: (globs): ReadFile => ({
+									kind: "runner-config",
+									path: file.path,
+									include: globs
+								}),
+								onFailure: (why) =>
+									DevtoolFailure.make({
+										detail: `${file.path} states an include the workspace gate cannot read as the runner does: ${why}`
+									})
+							}),
+							Effect.fromResult
+						)
+				)
+			)
 	}
 }
 
 /**
  * The files of a repository the checks read, each read once as what its name makes it (READ_KINDS) from the text
- * `read` gives: a manifest that is no JSON object of string scripts fails the gate, and the Vite configurations are
- * parsed by one native compiler session, which starts only where the repository holds one.
+ * `read` gives: a manifest that is no JSON object of string scripts fails the gate, as does a runner config whose
+ * include is no array of strings its syntax states or holds a glob the runner refuses, and the Vite and runner
+ * configurations are parsed by one native compiler session, which starts only where the repository holds one.
  */
 export const readFilesOf = (
 	input: Readonly<{
@@ -452,7 +577,7 @@ const findingAt = <Rule extends TestSystemRule>(
 ): WorkspaceFinding<Rule> => ({ file: `${tree.root}/${path}`, line, column: 1, rule, message })
 
 /** The commands a file runs, each with its line: a manifest's scripts, and lefthook's configuration's and a shell
- * script's lines but their comments; a Vite configuration runs none. */
+ * script's lines but their comments; a Vite configuration and a runner config run none. */
 const commandsOf = (file: ReadFile): ReadonlyArray<Command> => {
 	switch (file.kind) {
 		case "manifest":
@@ -460,6 +585,7 @@ const commandsOf = (file: ReadFile): ReadonlyArray<Command> => {
 		case "commands":
 			return file.commands
 		case "vite-config":
+		case "runner-config":
 			return []
 	}
 }
@@ -510,6 +636,77 @@ const isPlant = (path: string): boolean =>
 	Str.includes(`/${TEST_PLANTS}`)(path) ||
 	(Str.endsWith(".patch")(path) &&
 		Arr.contains(Arr.dropRight(Str.split("/")(path), 1), PLANTS_DIRECTORY))
+
+/** Whether a path is a test module a runner loads: its name ends in a test suffix, and no directory of it is a
+ * node_modules, which no runner walks. */
+const isTestModule = (path: string): boolean =>
+	Arr.some(TEST_SUFFIXES, (suffix) => Str.endsWith(suffix)(path)) &&
+	!Arr.contains(Str.split("/")(path), "node_modules")
+
+/** The directory a file stands in, repository-relative: "" for the root. */
+const directoryOf = (path: string): string => Arr.join(Arr.dropRight(Str.split("/")(path), 1), "/")
+
+/** The directories a file lies in, repository-relative, the nearest first and the root's, "", last. */
+const directoriesOf = (path: string): ReadonlyArray<string> => {
+	const segments = Arr.dropRight(Str.split("/")(path), 1)
+	return Array.from({ length: segments.length + 1 }, (_, dropped) =>
+		Arr.join(Arr.dropRight(segments, dropped), "/")
+	)
+}
+
+/** A runner: the directory its config stands in, repository-relative ("" for the root's), and its include. */
+type Runner = Readonly<{ directory: string; include: ReadonlyArray<string> }>
+
+/** The runner of a test module, as the runner itself takes it (runner/load.ts globbed): the one whose config stands in
+ * the directory nearest above the module, since a directory holding a test.config.ts of its own is a nested runner's
+ * and no runner above it reaches in; none where no directory above the module holds one. */
+const runnerOf = (
+	runners: ReadonlyMap<string, ReadonlyArray<string>>,
+	path: string
+): Option.Option<Runner> =>
+	Arr.findFirst(directoriesOf(path), (directory) =>
+		Option.map(Option.fromUndefinedOr(runners.get(directory)), (include): Runner => ({
+			directory,
+			include
+		}))
+	)
+
+/** A file's path from a directory it lies in, both repository-relative, the directory "" for the root. */
+const pathFrom = (directory: string, path: string): string =>
+	directory === "" ? path : Str.slice(directory.length + 1)(path)
+
+/** A runner's config file, repository-relative. */
+const configOf = (runner: Runner): string =>
+	runner.directory === "" ? CONFIG_FILE : `${runner.directory}/${CONFIG_FILE}`
+
+/** The runners a repository states: each runner config's include, by the directory the config stands in. */
+const runnersOf = (tree: Tree): ReadonlyMap<string, ReadonlyArray<string>> =>
+	new Map(
+		Arr.flatMap(tree.read, (file): ReadonlyArray<readonly [string, ReadonlyArray<string>]> =>
+			file.kind === "runner-config" ? [[directoryOf(file.path), file.include]] : []
+		)
+	)
+
+/** Why no runner runs a test module, where none does: no runner config stands in its directory or any above it, or
+ * the nearest's include holds no glob that matches the module's path from the config's directory. */
+const orphanedOf = (
+	runners: ReadonlyMap<string, ReadonlyArray<string>>,
+	path: string
+): Option.Option<string> =>
+	Option.match(runnerOf(runners, path), {
+		onNone: () =>
+			Option.some(
+				`No runner runs this test module: no ${CONFIG_FILE} stands in its directory or any above it, so no runner config's include reaches it. State a runner config above it whose include matches it, or delete the module.`
+			),
+		onSome: (runner) => {
+			const relative = pathFrom(runner.directory, path)
+			return Arr.some(runner.include, (glob) => includes(glob, relative))
+				? Option.none()
+				: Option.some(
+						`No runner runs this test module: ${configOf(runner)}, the runner config nearest above it, includes no glob that matches ${relative}. Add one to its include, or delete the module.`
+					)
+		}
+	})
 
 /** Each rule of the test system's gates: its part and its check. */
 const RULES = {
@@ -629,6 +826,21 @@ const RULES = {
 						})
 				)
 			)
+	},
+	"no-orphan-test-modules": {
+		part: "core",
+		check: (tree: Tree): ReadonlyArray<WorkspaceFinding<"no-orphan-test-modules">> => {
+			const runners = runnersOf(tree)
+			const modules = Arr.filter(tree.files, isTestModule)
+			return runners.size === 0
+				? []
+				: Arr.flatMap(modules, (path): ReadonlyArray<WorkspaceFinding<"no-orphan-test-modules">> =>
+						orphanedOf(runners, path).pipe(
+							Option.map((why) => findingAt(tree, path, 1, "no-orphan-test-modules", why)),
+							Option.toArray
+						)
+					)
+		}
 	}
 } as const satisfies {
 	readonly [R in TestSystemRule]: Readonly<{

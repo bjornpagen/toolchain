@@ -21,7 +21,10 @@ import {
  * gate reads and judges it.
  */
 
-/** What a file or a repository is, as the property names its situations. */
+/** Whether a repository runs the properties pack, as both properties name their situations. */
+type PackFeature = "a repository with the properties pack" | "a repository without it"
+
+/** What a file or a repository of the gates' grammar is, as repositoryFindings names its situations. */
 export type Feature =
 	| "a plant"
 	| "a shard"
@@ -37,8 +40,22 @@ export type Feature =
 	| "an override below error"
 	| "an override at error"
 	| "a file the gates leave alone"
-	| "a repository with the properties pack"
-	| "a repository without it"
+	| PackFeature
+
+/** What a file or a repository of the runner grammar is, as orphanFindings names its situations. */
+export type RunnerFeature =
+	| "a test module its runner includes"
+	| "a test module its runner's include misses"
+	| "a test module under a nested runner"
+	| "a test module under no runner"
+	| "a test module under node_modules"
+	| "a repository with no runner config"
+	| "an include read through a name or a spread"
+	| "an include stated twice"
+	| "an include the gate cannot read"
+	| "an include glob the runner refuses"
+	| "a file that is no test module"
+	| PackFeature
 
 /** The gates of the properties pack; every other gate is the core's. */
 const PACKED: ReadonlyArray<TestSystemRule> = ["no-vitest-config", "no-test-shards"]
@@ -48,12 +65,12 @@ type Expected = Readonly<{ line: number; rule: TestSystemRule }>
 
 /** One file: its path (`$` its own suffix), its text, the findings the contract gives it, whether the gate fails on it,
  * and what it is. */
-type File = Readonly<{
+type File<F extends string = Feature> = Readonly<{
 	path: string
 	text: string
 	findings: ReadonlyArray<Expected>
 	malformed: boolean
-	features: ReadonlyArray<Feature>
+	features: ReadonlyArray<F>
 }>
 
 const nonEmpty = <A>(items: ReadonlyArray<A>): Arr.NonEmptyReadonlyArray<A> =>
@@ -437,8 +454,8 @@ const OVERRIDES = [
 ] as const satisfies ReadonlyArray<readonly [Override, boolean]>
 
 /** A repository: its files, its oxlint overrides, and whether it runs the properties pack. */
-export type Repository = Readonly<{
-	files: ReadonlyArray<File>
+export type Repository<F extends string = Feature> = Readonly<{
+	files: ReadonlyArray<File<F>>
 	overrides: ReadonlyArray<readonly [override: Override, below: boolean]>
 	properties: boolean
 }>
@@ -495,6 +512,290 @@ export const loneRepositories = finite(
 	])
 )
 
+/** The files the runner grammar places, by name: test modules at the root, under src/ and test/, a `.test.tsx`, two in
+ * packages/a, where a nested runner may stand, one under node_modules, which no runner walks, and a fixtures module,
+ * which is no test module. */
+const PLACED = {
+	a: "src/a.test.ts",
+	b: "src/deep/b.test.ts",
+	c: "test/c.test.ts",
+	d: "d.test.ts",
+	e: "src/e.test.tsx",
+	f: "packages/a/src/f.test.ts",
+	g: "packages/a/g.test.ts",
+	h: "node_modules/x/h.test.ts",
+	i: "src/a.fixtures.ts"
+} as const
+
+type Placed = keyof typeof PLACED
+
+/** The placed test modules a runner may run: all but the one under node_modules and the fixtures module. */
+const RUN: ReadonlyArray<Placed> = ["a", "b", "c", "d", "e", "f", "g"]
+
+/** The placed test modules in packages/a, the nested runner's directory. */
+const NESTED: ReadonlyArray<Placed> = ["f", "g"]
+
+/** A glob an include may state, and the test modules it matches from its runner's directory, matched by hand. */
+type Glob = readonly [glob: string, matches: ReadonlyArray<Placed>]
+
+/** Globs a runner config at the root may state: a `**` at the start, the middle or alone, a `*` in a segment or two, a
+ * literal path, the nested runner's directory, which the root's runner never reaches into, and one matching none. */
+const ROOT_GLOBS = nonEmpty<Glob>([
+	["src/**/*.test.ts", ["a", "b"]],
+	["src/*.test.ts", ["a"]],
+	["**/*.test.ts", ["a", "b", "c", "d", "f", "g"]],
+	["*.test.ts", ["d"]],
+	["test/**/*.test.ts", ["c"]],
+	["src/**/*.test.tsx", ["e"]],
+	["**/*.test.tsx", ["e"]],
+	["src/a.test.ts", ["a"]],
+	["packages/a/**/*.test.ts", ["f", "g"]],
+	["packages/*/src/**/*.test.ts", ["f"]],
+	["**/deep/*.test.ts", ["b"]],
+	["*/*.test.ts", ["a", "c"]],
+	["src/*.test.*", ["a", "e"]],
+	["**", ["a", "b", "c", "d", "e", "f", "g"]],
+	["lib/**/*.test.ts", []]
+])
+
+/** Globs packages/a's runner config may state, matched from packages/a: a glob written from the root matches none. */
+const NESTED_GLOBS = nonEmpty<Glob>([
+	["src/**/*.test.ts", ["f"]],
+	["*.test.ts", ["g"]],
+	["**/*.test.ts", ["f", "g"]],
+	["g.test.ts", ["g"]],
+	["src/f.test.ts", ["f"]],
+	["test/**/*.test.ts", []],
+	["packages/a/**/*.test.ts", []]
+])
+
+/** Globs, each a string literal. */
+const quoted = (globs: ReadonlyArray<string>): string =>
+	Arr.join(
+		Arr.map(globs, (glob) => `"${glob}"`),
+		", "
+	)
+
+/** The forms a runner config may state its include's globs in that the gate reads, and what each form is: in the
+ * configuration its default export builds, the include an array of string literals, written on one line or one glob a
+ * line among comments, string-keyed, through parentheses and `satisfies`, of template literals; a shorthand or a name
+ * declared at the module's top, one of them typed and one `as const`; a spread of a declared array; a configuration
+ * declared by name; and an include stated twice, the later the configuration's. */
+const STATED = nonEmpty<
+	readonly [state: (globs: ReadonlyArray<string>) => string, features: ReadonlyArray<RunnerFeature>]
+>([
+	[
+		(globs) =>
+			`import { defineRunner } from "@bjornpagen/testing/runner"\nexport default defineRunner({\n\tinclude: [${quoted(globs)}],\n\tsmallStack: []\n})`,
+		[]
+	],
+	[
+		(globs) =>
+			`export default defineRunner({\n\t// the property modules\n\tinclude: [\n${Arr.join(
+				Arr.map(globs, (glob) => `\t\t/* a module */ "${glob}",\n`),
+				""
+			)}\t]\n})`,
+		[]
+	],
+	[(globs) => `export default defineRunner({ "include": [${quoted(globs)}] })`, []],
+	[
+		(globs) =>
+			`export default defineRunner({ include: ([${quoted(globs)}] satisfies ReadonlyArray<string>) })`,
+		[]
+	],
+	[
+		(globs) =>
+			`export default defineRunner({ include: [${Arr.join(
+				Arr.map(globs, (glob) => `\`${glob}\``),
+				", "
+			)}] })`,
+		[]
+	],
+	[
+		(globs) =>
+			`const include = [${quoted(globs)}] as const\nexport default defineRunner({ include, smallStack: [] })`,
+		["an include read through a name or a spread"]
+	],
+	[
+		(globs) =>
+			`const modules: ReadonlyArray<string> = [${quoted(globs)}]\nexport default defineRunner({ include: modules })`,
+		["an include read through a name or a spread"]
+	],
+	[
+		(globs) =>
+			`const shared = [${quoted(Arr.take(globs, 1))}]\nexport default defineRunner({ include: [...shared, ${quoted(Arr.drop(globs, 1))}] })`,
+		["an include read through a name or a spread"]
+	],
+	[
+		(globs) =>
+			`const config = { include: [${quoted(globs)}] }\nexport default defineRunner(config)`,
+		["an include read through a name or a spread"]
+	],
+	[
+		(globs) =>
+			`export default defineRunner({\n\tinclude: ["lib/**/*.test.ts"],\n\t...{ include: [${quoted(globs)}] }\n})`,
+		["an include stated twice"]
+	]
+])
+
+/** Runner configs the gate fails on, and what each is: an include its syntax states not (a call, an element that is no
+ * string literal, a name the module's top declares not, a name that names itself through another, a getter, none at
+ * all), and an include holding a glob of syntax beyond `*` and `**`, which the runner refuses. */
+const UNREADABLE = nonEmpty<readonly [text: string, feature: RunnerFeature]>([
+	["export default defineRunner({ include: globs() })", "an include the gate cannot read"],
+	[
+		'export default defineRunner({ include: ["src/**/*.test.ts", 1] })',
+		"an include the gate cannot read"
+	],
+	[
+		'const directory = "src"\nexport default defineRunner({ include: [directory + "/*.test.ts"] })',
+		"an include the gate cannot read"
+	],
+	[
+		'import { modules } from "./modules.ts"\nexport default defineRunner({ include: modules })',
+		"an include the gate cannot read"
+	],
+	[
+		"const a = b\nconst b = a\nexport default defineRunner({ include: a })",
+		"an include the gate cannot read"
+	],
+	[
+		'export default defineRunner({\n\tget include() {\n\t\treturn ["src/**/*.test.ts"]\n\t}\n})',
+		"an include the gate cannot read"
+	],
+	["export default defineRunner({ smallStack: [] })", "an include the gate cannot read"],
+	[
+		'export default defineRunner({ include: ["src/**/*.test.{ts,tsx}"] })',
+		"an include glob the runner refuses"
+	],
+	[
+		'export default defineRunner({ include: ["src/?.test.ts"] })',
+		"an include glob the runner refuses"
+	],
+	[
+		'export default defineRunner({ include: ["!src/a.test.ts", "src/**/*.test.ts"] })',
+		"an include glob the runner refuses"
+	],
+	[
+		'const shared = ["src/[ab].test.ts"]\nexport default defineRunner({ include: [...shared] })',
+		"an include glob the runner refuses"
+	]
+])
+
+/** A runner config the grammar writes: its file, and the test modules its include matches, none where the gate fails on
+ * it. */
+type Config = Readonly<{ file: File<RunnerFeature>; matches: ReadonlyArray<Placed> }>
+
+/** A runner config in a directory (`` for the root, else ending in `/`), its include drawn from `globs` and stated in a
+ * form the gate reads, or one the gate fails on. */
+const configGen = (directory: string, globs: Arr.NonEmptyReadonlyArray<Glob>): Gen<Config> =>
+	weighted<Config>([
+		[
+			4,
+			(source) => {
+				const drawn = source.draw(array(element(globs), { min: 0, max: 3 }))
+				const [state, features] = source.draw(element(STATED))
+				return {
+					file: {
+						path: `${directory}test.config.ts`,
+						text: state(Arr.map(drawn, ([glob]) => glob)),
+						findings: [],
+						malformed: false,
+						features
+					},
+					matches: Arr.flatMap(drawn, ([, matches]) => matches)
+				}
+			}
+		],
+		[
+			1,
+			(source) => {
+				const [text, feature] = source.draw(element(UNREADABLE))
+				return {
+					file: {
+						path: `${directory}test.config.ts`,
+						text,
+						findings: [],
+						malformed: true,
+						features: [feature]
+					},
+					matches: []
+				}
+			}
+		]
+	])
+
+/** A runner config, or none. */
+const someConfig = (
+	directory: string,
+	globs: Arr.NonEmptyReadonlyArray<Glob>
+): Gen<Option.Option<Config>> => {
+	const config = configGen(directory, globs)
+	return (source) => (source.draw(boolean) ? Option.some(source.draw(config)) : Option.none())
+}
+
+/** A placed file as the contract judges it: a test module no runner walks, or no test module, alone; in a repository
+ * that states no runner config, alone; else a finding where the runner nearest above it (packages/a's for a module
+ * there, where one stands, else the root's) includes it not, or where none stands above it. */
+const placedFileOf = (
+	name: Placed,
+	root: Option.Option<Config>,
+	nested: Option.Option<Config>
+): File<RunnerFeature> => {
+	const path = PLACED[name]
+	const judged = (
+		findings: ReadonlyArray<Expected>,
+		features: ReadonlyArray<RunnerFeature>
+	): File<RunnerFeature> => ({
+		path,
+		text: "",
+		findings,
+		malformed: false,
+		features
+	})
+	const orphan: ReadonlyArray<Expected> = [{ line: 1, rule: "no-orphan-test-modules" }]
+	if (!Arr.contains(RUN, name)) {
+		return judged(
+			[],
+			[name === "h" ? "a test module under node_modules" : "a file that is no test module"]
+		)
+	}
+	if (Option.isNone(root) && Option.isNone(nested)) {
+		return judged([], ["a repository with no runner config"])
+	}
+	const underNested = Arr.contains(NESTED, name) && Option.isSome(nested)
+	return Option.match(underNested ? nested : root, {
+		onNone: () => judged(orphan, ["a test module under no runner"]),
+		onSome: (config) => {
+			const where: ReadonlyArray<RunnerFeature> = underNested
+				? ["a test module under a nested runner"]
+				: []
+			return Arr.contains(config.matches, name)
+				? judged([], [...where, "a test module its runner includes"])
+				: judged(orphan, [...where, "a test module its runner's include misses"])
+		}
+	})
+}
+
+/** A repository of runner configs and test modules: a runner config at the root or none, one in packages/a or none,
+ * and some of the placed files, each judged by the runner nearest above it; whether it runs the properties pack, which
+ * no-orphan-test-modules, a core rule, holds alike. */
+export const runnerRepositories: Gen<Repository<RunnerFeature>> = (source) => {
+	const root = source.draw(someConfig("", ROOT_GLOBS))
+	const nested = source.draw(someConfig("packages/a/", NESTED_GLOBS))
+	const placed = Arr.flatMap(Record.keys(PLACED), (name): ReadonlyArray<Placed> =>
+		source.draw(boolean) ? [name] : []
+	)
+	return {
+		files: [
+			...Arr.map([...Option.toArray(root), ...Option.toArray(nested)], (config) => config.file),
+			...Arr.map(placed, (name) => placedFileOf(name, root, nested))
+		],
+		overrides: [],
+		properties: source.draw(boolean)
+	}
+}
+
 /** The repository's root, a directory that exists, where the gate's compiler session starts. */
 const ROOT = import.meta.dirname
 
@@ -509,7 +810,7 @@ const located = (path: string, line: number, rule: string): string =>
 
 /** What the gate makes of a repository, reading its files and judging them as the workspace gate does: the first word
  * of its failure's detail is the file it fails on. */
-export const outcomeOf = (repository: Repository): Effect.Effect<Outcome> => {
+export const outcomeOf = <F extends string>(repository: Repository<F>): Effect.Effect<Outcome> => {
 	const texts = new Map(Arr.map(repository.files, (file) => [file.path, file.text] as const))
 	const paths = Arr.map(repository.files, (file) => file.path)
 	return Effect.result(
@@ -555,7 +856,7 @@ export const outcomeOf = (repository: Repository): Effect.Effect<Outcome> => {
 
 /** What the contract gives a repository: the file the gate fails on, its first malformed manifest; else each file's
  * findings and one at the configuration for each override below error, the properties pack's only where it runs. */
-export const expectedOf = (repository: Repository): Outcome =>
+export const expectedOf = <F extends string>(repository: Repository<F>): Outcome =>
 	Option.match(
 		Arr.findFirst(repository.files, (file) => file.malformed),
 		{
@@ -587,11 +888,23 @@ export const expectedOf = (repository: Repository): Outcome =>
 		}
 	)
 
+/** Whether a repository runs the properties pack, as a situation. */
+const packOf = <F extends string>(repository: Repository<F>): PackFeature =>
+	repository.properties ? "a repository with the properties pack" : "a repository without it"
+
 /** The situations a repository reaches: each file's, its overrides', and whether it runs the properties pack. */
 export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
 	...Arr.flatMap(repository.files, (file) => file.features),
 	...Arr.map(repository.overrides, ([, below]): Feature =>
 		below ? "an override below error" : "an override at error"
 	),
-	repository.properties ? "a repository with the properties pack" : "a repository without it"
+	packOf(repository)
+]
+
+/** The situations a repository of the runner grammar reaches: each file's, and whether it runs the properties pack. */
+export const runnerFeaturesOf = (
+	repository: Repository<RunnerFeature>
+): ReadonlyArray<RunnerFeature> => [
+	...Arr.flatMap(repository.files, (file) => file.features),
+	packOf(repository)
 ]

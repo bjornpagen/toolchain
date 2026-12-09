@@ -74,6 +74,13 @@
 					"packages/testing/src/runner/compile-cache.ts"
 				]
 			},
+			// The runner's include grammar (its config's file name, the globs it refuses and how a glob matches a path),
+			// one definition the testing library's runner and the dev tools' workspace gate read, so that a module the
+			// gate calls reached is one the runner runs: a zone of its own too.
+			{
+				"name": "include",
+				"patterns": ["packages/testing/src/runner/include.ts"]
+			},
 			{
 				"name": "devtools-suites",
 				"patterns": [
@@ -102,11 +109,11 @@
 			},
 			{
 				"from": "testing",
-				"allow": ["scope", "width", "caches", "testing-lint"]
+				"allow": ["scope", "width", "caches", "include", "testing-lint"]
 			},
 			{
 				"from": "devtools",
-				"allow": ["scope", "width", "caches", "testing-lint"]
+				"allow": ["scope", "width", "caches", "include", "testing-lint"]
 			},
 			{
 				"from": "testing-lint",

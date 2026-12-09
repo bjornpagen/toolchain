@@ -3,13 +3,15 @@ import type { Finding } from "#shared/finding.ts"
 
 /**
  * The test system's gates (workspace/test-system.ts): another runner's configuration or an override that holds a test
- * module to less than its shape, a plant, a numbered shard of a test module, a worker flag in a script.
+ * module to less than its shape, a plant, a numbered shard of a test module, a worker flag in a script, a test module
+ * no runner config's include reaches.
  */
 export const TEST_SYSTEM_RULES = [
 	"no-vitest-config",
 	"no-plants",
 	"no-test-shards",
-	"no-worker-flags"
+	"no-worker-flags",
+	"no-orphan-test-modules"
 ] as const
 
 export type TestSystemRule = (typeof TEST_SYSTEM_RULES)[number]
