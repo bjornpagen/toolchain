@@ -38,7 +38,7 @@ import {
 	type Closure,
 	closuresOf,
 	jointClosureOf,
-	type ModuleSyntax,
+	ModuleSyntax,
 	moduleSyntax,
 	type RepoPath,
 	repoPathOf,
@@ -127,6 +127,30 @@ const derivedSeedOf = (core: KeyCore) =>
 const EDIT_SEEDS = SeedPolicy(
 	"witnesses under an edit of one file: kept tokens, floor and steered phase, fixed by the property's identity"
 )
+
+/**
+ * A command of the verdict cache under Node's SHA-256 (layerDigest), built once at the command's entry: a service with
+ * no finalizer, so what the command gives back (a run's record, a load cache, the kills' verdicts) keeps it past the
+ * entry's scope, and nothing it weighs carries a hasher of its own.
+ */
+const withNodeDigest = <A, E, R>(command: Effect.Effect<A, E, R>) =>
+	layerDigest.pipe(
+		Layer.build,
+		Effect.flatMap((built) =>
+			Effect.provideService(command, Digest.Digest, Context.get(built, Digest.Digest))
+		),
+		Effect.scoped
+	)
+
+/** `effect` under the module parser (closure.ts moduleSyntax), which only a closure's walk and an edit's reading need. */
+const withSyntax = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+	moduleSyntax.pipe(
+		Layer.build,
+		Effect.flatMap((built) =>
+			Effect.provideService(effect, ModuleSyntax, Context.get(built, ModuleSyntax))
+		),
+		Effect.scoped
+	)
 
 /** A command of the verdict cache could not run: its usage, the repository or a ref it could not read. */
 class AffectedRefused extends Schema.TaggedError<
@@ -362,7 +386,7 @@ const repositoryIn = (root: string, grounds: Grounds) =>
 
 /**
  * A repository as a command weighs its packages for the verdict cache, made once a command whatever packages and
- * runners it weighs: its root (a real path), its working tree, the closure hasher, the runner's own roots of its keys
+ * runners it weighs: its root (a real path), its working tree, the runner's own roots of its keys
  * (runnerRootsOf), its cache's directory (`<toolchain-test cache>/<repository key>`) and verdict cache there, and the
  * grounds of its keys under a runner config (grounds.ts keyGroundsOf: the toolchain's digest, read at most once a
  * command and only by one that keys a verdict, and the config's environment's).
@@ -370,7 +394,6 @@ const repositoryIn = (root: string, grounds: Grounds) =>
 type Weighing = Readonly<{
 	repository: string
 	tree: Files
-	hashing: Context.Context<ModuleSyntax | Digest.Digest>
 	runner: ReadonlyArray<RepoPath>
 	home: string
 	verdicts: string
@@ -492,29 +515,33 @@ export const closuresWeighedOf = Effect.fn("closuresWeighedOf")(function* (input
 
 /**
  * The repository at `repository` as a command weighs it (Weighing): its identity read, its cache's directory placed by
- * its key, the closure hasher built, and the runner's roots of its keys found, once.
+ * its key, and the runner's roots of its keys found, once, under the command's Digest, which its grounds keep.
  */
 const weighingOf = (repository: string) =>
 	Effect.gen(function* () {
 		const identity = yield* identityOf(repository)
 		const cacheHome = yield* toolchainTestCache
-		const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
+		const digest = yield* Digest.Digest
 		const tree = yield* workingTree(repository)
 		const runner = yield* runnerRootsOf(repository)
-		const repositoryKey = yield* repositoryKeyOf(identity).pipe(Effect.provide(hashing))
+		const repositoryKey = yield* repositoryKeyOf(identity)
 		const home = `${cacheHome}/${repositoryKey}`
-		const cache = yield* verdictCacheAt(`${home}/verdicts`).pipe(Effect.provide(hashing))
-		const grounds = yield* keyGroundsOf.pipe(Effect.provide(hashing), Effect.cached)
+		const cache = yield* verdictCacheAt(`${home}/verdicts`)
+		const grounds = yield* keyGroundsOf.pipe(
+			Effect.provideService(Digest.Digest, digest),
+			Effect.cached
+		)
 		return {
 			repository,
 			tree,
-			hashing,
 			runner,
 			home,
 			verdicts: `${home}/verdicts`,
 			cache,
 			groundsUnder: (config) =>
-				Effect.flatMap(grounds, (under) => Effect.provide(under(config), hashing))
+				Effect.flatMap(grounds, (under) =>
+					Effect.provideService(under(config), Digest.Digest, digest)
+				)
 		} satisfies Weighing
 	})
 
@@ -558,7 +585,7 @@ const modulesWeighedOf = (
 			runner: [...weighing.runner, configRoot, ...Option.toArray(clusterRoot)],
 			modules: [...paths.values()],
 			edited
-		}).pipe(Effect.provide(weighing.hashing))
+		}).pipe(withSyntax)
 		return {
 			editedOf: closures.editedOf,
 			jointOf: (module: string) =>
@@ -647,9 +674,7 @@ const searchesOf = (
 		return yield* Effect.forEach(discovered, (found) =>
 			Effect.gen(function* () {
 				const closure = yield* modules.jointOf(found.module)
-				const { key, seed } = yield* searchKeyOf(found.id, closure, grounds, seeding).pipe(
-					Effect.provide(weighing.hashing)
-				)
+				const { key, seed } = yield* searchKeyOf(found.id, closure, grounds, seeding)
 				return { found, closure, key, seed } satisfies Weighed
 			})
 		)
@@ -710,12 +735,13 @@ const editWeighingOf = (
 			[...texts.keys()]
 		)
 		const grounds = yield* weighing.groundsUnder(config)
+		const digest = yield* Digest.Digest
 		const properties = yield* Effect.forEach(discovered, (found) =>
 			Effect.gen(function* () {
 				const closure = yield* modules.jointOf(found.module)
 				const edits = yield* Effect.forEach(found.property.kills, (kill) =>
 					editOfKill(texts, kill)
-				).pipe(Effect.provide(weighing.hashing))
+				).pipe(withSyntax)
 				const killEdits: ReadonlyMap<KillKey, Edit> = new Map(
 					Arr.getSomes(
 						Arr.zipWith(found.property.kills, edits, (kill, edit) =>
@@ -747,7 +773,7 @@ const editWeighingOf = (
 						Effect.map(jointOf(one.closure, edited), (joint) => editKeyOf(id, joint, edit, grounds))
 					),
 					Effect.transposeOption,
-					Effect.provide(weighing.hashing)
+					Effect.provideService(Digest.Digest, digest)
 				),
 			killEditOf: (id, kill) =>
 				Option.flatMap(Option.fromUndefinedOr(weighed.get(id)), (one) =>
@@ -772,7 +798,7 @@ const standsAt = (weighing: Weighing, lookup: TraceLookup, one: Weighed) =>
 			passed
 				? Effect.flatMap(verdictFileOf(weighing.verdicts, one.key), (placed) =>
 						traceStands(lookup, placed.file)
-					).pipe(Effect.provide(weighing.hashing))
+					)
 				: Effect.succeed(false)
 		),
 		Effect.catchTag("VerdictCorrupt", (corrupt) =>
@@ -800,24 +826,21 @@ export const loadKeyingAt = (
 	never,
 	FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > =>
-	Effect.scoped(
-		Effect.gen(function* () {
-			const grounds = yield* groundsOf(root)
-			const repository = yield* repositoryIn(root, grounds)
-			const weighing = yield* weighingOf(repository)
-			const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
-			const keys = yield* Effect.forEach(modules, (module) =>
-				Effect.map(weighed.jointOf(module), (closure) => ({
-					module,
-					key: { module, closure: closure.hash }
-				}))
-			)
-			const cache = yield* loadCacheAt(`${weighing.home}/loads`).pipe(
-				Effect.provide(weighing.hashing)
-			)
-			return { kind: "keyed", cache, keys } satisfies LoadKeying
-		})
-	).pipe(
+	Effect.gen(function* () {
+		const grounds = yield* groundsOf(root)
+		const repository = yield* repositoryIn(root, grounds)
+		const weighing = yield* weighingOf(repository)
+		const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
+		const keys = yield* Effect.forEach(modules, (module) =>
+			Effect.map(weighed.jointOf(module), (closure) => ({
+				module,
+				key: { module, closure: closure.hash }
+			}))
+		)
+		const cache = yield* loadCacheAt(`${weighing.home}/loads`)
+		return { kind: "keyed", cache, keys } satisfies LoadKeying
+	}).pipe(
+		withNodeDigest,
 		Effect.catch((unkeyed) =>
 			Effect.succeed({
 				kind: "unkeyed",
@@ -961,7 +984,7 @@ export const verdictsAt = (
 		}
 		const edits = editVerdictsOf(weighing.success)
 		return { kills: killVerdictsOf(edits, weighing.success.killEditOf), edits }
-	})
+	}).pipe(withNodeDigest)
 
 /**
  * A weighed property as a landing may touch it (Footprint), named `id`, and whether a pass stands for it at its key
@@ -1112,10 +1135,12 @@ const recorded = (
 				)
 			),
 			({ one, ran }) =>
-				Effect.map(
-					verdictFileOf(weighing.verdicts, one.key).pipe(Effect.provide(weighing.hashing)),
-					(place) => ({ one, ran, record: place.file, answers: answersForItsKey(ran) })
-				)
+				Effect.map(verdictFileOf(weighing.verdicts, one.key), (place) => ({
+					one,
+					ran,
+					record: place.file,
+					answers: answersForItsKey(ran)
+				}))
 		)
 		const changed = yield* tracesWritten(
 			weighing.repository,
@@ -1126,7 +1151,7 @@ const recorded = (
 				(each) => ({ record: each.record, traces: each.ran.observed.traces })
 			),
 			new Map<string, Standing>()
-		).pipe(Effect.provide(weighing.hashing))
+		)
 		yield* Effect.forEach(
 			placed,
 			(each) =>
@@ -1229,7 +1254,8 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			} satisfies RunKeying
 		}
 		const { weighed, searched } = weighing.success
-		const notes = yield* notesAt(weighed.home).pipe(Effect.provide(weighed.hashing))
+		const notes = yield* notesAt(weighed.home)
+		const digest = yield* Digest.Digest
 		const lookup = traceLookupOf(weighed.repository, weighed.verdicts)
 		const answered = yield* Effect.forEach(searched, (one) =>
 			Effect.map(standsAt(weighed, lookup, one), (passed) => ({ one, passed }))
@@ -1249,7 +1275,9 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 					runBegan(weighed.verdicts),
 					(began): Recording =>
 						(outcome) =>
-							recorded(weighed, notes, unanswered, outcome, began)
+							recorded(weighed, notes, unanswered, outcome, began).pipe(
+								Effect.provideService(Digest.Digest, digest)
+							)
 				)
 			: Effect.succeed<Recording>(() => Effect.void)
 
@@ -1261,7 +1289,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			due,
 			record: yield* record
 		} satisfies RunKeying
-	})
+	}).pipe(withNodeDigest)
 
 /**
  * `verified <ref>` in the package at `root`, the push gate of a repository whose gate runs no property itself (grizzle's,
@@ -1331,7 +1359,7 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 			)
 			return Arr.isReadonlyArrayNonEmpty(unverified) ? 1 : 0
 		})
-	)
+	).pipe(withNodeDigest)
 
 /**
  * The repository files each of `modules` (paths from the package root at `root`) imports, itself and every module it
@@ -1343,7 +1371,6 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 		Effect.gen(function* () {
 			const grounds = yield* groundsOf(root)
 			const repository = yield* repositoryIn(root, grounds)
-			const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 			const tree = yield* workingTree(repository)
 			const paths = yield* Effect.forEach(modules, (module) =>
 				Effect.map(
@@ -1356,7 +1383,7 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 				conditions: [],
 				runtime: process.version,
 				roots: Arr.map(paths, ([, path]) => path)
-			}).pipe(Effect.provide(hashing))
+			}).pipe(withSyntax)
 			const files = yield* Effect.forEach(paths, ([module, path]) =>
 				Effect.map(
 					closureAt(closures, path),
@@ -1365,4 +1392,4 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 			)
 			return new Map(files)
 		})
-	)
+	).pipe(withNodeDigest)
