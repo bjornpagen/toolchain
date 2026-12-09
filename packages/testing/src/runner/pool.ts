@@ -373,7 +373,11 @@ export type Observed = Readonly<{
 	readBy: ReadBy
 }>
 
-/** The pool failed to start: a worker could not load the package's runner config, and why. */
+/**
+ * The pool failed to start: the compile cache its workers would read has no directory (compilingOf), and why. A worker
+ * that cannot start, its runner config or a module it loads failing before it is ready, fails no pool: once no worker
+ * the pool forked can start, every unit queued at it comes back lost (breaks).
+ */
 export class PoolFailed extends Schema.TaggedError<PoolFailed, { readonly brand: unique symbol }>()(
 	"PoolFailed",
 	{ message: Schema.String }

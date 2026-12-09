@@ -74,9 +74,11 @@ export const rebasedTo =
 	}
 
 /**
- * No worker of a lease started from its image: each ended before it was ready, as one does when a mutant (or a probe)
- * throws while the worker loads its own modules. Under a mutant's image this is a verdict, the program no longer
- * starts, which turns the property red; it is never the run's failure.
+ * No worker of a lease could start from its image, since its pool failed as it started (runner/pool.ts PoolFailed: the
+ * compile cache its workers would read has no directory). It turns the property red by its run, never its checks
+ * (schedule.ts Red), so a trial it ends is unjudged (verdict.ts); it is never the run's failure. Workers that start
+ * and end before they are ready, as a mutant's (or a probe's) image that throws while a worker loads its own modules
+ * ends them, are no Unstarted: the pool answers their units lost.
  */
 export class Unstarted extends Schema.TaggedError<Unstarted, { readonly brand: unique symbol }>()(
 	"Unstarted",
@@ -87,9 +89,9 @@ export class Unstarted extends Schema.TaggedError<Unstarted, { readonly brand: u
  * The runner's pool as the mutator schedules it: its width (one worker a core, the Limit the runner reads), and a
  * lease: an evaluator over `workers` workers started fresh from `image` for the enclosing scope, which every batch it is
  * given runs on and no other lease's batch ever does (no stealing across leases); a worker the case deadline ends is
- * started again from the same image, and closing the scope ends them all; or Unstarted, when no worker starts. What it
- * serves (Serves) says how its workers start and what opens before them. The mutator never leases more workers at once
- * than the width (schedule.ts).
+ * started again from the same image, and closing the scope ends them all; or Unstarted, when its pool cannot start.
+ * What it serves (Serves) says how its workers start and what opens before them. The mutator never leases more workers
+ * at once than the width (schedule.ts).
  */
 export type MutantPool<E> = Readonly<{
 	width: Width

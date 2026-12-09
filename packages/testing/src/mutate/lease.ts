@@ -5,10 +5,13 @@ import { type MutantPool, Unstarted } from "#mutate/pool.ts"
 import { mutantPoolOf } from "#runner/lease.ts"
 
 /**
- * The runner's pool as the mutator leases it (runner/lease.ts mutantPoolOf): a lease whose workers all end before they
- * are ready, which the pool reports as PoolFailed as it starts, is Unstarted, a verdict on the image, since only a
- * mutant's or a probe's image stops workers that start unmutated. Every caller that judges kills or mutants leases from
- * this pool, so such a mutant turns its property red rather than failing the run.
+ * The runner's pool as the mutator leases it (runner/lease.ts mutantPoolOf): a lease whose pool fails as it starts
+ * (runner/pool.ts PoolFailed, the compile cache its workers would read has no directory) is Unstarted, which turns its
+ * property red by its run, never its checks, so the trial it ends is unjudged (mutate/verdict.ts). Every caller that
+ * judges kills or mutants leases from this pool, so such a lease turns its property red rather than failing the run. A
+ * lease whose workers all end before they are ready, as a mutant's or a probe's image that throws while a worker loads
+ * its own modules ends them, is no PoolFailed: its pool answers every unit queued at it lost (runner/pool.ts breaks), a
+ * red by its run as well.
  */
 export const mutatorPool = (
 	checkout: RealPath,

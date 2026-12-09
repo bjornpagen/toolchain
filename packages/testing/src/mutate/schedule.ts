@@ -68,9 +68,10 @@ type CheckedFinding =
 
 /**
  * The findings a property's run makes, never its checks: a witness case lost with its worker (its pool ended the
- * worker past its bound, its guard stalled with it, or the worker died), an exhaustion's space not counted within its
- * deadline, a failure that did not reproduce alone; and in a control, a need that did not open, which nothing on this
- * run opened.
+ * worker past its bound, its guard stalled with it, the worker died, or no worker of its lease could start, as a
+ * mutant's image that throws while a worker loads its own modules ends them all), an exhaustion's space not counted
+ * within its deadline, a failure that did not reproduce alone; and in a control, a need that did not open, which
+ * nothing on this run opened.
  */
 type RunFinding =
 	| Extract<Finding, Readonly<{ kind: "lost" | "uncountable" | "unreproduced" }>>
@@ -78,7 +79,8 @@ type RunFinding =
 
 /**
  * How a property went red. By its checks (`checked`, CheckedFinding), so with a mutant applied the red is the mutant's.
- * By its run (`unchecked`, RunFinding), or its workers would not start from the stage's image at all (`unstarted`). A
+ * By its run (`unchecked`, RunFinding), or its lease's pool would not start for the stage's image at all (`unstarted`,
+ * pool.ts Unstarted: the compile cache its workers would read has no directory). A
  * red by its run is no check of the code: the machine's load brings each about as well as a mutant (a worker starved
  * or frozen past its bound, a need's open starved past its budget where nothing opened it before), so it says nothing
  * of a mutant, which it leaves unjudged (mutate/verdict.ts).
