@@ -207,11 +207,10 @@ const argumentTimer = (
 	call: NodeOf<"CallExpression">,
 	at: number
 ): ReadonlyArray<Timer> =>
-	Arr.map(
-		Arr.filter(Option.toArray(Arr.get(call.arguments, at)), (argument) =>
-			isBareTimer(context, argument)
-		),
-		(argument) => ({ value: argument, edit: deletion(call.arguments, at) })
+	Arr.get(call.arguments, at).pipe(
+		Option.toArray,
+		Arr.filter((argument) => isBareTimer(context, argument)),
+		Arr.map((argument) => ({ value: argument, edit: deletion(call.arguments, at) }))
 	)
 
 /**

@@ -529,45 +529,46 @@ export const loadedApartOnce = (directory: string, library: string, drawn: Apart
 		observer.searchParams.set("out", observed)
 		observer.searchParams.set("tree", `file://${consumer}/test/`)
 		const path = yield* Config.String("PATH")
-		const [exitCode, stdout, stderr] = yield* Effect.scoped(
-			Effect.flatMap(
-				spawner.spawn(
-					ChildProcess.make(
-						process.execPath,
-						[
-							`--import=${observer.href}`,
-							"--disable-warning=ExperimentalWarning",
-							...HARDENED_FLAGS,
-							"vendor/testing/src/runner/cli-entry.ts",
-							"load"
-						],
-						{
-							cwd: consumer,
-							env: {
-								PATH: path,
-								HOME: directory,
-								TMPDIR: directory,
-								XDG_CACHE_HOME: cache,
-								GIT_CEILING_DIRECTORIES: Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/"),
-								TOOLCHAIN_CPU_ALLOWANCE: "2",
-								NODE_DISABLE_COMPILE_CACHE: "1"
-							},
-							extendEnv: false,
-							stdin: "ignore"
-						}
-					)
-				),
-				(handle) =>
+		const [exitCode, stdout, stderr] = yield* spawner
+			.spawn(
+				ChildProcess.make(
+					process.execPath,
+					[
+						`--import=${observer.href}`,
+						"--disable-warning=ExperimentalWarning",
+						...HARDENED_FLAGS,
+						"vendor/testing/src/runner/cli-entry.ts",
+						"load"
+					],
+					{
+						cwd: consumer,
+						env: {
+							PATH: path,
+							HOME: directory,
+							TMPDIR: directory,
+							XDG_CACHE_HOME: cache,
+							GIT_CEILING_DIRECTORIES: Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/"),
+							TOOLCHAIN_CPU_ALLOWANCE: "2",
+							NODE_DISABLE_COMPILE_CACHE: "1"
+						},
+						extendEnv: false,
+						stdin: "ignore"
+					}
+				)
+			)
+			.pipe(
+				Effect.flatMap((handle) =>
 					Effect.all(
 						[
 							handle.exitCode,
-							Stream.mkString(Stream.decodeText(handle.stdout)),
-							Stream.mkString(Stream.decodeText(handle.stderr))
+							handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+							handle.stderr.pipe(Stream.decodeText, Stream.mkString)
 						],
 						{ concurrency: "unbounded" }
 					)
+				),
+				Effect.scoped
 			)
-		)
 		const written = yield* fs.readFileString(observed)
 		const lines = Arr.filter(Str.split("\n")(written), Str.isNonEmpty)
 		const events = yield* Effect.forEach(lines, (line) => decodeObserved(line))

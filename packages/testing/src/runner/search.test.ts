@@ -349,11 +349,11 @@ export const shrunkDraws = property.explore(
 						drawsFrom(threshold),
 						fullRun("shrunk draws/inner", seed)
 					)
-					const values = yield* Option.match(
-						Option.flatMap(findingOf(verdict), (finding) =>
+					const values = yield* findingOf(verdict).pipe(
+						Option.flatMap((finding) =>
 							finding.kind === "falsified" ? Option.some(finding.token) : Option.none()
 						),
-						{ onNone: () => Effect.succeedNone, onSome: tokenValues }
+						Option.match({ onNone: () => Effect.succeedNone, onSome: tokenValues })
 					)
 					assert.deepEqual(values, Option.some([0, threshold]))
 				}),
@@ -677,13 +677,13 @@ export const steeringPhases = property.explore(
 					...fullRun(id, shape.seed),
 					limits
 				})
-				const drawn = yield* Option.match(
-					Option.flatMap(findingOf(rotating), (finding) =>
+				const drawn = yield* findingOf(rotating).pipe(
+					Option.flatMap((finding) =>
 						finding.kind === "falsified" && finding.phase === "independent"
 							? Option.some(finding.token)
 							: Option.none()
 					),
-					{ onNone: () => Effect.succeedNone, onSome: tokenDrawn }
+					Option.match({ onNone: () => Effect.succeedNone, onSome: tokenDrawn })
 				)
 				assert.deepEqual(drawn, Option.some({ kind: "unsteered" }))
 			}),

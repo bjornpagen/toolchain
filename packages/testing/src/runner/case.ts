@@ -166,55 +166,70 @@ export const needCacheOf = (
 		entry: NeedEntry<A>,
 		judging: Effect.Effect<Judged>
 	): Effect.Effect<Taker<A>, NeedFailed> =>
-		Effect.catchCauseIf(
-			Effect.flatMap(judging, (judged) =>
+		judging.pipe(
+			Effect.flatMap((judged) =>
 				judged.within(
 					need.key,
-					Effect.flatMap(
-						Effect.mapError(services, (failed) =>
+					services.pipe(
+						Effect.mapError((failed) =>
 							NeedFailed.make({ need: need.key, message: failed.message })
 						),
-						(context) =>
+						Effect.flatMap((context) =>
 							Effect.uninterruptibleMask((restore) =>
-								Effect.flatMap(Scope.fork(Context.get(context, Scope.Scope)), (scope) =>
-									Effect.andThen(
-										Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),
-										Effect.onError(
-											restore(
-												Effect.provideContext(need.open, Context.add(context, Scope.Scope, scope))
-											),
-											(cause) => Scope.close(scope, Exit.failCause(cause))
+								context.pipe(
+									Context.get(Scope.Scope),
+									Scope.fork,
+									Effect.flatMap((scope) =>
+										Effect.andThen(
+											Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),
+											Effect.onError(
+												restore(
+													Effect.provideContext(need.open, Context.add(context, Scope.Scope, scope))
+												),
+												(cause) => Scope.close(scope, Exit.failCause(cause))
+											)
 										)
 									)
 								)
 							)
+						)
 					)
 				)
 			),
-			(cause) => !Cause.hasInterruptsOnly(cause),
-			(cause) =>
-				Effect.fail(
-					Option.getOrElse(Cause.findErrorOption(cause), () =>
-						NeedFailed.make({ need: need.key, message: failureText(cause) })
+			Effect.catchCauseIf(
+				(cause) => !Cause.hasInterruptsOnly(cause),
+				(cause) =>
+					cause.pipe(
+						Cause.findErrorOption,
+						Option.getOrElse(() =>
+							NeedFailed.make({ need: need.key, message: failureText(cause) })
+						),
+						Effect.fail
 					)
-				)
+			)
 		)
 	/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
 	const askOf = <A>(need: Need<A>): Readonly<{ entry: NeedEntry<A>; owed: Option.Option<Owed> }> =>
-		Option.match(Context.getOption(entries, entryOf<A>(need.key)), {
-			onSome: (entry) => ({ entry, owed: Option.none() }),
-			onNone: () => {
-				const entry: NeedEntry<A> = { slot: Deferred.makeUnsafe(), held: Scope.makeUnsafe() }
-				entries = Context.add(entries, entryOf<A>(need.key), entry)
-				const owed: Owed = {
-					key: need.key,
-					budget: need.budget,
-					begun: (judging) =>
-						Effect.forkIn(Deferred.into(openOf(need, entry, judging), entry.slot), entry.held)
+		entries.pipe(
+			Context.getOption(entryOf<A>(need.key)),
+			Option.match({
+				onSome: (entry) => ({ entry, owed: Option.none() }),
+				onNone: () => {
+					const entry: NeedEntry<A> = { slot: Deferred.makeUnsafe(), held: Scope.makeUnsafe() }
+					entries = Context.add(entries, entryOf<A>(need.key), entry)
+					const owed: Owed = {
+						key: need.key,
+						budget: need.budget,
+						begun: (judging) =>
+							openOf(need, entry, judging).pipe(
+								Deferred.into(entry.slot),
+								Effect.forkIn(entry.held)
+							)
+					}
+					return { entry, owed: Option.some(owed) }
 				}
-				return { entry, owed: Option.some(owed) }
-			}
-		})
+			})
+		)
 	/**
 	 * Begins the owed opens at once, as one group under one judge, which the first of them to run begins: each fills its
 	 * own slot, whatever its open does, and the judge ends once every one of them has.
@@ -223,18 +238,18 @@ export const needCacheOf = (
 		Arr.match(owed, {
 			onEmpty: () => Effect.void,
 			onNonEmpty: (group) =>
-				Effect.flatMap(Effect.cached(judgedGroup(group, stall)), (judging) =>
-					Effect.flatMap(
-						Effect.forEach(group, (one) => one.begun(judging)),
-						(opens) =>
-							Effect.asVoid(
-								Effect.forkDetach(
-									Effect.ensuring(
-										Fiber.awaitAll(opens),
-										Effect.flatMap(judging, (judged) => judged.ended)
-									)
+				judgedGroup(group, stall).pipe(
+					Effect.cached,
+					Effect.flatMap((judging) =>
+						Effect.flatMap(
+							Effect.forEach(group, (one) => one.begun(judging)),
+							(opens) =>
+								Fiber.awaitAll(opens).pipe(
+									Effect.ensuring(Effect.flatMap(judging, (judged) => judged.ended)),
+									Effect.forkDetach,
+									Effect.asVoid
 								)
-							)
+						)
 					)
 				)
 		})
@@ -243,33 +258,30 @@ export const needCacheOf = (
 		Arr.dedupeWith(needs, (one, other) => one.key === other.key)
 	return {
 		opened: (needs) =>
-			Effect.flatMap(
-				Effect.uninterruptible(
-					Effect.suspend(() => {
-						const asked = Arr.map(distinct(needs), askOf)
-						return Effect.as(begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))), asked)
-					})
-				),
-				(asked) =>
+			Effect.suspend(() => {
+				const asked = Arr.map(distinct(needs), askOf)
+				return Effect.as(begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))), asked)
+			}).pipe(
+				Effect.uninterruptible,
+				Effect.flatMap((asked) =>
 					Effect.forEach(asked, ({ entry }) => Deferred.await(entry.slot), {
 						concurrency: "unbounded",
 						discard: true
 					})
+				)
 			),
 		taker: (need) =>
-			Effect.flatMap(
-				Effect.uninterruptible(
-					Effect.suspend(() => {
-						const { entry, owed } = askOf(need)
-						return Effect.as(begin(Option.toArray(owed)), entry)
-					})
-				),
-				(entry) => Deferred.await(entry.slot)
+			Effect.suspend(() => {
+				const { entry, owed } = askOf(need)
+				return owed.pipe(Option.toArray, begin, Effect.as(entry))
+			}).pipe(
+				Effect.uninterruptible,
+				Effect.flatMap((entry) => Deferred.await(entry.slot))
 			),
 		budget: (needs) =>
 			budgetOf(
 				Arr.filter(distinct(needs), (need) =>
-					Option.isNone(Context.getOption(entries, entryOf(need.key)))
+					entries.pipe(Context.getOption(entryOf(need.key)), Option.isNone)
 				)
 			),
 		release: (keys) =>
@@ -277,13 +289,16 @@ export const needCacheOf = (
 				keys,
 				(key) =>
 					Effect.suspend(() =>
-						Option.match(Context.getOption(entries, entryOf(key)), {
-							onNone: () => Effect.void,
-							onSome: (entry) => {
-								entries = Context.omit(entryOf(key))(entries)
-								return Scope.close(entry.held, Exit.void)
-							}
-						})
+						entries.pipe(
+							Context.getOption(entryOf(key)),
+							Option.match({
+								onNone: () => Effect.void,
+								onSome: (entry) => {
+									entries = Context.omit(entryOf(key))(entries)
+									return Scope.close(entry.held, Exit.void)
+								}
+							})
+						)
 					),
 				{ discard: true }
 			)
@@ -366,14 +381,14 @@ const takenIn = <A>(
 	const begun = Deferred.makeUnsafe<void>()
 	const taken = Deferred.makeUnsafe<A, NeedFailed>()
 	return Effect.uninterruptibleMask((restore) =>
-		Effect.andThen(
-			Effect.when(
-				Effect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {
-					startImmediately: true
-				}),
-				Deferred.succeed(begun, undefined)
-			),
-			restore(Deferred.await(taken))
+		take.pipe(
+			Scope.provide(scope),
+			Deferred.into(taken),
+			Effect.forkIn(scope, {
+				startImmediately: true
+			}),
+			Effect.when(Deferred.succeed(begun, undefined)),
+			Effect.andThen(restore(Deferred.await(taken)))
 		)
 	)
 }
@@ -693,7 +708,7 @@ const guarded = <E, R>(
 			const tracer = yield* Effect.tracer
 			const spans = spansOpenOver(tracer)
 			const running = yield* Effect.forkDetach(
-				Effect.exit(Effect.withTracer(effect, spans.tracer)),
+				effect.pipe(Effect.withTracer(spans.tracer), Effect.exit),
 				{
 					startImmediately: true
 				}
@@ -703,21 +718,21 @@ const guarded = <E, R>(
 				return settledOf(ranThrough)
 			}
 			const work = yield* workSince(begun)
-			const ended = yield* restore(
-				Effect.raceFirst(
-					Effect.map(Fiber.await(running), settledOf),
-					Effect.map(overrun(work, deadlineBound(deadline)), (ran): Settled => ({
-						kind: "hung",
-						overrun: ran,
-						waitedOn: waitedOnNow(),
-						within: spans.innermost()
-					}))
-				)
-			).pipe(
-				Effect.onInterrupt(() =>
-					Effect.andThen(
-						abandon(running),
-						Effect.sync(() => stopped.keep(running))
+			const ended = yield* Effect.onInterrupt(() =>
+				running.pipe(abandon, Effect.andThen(Effect.sync(() => stopped.keep(running))))
+			)(
+				restore(
+					running.pipe(
+						Fiber.await,
+						Effect.map(settledOf),
+						Effect.raceFirst(
+							Effect.map(overrun(work, deadlineBound(deadline)), (ran): Settled => ({
+								kind: "hung",
+								overrun: ran,
+								waitedOn: waitedOnNow(),
+								within: spans.innermost()
+							}))
+						)
 					)
 				)
 			)
@@ -1030,10 +1045,11 @@ const evaluateCase =
 									Effect.map(
 										perception.perceive(
 											order.sense,
-											Effect.scoped(
-												Effect.flatMap(resourcesOf(needs), (resources) =>
+											resourcesOf(needs).pipe(
+												Effect.flatMap((resources) =>
 													check(resources, drawn.handle.c)(drawn.value)
-												)
+												),
+												Effect.scoped
 											)
 										),
 										([, perceived]) => {
@@ -1143,8 +1159,8 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 						if (whole.kind !== "passed") {
 							return Effect.succeed(ranOf(drawing, drawn, whole, []))
 						}
-						return Effect.map(
-							Option.match(Arr.get(verdicts, drawn.at), {
+						return Arr.get(verdicts, drawn.at).pipe(
+							Option.match({
 								onNone: () =>
 									Effect.succeed<Settled>({
 										kind: "failed",
@@ -1154,7 +1170,7 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 									}),
 								onSome: (verdict) => guarded(verdict, drawn.order.deadline)
 							}),
-							(settled) => ranOf(drawing, drawn, settled, [])
+							Effect.map((settled) => ranOf(drawing, drawn, settled, []))
 						)
 					}
 				}

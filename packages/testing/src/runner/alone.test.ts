@@ -33,7 +33,7 @@ export const aFailureNamesOnlyATokenThatFailsSoAlone = property.exhaust(finite(a
 			const judged = yield* Ref.make<ReadonlyArray<string>>([])
 			const alone = aloneOf(drawn)
 			const verdict = yield* judgedAlone(searchedOf(drawn), heldOf(drawn), (token) =>
-				Effect.as(Ref.update(judged, Arr.append(token)), alone(token))
+				judged.pipe(Ref.update(Arr.append(token)), Effect.as(alone(token)))
 			)
 			const expected = expectedOf(drawn)
 			c.note(expected.situation)
@@ -120,7 +120,7 @@ export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedS
 		{
 			file: "packages/testing/src/runner/alone.ts",
 			original:
-				"\t\t\t\tEffect.andThen(\n\t\t\t\t\tRef.update(held, Arr.append(token)),\n\t\t\t\t\tConsole.log(bestSoFarLineOf(run.id, token))\n\t\t\t\t)\n",
+				"\t\t\t\theld.pipe(\n\t\t\t\t\tRef.update(Arr.append(token)),\n\t\t\t\t\tEffect.andThen(Console.log(bestSoFarLineOf(run.id, token)))\n\t\t\t\t)\n",
 			replacement: "\t\t\t\tConsole.log(bestSoFarLineOf(run.id, token))\n",
 			why: "A run holds none of the cases its shrink printed, so an unreproduced failure never finds the closest held case that fails alone; the carried property's has none; the property fails."
 		}

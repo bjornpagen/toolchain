@@ -131,20 +131,20 @@ const main = Effect.gen(function* () {
 	const platform = yield* Effect.context<NodeServices.NodeServices>()
 	const closures = askedClosuresOf(root, (module) => send({ kind: "closure", module }))
 	reportTo(sendNow)
-	const runner = Context.add(
-		Context.merge(providedOf({ index, workers }, closures.service), platform),
-		Scope.Scope,
-		scope
+	const runner = providedOf({ index, workers }, closures.service).pipe(
+		Context.merge(platform),
+		Context.add(Scope.Scope, scope)
 	)
 	let runs = runValuesOf([])
 	const runValues: Context.Service.Shape<typeof RunValues> = {
 		encoded: (key) => Effect.suspend(() => runs.encoded(key))
 	}
-	const services = yield* Effect.cached(
-		Effect.map(
-			asInfrastructure(Scope.provide(scope)(Effect.provideContext(config.services, runner))),
-			(built) => Context.add(Context.merge(runner, built), RunValues, runValues)
-		)
+	const services = yield* config.services.pipe(
+		Effect.provideContext(runner),
+		Scope.provide(scope),
+		asInfrastructure,
+		Effect.map((built) => runner.pipe(Context.merge(built), Context.add(RunValues, runValues))),
+		Effect.cached
 	)
 	const cache = needCacheOf(services, needStallMillis)
 	const stopped = stoppedOf()
@@ -229,8 +229,9 @@ const main = Effect.gen(function* () {
 	): Effect.Effect<Readonly<{ readied: Readied; imported: number; importedCpu: number }>> =>
 		Effect.gen(function* () {
 			const before = ownCpu()
-			const [importing, loaded] = yield* Effect.timed(
-				Effect.result(propertyAt(root, runOfLabel(label).id))
+			const [importing, loaded] = yield* propertyAt(root, runOfLabel(label).id).pipe(
+				Effect.result,
+				Effect.timed
 			)
 			const imported = Duration.toMillis(importing)
 			const importedCpu = ownCpu() - before

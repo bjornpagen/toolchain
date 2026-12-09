@@ -135,8 +135,8 @@ export const gitOf = (cwd: string, args: ReadonlyArray<string>) =>
 			const handle = yield* spawner.spawn(ChildProcess.make("git", args, { cwd, stdin: "ignore" }))
 			const [stdout, stderr, exitCode] = yield* Effect.all(
 				[
-					Stream.mkString(Stream.decodeText(handle.stdout)),
-					Stream.mkString(Stream.decodeText(handle.stderr)),
+					handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+					handle.stderr.pipe(Stream.decodeText, Stream.mkString),
 					handle.exitCode
 				],
 				{ concurrency: "unbounded" }
@@ -165,16 +165,16 @@ const required = (cwd: string, args: ReadonlyArray<string>, why: string) =>
 
 /** A path under the repository as a RepoPath, or the refusal that it lies outside. */
 const underRepository = (repository: string, path: string) =>
-	Effect.mapError(
-		Effect.fromOption(
-			Str.startsWith(`${repository}/`)(path)
-				? repoPathOf(Str.slice(repository.length + 1)(path))
-				: Option.none()
-		),
-		() =>
+	(Str.startsWith(`${repository}/`)(path)
+		? repoPathOf(Str.slice(repository.length + 1)(path))
+		: Option.none()
+	).pipe(
+		Effect.fromOption,
+		Effect.mapError(() =>
 			AffectedRefused.make({
 				message: `${path} lies outside the repository ${repository}, so its closure cannot be hashed`
 			})
+		)
 	)
 
 /** The files that differ between `base` and the working tree, untracked ones among them, NUL-separated from git. */
@@ -207,17 +207,22 @@ export const isChanged = (changed: ReadonlySet<string>, file: string): boolean =
  * when the kill's text loads a module its file does not (cache.ts editOf), so its verdict is judged on every run.
  */
 const editOfKill = (tree: Files, kill: Kill) =>
-	Effect.flatMap(Effect.transposeOption(Option.map(repoPathOf(kill.file), tree.read)), (read) =>
-		Effect.map(
-			Effect.transposeOption(
-				Option.flatMap(Option.flatten(read), (bytes) => {
+	repoPathOf(kill.file).pipe(
+		Option.map(tree.read),
+		Effect.transposeOption,
+		Effect.flatMap((read) =>
+			read.pipe(
+				Option.flatten,
+				Option.flatMap((bytes) => {
 					const own = new TextDecoder().decode(bytes)
-					return Option.map(Result.getSuccess(killApplied(kill, own)), (mutated) =>
-						editOf(kill.file, own, mutated)
+					return killApplied(kill, own).pipe(
+						Result.getSuccess,
+						Option.map((mutated) => editOf(kill.file, own, mutated))
 					)
-				})
-			),
-			Option.flatten
+				}),
+				Effect.transposeOption,
+				Effect.map(Option.flatten)
+			)
 		)
 	)
 
@@ -289,8 +294,10 @@ const groundsOf = (root: string) =>
 			gitOf(packageRoot, ["rev-parse", "--show-toplevel"]),
 			Result.getSuccess
 		)
-		const repository = yield* Effect.transposeOption(
-			Option.map(Option.map(toplevel, Str.trim), (top) => fs.realPath(top))
+		const repository = yield* toplevel.pipe(
+			Option.map(Str.trim),
+			Option.map((top) => fs.realPath(top)),
+			Effect.transposeOption
 		)
 		return { packageRoot, repository } satisfies Grounds
 	})
@@ -364,15 +371,20 @@ const runnerRootsOf = (repository: string) =>
 /** The repository's identity: its origin remote's URL, else its common git directory. */
 const identityOf = (repository: string) =>
 	Effect.flatMap(gitOf(repository, ["config", "--get", "remote.origin.url"]), (url) =>
-		Option.match(Option.filter(Option.map(Result.getSuccess(url), Str.trim), Str.isNonEmpty), {
-			onSome: Effect.succeed,
-			onNone: () =>
-				required(
-					repository,
-					["rev-parse", "--path-format=absolute", "--git-common-dir"],
-					"the repository has no git directory"
-				)
-		})
+		url.pipe(
+			Result.getSuccess,
+			Option.map(Str.trim),
+			Option.filter(Str.isNonEmpty),
+			Option.match({
+				onSome: Effect.succeed,
+				onNone: () =>
+					required(
+						repository,
+						["rev-parse", "--path-format=absolute", "--git-common-dir"],
+						"the repository has no git directory"
+					)
+			})
+		)
 	)
 
 /**
@@ -444,7 +456,7 @@ const modulesWeighedOf = (
 		const fs = yield* FileSystem.FileSystem
 		const identity = yield* identityOf(repository)
 		const cache = yield* toolchainTestCache
-		const hashing = yield* Layer.build(Layer.merge(moduleSyntax, layerDigest))
+		const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 		const tree = yield* workingTree(repository)
 		const packageFile = (path: string) => underRepository(repository, `${packageRoot}/${path}`)
 		const runnerRoots = yield* runnerRootsOf(repository)
@@ -454,8 +466,9 @@ const modulesWeighedOf = (
 		const clusterFile = `${packageRoot}/pg.config.ts`
 		const clustered = yield* fs.exists(clusterFile)
 		const clusterRoot = clustered
-			? yield* Effect.asSome(
-					Effect.flatMap(fs.realPath(clusterFile), (real) => underRepository(repository, real))
+			? yield* fs.realPath(clusterFile).pipe(
+					Effect.flatMap((real) => underRepository(repository, real)),
+					Effect.asSome
 				)
 			: Option.none()
 		const pathEntries = yield* Effect.forEach(Arr.dedupe(modules), (module) =>
@@ -481,11 +494,10 @@ const modulesWeighedOf = (
 			home: `${cache}/${repositoryKey}`,
 			editedOf: (file: string) => Option.flatMap(repoPathOf(file), closures.editedOf),
 			jointOf: (module: string) =>
-				Effect.mapError(
-					Effect.fromOption(
-						Option.flatMap(Option.fromUndefinedOr(paths.get(module)), closures.jointOf)
-					),
-					() => AffectedRefused.make({ message: `${module} was not hashed` })
+				Option.fromUndefinedOr(paths.get(module)).pipe(
+					Option.flatMap(closures.jointOf),
+					Effect.fromOption,
+					Effect.mapError(() => AffectedRefused.make({ message: `${module} was not hashed` }))
 				)
 		}
 	})
@@ -585,11 +597,11 @@ const weighingOf = (
 			notes,
 			weighed: properties,
 			keyUnder: (one, edit) =>
-				Effect.transposeOption(
-					Option.map(weighed.editedOf(edit.file), (file) =>
-						editKeyOf(one.found.id, one.closure, file, edit, grounds)
-					)
-				).pipe(Effect.provide(weighed.hashing))
+				weighed.editedOf(edit.file).pipe(
+					Option.map((file) => editKeyOf(one.found.id, one.closure, file, edit, grounds)),
+					Effect.transposeOption,
+					Effect.provide(weighed.hashing)
+				)
 		} satisfies Weighing
 	})
 
@@ -640,8 +652,11 @@ export const loadKeyingAt = (
 	Effect.scoped(
 		Effect.gen(function* () {
 			const grounds = yield* groundsOf(root)
-			const repository = yield* Effect.mapError(Effect.fromOption(grounds.repository), () =>
-				AffectedRefused.make({ message: `${root} lies in no git repository` })
+			const repository = yield* grounds.repository.pipe(
+				Effect.fromOption,
+				Effect.mapError(() =>
+					AffectedRefused.make({ message: `${root} lies in no git repository` })
+				)
 			)
 			const weighed = yield* modulesWeighedOf(grounds.packageRoot, repository, config, modules, [])
 			const keys = yield* Effect.forEach(modules, (module) =>
@@ -715,14 +730,10 @@ const editVerdictsOf = (weighing: Option.Option<Weighing>): EditVerdicts => {
 		Option.match(weighing, {
 			onNone: () => Effect.succeedNone,
 			onSome: (weighed) =>
-				Effect.map(
-					Effect.transposeOption(
-						Option.map(
-							Arr.findFirst(weighed.weighed, (one) => one.found.id === id),
-							(one) => weighed.keyUnder(one, edit)
-						)
-					),
-					Option.flatten
+				Arr.findFirst(weighed.weighed, (one) => one.found.id === id).pipe(
+					Option.map((one) => weighed.keyUnder(one, edit)),
+					Effect.transposeOption,
+					Effect.map(Option.flatten)
 				)
 		})
 	const cache = Option.map(weighing, (weighed) => weighed.cache)
@@ -755,11 +766,9 @@ const killVerdictsOf = (weighing: Option.Option<Weighing>): KillVerdicts => {
 			Option.flatMap(
 				Arr.findFirst(weighed.weighed, (one) => one.found.id === id),
 				(one) =>
-					Option.flatten(
-						Option.map(
-							Arr.findFirst(one.killEdits, ([own]) => own === kill),
-							([, edit]) => edit
-						)
+					Arr.findFirst(one.killEdits, ([own]) => own === kill).pipe(
+						Option.map(([, edit]) => edit),
+						Option.flatten
 					)
 			)
 		)
@@ -1047,9 +1056,9 @@ const runBegan = (verdicts: string) =>
 		yield* fs.makeDirectory(verdicts, { recursive: true })
 		const mark = yield* fs.makeTempFileScoped({ directory: verdicts, prefix: ".run-" })
 		const info = yield* fs.stat(mark)
-		return Option.getOrElse(
-			Option.map(info.mtime, (at) => at.getTime()),
-			() => 0
+		return info.mtime.pipe(
+			Option.map((at) => at.getTime()),
+			Option.getOrElse(() => 0)
 		)
 	}).pipe(Effect.orDie)
 
@@ -1088,13 +1097,13 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
 		const { config, discovered } = yield* loadPackage(root, selected)
-		const weighing = yield* Effect.result(
-			Effect.flatMap(
-				Effect.mapError(Effect.fromOption(grounds.repository), () =>
-					AffectedRefused.make({ message: `${root} lies in no git repository` })
-				),
-				(repository) => weighingOf(grounds.packageRoot, repository, config, discovered, [], seeding)
-			)
+		const weighing = yield* grounds.repository.pipe(
+			Effect.fromOption,
+			Effect.mapError(() => AffectedRefused.make({ message: `${root} lies in no git repository` })),
+			Effect.flatMap((repository) =>
+				weighingOf(grounds.packageRoot, repository, config, discovered, [], seeding)
+			),
+			Effect.result
 		)
 		if (Result.isFailure(weighing)) {
 			return {
@@ -1158,8 +1167,11 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 				})
 			}
 			const grounds = yield* groundsOf(root)
-			const repository = yield* Effect.mapError(Effect.fromOption(grounds.repository), () =>
-				AffectedRefused.make({ message: `${root} lies in no git repository` })
+			const repository = yield* grounds.repository.pipe(
+				Effect.fromOption,
+				Effect.mapError(() =>
+					AffectedRefused.make({ message: `${root} lies in no git repository` })
+				)
 			)
 			const base = yield* required(
 				repository,
@@ -1215,10 +1227,13 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 	Effect.scoped(
 		Effect.gen(function* () {
 			const grounds = yield* groundsOf(root)
-			const repository = yield* Effect.mapError(Effect.fromOption(grounds.repository), () =>
-				AffectedRefused.make({ message: `${root} lies in no git repository` })
+			const repository = yield* grounds.repository.pipe(
+				Effect.fromOption,
+				Effect.mapError(() =>
+					AffectedRefused.make({ message: `${root} lies in no git repository` })
+				)
 			)
-			const hashing = yield* Layer.build(Layer.merge(moduleSyntax, layerDigest))
+			const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 			const tree = yield* workingTree(repository)
 			const paths = yield* Effect.forEach(modules, (module) =>
 				Effect.map(

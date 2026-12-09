@@ -98,14 +98,14 @@ const treeStandingOf = (directory: string) =>
 		const entries = yield* Effect.forEach(files, (file) =>
 			Effect.gen(function* () {
 				const path = `${directory}/${file}`
-				const hash = yield* Effect.flatMap(Effect.orDie(fs.readFile(path)), contentHashOf)
+				const hash = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
 				const info = yield* Effect.orDie(fs.stat(path))
 				return {
 					file,
 					hash,
-					changed: Option.getOrElse(
-						Option.map(info.mtime, (at) => at.getTime()),
-						() => 0
+					changed: info.mtime.pipe(
+						Option.map((at) => at.getTime()),
+						Option.getOrElse(() => 0)
 					)
 				}
 			})
@@ -122,14 +122,10 @@ const treeStandingOf = (directory: string) =>
  * file of it as it stands, its runner, its search and its budgets (runner/limits.ts) among them, whatever loads them:
  * the toolchain's commit, read from its files, so a toolchain moved, or edited in the working tree, keys anew.
  */
-const toolchainDigest = Effect.map(
-	Effect.flatMap(
-		Effect.flatMap(FileSystem.FileSystem, (fs) =>
-			Effect.orDie(fs.realPath(`${import.meta.dirname}/../..`))
-		),
-		treeStandingOf
-	),
-	(standing) => standing.digest
+const toolchainDigest = FileSystem.FileSystem.pipe(
+	Effect.flatMap((fs) => Effect.orDie(fs.realPath(`${import.meta.dirname}/../..`))),
+	Effect.flatMap(treeStandingOf),
+	Effect.map((standing) => standing.digest)
 )
 
 /**
@@ -187,15 +183,15 @@ export const postgresStanding = Effect.gen(function* () {
 			if (Option.isNone(info)) {
 				return Option.none()
 			}
-			const changed = Option.getOrElse(
-				Option.map(info.value.mtime, (at) => at.getTime()),
-				() => 0
+			const changed = info.value.mtime.pipe(
+				Option.map((at) => at.getTime()),
+				Option.getOrElse(() => 0)
 			)
 			switch (ENTRY_ROLES[info.value.type]) {
 				case "directory":
 					return Option.some([path, yield* treeStandingOf(path)] as const)
 				case "file": {
-					const digest = yield* Effect.flatMap(Effect.orDie(fs.readFile(path)), contentHashOf)
+					const digest = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
 					return Option.some([path, { digest, changed }] as const)
 				}
 				case "none":

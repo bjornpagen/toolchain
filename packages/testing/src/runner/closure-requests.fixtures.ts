@@ -49,7 +49,7 @@ export const askedAtOnce = (drawn: Asks) =>
 		)
 		const askers = yield* Effect.forEach(
 			Array.from({ length: drawn.askers }, () => MODULE),
-			(module) => Effect.forkChild(Effect.result(closures.service.hashOf(module)))
+			(module) => closures.service.hashOf(module).pipe(Effect.result, Effect.forkChild)
 		)
 		yield* Effect.yieldNow
 		const before = waitingOnTheWalk()

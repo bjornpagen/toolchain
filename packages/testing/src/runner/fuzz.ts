@@ -92,8 +92,9 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 			}
 			const pool = yield* poolOf({ ...spec, places })
 			if (budget.kind === "cpu") {
-				yield* Effect.forkScoped(
-					Effect.andThen(cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))), pool.cut)
+				yield* cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))).pipe(
+					Effect.andThen(pool.cut),
+					Effect.forkScoped
 				)
 			}
 			let rounds = 0

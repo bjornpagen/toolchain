@@ -367,8 +367,11 @@ export const inapplicableRefused = property.explore(anyProgram, {
 			assert.deepEqual(
 				{
 					ranToItsEnd: Exit.isSuccess(ran),
-					refusedAt: Option.map(Exit.findErrorOption(ran), (failure) =>
-						Schema.is(StepInapplicable)(failure) ? [failure.at, failure.command] : []
+					refusedAt: ran.pipe(
+						Exit.findErrorOption,
+						Option.map((failure) =>
+							Schema.is(StepInapplicable)(failure) ? [failure.at, failure.command] : []
+						)
 					)
 				},
 				{

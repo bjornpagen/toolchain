@@ -59,13 +59,15 @@ export const inlineEvaluator = (
 	Effect.gen(function* () {
 		const caller = yield* Effect.context<InlineContext | Scope.Scope>()
 		const closures = yield* moduleClosureAt(process.cwd(), Option.none())
-		const runs = yield* Effect.cached(
-			Effect.provideContext(openedRuns(runNeedsOf([property.needs]), process.cwd(), stall), caller)
+		const runs = yield* openedRuns(runNeedsOf([property.needs]), process.cwd(), stall).pipe(
+			Effect.provideContext(caller),
+			Effect.cached
 		)
-		const context = Context.add(
-			Context.merge(caller, providedOf({ index: 0, workers: 1 }, closures)),
-			RunValues,
-			{ encoded: (key) => Effect.flatMap(runs, (values) => runValuesOf(values).encoded(key)) }
+		const context = caller.pipe(
+			Context.merge(providedOf({ index: 0, workers: 1 }, closures)),
+			Context.add(RunValues, {
+				encoded: (key) => Effect.flatMap(runs, (values) => runValuesOf(values).encoded(key))
+			})
 		)
 		const perception = yield* perceptionOf
 		const cache = needCacheOf(Effect.succeed(context), stall)
@@ -77,10 +79,13 @@ export const inlineEvaluator = (
 			Option.match(readied, {
 				onSome: Effect.succeed,
 				onNone: () =>
-					Effect.map(readiedOf(property.ready), (made) => {
-						readied = Option.some(made)
-						return made
-					})
+					property.ready.pipe(
+						readiedOf,
+						Effect.map((made) => {
+							readied = Option.some(made)
+							return made
+						})
+					)
 			})
 		)
 		const done = (work: Work) =>
@@ -104,9 +109,9 @@ export const inlineEvaluator = (
 						withLateUses(
 							results,
 							(batchAt, at) =>
-								Option.flatMap(
-									Option.flatMap(Arr.get(batches, batchAt), (batch) => Arr.get(batch, at)),
-									(order) => Option.fromUndefinedOr(lateUses.get(order))
+								Arr.get(batches, batchAt).pipe(
+									Option.flatMap((batch) => Arr.get(batch, at)),
+									Option.flatMap((order) => Option.fromUndefinedOr(lateUses.get(order)))
 								),
 							stop
 						)

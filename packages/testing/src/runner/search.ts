@@ -594,9 +594,9 @@ const tokenCaseOf = (
 	searched: Searched,
 	token: string
 ): Effect.Effect<ReplayCase, string> =>
-	Effect.flatMap(
-		Effect.mapError(replayOf(token), (unreadable) => unreadable.message),
-		(replay) => {
+	replayOf(token).pipe(
+		Effect.mapError((unreadable) => unreadable.message),
+		Effect.flatMap((replay) => {
 			if (runOfLabel(replay.suite).id !== runOfLabel(run.id).id) {
 				return Effect.fail(`the token names ${replay.suite}, not ${run.id}`)
 			}
@@ -607,7 +607,7 @@ const tokenCaseOf = (
 						`the token steers by requirement ${place}, and the property declares ${searched.situations.length}`
 					)
 			})
-		}
+		})
 	)
 
 /** A case a token names, as an order printed whether it passes or not. */
@@ -760,11 +760,14 @@ const keptFinding = (
 ): Effect.Effect<Option.Option<Finding>> =>
 	Effect.gen(function* () {
 		const read = yield* Effect.forEach(searched.kept, (kept) =>
-			Effect.map(Effect.result(tokenCaseOf(run, searched, kept.token)), (decoded) => ({
-				where: `the kept case "${kept.reason}"`,
-				token: kept.token,
-				decoded
-			}))
+			tokenCaseOf(run, searched, kept.token).pipe(
+				Effect.result,
+				Effect.map((decoded) => ({
+					where: `the kept case "${kept.reason}"`,
+					token: kept.token,
+					decoded
+				}))
+			)
 		)
 		const runnable = Arr.flatMap(read, ({ decoded }) =>
 			Result.isSuccess(decoded) ? [decoded.success] : []
@@ -1268,7 +1271,9 @@ export const exploreSearch =
 				}
 			})
 			return yield* witnessedAndSampled.pipe(
-				Effect.ensuring(Effect.andThen(Fiber.interrupt(floorSent), Fiber.interrupt(openingSent)))
+				Effect.ensuring(
+					floorSent.pipe(Fiber.interrupt, Effect.andThen(Fiber.interrupt(openingSent)))
+				)
 			)
 		})
 
@@ -1313,12 +1318,13 @@ export const exhaustSearch =
 					sent: { kind: "count" },
 					shrink: shrinkOf(run, completeShrink)
 				})
-				return failed(
-					Option.getOrElse(found, (): Finding => ({
+				return found.pipe(
+					Option.getOrElse((): Finding => ({
 						kind: "uncountable",
 						box,
 						deadline: run.limits.deadline
-					}))
+					})),
+					failed
 				)
 			}
 			const size = counted.cases

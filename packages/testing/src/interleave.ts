@@ -531,21 +531,23 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 						const exit = pendingMove.fiber.pollUnsafe()
 						return exit !== undefined
 							? Effect.as(ended(pendingMove, exit), true)
-							: Effect.flatMap(
+							: pendingMove.fiber.pipe(
+									Fiber.await,
+									Effect.map((settled): Settling<S, O, W> => ({
+										kind: "ended",
+										settled
+									})),
 									Effect.raceFirst(
-										Effect.map(Fiber.await(pendingMove.fiber), (settled): Settling<S, O, W> => ({
-											kind: "ended",
-											settled
-										})),
 										Effect.map(
 											driver.waitOf(pendingMove.session, pendingMove.move),
 											(seen): Settling<S, O, W> => ({ kind: "waiting", seen })
 										)
 									),
-									(first) =>
+									Effect.flatMap((first) =>
 										first.kind === "ended"
 											? Effect.as(ended(pendingMove, first.settled), true)
 											: seenWaiting(pendingMove, first.seen)
+									)
 								)
 					})
 
@@ -622,18 +624,18 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 				const waitsNow = () =>
 					new Map(
 						Arr.flatMap(names, (name) =>
-							Option.toArray(Option.map(waitingOf(name), (wait) => [name, wait.on] as const))
+							waitingOf(name).pipe(
+								Option.map((wait) => [name, wait.on] as const),
+								Option.toArray
+							)
 						)
 					)
 
 				/** When a session's move in flight was first seen waiting, on the run's event clock. */
 				const waitStart = (session: S) =>
-					Option.match(
-						Option.flatMap(
-							Option.fromNullishOr(pending.get(session)),
-							(move) => move.record.waited
-						),
-						{ onNone: () => Number.POSITIVE_INFINITY, onSome: (waited) => waited.at }
+					Option.fromNullishOr(pending.get(session)).pipe(
+						Option.flatMap((move) => move.record.waited),
+						Option.match({ onNone: () => Number.POSITIVE_INFINITY, onSome: (waited) => waited.at })
 					)
 
 				const seenNow = (runnable: ReadonlyArray<S>) =>
@@ -642,19 +644,18 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 							`runnable ${Arr.join(runnable, ",")}`,
 							`waiting ${Arr.join(
 								Arr.flatMap(names, (name) =>
-									Option.toArray(
-										Option.map(waitingOf(name), (wait) => `${name}<${Arr.join(wait.on, "+")}`)
+									waitingOf(name).pipe(
+										Option.map((wait) => `${name}<${Arr.join(wait.on, "+")}`),
+										Option.toArray
 									)
 								),
 								","
 							)}`,
 							`ended ${Arr.join(
 								Arr.flatMap(names, (name) =>
-									Option.toArray(
-										Option.map(
-											Option.fromNullishOr(ends.get(name)),
-											(end) => `${name}:${describeEnd(end)}`
-										)
+									Option.fromNullishOr(ends.get(name)).pipe(
+										Option.map((end) => `${name}:${describeEnd(end)}`),
+										Option.toArray
 									)
 								),
 								","
@@ -709,7 +710,10 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 						)
 						const first = yield* Effect.raceAll(
 							Arr.map(waiting, (pendingMove) =>
-								Effect.map(Fiber.await(pendingMove.fiber), (exit) => [pendingMove, exit] as const)
+								pendingMove.fiber.pipe(
+									Fiber.await,
+									Effect.map((exit) => [pendingMove, exit] as const)
+								)
 							)
 						)
 						const [pendingMove, exit] = first
@@ -752,9 +756,9 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 					if (Option.isNone(planned) && Arr.every(runnable, (session) => asleep.has(session))) {
 						return Option.none()
 					}
-					const choice = Option.match(
-						Option.filter(planned, (session) => Arr.contains(runnable, session)),
-						{
+					const choice = planned.pipe(
+						Option.filter((session) => Arr.contains(runnable, session)),
+						Option.match({
 							onSome: (session) => session,
 							onNone: () => {
 								if (Option.isSome(planned) && replay.kind === "as-taped") {
@@ -773,7 +777,7 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 										)
 								)
 							}
-						}
+						})
 					)
 					resolved.explored.add(choice)
 					path.push({ node: resolved, runnable, asleep, taken: choice })

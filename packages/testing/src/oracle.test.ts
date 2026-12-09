@@ -49,8 +49,9 @@ export const setComparison = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/oracle.ts",
-				original: "const repeated = Option.orElse(",
-				replacement: "const repeated = Option.none()\n\t\tconst unread = Option.orElse(",
+				original: "const repeated = difference.repeatedActual.pipe(",
+				replacement:
+					"const repeated = Option.none()\n\t\tconst unread = difference.repeatedActual.pipe(",
 				why: "A set comparison never looks for a repeat, so two answers that each repeat an item agree as the set they are not."
 			}
 		]

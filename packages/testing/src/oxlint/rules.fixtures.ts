@@ -626,7 +626,7 @@ const listedGen =
 			return distinct
 		}
 		const again = source.draw(
-			element(Option.getOrThrow(Option.liftPredicate(distinct, Arr.isReadonlyArrayNonEmpty)))
+			Option.liftPredicate(distinct, Arr.isReadonlyArrayNonEmpty).pipe(Option.getOrThrow, element)
 		)
 		const at = source.draw(int(0, distinct.length))
 		return [...Arr.take(distinct, at), again, ...Arr.drop(distinct, at)]
@@ -789,7 +789,7 @@ export const seedSites: Gen<Site> = weighted([
 		3,
 		(s) => {
 			const [callee, at] = s.draw(
-				element(Option.getOrThrow(Option.liftPredicate(SEEDED, Arr.isReadonlyArrayNonEmpty)))
+				Option.liftPredicate(SEEDED, Arr.isReadonlyArrayNonEmpty).pipe(Option.getOrThrow, element)
 			)
 			const [declared, written, fixed] = s.draw(seedGen)
 			return site(
@@ -802,7 +802,7 @@ export const seedSites: Gen<Site> = weighted([
 		1,
 		(s) => {
 			const [callee, at] = s.draw(
-				element(Option.getOrThrow(Option.liftPredicate(SEEDED, Arr.isReadonlyArrayNonEmpty)))
+				Option.liftPredicate(SEEDED, Arr.isReadonlyArrayNonEmpty).pipe(Option.getOrThrow, element)
 			)
 			return typeof at === "number"
 				? site(

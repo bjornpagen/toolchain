@@ -89,11 +89,16 @@ export const judgedGroup = (
 		)
 		return {
 			within: (key, open) =>
-				Effect.raceFirst(
-					helpersNamed(open),
-					Effect.flatMap(Fiber.join(judge), (ran) =>
-						Effect.fail(
-							NeedFailed.make({ need: key, message: overranText(members, key, bound, ran) })
+				open.pipe(
+					helpersNamed,
+					Effect.raceFirst(
+						judge.pipe(
+							Fiber.join,
+							Effect.flatMap((ran) =>
+								Effect.fail(
+									NeedFailed.make({ need: key, message: overranText(members, key, bound, ran) })
+								)
+							)
 						)
 					)
 				),

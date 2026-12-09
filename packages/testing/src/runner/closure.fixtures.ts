@@ -735,11 +735,15 @@ export const hashing: Need<Hashing> = {
 	key: "@bjornpagen/testing/runner/closure.fixtures/hashing",
 	budget: plantedBudget,
 	runNeeds: [],
-	open: Effect.map(Layer.build(Layer.merge(moduleSyntax, layerDigest)), (built) =>
-		Effect.succeed({
-			syntax: Context.get(built, ModuleSyntax),
-			digest: Context.get(built, Digest.Digest)
-		})
+	open: moduleSyntax.pipe(
+		Layer.merge(layerDigest),
+		Layer.build,
+		Effect.map((built) =>
+			Effect.succeed({
+				syntax: Context.get(built, ModuleSyntax),
+				digest: Context.get(built, Digest.Digest)
+			})
+		)
 	)
 }
 
@@ -749,20 +753,22 @@ export const scratch: Need<string> = {
 	budget: plantedBudget,
 	runNeeds: [],
 	open: Effect.map(FileSystem.FileSystem, (fs) =>
-		Effect.flatMap(
-			Effect.mapError(fs.makeTempDirectoryScoped({ prefix: "toolchain-closure-" }), (failure) =>
-				NeedFailed.make({ need: "scratch", message: failure.message })
-			),
-			(directory) =>
+		fs.makeTempDirectoryScoped({ prefix: "toolchain-closure-" }).pipe(
+			Effect.mapError((failure) => NeedFailed.make({ need: "scratch", message: failure.message })),
+			Effect.flatMap((directory) =>
 				Effect.mapError(fs.realPath(directory), (failure) =>
 					NeedFailed.make({ need: "scratch", message: failure.message })
 				)
+			)
 		)
 	)
 }
 
 /** What Node loaded when it ran an entry module: each resolution's importer and the URL it resolved to. */
-const Loaded = Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String])))
+const Loaded = Schema.Tuple([Schema.String, Schema.String]).pipe(
+	Schema.Array,
+	Schema.fromJsonString
+)
 
 const decodeLoaded = Schema.decodeUnknownEffect(Loaded)
 
@@ -870,31 +876,32 @@ export const nodeLoads = Effect.fn("nodeLoads")(function* (
 	yield* fs.makeDirectory(`${directory}/node_modules/@ws`, { recursive: true })
 	yield* fs.symlink("../../packages/lib", `${directory}/node_modules/@ws/lib`)
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const [stdout, stderr, exitCode] = yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make(
-					process.execPath,
-					[
-						"--import",
-						"./hook.mjs",
-						...(workspace.configured ? ["--conditions=custom"] : []),
-						`./${modulePathOf(workspace, 0)}`
-					],
-					{ cwd: directory, stdin: "ignore" }
-				)
-			),
-			(handle) =>
+	const [stdout, stderr, exitCode] = yield* spawner
+		.spawn(
+			ChildProcess.make(
+				process.execPath,
+				[
+					"--import",
+					"./hook.mjs",
+					...(workspace.configured ? ["--conditions=custom"] : []),
+					`./${modulePathOf(workspace, 0)}`
+				],
+				{ cwd: directory, stdin: "ignore" }
+			)
+		)
+		.pipe(
+			Effect.flatMap((handle) =>
 				Effect.all(
 					[
-						Stream.mkString(Stream.decodeText(handle.stdout)),
-						Stream.mkString(Stream.decodeText(handle.stderr)),
+						handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+						handle.stderr.pipe(Stream.decodeText, Stream.mkString),
 						handle.exitCode
 					],
 					{ concurrency: "unbounded" }
 				)
+			),
+			Effect.scoped
 		)
-	)
 	if (exitCode !== 0) {
 		return yield* Effect.die(`node exited ${exitCode} on the generated workspace: ${stderr}`)
 	}

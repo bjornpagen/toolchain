@@ -133,7 +133,7 @@ export const foreignPool = (
 								})
 								const [printed, , code] = yield* Effect.all(
 									[
-										Stream.mkString(Stream.decodeText(handle.stdout)),
+										handle.stdout.pipe(Stream.decodeText, Stream.mkString),
 										Stream.runDrain(handle.stderr),
 										handle.exitCode
 									],

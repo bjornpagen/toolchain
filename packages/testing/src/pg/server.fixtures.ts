@@ -30,21 +30,11 @@ export const awaitedWhileBlocked = (directory: string, code: 0 | 1) =>
 		const fs = yield* FileSystem.FileSystem
 		const fifo = `${directory}/release`
 		yield* Effect.orDie(spawner.exitCode(ChildProcess.make("mkfifo", [fifo])))
-		const client = yield* Effect.forkChild(
-			Effect.result(
-				unitAwaited(
-					{ cluster: "server.fixtures.ts", doing: "standing in for a manager's client" },
-					UNIT,
-					ChildProcess.make("/bin/sh", [
-						"-c",
-						'read -r _ < "$1"; exit "$2"',
-						"sh",
-						fifo,
-						String(code)
-					])
-				)
-			)
-		)
+		const client = yield* unitAwaited(
+			{ cluster: "server.fixtures.ts", doing: "standing in for a manager's client" },
+			UNIT,
+			ChildProcess.make("/bin/sh", ["-c", 'read -r _ < "$1"; exit "$2"', "sh", fifo, String(code)])
+		).pipe(Effect.result, Effect.forkChild)
 		yield* Effect.yieldNow
 		const during = waitingOnTheUnit()
 		yield* Effect.orDie(fs.writeFileString(fifo, "go\n"))

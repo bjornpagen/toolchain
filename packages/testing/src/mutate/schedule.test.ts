@@ -65,14 +65,14 @@ export const scheduledTrials = property.explore(scheduleGen, {
 			const trials = Arr.map(schedule.trials, (stages, t) =>
 				Arr.map(stages, (stage, s): Stage<never, number> => ({
 					image: Effect.acquireRelease(
-						Effect.as(
-							Ref.update(seen, (x) => ({ ...x, open: x.open + 1 })),
-							{
+						seen.pipe(
+							Ref.update((x) => ({ ...x, open: x.open + 1 })),
+							Effect.as({
 								root,
 								served: Option.none(),
 								env: { STAGE: keyOf(t, s) },
 								compile: sharedStore
-							}
+							})
 						),
 						() => Ref.update(seen, (x) => ({ ...x, open: x.open - 1 }))
 					),

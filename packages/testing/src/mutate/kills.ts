@@ -55,25 +55,33 @@ type KillStage = "baseline" | "kill" | "probe"
 
 /** The mutant a kill makes of its file in the checkout, with the file's own text; a file not there is stale. */
 const appliedIn = (checkout: RealPath, kill: Kill) =>
-	Effect.map(
-		Effect.option(
-			Effect.gen(function* () {
-				const fs = yield* FileSystem.FileSystem
-				const path = yield* Path.Path
-				const target = yield* realPathOf(path.join(checkout, kill.file))
-				const own = yield* fs.readFileString(target)
-				return { target, own }
-			})
-		),
-		(read): Result.Result<Readonly<{ mutated: MutatedFile; probe: MutatedFile }>, KillStale> =>
-			Option.match(read, {
-				onNone: () => Result.fail(killMissing(kill)),
-				onSome: ({ target, own }) =>
-					Result.map(killApplied(kill, own), (text) => ({
-						mutated: { target, text },
-						probe: probeOf(target, own)
-					}))
-			})
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const path = yield* Path.Path
+		const target = yield* realPathOf(path.join(checkout, kill.file))
+		const own = yield* fs.readFileString(target)
+		return { target, own }
+	}).pipe(
+		Effect.option,
+		Effect.map(
+			(
+				read
+			): Result.Result<
+				Readonly<{
+					mutated: MutatedFile
+					probe: MutatedFile
+				}>,
+				KillStale
+			> =>
+				Option.match(read, {
+					onNone: () => Result.fail(killMissing(kill)),
+					onSome: ({ target, own }) =>
+						Result.map(killApplied(kill, own), (text) => ({
+							mutated: { target, text },
+							probe: probeOf(target, own)
+						}))
+				})
+		)
 	)
 
 /** A surviving kill's verdict from its probe's: loaded when the probe, a mutant that throws as it loads, went red. */

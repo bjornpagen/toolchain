@@ -53,9 +53,9 @@ const { readFileSync } = unwatched
  * in /proc/self/stat; none on a system that has no such file.
  */
 export const childrenCpuNow = (): Option.Option<number> =>
-	Option.flatMap(
-		Result.getSuccess(Result.try(() => readFileSync(PROC_STAT.path, "utf8"))),
-		(stat) =>
+	Result.try(() => readFileSync(PROC_STAT.path, "utf8")).pipe(
+		Result.getSuccess,
+		Option.flatMap((stat) =>
 			Option.flatMap(Str.lastIndexOf(")")(stat), (closing) => {
 				const fields = Str.split(" ")(Str.trim(Str.slice(closing + 1)(stat)))
 				const ticks = (field: number) => Number(fields[field - PROC_STAT.firstField])
@@ -64,16 +64,17 @@ export const childrenCpuNow = (): Option.Option<number> =>
 					? Option.some((total * millisPerSecond) / PROC_STAT.ticksPerSecond)
 					: Option.none()
 			})
+		)
 	)
 
 /** The CPU the children took between two readings, as a message states it. */
 export const childrenSince = (before: Option.Option<number>): ChildrenCpu =>
-	Option.match(
-		Option.zipWith(childrenCpuNow(), before, (now, then) => now - then),
-		{
+	childrenCpuNow().pipe(
+		Option.zipWith(before, (now, then) => now - then),
+		Option.match({
 			onNone: () => ({ kind: "unstated" }),
 			onSome: (millis) => ({ kind: "stated", millis })
-		}
+		})
 	)
 
 /**

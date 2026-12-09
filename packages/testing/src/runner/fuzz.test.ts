@@ -142,7 +142,7 @@ export const aFuzzEndsAtItsBudget = property.exhaust(finite(burnsNamed), {
 		{
 			file: "packages/testing/src/runner/fuzz.ts",
 			original:
-				'\t\t\tif (budget.kind === "cpu") {\n\t\t\t\tyield* Effect.forkScoped(\n\t\t\t\t\tEffect.andThen(cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))), pool.cut)\n\t\t\t\t)\n\t\t\t}\n',
+				'\t\t\tif (budget.kind === "cpu") {\n\t\t\t\tyield* cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))).pipe(\n\t\t\t\t\tEffect.andThen(pool.cut),\n\t\t\t\t\tEffect.forkScoped\n\t\t\t\t)\n\t\t\t}\n',
 			replacement: "",
 			why: "A fuzz run reads its CPU budget only between rounds, as before the cut: its first round runs every case of its opening round, past the budget; this property fails."
 		},

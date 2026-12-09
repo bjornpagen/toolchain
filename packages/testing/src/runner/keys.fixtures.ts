@@ -228,20 +228,22 @@ const keyOf = (run: Run) =>
 			toolchain: yield* contentHashOf(new TextEncoder().encode("the toolchain")),
 			environment: yield* contentHashOf(new TextEncoder().encode("the environment"))
 		}
-		const edit = yield* Option.match(Result.getSuccess(killApplied(run.kill, run.edited)), {
-			onNone: () => Effect.succeedNone,
-			onSome: (mutated) => editOf(EDITED, run.edited, mutated)
-		})
-		return yield* Effect.transposeOption(
-			Option.map(
-				Option.all({
-					searched: closures.jointOf(paths.value.module),
-					edited: closures.editedOf(paths.value.edited),
-					edit
-				}),
-				({ searched, edited, edit: one }) =>
-					editKeyOf(PropertyId(`${MODULE}#p`), searched, edited, one, grounds)
-			)
+		const edit = yield* killApplied(run.kill, run.edited).pipe(
+			Result.getSuccess,
+			Option.match({
+				onNone: () => Effect.succeedNone,
+				onSome: (mutated) => editOf(EDITED, run.edited, mutated)
+			})
+		)
+		return yield* Option.all({
+			searched: closures.jointOf(paths.value.module),
+			edited: closures.editedOf(paths.value.edited),
+			edit
+		}).pipe(
+			Option.map(({ searched, edited, edit: one }) =>
+				editKeyOf(PropertyId(`${MODULE}#p`), searched, edited, one, grounds)
+			),
+			Effect.transposeOption
 		)
 	})
 

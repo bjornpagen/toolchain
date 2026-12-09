@@ -130,13 +130,12 @@ export const handshakes = (member: PgMember, offer: TlsOffer) =>
  * `<socket>/.s.PGSQL.<port>.lock`): another pid after a read means the member's server was restarted between them.
  */
 export const postmasterOf = (member: Readonly<{ socket: string; port: number }>) =>
-	Effect.map(
-		Effect.orDie(
-			Effect.flatMap(FileSystem.FileSystem, (fs) =>
-				fs.readFileString(`${member.socket}/.s.PGSQL.${String(member.port)}.lock`)
-			)
+	FileSystem.FileSystem.pipe(
+		Effect.flatMap((fs) =>
+			fs.readFileString(`${member.socket}/.s.PGSQL.${String(member.port)}.lock`)
 		),
-		(text) => Option.getOrElse(Arr.head(Str.split("\n")(text)), () => "")
+		Effect.orDie,
+		Effect.map((text) => Option.getOrElse(Arr.head(Str.split("\n")(text)), () => ""))
 	)
 
 export const shapes: Gen<Shape> = (source) => ({
@@ -188,8 +187,9 @@ const PORT_RANGE = { file: "/proc/sys/net/ipv4/ip_local_port_range", unprivilege
 
 /** The first port of the kernel's ephemeral range (PORT_RANGE), read from /proc: the text before its first blank. */
 const ephemeralFloor = Effect.flatMap(FileSystem.FileSystem, (fs) =>
-	Effect.map(Effect.orDie(fs.readFileString(PORT_RANGE.file)), (text) =>
-		Number.parseInt(Str.trim(text), 10)
+	fs.readFileString(PORT_RANGE.file).pipe(
+		Effect.orDie,
+		Effect.map((text) => Number.parseInt(Str.trim(text), 10))
 	)
 )
 
@@ -245,7 +245,7 @@ export const holdTaken = (unit: string) =>
 			listenerAt({ path: holdOf(unit) }),
 			Option.map((listener) => listener.unref())
 		),
-		(listener) => closedAll(Option.toArray(listener))
+		(listener) => listener.pipe(Option.toArray, closedAll)
 	)
 
 /**
@@ -327,10 +327,11 @@ const swept = Effect.gen(function* () {
 	yield* Effect.forEach(
 		clusters,
 		(unit) =>
-			Effect.scoped(
-				Effect.flatMap(holdTaken(unit), (hold) =>
+			holdTaken(unit).pipe(
+				Effect.flatMap((hold) =>
 					Effect.when(clusterRemoved(unit), Effect.succeed(Option.isSome(hold)))
-				)
+				),
+				Effect.scoped
 			),
 		{ discard: true }
 	)
@@ -672,18 +673,13 @@ export const settledWhole = (family: CheckoutFamily) =>
 /** Whether `name`'s member unit is active now, as systemctl says (`systemctl --user is-active`, which exits 0 when it is). */
 export const unitActive = (name: string) =>
 	Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
-		Effect.map(
-			Effect.orElseSucceed(
-				Effect.map(
-					spawner.exitCode(
-						ChildProcess.make("systemctl", ["--user", "is-active", "--quiet", unitOf(name)])
-					),
-					Number
-				),
-				() => 1
-			),
-			(code) => code === 0
-		)
+		spawner
+			.exitCode(ChildProcess.make("systemctl", ["--user", "is-active", "--quiet", unitOf(name)]))
+			.pipe(
+				Effect.map(Number),
+				Effect.orElseSucceed(() => 1),
+				Effect.map((code) => code === 0)
+			)
 	)
 
 /** Case cluster `unit` gone as the enclosing scope closes, however it ends (clusterRemoved), while the scope still holds it. */
@@ -711,7 +707,7 @@ export const memberStopped = (name: string) =>
 /** The inodes of the sockets this process holds now (/proc/self/fd), as a refusal names a listener's socket. */
 export const ownSocketInodes = (): ReadonlyArray<string> =>
 	Arr.flatMap(machineReader.entries("/proc/self/fd"), (fd) =>
-		Option.toArray(Option.flatMap(machineReader.link(`/proc/self/fd/${fd}`), socketOf))
+		machineReader.link(`/proc/self/fd/${fd}`).pipe(Option.flatMap(socketOf), Option.toArray)
 	)
 
 /**
@@ -815,20 +811,20 @@ export const memoryLeftBy = (spread: boolean) =>
 				yield* Effect.forEach(
 					members,
 					(member) =>
-						Effect.orDie(
-							Effect.andThen(
-								fs.makeDirectory(member.files, { recursive: true, mode: 0o700 }),
-								fs.symlink(member.files, member.data)
-							)
-						),
+						fs
+							.makeDirectory(member.files, { recursive: true, mode: 448 })
+							.pipe(Effect.andThen(fs.symlink(member.files, member.data)), Effect.orDie),
 					{ discard: true }
 				)
 				yield* settledWhole(family)
 				return yield* Effect.forEach(members, (member) =>
-					Effect.map(Effect.orDie(fs.readLink(member.data)), (files) => ({
-						data: member.data,
-						files
-					}))
+					fs.readLink(member.data).pipe(
+						Effect.orDie,
+						Effect.map((files) => ({
+							data: member.data,
+							files
+						}))
+					)
 				)
 			})
 		)
@@ -846,4 +842,4 @@ export const memoryLeftBy = (spread: boolean) =>
 
 /** Whether an effect failed: its Result's failure, as a fact. */
 export const failedOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-	Effect.map(Effect.result(effect), Result.isFailure)
+	effect.pipe(Effect.result, Effect.map(Result.isFailure))

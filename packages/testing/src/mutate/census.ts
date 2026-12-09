@@ -428,11 +428,9 @@ export const censusOf = <E, O extends string>(
 		const unfound = Arr.filter(pursuits, (pursuit) => Option.isNone(pursuit.found))
 		const probes = Arr.flatMap(unfound, (pursuit): ReadonlyArray<Probe> =>
 			Arr.flatMap(Arr.dedupe(Arr.map(pursuit.queue, (faced) => faced.mutated.target)), (target) =>
-				Option.toArray(
-					Option.map(
-						Arr.findFirst(sources, (source) => source.target === target),
-						(source) => ({ pursuit, source })
-					)
+				Arr.findFirst(sources, (source) => source.target === target).pipe(
+					Option.map((source) => ({ pursuit, source })),
+					Option.toArray
 				)
 			)
 		)
@@ -472,12 +470,13 @@ export const censusOf = <E, O extends string>(
 			}
 		}
 		return Arr.flatMap(run.subjects, (subject) =>
-			Option.toArray(
-				Option.orElse(Option.fromUndefinedOr(byKill.get(subject.id)), () =>
+			Option.fromUndefinedOr(byKill.get(subject.id)).pipe(
+				Option.orElse(() =>
 					Option.orElse(Option.fromUndefinedOr(byCoverage.get(subject.id)), () =>
 						Option.fromUndefinedOr(byPursuit.get(subject.id))
 					)
-				)
+				),
+				Option.toArray
 			)
 		)
 	})

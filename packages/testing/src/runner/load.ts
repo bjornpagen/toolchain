@@ -368,15 +368,16 @@ export const pointedOf = (id: string): Option.Option<Pointed> =>
 		const module = Str.slice(0, hash)(id)
 		const rest = Str.slice(hash + 1)(id)
 		return Str.isNonEmpty(module) && Str.isNonEmpty(rest)
-			? Option.some(
-					Option.match(Str.indexOf("/")(rest), {
+			? Str.indexOf("/")(rest).pipe(
+					Option.match({
 						onNone: () => ({ module, name: rest, key: Option.none() }),
 						onSome: (slash) => ({
 							module,
 							name: Str.slice(0, slash)(rest),
 							key: Option.some(Str.slice(slash + 1)(rest))
 						})
-					})
+					}),
+					Option.some
 				)
 			: Option.none()
 	})

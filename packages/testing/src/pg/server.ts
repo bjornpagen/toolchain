@@ -33,14 +33,14 @@ export const ran = (
 	step: Step,
 	command: ChildProcess.Command
 ): Effect.Effect<Ran, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> =>
-	Effect.scoped(
-		Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+	ChildProcessSpawner.ChildProcessSpawner.pipe(
+		Effect.flatMap((spawner) =>
 			Effect.flatMap(spawner.spawn(command), (handle) =>
 				Effect.map(
 					Effect.all(
 						[
-							Stream.mkString(Stream.decodeText(handle.stdout)),
-							Stream.mkString(Stream.decodeText(handle.stderr)),
+							handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+							handle.stderr.pipe(Stream.decodeText, Stream.mkString),
 							handle.exitCode
 						],
 						{ concurrency: "unbounded" }
@@ -48,8 +48,10 @@ export const ran = (
 					([stdout, stderr, code]): Ran => ({ code, stdout, stderr })
 				)
 			)
-		)
-	).pipe(Effect.mapError((error) => failed(step, error.message)))
+		),
+		Effect.scoped,
+		Effect.mapError((error) => failed(step, error.message))
+	)
 
 /** `command` run to its end for `step`: its stdout when it exits 0, else the step's failure with what it said. */
 export const succeeded = (

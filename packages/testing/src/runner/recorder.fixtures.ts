@@ -438,10 +438,13 @@ type Reported = Readonly<{ code: string; report: typeof Report.Type }>
 
 /** A run's report (Report) off what it printed, the run failing where it printed none. */
 const reportOf = (said: Said): Effect.Effect<Reported> =>
-	Effect.map(Effect.orDie(Schema.decodeEffect(Report)(Str.trim(said.stdout))), (report) => ({
-		code: said.code,
-		report
-	}))
+	Schema.decodeEffect(Report)(Str.trim(said.stdout)).pipe(
+		Effect.orDie,
+		Effect.map((report) => ({
+			code: said.code,
+			report
+		}))
+	)
 
 /**
  * A program run through the checkout's guard in a fresh tree at `tree` (guardProgramOf), started as `launch` says, its

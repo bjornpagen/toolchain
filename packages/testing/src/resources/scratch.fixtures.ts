@@ -48,11 +48,9 @@ export const madeGen: Gen<Made> = (source) => ({
 const programIn = (checkout: CheckoutDir): string => `${checkout}/src/resources/scratch.fixtures.ts`
 
 /** This process's children's process ids, as Linux lists them for its main thread. */
-const children = Effect.map(
-	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		fs.readFileString(`/proc/self/task/${String(process.pid)}/children`)
-	),
-	(listed) => Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty)
+const children = FileSystem.FileSystem.pipe(
+	Effect.flatMap((fs) => fs.readFileString(`/proc/self/task/${String(process.pid)}/children`)),
+	Effect.map((listed) => Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty))
 )
 
 /** The program: a scratch directory made with `files` files in it, its path and its remover's printed, then its ending. */

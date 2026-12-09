@@ -228,11 +228,13 @@ export const lifetimesOf = (shape: Lifetimes): Readonly<{ counts: Counts; proper
 									counts.acquired += 1
 								}),
 								() =>
-									Effect.andThen(
-										liveSleep(Duration.millis(shape.releaseMillis)),
-										Effect.sync(() => {
-											counts.released += 1
-										})
+									Duration.millis(shape.releaseMillis).pipe(
+										liveSleep,
+										Effect.andThen(
+											Effect.sync(() => {
+												counts.released += 1
+											})
+										)
 									)
 							)
 							if (index === shape.blocksAt) {
@@ -589,18 +591,11 @@ const processNeedContext = Effect.gen(function* () {
 	const scope = yield* Scope.Scope
 	const platform = yield* Effect.context<NodeServices>()
 	const closures = yield* moduleClosureAt(process.cwd(), Option.none())
-	return Context.add(
-		Context.add(
-			Context.add(
-				Context.add(platform, WorkerIndex, { index: 0, workers: 1 }),
-				ModuleClosure,
-				closures
-			),
-			RunValues,
-			runValuesOf([])
-		),
-		Scope.Scope,
-		scope
+	return platform.pipe(
+		Context.add(WorkerIndex, { index: 0, workers: 1 }),
+		Context.add(ModuleClosure, closures),
+		Context.add(RunValues, runValuesOf([])),
+		Context.add(Scope.Scope, scope)
 	)
 })
 
@@ -666,7 +661,10 @@ export const openEndedEarly = (end: OpenEnd) =>
 					counts.released += 1
 				})
 		)
-		const waited = Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(gate))
+		const waited = reached.pipe(
+			Deferred.succeed<void>(undefined),
+			Effect.andThen(Deferred.await(gate))
+		)
 		const cache = needCacheOf(
 			end === "released while its services build"
 				? Effect.as(waited, context)
@@ -682,11 +680,13 @@ export const openEndedEarly = (end: OpenEnd) =>
 		})
 		if (end === "failed inside its open") {
 			yield* Effect.exit(
-				cache.opened([need(Effect.fail(NeedFailed.make({ need: ENDED_KEY, message: "planted" })))])
+				cache.opened([
+					NeedFailed.make({ need: ENDED_KEY, message: "planted" }).pipe(Effect.fail, need)
+				])
 			)
 			return { acquiredAfter: 0, held: counts.acquired - counts.released }
 		}
-		const asking = yield* Effect.forkChild(Effect.exit(cache.opened([need(inside)])))
+		const asking = yield* cache.opened([need(inside)]).pipe(Effect.exit, Effect.forkChild)
 		yield* Deferred.await(reached)
 		yield* Fiber.interrupt(asking)
 		yield* cache.release([ENDED_KEY])
@@ -732,21 +732,19 @@ const takenNeeds = (counts: TakeCounts): TakenNeeds => ({
 		key: "taken",
 		budget: plantedBudget,
 		runNeeds: [],
-		open: Effect.succeed(
-			Effect.tap(
-				Effect.acquireRelease(
-					Effect.sync((): Taken => {
-						counts.acquired += 1
-						return { released: false }
-					}),
-					(taken) =>
-						Effect.sync(() => {
-							taken.released = true
-							counts.released += 1
-						})
-				),
-				() => Effect.yieldNow
-			)
+		open: Effect.acquireRelease(
+			Effect.sync((): Taken => {
+				counts.acquired += 1
+				return { released: false }
+			}),
+			(taken) =>
+				Effect.sync(() => {
+					taken.released = true
+					counts.released += 1
+				})
+		).pipe(
+			Effect.tap(() => Effect.yieldNow),
+			Effect.succeed
 		)
 	}
 })
@@ -758,7 +756,7 @@ const takenAs = (
 ): Effect.Effect<Taken, NeedFailed> => {
 	switch (take) {
 		case "first inside an inner scope":
-			return Effect.andThen(Effect.scoped(resources.taken), resources.taken)
+			return resources.taken.pipe(Effect.scoped, Effect.andThen(resources.taken))
 		case "on two fibers, the first interrupted mid-take":
 			return Effect.gen(function* () {
 				const first = yield* Effect.forkChild(resources.taken, { startImmediately: true })

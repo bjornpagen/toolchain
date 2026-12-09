@@ -179,25 +179,24 @@ export const loadsNever = property.exhaust(finite(boolean), {
 			Effect.gen(function* () {
 				c.note(needs ? "a property with needs" : "a property without needs")
 				const root = yield* checkout
-				const results = yield* Effect.scoped(
-					Effect.flatMap(
-						poolOf({
-							entry: WORKER_ENTRY,
-							root,
-							cwd: root,
-							env: workerEnvironmentOf([], process.env),
-							compile: sharedStore,
-							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
-							served: Option.none(),
-							coverage: "none",
-							runs: [],
-							stall: 1000,
-							bounding: "summed"
-						}),
-						(pool) =>
-							pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
-					)
+				const results = yield* poolOf({
+					entry: WORKER_ENTRY,
+					root,
+					cwd: root,
+					env: workerEnvironmentOf([], process.env),
+					compile: sharedStore,
+					places: placesOf(widthOf(1)),
+					execArgv: process.execArgv,
+					served: Option.none(),
+					coverage: "none",
+					runs: [],
+					stall: 1000,
+					bounding: "summed"
+				}).pipe(
+					Effect.flatMap((pool) =>
+						pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
+					),
+					Effect.scoped
 				)
 				assert.deepEqual(
 					Arr.map(Arr.flatten(results), (result) =>
@@ -267,9 +266,10 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/pool.ts",
-			original: "overrun(work, graced(boundOf(unit.value, phase, spec.stall, spec.bounding)))",
+			original:
+				"overrun(\n\t\t\t\t\twork,\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
 			replacement:
-				"overrun({ ...work, effort: () => work.began }, graced(boundOf(unit.value, phase, spec.stall, spec.bounding)))",
+				"overrun(\n\t\t\t\t\t{ ...work, effort: () => work.began },\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
 			why: "The parent's watch reads a worker's work as never moving, so a worker silent past its bound and grace is killed whatever it is doing, as the live clock's watch killed it: the slow worker's unit is lost; the slow-worker property fails."
 		}
 	]
@@ -485,8 +485,8 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 			{
 				file: "packages/testing/src/runner/pool.ts",
 				original:
-					"\t\t\t\t\t\t\t\toverrun(work, graced(evaluationBound(retiring.again, spec.bounding))),\n",
-				replacement: "\t\t\t\t\t\t\t\tEffect.never,\n",
+					"overrun(\n\t\t\t\t\t\t\t\twork,\n\t\t\t\t\t\t\t\tgraced(evaluationBound(retiring.again, spec.bounding))\n\t\t\t\t\t\t\t)",
+				replacement: "Effect.never",
 				why: "The pool does not watch a worker as it runs a property again at its retire, so a worker stopped there is never ended and the retire waits on it for good, and the run with it; the stopped worker's case hangs."
 			}
 		]
@@ -709,32 +709,31 @@ export const countedOnAWorker = property.exhaust(finite(countsEvery), {
 			Effect.gen(function* () {
 				c.note(every >= 64 ? "one series for the whole space" : "several series")
 				const root = yield* checkout
-				const answer = yield* Effect.scoped(
-					Effect.flatMap(
-						poolOf({
-							entry: WORKER_ENTRY,
-							root,
-							cwd: root,
-							env: workerEnvironmentOf([], process.env),
-							compile: sharedStore,
-							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
-							served: Option.none(),
-							coverage: "none",
-							runs: [],
-							stall: needStallMillis,
-							bounding: "summed"
-						}),
-						(pool) =>
-							pool.evaluator.count(
-								{
-									property: COUNTED,
-									every,
-									cpu: runnerLimits.deadline
-								},
-								0
-							)
-					)
+				const answer = yield* poolOf({
+					entry: WORKER_ENTRY,
+					root,
+					cwd: root,
+					env: workerEnvironmentOf([], process.env),
+					compile: sharedStore,
+					places: placesOf(widthOf(1)),
+					execArgv: process.execArgv,
+					served: Option.none(),
+					coverage: "none",
+					runs: [],
+					stall: needStallMillis,
+					bounding: "summed"
+				}).pipe(
+					Effect.flatMap((pool) =>
+						pool.evaluator.count(
+							{
+								property: COUNTED,
+								every,
+								cpu: runnerLimits.deadline
+							},
+							0
+						)
+					),
+					Effect.scoped
 				)
 				const here = yield* countWithin(countedValues, runnerLimits.deadline, every)
 				assert.deepEqual(
@@ -784,39 +783,38 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 		(exploring) =>
 			Effect.gen(function* () {
 				const root = yield* checkout
-				const verdicts = yield* Effect.scoped(
-					Effect.flatMap(
-						poolOf({
-							entry: WORKER_ENTRY,
-							root,
-							cwd: root,
-							env: workerEnvironmentOf([], process.env),
-							compile: sharedStore,
-							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
-							served: Option.none(),
-							coverage: "none",
-							runs: [],
-							stall: needStallMillis,
-							bounding: "summed"
-						}),
-						(pool) =>
-							Effect.forEach(
-								[
-									pastZeroOf(exploring),
-									{ id: "src/runner/pool.fixtures.ts#passesAtOnce", planted: passesAtOnce }
-								],
-								({ id, planted }) =>
-									planted.search({
-										id,
-										seed: 1,
-										limits: runnerLimits,
-										evaluator: pool.evaluator,
-										reach: "full",
-										bestSoFar: unwritten
-									})
-							)
-					)
+				const verdicts = yield* poolOf({
+					entry: WORKER_ENTRY,
+					root,
+					cwd: root,
+					env: workerEnvironmentOf([], process.env),
+					compile: sharedStore,
+					places: placesOf(widthOf(1)),
+					execArgv: process.execArgv,
+					served: Option.none(),
+					coverage: "none",
+					runs: [],
+					stall: needStallMillis,
+					bounding: "summed"
+				}).pipe(
+					Effect.flatMap((pool) =>
+						Effect.forEach(
+							[
+								pastZeroOf(exploring),
+								{ id: "src/runner/pool.fixtures.ts#passesAtOnce", planted: passesAtOnce }
+							],
+							({ id, planted }) =>
+								planted.search({
+									id,
+									seed: 1,
+									limits: runnerLimits,
+									evaluator: pool.evaluator,
+									reach: "full",
+									bestSoFar: unwritten
+								})
+						)
+					),
+					Effect.scoped
 				)
 				assert.deepEqual(
 					Arr.map(verdicts, (verdict) => verdict.kind),
@@ -951,10 +949,8 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/run.ts",
-			original:
-				"\t\t\tEffect.scoped(\n\t\t\t\tEffect.gen(function* () {\n\t\t\t\t\tconst opening = yield* Effect.sync(() => process.cpuUsage())\n",
-			replacement:
-				"\t\t\t(<A>(effect: A) => effect)(\n\t\t\t\tEffect.gen(function* () {\n\t\t\t\t\tconst opening = yield* Effect.sync(() => process.cpuUsage())\n",
+			original: "}).pipe(Effect.scoped, collectedAround(config, request.root, templates))",
+			replacement: "}).pipe(collectedAround(config, request.root, templates))",
 			why: "A run's pool stays open in its caller's scope past its properties, as before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
 		}
 	]
@@ -1002,9 +998,8 @@ export const aWorkerStillClosingIsWaitedForNeverEndedByAClock = property.exhaust
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original:
-				"\t\t\t\tEffect.flatMap(\n\t\t\t\t\tEffect.flatMap(watchedWork(worker), (work) => overrun(work, loadBoundOf(spec.stall))),\n",
-			replacement:
-				"\t\t\t\tEffect.flatMap(\n\t\t\t\t\tEffect.sleep(Duration.millis(SILENCE_GRACE_MILLIS)),\n",
+				"\t\t\t\twatchedWork(worker).pipe(\n\t\t\t\t\tEffect.flatMap((work) => overrun(work, loadBoundOf(spec.stall))),\n",
+			replacement: "\t\t\t\tEffect.sleep(Duration.millis(SILENCE_GRACE_MILLIS)).pipe(\n",
 			why: "The pool's close ends a worker at a fixed grace, as before lane TEARDOWN: a worker whose release works longer than SILENCE_GRACE_MILLIS is killed mid-finalizer by SIGKILL on the normal path, what its services held never released; this property fails, no file written."
 		}
 	]
@@ -1024,25 +1019,24 @@ export const workersTakeTheirPlaces = property.exhaust(
 			({ at, of }) =>
 				Effect.gen(function* () {
 					const root = yield* checkout
-					const results = yield* Effect.scoped(
-						Effect.flatMap(
-							poolOf({
-								entry: WORKER_ENTRY,
-								root,
-								cwd: root,
-								env: workerEnvironmentOf([], process.env),
-								compile: sharedStore,
-								places: { at: [at], of: widthOf(of) },
-								execArgv: process.execArgv,
-								served: Option.none(),
-								coverage: "none",
-								runs: [],
-								stall: needStallMillis,
-								bounding: "summed"
-							}),
-							(pool) =>
-								pool.evaluator.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false, 0)
-						)
+					const results = yield* poolOf({
+						entry: WORKER_ENTRY,
+						root,
+						cwd: root,
+						env: workerEnvironmentOf([], process.env),
+						compile: sharedStore,
+						places: { at: [at], of: widthOf(of) },
+						execArgv: process.execArgv,
+						served: Option.none(),
+						coverage: "none",
+						runs: [],
+						stall: needStallMillis,
+						bounding: "summed"
+					}).pipe(
+						Effect.flatMap((pool) =>
+							pool.evaluator.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false, 0)
+						),
+						Effect.scoped
 					)
 					assert.deepEqual(
 						Arr.map(Arr.flatten(results), (result) => result.outcome.kind),
@@ -1141,25 +1135,24 @@ export const startsNever = property.exhaust(finite(boolean), {
 			Effect.gen(function* () {
 				const scratch = yield* directory
 				const root = yield* unreadyRoot(scratch)
-				const results = yield* Effect.scoped(
-					Effect.flatMap(
-						poolOf({
-							entry: WORKER_ENTRY,
-							root,
-							cwd: root,
-							env: workerEnvironmentOf([], process.env),
-							compile: sharedStore,
-							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
-							served: Option.none(),
-							coverage: "none",
-							runs: [],
-							stall: 1000,
-							bounding: "summed"
-						}),
-						(pool) =>
-							pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
-					)
+				const results = yield* poolOf({
+					entry: WORKER_ENTRY,
+					root,
+					cwd: root,
+					env: workerEnvironmentOf([], process.env),
+					compile: sharedStore,
+					places: placesOf(widthOf(1)),
+					execArgv: process.execArgv,
+					served: Option.none(),
+					coverage: "none",
+					runs: [],
+					stall: 1000,
+					bounding: "summed"
+				}).pipe(
+					Effect.flatMap((pool) =>
+						pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
+					),
+					Effect.scoped
 				)
 				assert.deepEqual(
 					Arr.map(Arr.flatten(results), (result) =>
@@ -1268,32 +1261,31 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 			Effect.gen(function* () {
 				const scratch = yield* directory
 				const root = yield* slowStartRoot(scratch)
-				const outcomes = yield* Effect.scoped(
-					Effect.flatMap(
-						poolOf({
-							entry: WORKER_ENTRY,
-							root,
-							cwd: root,
-							env: workerEnvironmentOf([], process.env),
-							compile: sharedStore,
-							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
-							served: Option.none(),
-							coverage: "none",
-							runs: [],
-							stall: 1000,
-							bounding: "summed"
-						}),
-						(pool) =>
-							Effect.map(
-								pool.evaluator.evaluate(
-									[shortCase(SLOW_START_PROPERTY, SLOW_WORKER_DEADLINE)],
-									() => true,
-									0
-								),
-								(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
-							)
-					)
+				const outcomes = yield* poolOf({
+					entry: WORKER_ENTRY,
+					root,
+					cwd: root,
+					env: workerEnvironmentOf([], process.env),
+					compile: sharedStore,
+					places: placesOf(widthOf(1)),
+					execArgv: process.execArgv,
+					served: Option.none(),
+					coverage: "none",
+					runs: [],
+					stall: 1000,
+					bounding: "summed"
+				}).pipe(
+					Effect.flatMap((pool) =>
+						Effect.map(
+							pool.evaluator.evaluate(
+								[shortCase(SLOW_START_PROPERTY, SLOW_WORKER_DEADLINE)],
+								() => true,
+								0
+							),
+							(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
+						)
+					),
+					Effect.scoped
 				)
 				assert.deepEqual(outcomes, ["passed"])
 			}),
@@ -1330,12 +1322,9 @@ export const workersEndWithTheirParent = property.exhaust(finite(boolean), {
 					childFile: `${scratch}/child`,
 					child: runsAway
 				})
-				yield* Effect.ensuring(
-					Effect.andThen(
-						Effect.sync(() => process.kill(found.program, "SIGKILL")),
-						Effect.forEach(found.held, (pid) => exitOf(pid, scratch))
-					),
-					Effect.forEach(found.held, ended)
+				yield* Effect.sync(() => process.kill(found.program, "SIGKILL")).pipe(
+					Effect.andThen(Effect.forEach(found.held, (pid) => exitOf(pid, scratch))),
+					Effect.ensuring(Effect.forEach(found.held, ended))
 				)
 				assert.equal(found.held.length, runsAway ? 2 : 1)
 			}),
@@ -1512,8 +1501,8 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 		},
 		{
 			file: "packages/testing/src/runner/opening.ts",
-			original: "\t\t\t\t\thelpersNamed(open),\n",
-			replacement: "\t\t\t\t\topen,\n",
+			original: "\t\t\t\t\thelpersNamed,\n",
+			replacement: "",
 			why: "An open that states nothing it left running leaves its helpers unknown, so a case blocked on its worker need's server is judged stalled; the property fails."
 		},
 		{

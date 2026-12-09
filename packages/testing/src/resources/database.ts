@@ -59,16 +59,12 @@ type Ready = Readonly<{ made: Result.Result<Database, NeedFailed>; done: Deferre
  * clone is offered too, so exactly one case fails with it and the slot tries again only for the next.
  */
 const slot = (opened: Opened<Database>, ready: Queue.Queue<Ready>): Effect.Effect<never> =>
-	Effect.forever(
-		Effect.scoped(
-			Effect.gen(function* () {
-				const made = yield* Effect.result(opened.clone)
-				const done = yield* Deferred.make<void>()
-				yield* Queue.offer(ready, { made, done })
-				yield* Deferred.await(done)
-			})
-		)
-	)
+	Effect.gen(function* () {
+		const made = yield* Effect.result(opened.clone)
+		const done = yield* Deferred.make<void>()
+		yield* Queue.offer(ready, { made, done })
+		yield* Deferred.await(done)
+	}).pipe(Effect.scoped, Effect.forever)
 
 /**
  * Each case its own database, a clone of `template`, dropped once the case ends; no case ever sees another's rows. Each
@@ -92,20 +88,21 @@ const fresh = (template: DatabaseTemplate): DatabaseNeed<Database> => ({
 			const scope = yield* Effect.scope
 			const ready = yield* Queue.unbounded<Ready>()
 			const slots = yield* Ref.make(0)
-			const grown = Effect.flatMap(
-				Ref.modify(slots, (open): readonly [boolean, number] =>
+			const grown = slots.pipe(
+				Ref.modify((open): readonly [boolean, number] =>
 					open < freshPoolDepth ? [true, open + 1] : [false, open]
 				),
-				(started) =>
-					started ? Effect.asVoid(Effect.forkIn(slot(opened, ready), scope)) : Effect.void
+				Effect.flatMap((started) =>
+					started ? slot(opened, ready).pipe(Effect.forkIn(scope), Effect.asVoid) : Effect.void
+				)
 			)
 			yield* grown
 			return { ready, grown }
 		}),
 		({ ready, grown }) =>
-			Effect.andThen(
-				Effect.flatMap(Queue.size(ready), (waiting) => (waiting === 0 ? grown : Effect.void)),
-				takeReady(ready)
+			Queue.size(ready).pipe(
+				Effect.flatMap((waiting) => (waiting === 0 ? grown : Effect.void)),
+				Effect.andThen(takeReady(ready))
 			)
 	)
 })
@@ -169,28 +166,32 @@ const chosen = <A>(need: DatabaseNeed<A>): DatabaseNeed<A> => ({
 	open: Effect.map(Effect.context<NeedContext>(), (context) => {
 		const opened = Deferred.makeUnsafe<Effect.Effect<A, NeedFailed, Scope.Scope>, NeedFailed>()
 		let started = false
-		const open = Effect.catchCauseIf(
-			Effect.flatMap(judgedGroup([need], needStallMillis), (judged) =>
+		const open = judgedGroup([need], needStallMillis).pipe(
+			Effect.flatMap((judged) =>
 				Effect.ensuring(
 					judged.within(need.key, Effect.provideContext(need.open, context)),
 					judged.ended
 				)
 			),
-			(cause) => !Cause.hasInterruptsOnly(cause),
-			(cause) =>
-				Effect.fail(
-					Option.getOrElse(Cause.findErrorOption(cause), () =>
-						NeedFailed.make({ need: need.key, message: failureText(cause) })
+			Effect.catchCauseIf(
+				(cause) => !Cause.hasInterruptsOnly(cause),
+				(cause) =>
+					cause.pipe(
+						Cause.findErrorOption,
+						Option.getOrElse(() =>
+							NeedFailed.make({ need: need.key, message: failureText(cause) })
+						),
+						Effect.fail
 					)
-				)
+			)
 		)
 		return Effect.suspend(() => {
-			const awaited = Effect.flatten(Deferred.await(opened))
+			const awaited = opened.pipe(Deferred.await, Effect.flatten)
 			if (started) {
 				return awaited
 			}
 			started = true
-			return Effect.andThen(Effect.forkDetach(Deferred.into(open, opened)), awaited)
+			return open.pipe(Deferred.into(opened), Effect.forkDetach, Effect.andThen(awaited))
 		})
 	})
 })

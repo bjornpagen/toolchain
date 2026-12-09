@@ -129,15 +129,15 @@ export const fakePool = (
 	width,
 	lease: (image: WorkerImage, workers: number, { coverage }: Serves) =>
 		Effect.acquireRelease(
-			Effect.as(
-				Ref.update(seen, (s) => ({
+			seen.pipe(
+				Ref.update((s) => ({
 					...s,
 					live: s.live + workers,
 					most: Math.max(s.most, s.live + workers),
 					leased: [...s.leased, workers],
 					coverages: [...s.coverages, [image.env["STAGE"] ?? "", coverage] as const]
 				})),
-				{
+				Effect.as({
 					series: () => Effect.succeed([]),
 					count: () => Effect.succeed({ kind: "uncountable" } as const),
 					list: () => Effect.succeed({ kind: "listed", cases: [] } as const),
@@ -150,9 +150,9 @@ export const fakePool = (
 								)
 								return Option.match(red, {
 									onNone: () =>
-										Effect.as(
-											Ref.update(seen, (s) => ({ ...s, strays: [...s.strays, order.property] })),
-											passed
+										seen.pipe(
+											Ref.update((s) => ({ ...s, strays: [...s.strays, order.property] })),
+											Effect.as(passed)
 										),
 									onSome: (p) =>
 										Effect.as(Effect.yieldNow, p.red ? lost("red on this image") : passed)
@@ -163,7 +163,7 @@ export const fakePool = (
 					workers,
 					ended: () => Effect.void,
 					sampling: Effect.succeed(true)
-				}
+				})
 			),
 			() => Ref.update(seen, (s) => ({ ...s, live: s.live - workers }))
 		)

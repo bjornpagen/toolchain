@@ -239,13 +239,12 @@ export const outsideSession = (member: PgMember, database: string) =>
 			{ stdin: "pipe", stdout: "pipe", stderr: "ignore" }
 		)
 		const named = yield* Deferred.make<string, NeedFailed>()
-		yield* Effect.forkScoped(
+		yield* handle.stdout.pipe(
+			Stream.decodeText,
+			Stream.splitLines,
+			Stream.runForEach((line) => Deferred.succeed(named, line)),
+			Effect.ignore,
 			Effect.andThen(
-				Effect.ignore(
-					Stream.runForEach(Stream.splitLines(Stream.decodeText(handle.stdout)), (line) =>
-						Deferred.succeed(named, line)
-					)
-				),
 				Deferred.fail(
 					named,
 					NeedFailed.make({
@@ -253,11 +252,15 @@ export const outsideSession = (member: PgMember, database: string) =>
 						message: `an outside session in ${database} on ${member.name} ended before its backend named itself`
 					})
 				)
-			)
+			),
+			Effect.forkScoped
 		)
 		const statements = yield* Queue.unbounded<string, Cause.Done>()
-		yield* Effect.forkScoped(
-			Effect.ignore(Stream.run(Stream.encodeText(Stream.fromQueue(statements)), handle.stdin))
+		yield* Stream.fromQueue(statements).pipe(
+			Stream.encodeText,
+			Stream.run(handle.stdin),
+			Effect.ignore,
+			Effect.forkScoped
 		)
 		yield* Queue.offer(statements, "SELECT pg_catalog.pg_backend_pid();\n")
 		const backend = yield* Deferred.await(named)
@@ -293,18 +296,16 @@ const outsideEnded = (
 	statements: Queue.Queue<string, Cause.Done>,
 	handle: ChildProcessSpawner.ChildProcessHandle
 ) =>
-	Effect.andThen(
-		Effect.ignore(
-			Effect.scoped(
-				Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
-					run(superuser, "SELECT pg_catalog.pg_terminate_backend($1::int4, $2::int8)::text", [
-						backend,
-						`${outsideExitWait}`
-					])
-				)
-			)
+	cluster.superuser(member, cluster.maintenance).pipe(
+		Effect.flatMap((superuser) =>
+			run(superuser, "SELECT pg_catalog.pg_terminate_backend($1::int4, $2::int8)::text", [
+				backend,
+				`${outsideExitWait}`
+			])
 		),
-		Effect.andThen(Queue.end(statements), Effect.ignore(handle.exitCode))
+		Effect.scoped,
+		Effect.ignore,
+		Effect.andThen(Effect.andThen(Queue.end(statements), Effect.ignore(handle.exitCode)))
 	)
 
 /**

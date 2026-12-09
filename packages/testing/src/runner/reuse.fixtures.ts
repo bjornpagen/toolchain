@@ -402,12 +402,13 @@ const propertyFilesOf = (
 					["pg.config.ts", clusterConfigOf(unit)]
 				]
 				const before: Before = (consumer, env) =>
-					Effect.flatMap(
-						Effect.orDie(unitIn(consumer, env, "pg/cli.ts", ["settle"])),
-						([exitCode, stdout, stderr]) =>
+					unitIn(consumer, env, "pg/cli.ts", ["settle"]).pipe(
+						Effect.orDie,
+						Effect.flatMap(([exitCode, stdout, stderr]) =>
 							exitCode === 0
 								? Effect.void
 								: Effect.fail(`toolchain-pg settle exited ${String(exitCode)}: ${stdout}${stderr}`)
+						)
 					)
 				return { files, before, left: accountStatesOf(unit) }
 			})

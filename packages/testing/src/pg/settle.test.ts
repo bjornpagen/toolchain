@@ -259,15 +259,14 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 		},
 		{
 			file: "packages/testing/src/pg/settle.ts",
-			original:
-				"\t\t\tEffect.fromOption(Arr.findFirstIndex(state.members, ([, held]) => held === port)),\n",
-			replacement: "\t\t\tEffect.fromOption(Arr.findFirstIndex(state.members, () => true)),\n",
+			original: "Arr.findFirstIndex(state.members, ([, held]) => held === port)",
+			replacement: "Arr.findFirstIndex(state.members, () => true)",
 			why: "A process lent a member by its port reaches the family's first member whatever the port, so a command line child of a case on member 1 opens its sessions on member 0, under another worker's budget; the property fails, the second member's port answered by the first."
 		},
 		{
 			file: "packages/testing/src/pg/settle.ts",
-			original: "\t\t? `ALTER SYSTEM SET ${settingLine(\n",
-			replacement: "\t\t? `SELECT 1 -- ${settingLine(\n",
+			original: `\t\t? \`ALTER SYSTEM SET \${Arr.findFirst(`,
+			replacement: `\t\t? \`SELECT 1 -- \${Arr.findFirst(`,
 			why: "Settling writes none of the spec's settings, so its members keep the unit's defaults and a run refuses them; the property fails, the settle's own read refused."
 		},
 		{

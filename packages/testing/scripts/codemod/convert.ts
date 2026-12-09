@@ -412,7 +412,10 @@ export const convert = (
 							...state.taken,
 							step.success.name,
 							...Arr.flatMap(step.success.lifted, declaredNamesOf),
-							...Option.toArray(Option.map(step.success.need, (n) => n.name))
+							...step.success.need.pipe(
+								Option.map((n) => n.name),
+								Option.toArray
+							)
 						])
 					: state.taken,
 				steps: [...state.steps, step]
@@ -452,7 +455,10 @@ export const convert = (
 								lifted: [
 									...state.lifted,
 									...Arr.map(property.lifted, (s) => withCommentsOf(parsed, s)),
-									...Option.toArray(Option.map(property.need, (n) => n.text))
+									...property.need.pipe(
+										Option.map((n) => n.text),
+										Option.toArray
+									)
 								]
 							}
 				}

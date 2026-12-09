@@ -93,7 +93,10 @@ export const checkoutOfPath = (
 			return checkoutOf(workspace.value)
 		}
 		const repository = yield* nearestHolding(path, repositoryMarker)
-		return checkoutOf(Option.getOrElse(repository, () => path))
+		return repository.pipe(
+			Option.getOrElse(() => path),
+			checkoutOf
+		)
 	})
 
 /**
@@ -104,7 +107,7 @@ export const checkoutOfPath = (
 export const checkoutHere: Effect.Effect<Checkout, ClusterFailed, FileSystem.FileSystem> =
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const named = yield* Effect.orDie(Config.option(Config.String(checkoutVariable)))
+		const named = yield* Config.String(checkoutVariable).pipe(Config.option, Effect.orDie)
 		const path = Option.getOrElse(named, () => ".")
 		const real = yield* Effect.mapError(fs.realPath(path), (error) =>
 			ClusterFailed.make({
@@ -278,12 +281,9 @@ export const checkoutRecorded = (family: CheckoutFamily, step: Step) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const state = stateOf(family)
-		yield* Effect.mapError(
-			Effect.andThen(
-				fs.makeDirectory(state, { recursive: true }),
-				fs.writeFileString(`${state}/${checkoutFile}`, `${family.checkout}\n`)
-			),
-			(error) => failed(step, `${state}/${checkoutFile}: ${error.message}`)
+		yield* fs.makeDirectory(state, { recursive: true }).pipe(
+			Effect.andThen(fs.writeFileString(`${state}/${checkoutFile}`, `${family.checkout}\n`)),
+			Effect.mapError((error) => failed(step, `${state}/${checkoutFile}: ${error.message}`))
 		)
 	})
 
@@ -307,14 +307,14 @@ const widthText = regex("^[1-9][0-9]*$")
 /** The width `family`'s state records (widthRecorded), or none where its state records none: a family never settled. */
 export const stateWidth = (family: CheckoutFamily) =>
 	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		Effect.orElseSucceed(
-			Effect.map(fs.readFileString(`${stateOf(family)}/${widthFile}`), (text) =>
+		fs.readFileString(`${stateOf(family)}/${widthFile}`).pipe(
+			Effect.map((text) =>
 				Option.map(
 					Option.liftPredicate(Str.trim(text), (trimmed) => widthText.test(trimmed)),
 					Number
 				)
 			),
-			() => Option.none<number>()
+			Effect.orElseSucceed(() => Option.none<number>())
 		)
 	)
 
@@ -350,12 +350,9 @@ export const familiesAt = (
 					fs.readFileString(`${homes.states}/${name}/${widthFile}`),
 					() => ""
 				)
-				return Option.filter(
-					Option.map(
-						Option.liftPredicate(Str.trim(text), (trimmed) => widthText.test(trimmed)),
-						(width) => familyOf(cluster, checkout, homes, Number(width))
-					),
-					(family) => family.name === name
+				return Option.liftPredicate(Str.trim(text), (trimmed) => widthText.test(trimmed)).pipe(
+					Option.map((width) => familyOf(cluster, checkout, homes, Number(width))),
+					Option.filter((family) => family.name === name)
 				)
 			})
 		)
@@ -380,9 +377,11 @@ const claimsOf = (homes: Homes, name: string) =>
 		const held = yield* Effect.forEach(
 			Arr.filter(files, (file) => claimName.test(file)),
 			(file) =>
-				Effect.map(
-					Effect.orElseSucceed(fs.readFileString(`${directory}/${file}`), () => ""),
-					(text) => (Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>())
+				fs.readFileString(`${directory}/${file}`).pipe(
+					Effect.orElseSucceed(() => ""),
+					Effect.map((text) =>
+						Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>()
+					)
 				)
 		)
 		return Arr.sort(Arr.getSomes(held), Order.Number)
@@ -492,7 +491,10 @@ export type ProcReader = Readonly<{
 export const machineReader: ProcReader = {
 	text: (path) => Result.getSuccess(Result.try(() => unwatched.readFileSync(path, "utf8"))),
 	entries: (path) =>
-		Option.getOrElse(Result.getSuccess(Result.try(() => unwatched.readdirSync(path))), () => []),
+		Result.try(() => unwatched.readdirSync(path)).pipe(
+			Result.getSuccess,
+			Option.getOrElse(() => [])
+		),
 	link: (path) => Result.getSuccess(Result.try(() => unwatched.readlinkSync(path)))
 }
 
@@ -553,7 +555,7 @@ export const unitSocketsIn = (
 	return new Set(
 		Arr.flatMap(pids, (pid) =>
 			Arr.flatMap(read.entries(`${roots.proc}/${pid}/fd`), (fd) =>
-				Option.toArray(Option.flatMap(read.link(`${roots.proc}/${pid}/fd/${fd}`), socketOf))
+				read.link(`${roots.proc}/${pid}/fd/${fd}`).pipe(Option.flatMap(socketOf), Option.toArray)
 			)
 		)
 	)
@@ -633,11 +635,9 @@ const checkoutLive = (checkout: string): Effect.Effect<boolean, never, FileSyste
 /** The checkout a family's state records, if it records one (a state of a family this module made). */
 const recordedCheckout = (state: string) =>
 	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		Effect.orElseSucceed(
-			Effect.map(fs.readFileString(`${state}/${checkoutFile}`), (text) =>
-				Option.some(Str.trim(text))
-			),
-			() => Option.none<string>()
+		fs.readFileString(`${state}/${checkoutFile}`).pipe(
+			Effect.map((text) => Option.some(Str.trim(text))),
+			Effect.orElseSucceed(() => Option.none<string>())
 		)
 	)
 

@@ -179,7 +179,10 @@ const run = Effect.fn("codemod.run")(function* (input: {
 					[
 						[
 							o.file,
-							...Option.toArray(Option.map(output.fixtures, (f) => f.file)),
+							...output.fixtures.pipe(
+								Option.map((f) => f.file),
+								Option.toArray
+							),
 							...Arr.map(output.kept, (k) => k.file)
 						]
 					]

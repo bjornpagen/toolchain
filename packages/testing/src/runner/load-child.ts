@@ -55,10 +55,13 @@ NodeRuntime.runMain(
 			onSuccess: (): ModuleVerdict => ({ kind: "loads" }),
 			onFailure: (cause): ModuleVerdict => ({
 				kind: "failed",
-				message: Option.match(Cause.findErrorOption(cause), {
-					onNone: () => Cause.pretty(cause),
-					onSome: (error) => error.message
-				})
+				message: cause.pipe(
+					Cause.findErrorOption,
+					Option.match({
+						onNone: () => Cause.pretty(cause),
+						onSome: (error) => error.message
+					})
+				)
 			})
 		}),
 		Effect.flatMap((verdict) => Effect.sync(() => reported(verdict))),

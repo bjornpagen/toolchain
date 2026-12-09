@@ -279,10 +279,9 @@ export const templatesListed = (
 	cluster: PgClusterShape,
 	member: PgMember
 ): Effect.Effect<void, NeedFailed> =>
-	Effect.scoped(
-		Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
-			Effect.asVoid(run(superuser, templatesListing, []))
-		)
+	cluster.superuser(member, cluster.maintenance).pipe(
+		Effect.flatMap((superuser) => Effect.asVoid(run(superuser, templatesListing, []))),
+		Effect.scoped
 	)
 
 /** The first column of the first row of `sql`'s answer, or NeedFailed when it has none. */
@@ -292,8 +291,10 @@ export const single = (
 	params: ReadonlyArray<string>
 ): Effect.Effect<string | null, NeedFailed> =>
 	Effect.flatMap(run(session, sql, params), (rows) =>
-		Effect.mapError(Effect.fromOption(Option.flatMap(Arr.head(rows), Arr.head)), () =>
-			NeedFailed.make({ need: "pg", message: `${sql} answered no row` })
+		Arr.head(rows).pipe(
+			Option.flatMap(Arr.head),
+			Effect.fromOption,
+			Effect.mapError(() => NeedFailed.make({ need: "pg", message: `${sql} answered no row` }))
 		)
 	)
 
@@ -407,78 +408,71 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 			Effect.gen(function* () {
 				const scope = yield* Effect.scope
 				const platform = yield* Effect.context<Platform>()
-				const checkout = yield* Effect.cached(
-					Effect.mapError(Effect.provideContext(checkoutHere, platform), (failure) =>
+				const checkout = yield* checkoutHere.pipe(
+					Effect.provideContext(platform),
+					Effect.mapError((failure) =>
 						NeedFailed.make({ need: "the local cluster", message: failure.message })
-					)
+					),
+					Effect.cached
 				)
 				const clusterFailed = (failure: Readonly<{ message: string }>) =>
 					NeedFailed.make({ need: "the local cluster", message: failure.message })
-				const family = yield* Effect.cached(
-					Effect.flatMap(checkout, (at) =>
+				const family = yield* checkout.pipe(
+					Effect.flatMap((at) =>
 						Effect.mapBoth(homesHere, {
 							onFailure: clusterFailed,
 							onSuccess: (homes) => familyOf(spec.cluster, at, homes, testWorkers)
 						})
-					)
+					),
+					Effect.cached
 				)
-				const held = yield* Effect.cached(
-					Effect.flatMap(family, (reached) =>
-						Effect.mapError(
-							Scope.provide(Effect.provideContext(familyHeld(reached), platform), scope),
-							clusterFailed
+				const held = yield* family.pipe(
+					Effect.flatMap((reached) =>
+						familyHeld(reached).pipe(
+							Effect.provideContext(platform),
+							Scope.provide(scope),
+							Effect.mapError(clusterFailed)
 						)
-					)
+					),
+					Effect.cached
 				)
 				const brought = new Map<number, Deferred.Deferred<PgMember, NeedFailed>>()
 				const memberAt = (index: number): Effect.Effect<PgMember, NeedFailed> =>
-					asInfrastructure(
-						Effect.flatMap(held, (reached) => {
+					held.pipe(
+						Effect.flatMap((reached) => {
 							const at = index % memberNames(reached).length
 							return Option.match(Option.fromUndefinedOr(brought.get(at)), {
 								onSome: Deferred.await,
 								onNone: () => {
 									const bringing = Deferred.makeUnsafe<PgMember, NeedFailed>()
 									brought.set(at, bringing)
-									return Effect.andThen(
-										Deferred.into(
-											Effect.tap(
-												Effect.mapError(
-													Effect.provideContext(
-														memberBroughtUp(reached, at, unitSettler),
-														platform
-													),
-													clusterFailed
+									return memberBroughtUp(reached, at, unitSettler).pipe(
+										Effect.provideContext(platform),
+										Effect.mapError(clusterFailed),
+										Effect.tap((member) =>
+											Effect.andThen(
+												Effect.sync(() =>
+													guardServers({
+														addresses: serverAddressesOf(member),
+														holds: heldPathsOf(member)
+													})
 												),
-												(member) =>
-													Effect.andThen(
-														Effect.sync(() =>
-															guardServers({
-																addresses: serverAddressesOf(member),
-																holds: heldPathsOf(member)
-															})
-														),
-														Scope.provide(memberRegistered(member), scope)
-													)
-											),
-											bringing
+												Scope.provide(memberRegistered(member), scope)
+											)
 										),
-										Deferred.await(bringing)
+										Deferred.into(bringing),
+										Effect.andThen(Deferred.await(bringing))
 									)
 								}
 							})
-						})
+						}),
+						asInfrastructure
 					)
 				const running = Effect.flatMap(held, (reached) =>
-					Effect.mapError(
-						Effect.provideContext(
-							Scope.provide(
-								membersRunningAt(reached.cluster, reached.checkout, reached.homes),
-								scope
-							),
-							platform
-						),
-						clusterFailed
+					membersRunningAt(reached.cluster, reached.checkout, reached.homes).pipe(
+						Scope.provide(scope),
+						Effect.provideContext(platform),
+						Effect.mapError(clusterFailed)
 					)
 				)
 				const owners = new Map<string, Deferred.Deferred<Owner, NeedFailed>>()
@@ -508,9 +502,9 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 									onNone: () => {
 										const opened = Deferred.makeUnsafe<Owner, NeedFailed>()
 										owners.set(member.name, opened)
-										return Effect.andThen(
-											Deferred.into(openOwner(spec, member, scope, counts), opened),
-											Deferred.await(opened)
+										return openOwner(spec, member, scope, counts).pipe(
+											Deferred.into(opened),
+											Effect.andThen(Deferred.await(opened))
 										)
 									}
 								})
@@ -527,9 +521,15 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
  * lacks fails, naming it.
  */
 export const required = <I, S>(key: Context.Key<I, S>, why: string): Effect.Effect<S, NeedFailed> =>
-	Effect.flatMap(Effect.serviceOption(key), (found) =>
-		Effect.mapError(Effect.fromOption(found), () =>
-			NeedFailed.make({ need: key.key, message: `the run provides no ${key.key}: ${why}` })
+	key.pipe(
+		Effect.serviceOption,
+		Effect.flatMap((found) =>
+			found.pipe(
+				Effect.fromOption,
+				Effect.mapError(() =>
+					NeedFailed.make({ need: key.key, message: `the run provides no ${key.key}: ${why}` })
+				)
+			)
 		)
 	)
 

@@ -746,9 +746,11 @@ export const setOf = <E>(expected: ReadonlyArray<E>): Matcher<Iterable<E>> =>
 		`is not the set ${shown(expected)}`,
 		(actual) => {
 			const difference = deepBags(listOf(actual), expected)
-			const repeated = Option.orElse(
-				Option.map(difference.repeatedActual, (e) => [e, "actual"] as const),
-				() => Option.map(difference.repeatedExpected, (e) => [e, "expected"] as const)
+			const repeated = difference.repeatedActual.pipe(
+				Option.map((e) => [e, "actual"] as const),
+				Option.orElse(() =>
+					Option.map(difference.repeatedExpected, (e) => [e, "expected"] as const)
+				)
 			)
 			return Option.match(repeated, {
 				onSome: ([e, side]) =>

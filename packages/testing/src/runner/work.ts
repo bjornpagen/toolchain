@@ -69,7 +69,10 @@ const textOf = (path: string): Option.Option<string> => {
 /** A directory's entries, none when it cannot be read. */
 const entriesOf = (path: string): ReadonlyArray<string> => {
 	guardReadCounted()
-	return Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+	return Result.try(() => readdirSync(path)).pipe(
+		Result.getSuccess,
+		Option.getOrElse(() => [])
+	)
 }
 
 /** A process's stat fields, by number, as /proc states them; none for a process gone or a system without /proc. */
@@ -119,11 +122,9 @@ const SCHEDSTAT = {
  * a thread gone or a system without /proc.
  */
 const threadRanMillis = (pid: string, thread: string): number =>
-	Option.match(
-		Option.flatMap(textOf(`/proc/${pid}/task/${thread}/schedstat`), (text) =>
-			Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.ran)
-		),
-		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
+	textOf(`/proc/${pid}/task/${thread}/schedstat`).pipe(
+		Option.flatMap((text) => Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.ran)),
+		Option.match({ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli })
 	)
 
 /**
@@ -185,11 +186,9 @@ const ownRuntime = (): number => ranBy("self", ownRuntimeThreads())
  * none for a process gone or a system without /proc.
  */
 const queuedOf = (pid: string): number =>
-	Option.match(
-		Option.flatMap(textOf(`/proc/${pid}/schedstat`), (text) =>
-			Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.waited)
-		),
-		{ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli }
+	textOf(`/proc/${pid}/schedstat`).pipe(
+		Option.flatMap((text) => Arr.get(Str.split(" ")(Str.trim(text)), SCHEDSTAT.waited)),
+		Option.match({ onNone: () => 0, onSome: (nanos) => Number(nanos) / SCHEDSTAT.nanosPerMilli })
 	)
 
 /**
@@ -1202,8 +1201,9 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
 		runtime: () => 0,
 		effort: () => {
 			const cpu = threadUsageNow()
-			const descendants = kept(
-				Option.match(since(), { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
+			const descendants = since().pipe(
+				Option.match({ onNone: () => [], onSome: (at) => descendantsOf("self", at) }),
+				kept
 			)
 			return {
 				cpu: cpu.work + descendants.cpu,
@@ -1238,23 +1238,23 @@ export const processWork = (
 	const since = bootMillisNow()
 	const owner = Option.match(pid, { onNone: () => "unstarted", onSome: String })
 	const own = () =>
-		Option.match(
-			Option.flatMap(pid, (id) => statOf(String(id))),
-			{
+		pid.pipe(
+			Option.flatMap((id) => statOf(String(id))),
+			Option.match({
 				onNone: () => 0,
 				onSome: workOf
-			}
+			})
 		)
 	const kept = keptEffort()
 	const backends = keptBackends(since)
 	const helping = keptHelpers()
 	const read = (): Readonly<{ tree: ReadonlyArray<string>; helpers: ReadonlyArray<string> }> => {
-		const lineage = Option.getOrElse(
-			Option.zipWith(pid, since, (id, at) => lineageOf(String(id), at)),
-			(): Lineage => ({ descendants: [], helpers: [] })
+		const lineage = pid.pipe(
+			Option.zipWith(since, (id, at) => lineageOf(String(id), at)),
+			Option.getOrElse((): Lineage => ({ descendants: [], helpers: [] }))
 		)
 		return {
-			tree: [...Option.toArray(Option.map(pid, String)), ...lineage.descendants],
+			tree: [...pid.pipe(Option.map(String), Option.toArray), ...lineage.descendants],
 			helpers: [...lineage.helpers, ...helpersLive()]
 		}
 	}

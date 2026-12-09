@@ -154,7 +154,10 @@ export const lockManager = <S extends string>(): Driver<
 			Effect.gen(function* () {
 				const waitsFor = new Map(
 					Arr.flatMap(inFlight, (session) =>
-						Option.toArray(Option.map(holderOf(session), (holder) => [session, holder] as const))
+						holderOf(session).pipe(
+							Option.map((holder) => [session, holder] as const),
+							Option.toArray
+						)
 					)
 				)
 				for (const start of waitsFor.keys()) {

@@ -70,51 +70,50 @@ const outcomeOf = <B>(exit: Exit.Exit<B, IsolateFailed>): string =>
 	Exit.match(exit, {
 		onSuccess: (value) => `returned ${String(value)}`,
 		onFailure: (cause) =>
-			Option.match(Cause.findErrorOption(cause), {
-				onNone: () => "interrupted",
-				onSome: (error) =>
-					error.kind === "ended" ? "ended" : `threw ${Str.split(error.message, "\n")[0]}`
-			})
+			cause.pipe(
+				Cause.findErrorOption,
+				Option.match({
+					onNone: () => "interrupted",
+					onSome: (error) =>
+						error.kind === "ended" ? "ended" : `threw ${Str.split(error.message, "\n")[0]}`
+				})
+			)
 	})
 
 /** One run of `entry` with `value` in `isolate`, its outcome (outcomeOf). */
 const runOf = <A, B>(isolate: Isolate, entry: Isolated<A, B>, value: A) =>
-	Effect.map(Effect.exit(isolate.run(entry, value)), outcomeOf)
+	isolate.run(entry, value).pipe(Effect.exit, Effect.map(outcomeOf))
 
 /**
  * What the program does for `act`, in its unit's window, with the probes' isolate opened in a scope of its own (closed
  * before it returns), `here` the case's directory: each run's outcome.
  */
 export const driven = (act: Act, here: string): Promise<ReadonlyArray<string>> =>
-	Effect.runPromise(
-		Effect.scoped(
-			Effect.gen(function* () {
-				const isolate = yield* isolateOpened(probes.module)
-				switch (act) {
-					case "an entry reads a file's bytes":
-						return [yield* runOf(isolate, readsAFile, `${here}/data.txt`)]
-					case "an entry reads a file's status":
-						return [yield* runOf(isolate, statsAFile, `${here}/data.txt`)]
-					case "an entry counts its probes beside its worker's": {
-						const own = Array.from({ length: workersProbes }, () => new Probe())
-						const outcomes = [
-							yield* runOf(isolate, countsItsProbes, 3),
-							yield* runOf(isolate, countsItsProbes, 3)
-						]
-						return own.length === workersProbes ? outcomes : []
-					}
-					case "an entry throws":
-						return [yield* runOf(isolate, throws, "boom")]
-					case "an entry is interrupted, then another runs": {
-						const running = yield* Effect.forkChild(runOf(isolate, spins, null))
-						yield* Effect.yieldNow
-						const interrupted = yield* Fiber.interrupt(running).pipe(Effect.as("interrupted"))
-						return [interrupted, yield* runOf(isolate, answers, 1)]
-					}
-				}
-			})
-		)
-	)
+	Effect.gen(function* () {
+		const isolate = yield* isolateOpened(probes.module)
+		switch (act) {
+			case "an entry reads a file's bytes":
+				return [yield* runOf(isolate, readsAFile, `${here}/data.txt`)]
+			case "an entry reads a file's status":
+				return [yield* runOf(isolate, statsAFile, `${here}/data.txt`)]
+			case "an entry counts its probes beside its worker's": {
+				const own = Array.from({ length: workersProbes }, () => new Probe())
+				const outcomes = [
+					yield* runOf(isolate, countsItsProbes, 3),
+					yield* runOf(isolate, countsItsProbes, 3)
+				]
+				return own.length === workersProbes ? outcomes : []
+			}
+			case "an entry throws":
+				return [yield* runOf(isolate, throws, "boom")]
+			case "an entry is interrupted, then another runs": {
+				const running = yield* Effect.forkChild(runOf(isolate, spins, null))
+				yield* Effect.yieldNow
+				const interrupted = yield* Fiber.interrupt(running).pipe(Effect.as("interrupted"))
+				return [interrupted, yield* runOf(isolate, answers, 1)]
+			}
+		}
+	}).pipe(Effect.scoped, Effect.runPromise)
 
 /**
  * The program a case runs: the checkout's guard installed first, then one unit's window, `act` driven in it (driven,

@@ -102,7 +102,7 @@ const markedTemplate = (token: string) =>
 export const OpenedJson = Schema.fromJsonString(
 	Schema.Struct({
 		template: Schema.String,
-		built: Schema.Array(Schema.Array(Schema.NullOr(Schema.String))),
+		built: Schema.String.pipe(Schema.NullOr, Schema.Array, Schema.Array),
 		loaded: Schema.Int
 	})
 )
@@ -126,18 +126,13 @@ export const opensMarked = property.exhaust(finite(int(0, 1)), {
 				const token = yield* Config.String(MARK_TOKEN)
 				const file = yield* Config.String(MARK_FILE)
 				const ctx = yield* context
-				const opened = yield* Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const template = yield* markedTemplate(token).open
-							const clone = yield* template.clone
-							const built = yield* inDatabase(clone, "SELECT mark::text FROM public.marked", [])
-							const seen: Opened = { template: clone.template, built, loaded: mark }
-							return seen
-						})
-					),
-					ctx
-				)
+				const opened = yield* Effect.gen(function* () {
+					const template = yield* markedTemplate(token).open
+					const clone = yield* template.clone
+					const built = yield* inDatabase(clone, "SELECT mark::text FROM public.marked", [])
+					const seen: Opened = { template: clone.template, built, loaded: mark }
+					return seen
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 				const fs = yield* FileSystem.FileSystem
 				const text = yield* Schema.encodeEffect(OpenedJson)(opened)
 				yield* fs.writeFileString(file, text)

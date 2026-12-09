@@ -184,7 +184,7 @@ const kernelHere = (kernel: number): Effect.Effect<void> =>
 		const rounds: Effect.Effect<void> = Effect.suspend(() =>
 			process.cpuUsage(since).system >= kernel * 1000
 				? Effect.void
-				: Effect.andThen(Effect.andThen(Effect.sync(faultedRound), Effect.yieldNow), rounds)
+				: Effect.sync(faultedRound).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(rounds))
 		)
 		return rounds
 	})
@@ -230,7 +230,7 @@ export const loadedNeed = (loaded: Loaded): Need<void> => ({
 	key: `opening.fixtures.ts ${loaded.kernel ? "loaded" : "unloaded"}, ${loaded.spender}`,
 	budget: LOADED_BUDGET,
 	runNeeds: [],
-	open: Effect.as(Effect.andThen(kernelIn(loaded), spending(LOADED_WORK)), Effect.void)
+	open: kernelIn(loaded).pipe(Effect.andThen(spending(LOADED_WORK)), Effect.as(Effect.void))
 })
 
 /**
@@ -242,18 +242,11 @@ export const cacheOf = (stall: number) =>
 		const scope = yield* Scope.Scope
 		const platform = yield* Effect.context<NodeServices>()
 		const closures = yield* moduleClosureAt(process.cwd(), Option.none())
-		const context = Context.add(
-			Context.add(
-				Context.add(
-					Context.add(platform, WorkerIndex, { index: 0, workers: 1 }),
-					ModuleClosure,
-					closures
-				),
-				RunValues,
-				runValuesOf([])
-			),
-			Scope.Scope,
-			scope
+		const context = platform.pipe(
+			Context.add(WorkerIndex, { index: 0, workers: 1 }),
+			Context.add(ModuleClosure, closures),
+			Context.add(RunValues, runValuesOf([])),
+			Context.add(Scope.Scope, scope)
 		)
 		return needCacheOf(Effect.succeed(context), stall)
 	})

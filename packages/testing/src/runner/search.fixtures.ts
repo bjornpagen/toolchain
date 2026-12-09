@@ -313,10 +313,12 @@ export const shortlexBelow = (
 
 /** The values a token replays, when it reads and names a tape. */
 export const tokenValues = (token: string): Effect.Effect<Option.Option<ReadonlyArray<number>>> =>
-	Effect.map(
-		Effect.option(replayOf(token)),
-		Option.flatMap((replay) =>
-			replay.replayed.kind === "tape" ? Option.some(replay.replayed.values) : Option.none()
+	replayOf(token).pipe(
+		Effect.option,
+		Effect.map(
+			Option.flatMap((replay) =>
+				replay.replayed.kind === "tape" ? Option.some(replay.replayed.values) : Option.none()
+			)
 		)
 	)
 
@@ -767,10 +769,7 @@ export const failsAfter = (floor: number): Property => {
 
 /** The steering a token's case was drawn under, when the token reads. */
 export const tokenDrawn = (token: string): Effect.Effect<Option.Option<Drawn>> =>
-	Effect.map(
-		Effect.option(replayOf(token)),
-		Option.map((replay) => replay.replayed.drawn)
-	)
+	replayOf(token).pipe(Effect.option, Effect.map(Option.map((replay) => replay.replayed.drawn)))
 
 /** `count` copies of `value`. */
 export const copiesOf = <A>(value: A, count: number): ReadonlyArray<A> =>

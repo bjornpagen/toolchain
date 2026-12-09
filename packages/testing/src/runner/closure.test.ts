@@ -279,10 +279,11 @@ export const moduleClosureFollowsWhatItsPoolLoads = property.explore(changedWork
 					)
 				const wantBefore = yield* fresh(plain)
 				const wantAfter = yield* fresh(after)
-				const served = yield* Effect.transposeOption(
-					Option.map(changedModuleOf(changed), ({ path, text }) =>
+				const served = yield* changedModuleOf(changed).pipe(
+					Option.map(({ path, text }) =>
 						Effect.map(realPathOf(`${written}/${path}`), (target) => ({ target, text }))
-					)
+					),
+					Effect.transposeOption
 				)
 				const first = yield* moduleClosureAt(written, Option.none())
 				const mutant = yield* moduleClosureAt(written, served)
@@ -299,9 +300,9 @@ export const moduleClosureFollowsWhatItsPoolLoads = property.explore(changedWork
 				)
 				const wanted = (closures: typeof wantBefore) =>
 					Effect.forEach(roots, (root) =>
-						Effect.map(
-							Effect.fromOption(Option.fromUndefinedOr(closures.get(root))),
-							(held) => held.hash
+						Option.fromUndefinedOr(closures.get(root)).pipe(
+							Effect.fromOption,
+							Effect.map((held) => held.hash)
 						)
 					)
 				const before = yield* wanted(wantBefore)

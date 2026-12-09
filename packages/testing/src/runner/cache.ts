@@ -63,17 +63,20 @@ export const editOf = Effect.fn("editOf")(function* (file: string, own: string, 
 	const editedBytes = new TextEncoder().encode(mutated)
 	const content = yield* contentHashOf(ownBytes)
 	const edited = yield* contentHashOf(editedBytes)
-	const loads = yield* Effect.option(
-		Effect.transposeOption(
-			Option.map(repoPathOf(file), (path) =>
-				Effect.all([specifiersOf(path, content, ownBytes), specifiersOf(path, edited, editedBytes)])
-			)
-		)
+	const loads = yield* repoPathOf(file).pipe(
+		Option.map((path) =>
+			Effect.all([specifiersOf(path, content, ownBytes), specifiersOf(path, edited, editedBytes)])
+		),
+		Effect.transposeOption,
+		Effect.option
 	)
-	return Option.flatMap(Option.flatten(loads), ([before, after]) =>
-		Arr.every(after, (specifier) => Arr.contains(before, specifier))
-			? Option.some<Edit>({ file, content, mutated: edited })
-			: Option.none()
+	return loads.pipe(
+		Option.flatten,
+		Option.flatMap(([before, after]) =>
+			Arr.every(after, (specifier) => Arr.contains(before, specifier))
+				? Option.some<Edit>({ file, content, mutated: edited })
+				: Option.none()
+		)
 	)
 })
 
@@ -251,8 +254,9 @@ export const loadCacheAt = (
 	directory: string
 ): Effect.Effect<LoadCache, never, FileSystem.FileSystem | Digest.Digest> =>
 	passCacheAt((key: LoadKey) =>
-		Effect.flatMap(Effect.orDie(encodeLoadRecord(key)), (record) =>
-			placedOf(directory, key.module, record)
+		encodeLoadRecord(key).pipe(
+			Effect.orDie,
+			Effect.flatMap((record) => placedOf(directory, key.module, record))
 		)
 	)
 

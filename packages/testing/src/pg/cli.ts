@@ -52,11 +52,10 @@ const withFirstMember = <A, E, R>(
 	family: CheckoutFamily,
 	use: (member: PgMember) => Effect.Effect<A, E, R>
 ) =>
-	Effect.scoped(
-		Effect.flatMap(
-			Effect.flatMap(familyHeld(family), (held) => memberBroughtUp(held, 0, unitSettler)),
-			use
-		)
+	familyHeld(family).pipe(
+		Effect.flatMap((held) => memberBroughtUp(held, 0, unitSettler)),
+		Effect.flatMap(use),
+		Effect.scoped
 	)
 
 /** psql on the first member with this terminal's stdin, stdout and stderr, its exit status this command's. */
@@ -175,16 +174,19 @@ const widthText = regex("^[1-9][0-9]*$")
  * The width a settle unit was given (settleWidthVariable): none for a process no settle unit is, a person's or a
  * script's, and a defect for a variable that is no width, which only a broken starter writes.
  */
-const settleWidth: Effect.Effect<Option.Option<number>> = Effect.map(
-	Effect.orDie(Config.option(Config.String(settleWidthVariable))),
-	Option.map((text) => {
-		if (!widthText.test(text)) {
-			throw new Error(
-				`${settleWidthVariable}=${text} is no width: a whole number of workers it must be`
-			)
-		}
-		return Number(text)
-	})
+const settleWidth: Effect.Effect<Option.Option<number>> = Config.String(settleWidthVariable).pipe(
+	Config.option,
+	Effect.orDie,
+	Effect.map(
+		Option.map((text) => {
+			if (!widthText.test(text)) {
+				throw new Error(
+					`${settleWidthVariable}=${text} is no width: a whole number of workers it must be`
+				)
+			}
+			return Number(text)
+		})
+	)
 )
 
 /**
@@ -243,18 +245,17 @@ const commands = (
 				}
 			),
 		check: () =>
-			Effect.as(
-				Effect.scoped(
-					Effect.flatMap(membersRunningAt(cluster, checkout, homes), (members) =>
-						Console.log(
-							`as its spec states: ${Arr.join(
-								Arr.map(members, (member) => member.name),
-								", "
-							)}`
-						)
+			membersRunningAt(cluster, checkout, homes).pipe(
+				Effect.flatMap((members) =>
+					Console.log(
+						`as its spec states: ${Arr.join(
+							Arr.map(members, (member) => member.name),
+							", "
+						)}`
 					)
 				),
-				0
+				Effect.scoped,
+				Effect.as(0)
 			),
 		psql: (args) => Effect.flatMap(reached, (family) => interactive(family, "owner", args)),
 		admin: (args) => Effect.flatMap(reached, (family) => interactive(family, "admin", args)),
@@ -277,12 +278,12 @@ const main = Effect.gen(function* () {
 	const checkout = yield* checkoutHere
 	const homes = yield* homesHere
 	const all = commands(cluster, checkout, homes)
-	return yield* Option.match(
-		Option.flatMap(Option.fromUndefinedOr(name), (named) => Option.fromUndefinedOr(all[named])),
-		{
+	return yield* Option.fromUndefinedOr(name).pipe(
+		Option.flatMap((named) => Option.fromUndefinedOr(all[named])),
+		Option.match({
 			onNone: () => Effect.as(Console.error(usage), 2),
 			onSome: (command) => command(args)
-		}
+		})
 	)
 })
 

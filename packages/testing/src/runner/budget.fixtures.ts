@@ -122,11 +122,9 @@ const runCommand = [
 
 /** The record a run in `directory`'s consumer left in its cache, what it says it spent. */
 const recordIn = (directory: string) =>
-	Effect.flatMap(
-		Effect.flatMap(FileSystem.FileSystem, (fs) =>
-			fs.readFileString(`${directory}/cache/toolchain-test/runs/last.json`)
-		),
-		Schema.decodeEffect(Recorded)
+	FileSystem.FileSystem.pipe(
+		Effect.flatMap((fs) => fs.readFileString(`${directory}/cache/toolchain-test/runs/last.json`)),
+		Effect.flatMap(Schema.decodeEffect(Recorded))
 	)
 
 /**

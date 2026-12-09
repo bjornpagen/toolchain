@@ -139,7 +139,7 @@ const liveSleepUntil = (moment: number): Effect.Effect<void> =>
 	Effect.flatMap(liveMillis, (now) =>
 		now >= moment
 			? Effect.void
-			: Effect.andThen(liveSleep(Duration.millis(moment - now)), liveSleepUntil(moment))
+			: Duration.millis(moment - now).pipe(liveSleep, Effect.andThen(liveSleepUntil(moment)))
 	)
 
 /**
@@ -151,18 +151,18 @@ export const HUNG_CLEANUP_GRACE = Duration.seconds(hungCleanupGraceSeconds)
 
 /** Interrupts a fiber without waiting for its cleanup: its caller keeps the fiber and awaits it later. */
 export const abandon = <A, E>(running: Fiber.Fiber<A, E>): Effect.Effect<void> =>
-	Effect.asVoid(Effect.forkDetach(Fiber.interrupt(running)))
+	running.pipe(Fiber.interrupt, Effect.forkDetach, Effect.asVoid)
 
 /** Waits for an interrupted fiber's cleanup for HUNG_CLEANUP_GRACE at most: the fiber's keeper awaits the rest. */
 export const awaitWithinGrace = <A, E>(running: Fiber.Fiber<A, E>): Effect.Effect<void> =>
-	Effect.raceFirst(Effect.asVoid(Fiber.await(running)), liveSleep(HUNG_CLEANUP_GRACE))
+	running.pipe(Fiber.await, Effect.asVoid, Effect.raceFirst(liveSleep(HUNG_CLEANUP_GRACE)))
 
 /**
  * Interrupts a hung fiber and waits until its cleanup has ended, however long that takes: no cleanup outlives the guard
  * that stopped it, and one that never ends holds the guard, which the gate's progress watch then names.
  */
 export const stopHung = <A, E>(running: Fiber.Fiber<A, E>): Effect.Effect<void> =>
-	Effect.asVoid(Fiber.interrupt(running))
+	running.pipe(Fiber.interrupt, Effect.asVoid)
 
 /**
  * @formatConstant the watchdog's shared memory, its slots and their offsets
@@ -799,9 +799,9 @@ export const cpuSpent = (
 	Effect.flatMap(meter, (spent) =>
 		spent >= budget
 			? Effect.void
-			: Effect.andThen(
-					liveSleep(Duration.millis(Math.max((budget - spent) / cpus, TICK_MILLIS))),
-					cpuSpent(meter, budget, cpus)
+			: Duration.millis(Math.max((budget - spent) / cpus, TICK_MILLIS)).pipe(
+					liveSleep,
+					Effect.andThen(cpuSpent(meter, budget, cpus))
 				)
 	)
 
@@ -866,9 +866,9 @@ export const waitingOn =
  */
 export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> => {
 	const watch = (window: Reading, readAt: number): Effect.Effect<Overrun> =>
-		Effect.flatMap(
-			Effect.andThen(liveSleepUntil(readAt), Effect.andThen(work.refresh, liveMillis)),
-			(wall) => {
+		liveSleepUntil(readAt).pipe(
+			Effect.andThen(Effect.andThen(work.refresh, liveMillis)),
+			Effect.flatMap((wall) => {
 				const standing = standingOf({
 					began: work.began,
 					window,
@@ -878,7 +878,7 @@ export const overrun = (work: TreeWork, bound: Bound): Effect.Effect<Overrun> =>
 				return standing.kind === "working"
 					? watch(standing.window, standing.readAgainAt)
 					: Effect.succeed(standing)
-			}
+			})
 		)
 	return Effect.flatMap(firstWindowOf(work), (window) =>
 		watch(window, work.began.wall + Math.min(bound.cpu, bound.stall))
@@ -1007,11 +1007,14 @@ export const withinBound = <A, E, R>(
 ): Effect.Effect<Result.Result<A, Overran>, E, R> =>
 	Effect.flatMap(Effect.tracer, (inner) => {
 		const spans = spansOpenOver(inner)
-		return Effect.raceFirst(
-			Effect.map(Effect.withTracer(effect, spans.tracer), (outcome) => Result.succeed(outcome)),
-			Effect.map(
-				Effect.flatMap(ownWorkNow, (work) => overrun(work, bound)),
-				(ran) => Result.fail({ overrun: ran, within: spans.innermost() })
+		return effect.pipe(
+			Effect.withTracer(spans.tracer),
+			Effect.map((outcome) => Result.succeed(outcome)),
+			Effect.raceFirst(
+				ownWorkNow.pipe(
+					Effect.flatMap((work) => overrun(work, bound)),
+					Effect.map((ran) => Result.fail({ overrun: ran, within: spans.innermost() }))
+				)
 			)
 		)
 	})

@@ -119,7 +119,7 @@ export const cpuFactsAt = (root: string): CpuFacts => {
 
 /** A variable of this process's environment, if it is set. */
 const variable = (name: string): Option.Option<string> =>
-	Effect.runSync(Effect.orDie(Config.option(Config.String(name))))
+	Config.String(name).pipe(Config.option, Effect.orDie, Effect.runSync)
 
 /**
  * The tasks turbo executes at once when its configuration names no concurrency: turbo's default.
@@ -172,7 +172,7 @@ export const configuredConcurrency = (): string => {
 		.execFileSync("turbo", ["config"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
 	return Option.getOrElse(
 		Option.fromNullishOr(
-			Effect.runSync(Effect.orDie(Schema.decodeEffect(TurboConfig)(reported))).concurrency
+			Schema.decodeEffect(TurboConfig)(reported).pipe(Effect.orDie, Effect.runSync).concurrency
 		),
 		() => `${TURBO_DEFAULT_CONCURRENCY}`
 	)

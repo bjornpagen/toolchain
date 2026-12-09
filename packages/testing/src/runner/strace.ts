@@ -98,8 +98,8 @@ const bodyOf = (
 	line: string,
 	carried: Readonly<{ pending: Map<string, string> }>
 ): string | undefined =>
-	Option.getOrUndefined(
-		Option.flatMap(Str.indexOf(" ")(line), (space) => {
+	Str.indexOf(" ")(line).pipe(
+		Option.flatMap((space) => {
 			const pid = Str.slice(0, space)(line)
 			const rest = Str.slice(space + 1)(line)
 			if (Str.endsWith(UNFINISHED_TAIL)(rest)) {
@@ -122,7 +122,8 @@ const bodyOf = (
 					? Option.none()
 					: Option.some(`${first}${Str.slice(end + RESUMED_TAIL.length)(rest)}`)
 			})
-		})
+		}),
+		Option.getOrUndefined
 	)
 
 /**

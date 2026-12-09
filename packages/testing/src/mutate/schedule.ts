@@ -99,8 +99,8 @@ const stageOn = <E, L>(
 	workers: Width,
 	stage: Stage<E, L>
 ): Effect.Effect<TrialVerdict<L>, E> =>
-	Effect.scoped(
-		Effect.flatMap(stage.image, (image) =>
+	stage.image.pipe(
+		Effect.flatMap((image) =>
 			pool.lease(image, workers, servesOf(stage.properties)).pipe(
 				Effect.flatMap((evaluator) => firstRed(run, evaluator, stage.label, stage.properties)),
 				Effect.catchIf(Schema.is(Unstarted), (unstarted): Effect.Effect<TrialVerdict<L>> =>
@@ -112,7 +112,8 @@ const stageOn = <E, L>(
 					})
 				)
 			)
-		)
+		),
+		Effect.scoped
 	)
 
 /** A trial's stages run in order by `staged`, until one goes red. */

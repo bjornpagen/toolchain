@@ -286,24 +286,26 @@ const libraryResolved = (checkout: string) =>
 		const found = yield* Effect.forEach(LIBRARY, (name) =>
 			Effect.gen(function* () {
 				const manifest = `${checkout}/packages/${name}/package.json`
-				const named = yield* Effect.orDie(
-					Effect.flatMap(fs.readFileString(manifest), decodeManifest)
-				)
+				const named = yield* fs
+					.readFileString(manifest)
+					.pipe(Effect.flatMap(decodeManifest), Effect.orDie)
 				return yield* Effect.forEach(
 					Arr.dedupe([...Rec.keys(named.dependencies), ...Rec.keys(named.peerDependencies)]),
 					(dependency) =>
-						Effect.map(
-							Effect.option(
-								Effect.try({
-									try: () => findPackageJSON(dependency, manifest),
-									catch: () => "no package by the name" as const
-								})
-							),
-							(held) =>
-								Option.map(
-									Option.flatMap(held, Option.fromUndefinedOr),
-									(at) => [dependency, Arr.join(Arr.initNonEmpty(Str.split("/")(at)), "/")] as const
+						Effect.try({
+							try: () => findPackageJSON(dependency, manifest),
+							catch: () => "no package by the name" as const
+						}).pipe(
+							Effect.option,
+							Effect.map((held) =>
+								held.pipe(
+									Option.flatMap(Option.fromUndefinedOr),
+									Option.map(
+										(at) =>
+											[dependency, Arr.join(Arr.initNonEmpty(Str.split("/")(at)), "/")] as const
+									)
 								)
+							)
 						)
 				)
 			})
@@ -378,22 +380,21 @@ export const ran = Effect.fn("ran")(function* (
 	env: Readonly<Record<string, string>>
 ) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	return yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make(command, args, { cwd, stdin: "ignore", extendEnv: true, env })
-			),
-			(handle) =>
+	return yield* spawner
+		.spawn(ChildProcess.make(command, args, { cwd, stdin: "ignore", extendEnv: true, env }))
+		.pipe(
+			Effect.flatMap((handle) =>
 				Effect.all(
 					[
 						handle.exitCode,
-						Stream.mkString(Stream.decodeText(handle.stdout)),
-						Stream.mkString(Stream.decodeText(handle.stderr))
+						handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+						handle.stderr.pipe(Stream.decodeText, Stream.mkString)
 					],
 					{ concurrency: "unbounded" }
 				)
+			),
+			Effect.scoped
 		)
-	)
 })
 
 /** The load hook toolchain-test.sh imports first, so Node strips the types of the library's files under node_modules. */
@@ -424,8 +425,10 @@ export const consumerRun = Effect.fn("consumerRun")(function* (directory: string
 		}
 	)
 	const lines = Arr.filter(Str.split("\n")(stdout), Str.isNonEmpty)
-	const summary = yield* Effect.option(
-		Effect.flatMap(Effect.fromOption(Arr.last(lines)), decodeSummary)
+	const summary = yield* Arr.last(lines).pipe(
+		Effect.fromOption,
+		Effect.flatMap(decodeSummary),
+		Effect.option
 	)
 	const exists = yield* fs.exists(cache)
 	const records = exists ? yield* recordsUnder(cache) : 0

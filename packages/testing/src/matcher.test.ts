@@ -181,8 +181,9 @@ export const setOfIsEqualityOfSets = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/matcher.ts",
-				original: "const repeated = Option.orElse(",
-				replacement: "const repeated = Option.none()\n\t\t\tconst unread = Option.orElse(",
+				original: "const repeated = difference.repeatedActual.pipe(",
+				replacement:
+					"const repeated = Option.none()\n\t\t\tconst unread = difference.repeatedActual.pipe(",
 				why: "A side that repeats an element is read as the multiset it is, so [1, 1] and [1, 1] are taken for one set."
 			}
 		]

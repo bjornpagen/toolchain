@@ -134,12 +134,12 @@ const structuralEdit = (
 			return { values, length: values.length }
 		}
 		default: {
-			const spliced = Option.match(
-				Option.flatMap(donor, (other) => donorSpan(other, tape.spanLabel[span] ?? "", words)),
-				{
+			const spliced = donor.pipe(
+				Option.flatMap((other) => donorSpan(other, tape.spanLabel[span] ?? "", words)),
+				Option.match({
 					onNone: () => values,
 					onSome: (inserted) => replacedRun(values, start, end, inserted)
-				}
+				})
 			)
 			return { values: spliced, length: spliced.length }
 		}

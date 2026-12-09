@@ -68,9 +68,9 @@ export const aProcessThatAskedAMembersCarriersEndsWithItsWorkOnceItsRegistration
 				Effect.scoped(
 					Effect.gen(function* () {
 						const ctx = yield* context
-						const member = yield* Effect.provideContext(
-							Effect.flatMap(PgCluster, (cluster) => cluster.memberAt(0)),
-							ctx
+						const member = yield* PgCluster.pipe(
+							Effect.flatMap((cluster) => cluster.memberAt(0)),
+							Effect.provideContext(ctx)
 						)
 						const dir = yield* checkout
 						const searchPath = yield* Effect.orDie(Config.String("PATH"))

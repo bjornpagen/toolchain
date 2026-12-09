@@ -167,18 +167,18 @@ export const runsAtOnce = (directory: string, library: string) =>
 				)
 			}
 			const runOf = (name: string) =>
-				Effect.andThen(
-					Effect.orDie(
-						unitIn(
-							consumer,
-							{ ...state, XDG_CACHE_HOME: `${directory}/cache-${name}` },
-							"runner/cli-entry.ts",
-							["run", `test/${name}.test.ts`]
+				unitIn(
+					consumer,
+					{ ...state, XDG_CACHE_HOME: `${directory}/cache-${name}` },
+					"runner/cli-entry.ts",
+					["run", `test/${name}.test.ts`]
+				).pipe(
+					Effect.orDie,
+					Effect.andThen(
+						Effect.flatMap(
+							fs.readFileString(`${directory}/cache-${name}/toolchain-test/runs/last.json`),
+							Schema.decodeEffect(Recorded)
 						)
-					),
-					Effect.flatMap(
-						fs.readFileString(`${directory}/cache-${name}/toolchain-test/runs/last.json`),
-						Schema.decodeEffect(Recorded)
 					)
 				)
 			const [heavy, light] = yield* Effect.all([runOf("heavy"), runOf("light")], {

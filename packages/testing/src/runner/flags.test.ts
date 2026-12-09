@@ -40,7 +40,10 @@ export const flagsFromTheStatedConfig = property.exhaust(statings, {
 						return
 					case "broken":
 						assert.deepEqual(
-							Option.map(Result.getFailure(flags), (failed) => failed.path),
+							flags.pipe(
+								Result.getFailure,
+								Option.map((failed) => failed.path)
+							),
 							Option.some("test.config.ts")
 						)
 				}

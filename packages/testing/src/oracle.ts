@@ -67,9 +67,11 @@ export const set = <A>(item: Equivalence<A>): Equivalence<ReadonlyArray<A>> => (
 		const difference = bagDifference(item.hash, (one: A, other: A) =>
 			Option.isNone(item.diff(one, other))
 		)(left, right)
-		const repeated = Option.orElse(
-			Option.map(difference.repeatedActual, (value) => ["left", value] as const),
-			() => Option.map(difference.repeatedExpected, (value) => ["right", value] as const)
+		const repeated = difference.repeatedActual.pipe(
+			Option.map((value) => ["left", value] as const),
+			Option.orElse(() =>
+				Option.map(difference.repeatedExpected, (value) => ["right", value] as const)
+			)
 		)
 		const described = (tallies: typeof difference.extra) =>
 			`[${Arr.join(

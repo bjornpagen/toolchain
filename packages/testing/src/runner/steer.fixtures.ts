@@ -245,7 +245,7 @@ export const turnsOf = (
 						const noted = shape.reaching && drawnCase.value === 0 && Option.isSome(drawnCase.aim)
 						seen.push({ aim: drawnCase.aim, noted })
 						if (noted) {
-							c.noteAll(Arr.map(Option.toArray(drawnCase.aim), requirementAt))
+							c.noteAll(drawnCase.aim.pipe(Option.toArray, Arr.map(requirementAt)))
 						}
 					}),
 				oracle: { kind: "specification", name: "what each case was aimed at" },

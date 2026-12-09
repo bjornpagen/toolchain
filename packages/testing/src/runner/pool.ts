@@ -761,18 +761,20 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							worker.retiring = Arr.drop(worker.retiring, 1)
 							send(worker, { kind: "retire", property: retiring.property })
 							const work = yield* watchedWork(worker)
-							const silence = yield* Effect.forkIn(
-								Effect.flatMap(
-									overrun(work, graced(evaluationBound(retiring.again, spec.bounding))),
-									(verdict) =>
-										Queue.offer(events, {
-											kind: "silent",
-											worker,
-											watched: { kind: "rerun", property: retiring.property },
-											overrun: verdict
-										})
-								).pipe(Effect.asVoid),
-								scope
+							const silence = yield* overrun(
+								work,
+								graced(evaluationBound(retiring.again, spec.bounding))
+							).pipe(
+								Effect.flatMap((verdict) =>
+									Queue.offer(events, {
+										kind: "silent",
+										worker,
+										watched: { kind: "rerun", property: retiring.property },
+										overrun: verdict
+									})
+								),
+								Effect.asVoid,
+								Effect.forkIn(scope)
 							)
 							worker.rerunning = Option.some({ retiring, silence })
 						})
@@ -1035,18 +1037,20 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					return
 				}
 				const work = yield* watchedWork(worker)
-				const silence = yield* Effect.forkIn(
-					Effect.flatMap(
-						overrun(work, graced(boundOf(unit.value, phase, spec.stall, spec.bounding))),
-						(verdict) =>
-							Queue.offer(events, {
-								kind: "silent",
-								worker,
-								watched: { kind: "unit", unit: id, phase },
-								overrun: verdict
-							})
-					).pipe(Effect.asVoid),
-					scope
+				const silence = yield* overrun(
+					work,
+					graced(boundOf(unit.value, phase, spec.stall, spec.bounding))
+				).pipe(
+					Effect.flatMap((verdict) =>
+						Queue.offer(events, {
+							kind: "silent",
+							worker,
+							watched: { kind: "unit", unit: id, phase },
+							overrun: verdict
+						})
+					),
+					Effect.asVoid,
+					Effect.forkIn(scope)
 				)
 				worker.running = Option.some({ unit: unit.value, phase, silence })
 			})
@@ -1097,14 +1101,13 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				const worker = event.worker
 				switch (event.kind) {
 					case "forked": {
-						const judge = yield* Effect.forkIn(
-							Effect.flatMap(
-								Effect.flatMap(watchedWork(worker), (work) =>
-									overrun(work, graced(loadBoundOf(spec.stall)))
-								),
-								(verdict) => Queue.offer(events, { kind: "unready", worker, overrun: verdict })
-							).pipe(Effect.asVoid),
-							scope
+						const judge = yield* watchedWork(worker).pipe(
+							Effect.flatMap((work) => overrun(work, graced(loadBoundOf(spec.stall)))),
+							Effect.flatMap((verdict) =>
+								Queue.offer(events, { kind: "unready", worker, overrun: verdict })
+							),
+							Effect.asVoid,
+							Effect.forkIn(scope)
 						)
 						worker.starting = Option.some(judge)
 						return
@@ -1324,8 +1327,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							}
 							case "closure": {
 								const module = received.module
-								yield* Effect.forkIn(
-									Effect.flatMap(Effect.result(closures.hashOf(module)), (hashed) =>
+								yield* closures.hashOf(module).pipe(
+									Effect.result,
+									Effect.flatMap((hashed) =>
 										Effect.sync(() => {
 											send(worker, {
 												kind: "closure",
@@ -1337,7 +1341,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 											})
 										})
 									),
-									scope
+									Effect.forkIn(scope)
 								)
 								return
 							}
@@ -1354,13 +1358,12 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}
 			})
 
-		yield* Effect.forkIn(
-			Effect.forever(
-				Effect.flatMap(Queue.take(events), (event) =>
-					Effect.andThen(handle(event), Effect.forEach(workers, rerunNext, { discard: true }))
-				)
+		yield* Queue.take(events).pipe(
+			Effect.flatMap((event) =>
+				Effect.andThen(handle(event), Effect.forEach(workers, rerunNext, { discard: true }))
 			),
-			scope
+			Effect.forever,
+			Effect.forkIn(scope)
 		)
 		/**
 		 * A worker's close as the pool's own close makes it: the worker disconnected and waited for, as it exits on its own
@@ -1382,12 +1385,13 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						worker.child.disconnect()
 					}
 				}),
-				Effect.flatMap(
-					Effect.flatMap(watchedWork(worker), (work) => overrun(work, loadBoundOf(spec.stall))),
-					(verdict) =>
+				watchedWork(worker).pipe(
+					Effect.flatMap((work) => overrun(work, loadBoundOf(spec.stall))),
+					Effect.flatMap((verdict) =>
 						Console.error(
 							`toolchain-test: worker ${String(worker.index)} did not end as its pool closed, its close stalled, so it is ended: ${overrunText(verdict)}; what it last wrote:\n${worker.output}`
 						)
+					)
 				)
 			)
 		yield* Effect.addFinalizer(() =>

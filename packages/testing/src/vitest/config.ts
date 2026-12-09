@@ -75,8 +75,12 @@ export type TestConfig = Readonly<{
  * gate's progress watch to see; testing/no-wall-clock-verdict refuses a finite one in any Vitest configuration.
  */
 export const defineTestConfig = (config: TestConfig) => {
-	refuseWorkerlessOverride(Effect.runSync(Config.option(Config.String(MAX_WORKERS_VARIABLE))))
-	const covered = Option.isSome(Effect.runSync(Config.option(Config.String("NODE_V8_COVERAGE"))))
+	Config.String(MAX_WORKERS_VARIABLE).pipe(Config.option, Effect.runSync, refuseWorkerlessOverride)
+	const covered = Config.String("NODE_V8_COVERAGE").pipe(
+		Config.option,
+		Effect.runSync,
+		Option.isSome
+	)
 	const uncoveredSetup = covered ? [SEARCHES_SETUP] : [COMPILE_CACHE_SETUP, SEARCHES_SETUP]
 	/** The default project leaves out every file the small-stack project runs: a file runs on exactly one stack. */
 	const smallStackOnly = Arr.filterMap(config.smallStack, (glob) =>

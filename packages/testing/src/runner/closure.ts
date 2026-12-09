@@ -127,8 +127,9 @@ export type Files = Readonly<{
 export const repoPathOf = (text: string): Option.Option<RepoPath> =>
 	Str.startsWith("/")(text)
 		? Option.none()
-		: Option.map(Option.filter(segmentsOf("", text), Arr.isReadonlyArrayNonEmpty), (segments) =>
-				RepoPath(Arr.join(segments, "/"))
+		: segmentsOf("", text).pipe(
+				Option.filter(Arr.isReadonlyArrayNonEmpty),
+				Option.map((segments) => RepoPath(Arr.join(segments, "/")))
 			)
 
 /** The segments of `relative` read from the directory `directory` ("" for the root), or none above the root. */
@@ -154,9 +155,9 @@ const segmentsOf = (directory: string, relative: string): Option.Option<Readonly
 const fileUnder = (directory: string, relative: string): Option.Option<RepoPath> =>
 	Str.startsWith("/")(relative)
 		? Option.none()
-		: Option.map(
-				Option.filter(segmentsOf(directory, relative), Arr.isReadonlyArrayNonEmpty),
-				(segments) => RepoPath(Arr.join(segments, "/"))
+		: segmentsOf(directory, relative).pipe(
+				Option.filter(Arr.isReadonlyArrayNonEmpty),
+				Option.map((segments) => RepoPath(Arr.join(segments, "/")))
 			)
 
 /** The directory `relative` names from `directory`, or none when it is absolute or leaves the repository. */
@@ -368,31 +369,28 @@ const manifestOf = (
 	path: RepoPath,
 	bytes: Uint8Array
 ): Effect.Effect<Manifest, ManifestMalformed> =>
-	Effect.flatMap(
-		Effect.mapError(decodeManifestJson(new TextDecoder().decode(bytes)), (issue) =>
-			ManifestMalformed.make({ path, detail: issue.message })
-		),
-		(json) =>
-			Effect.fromResult(
-				Result.mapBoth(
-					Result.all({
-						imports: json.imports === undefined ? Result.succeed([]) : importsOf(json.imports),
-						exports:
-							json.exports === undefined
-								? Result.succeed(Option.none())
-								: Result.map(exportsOf(json.exports), Option.some)
-					}),
-					{
-						onFailure: (detail) => ManifestMalformed.make({ path, detail }),
-						onSuccess: ({ imports, exports }): Manifest => ({
-							name: Option.fromUndefinedOr(json.name),
-							main: Option.fromUndefinedOr(json.main),
-							imports,
-							exports
-						})
-					}
-				)
+	decodeManifestJson(new TextDecoder().decode(bytes)).pipe(
+		Effect.mapError((issue) => ManifestMalformed.make({ path, detail: issue.message })),
+		Effect.flatMap((json) =>
+			Result.all({
+				imports: json.imports === undefined ? Result.succeed([]) : importsOf(json.imports),
+				exports:
+					json.exports === undefined
+						? Result.succeed(Option.none())
+						: Result.map(exportsOf(json.exports), Option.some)
+			}).pipe(
+				Result.mapBoth({
+					onFailure: (detail) => ManifestMalformed.make({ path, detail }),
+					onSuccess: ({ imports, exports }): Manifest => ({
+						name: Option.fromUndefinedOr(json.name),
+						main: Option.fromUndefinedOr(json.main),
+						imports,
+						exports
+					})
+				}),
+				Effect.fromResult
 			)
+		)
 	)
 
 /** How a key matched an `imports` or `exports` map: its target, and what a pattern's `*` stood for. */
@@ -412,12 +410,9 @@ const BEST_PATTERN_FIRST = Order.combine(
  * best pattern key of one `*` whose prefix and suffix surround it.
  */
 const matchOf = (entries: ReadonlyArray<Entry>, wanted: string): Option.Option<Match> =>
-	Option.orElse(
-		Option.map(
-			Arr.findFirst(entries, ([key]) => key === wanted && !Str.includes("*")(key)),
-			([, target]): Match => ({ target, star: Option.none() })
-		),
-		() =>
+	Arr.findFirst(entries, ([key]) => key === wanted && !Str.includes("*")(key)).pipe(
+		Option.map(([, target]): Match => ({ target, star: Option.none() })),
+		Option.orElse(() =>
 			Arr.head(
 				Arr.sort(
 					Arr.filterMap(entries, ([key, target]) => {
@@ -442,6 +437,7 @@ const matchOf = (entries: ReadonlyArray<Entry>, wanted: string): Option.Option<M
 					BEST_PATTERN_FIRST
 				)
 			)
+		)
 	)
 
 /** What a target gives under the active conditions: a path, an exclusion (null), or nothing that matched. */
@@ -903,50 +899,52 @@ export const walkOf = Effect.fn("walkOf")(function* (input: ClosureInput) {
 			onNone: () => {
 				const path = RepoPath(directory === "" ? "package.json" : `${directory}/package.json`)
 				return Effect.flatMap(read(path), (bytes) =>
-					Effect.tap(
-						Effect.transposeOption(Option.map(bytes, (found) => manifestOf(path, found))),
-						(manifest) =>
+					bytes.pipe(
+						Option.map((found) => manifestOf(path, found)),
+						Effect.transposeOption,
+						Effect.tap((manifest) =>
 							Effect.sync(() => {
 								manifests.set(directory, manifest)
 							})
+						)
 					)
 				)
 			}
 		})
-	const workspace = new Map<string, string>()
-	for (const importer of lock.importers) {
-		const manifest = yield* manifestAt(importer.directory)
-		Option.map(
-			Option.flatMap(manifest, (found) => found.name),
-			(name) => {
-				workspace.set(name, importer.directory)
-			}
+	const named = yield* Effect.forEach(lock.importers, (importer) =>
+		manifestAt(importer.directory).pipe(
+			Effect.map((manifest: Option.Option<Manifest>) =>
+				manifest.pipe(
+					Option.flatMap((found) => found.name),
+					Option.map((name): readonly [string, string] => [name, importer.directory])
+				)
+			)
 		)
-	}
+	)
+	const workspace = new Map(Arr.getSomes(named))
 	const identities = new Map<PackageKey, string>()
 	const identityOf = (key: PackageKey): Effect.Effect<string, PackageUnlocked, Digest.Digest> =>
 		Option.match(Option.fromUndefinedOr(identities.get(key)), {
 			onSome: Effect.succeed,
 			onNone: () =>
-				Effect.flatMap(
-					Effect.flatMap(
-						Effect.mapError(Effect.fromResult(lockClosureOf(lock, key)), (missing) =>
-							PackageUnlocked.make({ key: missing })
-						),
-						(closure) =>
-							Effect.forEach(closure, (reached) =>
-								Option.match(Option.fromUndefinedOr(lock.resolutions.get(baseKeyOf(reached))), {
-									onNone: () => Effect.fail(PackageUnlocked.make({ key: reached })),
-									onSome: (resolution) => Effect.succeed(`${reached} ${resolution}`)
-								})
-							)
+				lockClosureOf(lock, key).pipe(
+					Effect.fromResult,
+					Effect.mapError((missing) => PackageUnlocked.make({ key: missing })),
+					Effect.flatMap((closure) =>
+						Effect.forEach(closure, (reached) =>
+							Option.match(Option.fromUndefinedOr(lock.resolutions.get(baseKeyOf(reached))), {
+								onNone: () => Effect.fail(PackageUnlocked.make({ key: reached })),
+								onSome: (resolution) => Effect.succeed(`${reached} ${resolution}`)
+							})
+						)
 					),
-					(lines) =>
+					Effect.flatMap((lines) =>
 						Effect.tap(linesHashOf(lines), (identity) =>
 							Effect.sync(() => {
 								identities.set(key, identity)
 							})
 						)
+					)
 				)
 		})
 	const scopeOf = (
@@ -1144,11 +1142,11 @@ export const walkOf = Effect.fn("walkOf")(function* (input: ClosureInput) {
 		}
 		if (Str.startsWith("#")(specifier)) {
 			return Effect.flatMap(scopeOf(directory), (scope) =>
-				Option.match(
-					Option.flatMap(scope, ({ directory: at, manifest }) =>
+				scope.pipe(
+					Option.flatMap(({ directory: at, manifest }) =>
 						Option.map(matchOf(manifest.imports, specifier), (match) => ({ at, match }))
 					),
-					{
+					Option.match({
 						onNone: () => unresolved(module, specifier, "its package's imports map no such key"),
 						onSome: ({ at, match }) => {
 							const resolution = resolvedTarget(match.target, match.star, active)
@@ -1163,7 +1161,7 @@ export const walkOf = Effect.fn("walkOf")(function* (input: ClosureInput) {
 							}
 							return bare(module, resolution.path, at)
 						}
-					}
+					})
 				)
 			)
 		}

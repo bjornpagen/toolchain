@@ -114,14 +114,11 @@ export const treeWritten = (tree: Tree) =>
 		const fs = yield* FileSystem.FileSystem
 		const root = yield* Effect.orDie(fs.makeTempDirectoryScoped({ prefix: "toolchain-cpus-" }))
 		const written = (file: string, text: string) =>
-			Effect.orDie(
-				Effect.andThen(
-					fs.makeDirectory(process.getBuiltinModule("node:path").dirname(file), {
-						recursive: true
-					}),
-					fs.writeFileString(file, text)
-				)
-			)
+			fs
+				.makeDirectory(process.getBuiltinModule("node:path").dirname(file), {
+					recursive: true
+				})
+				.pipe(Effect.andThen(fs.writeFileString(file, text)), Effect.orDie)
 		yield* written(
 			`${root}/proc/self/status`,
 			`Name:\tnode\nCpus_allowed:\tffffffff,ffffffff\nCpus_allowed_list:\t${affinityList(tree)}\nMems_allowed_list:\t0\n`

@@ -130,9 +130,8 @@ export const familiesClaimApart = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/pg/family.ts",
-				original:
-					"\t\t\t\t(text) => (Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>())\n",
-				replacement: "\t\t\t\t(text) => Option.some(Number(file))\n",
+				original: "Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>()",
+				replacement: "Option.some(Number(file))",
 				why: "A family reads every family's claims as its own, so its members take another family's ports and two families' members bind one; the property fails."
 			},
 			{

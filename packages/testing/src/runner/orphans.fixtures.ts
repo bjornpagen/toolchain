@@ -24,11 +24,11 @@ export const orphansProgram = (checkout: CheckoutDir): string =>
 	`${checkout}/src/runner/orphans.fixtures.ts`
 
 /** This process's children's process ids, as Linux lists them for its main thread. */
-const children = Effect.map(
-	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+const children = FileSystem.FileSystem.pipe(
+	Effect.flatMap((fs) =>
 		Effect.orElseSucceed(fs.readFileString(`/proc/self/task/${process.pid}/children`), () => "")
 	),
-	(listed) => Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty)
+	Effect.map((listed) => Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty))
 )
 
 /**
@@ -98,11 +98,9 @@ export type Holding = Readonly<{
 
 /** The process ids a file holds once written, none before. */
 const writtenIn = (file: string) =>
-	Effect.map(
-		Effect.flatMap(FileSystem.FileSystem, (fs) =>
-			Effect.orElseSucceed(fs.readFileString(file), () => "")
-		),
-		(written) => Option.filter(Option.some(Str.trim(written)), Str.isNonEmpty)
+	FileSystem.FileSystem.pipe(
+		Effect.flatMap((fs) => Effect.orElseSucceed(fs.readFileString(file), () => "")),
+		Effect.map((written) => Option.filter(Option.some(Str.trim(written)), Str.isNonEmpty))
 	)
 
 /**

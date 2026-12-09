@@ -172,9 +172,9 @@ export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 
 	kills: [
 		{
 			file: "packages/testing/src/resources/database.ts",
-			original: "\t\t\t\tyield* Queue.offer(ready, { made, done })\n",
+			original: "\t\tyield* Queue.offer(ready, { made, done })\n",
 			replacement:
-				"\t\t\t\tyield* Queue.offer(ready, { made, done })\n\t\t\t\tyield* Queue.offer(ready, { made, done })\n",
+				"\t\tyield* Queue.offer(ready, { made, done })\n\t\tyield* Queue.offer(ready, { made, done })\n",
 			why: "A slot offers each clone twice, so a second case is handed the database a first case wrote to, or already dropped; the property fails."
 		},
 		{
@@ -205,10 +205,11 @@ export const derivedKeepsItsOrigin = property.exhaust(finite(constant(undefined)
 					Effect.gen(function* () {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
-						const token = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						const token = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								single(session, "SELECT pg_catalog.gen_random_uuid()::text", [])
-							)
+							),
+							Effect.scoped
 						)
 						const template = derivedMarksTemplate(token ?? "")
 						const read = yield* Effect.scoped(
@@ -270,40 +271,44 @@ export const builtOnce = property.exhaust(finite(int(2, 8)), {
 					Effect.gen(function* () {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
-						const token = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						const token = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								single(session, "SELECT pg_catalog.gen_random_uuid()::text", [])
-							)
+							),
+							Effect.scoped
 						)
 						const template = tokenTemplate(token ?? "", () => Ref.update(builds, (n) => n + 1))
 						const names = yield* Effect.forEach(
 							Array.from({ length: builders }, () => template.open),
 							(open) =>
-								Effect.scoped(
-									Effect.flatMap(open, (opened) => Effect.map(opened.clone, (clone) => clone.name))
+								open.pipe(
+									Effect.flatMap((opened) => Effect.map(opened.clone, (clone) => clone.name)),
+									Effect.scoped
 								),
 							{ concurrency: "unbounded" }
 						)
 						const built = yield* Effect.flatMap(cluster.memberAt(0), (first) =>
-							Effect.scoped(
-								Effect.flatMap(cluster.connect(first, cluster.maintenance), (session) =>
+							cluster.connect(first, cluster.maintenance).pipe(
+								Effect.flatMap((session) =>
 									single(
 										session,
 										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE datistemplate AND pg_catalog.shobj_description(oid, 'pg_database') LIKE $1",
 										[`%token ${token ?? ""}%`]
 									)
-								)
+								),
+								Effect.scoped
 							)
 						)
 						const templateName = yield* Effect.flatMap(cluster.memberAt(0), (first) =>
-							Effect.scoped(
-								Effect.flatMap(cluster.connect(first, cluster.maintenance), (session) =>
+							cluster.connect(first, cluster.maintenance).pipe(
+								Effect.flatMap((session) =>
 									single(
 										session,
 										"SELECT datname::text FROM pg_catalog.pg_database WHERE pg_catalog.shobj_description(oid, 'pg_database') LIKE $1",
 										[`%token ${token ?? ""}%`]
 									)
-								)
+								),
+								Effect.scoped
 							)
 						)
 						yield* dropTemplate({ member, name: templateNameOf(templateName ?? "") })
@@ -338,10 +343,9 @@ export const templatesTakeNoSession = property.exhaust(finite(int(2, 8)), {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
 						const inMaintenance = (statement: string, params: ReadonlyArray<string>) =>
-							Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-									single(session, statement, params)
-								)
+							cluster.connect(member, cluster.maintenance).pipe(
+								Effect.flatMap((session) => single(session, statement, params)),
+								Effect.scoped
 							)
 						const token = yield* inMaintenance("SELECT pg_catalog.gen_random_uuid()::text", [])
 						const template = tokenTemplate(token ?? "", (target) =>
@@ -356,8 +360,9 @@ export const templatesTakeNoSession = property.exhaust(finite(int(2, 8)), {
 						const names = yield* Effect.forEach(
 							Array.from({ length: cloners }, () => template.open),
 							(open) =>
-								Effect.scoped(
-									Effect.flatMap(open, (opened) => Effect.map(opened.clone, (clone) => clone.name))
+								open.pipe(
+									Effect.flatMap((opened) => Effect.map(opened.clone, (clone) => clone.name)),
+									Effect.scoped
 								),
 							{ concurrency: "unbounded" }
 						)
@@ -411,10 +416,9 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 					Effect.gen(function* () {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
-						return yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-								single(session, freshHex, [])
-							)
+						return yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) => single(session, freshHex, [])),
+							Effect.scoped
 						)
 					}),
 					ctx
@@ -438,20 +442,22 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 												Effect.gen(function* () {
 													const clone = yield* opened.clone
 													yield* Scope.provide(superuserSessionIn(clone), holding)
-													yield* awaitFact(
-														Effect.map(superuserSessions(clone), (sessions) =>
+													yield* superuserSessions(clone).pipe(
+														Effect.map((sessions) =>
 															sessions > 0 ? Option.some(true) : Option.none()
-														)
+														),
+														awaitFact
 													)
 													return clone
 												})
 											)
 											const refused = yield* exists(made)
 											yield* Scope.close(holding, Exit.void)
-											yield* awaitFact(
-												Effect.map(superuserSessions(made), (sessions) =>
+											yield* superuserSessions(made).pipe(
+												Effect.map((sessions) =>
 													sessions === 0 ? Option.some(true) : Option.none()
-												)
+												),
+												awaitFact
 											)
 											return { made, refused }
 										})
@@ -471,13 +477,15 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 					})
 				)
 				const ran = yield* collectedAround(config, root, [template])(run)
-				const after = yield* Effect.scoped(
-					Effect.flatMap(Layer.build(ownCluster(prefix)), (cluster) =>
+				const after = yield* ownCluster(prefix).pipe(
+					Layer.build,
+					Effect.flatMap((cluster) =>
 						Effect.provideContext(
 							Effect.forEach(ran, ({ made }) => exists(made)),
 							cluster
 						)
-					)
+					),
+					Effect.scoped
 				)
 				assert.deepEqual(
 					{ refused: Arr.map(ran, ({ refused }) => refused), survived: after },
@@ -516,7 +524,7 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 					const cluster = yield* runClusterOf(spread)
 					yield* removedAtEnd(cluster)
 					const family = yield* familyIn(cluster, testWorkers)
-					const run = Effect.andThen(Effect.scoped(settledWhole(family)), membersHeld(family))
+					const run = settledWhole(family).pipe(Effect.scoped, Effect.andThen(membersHeld(family)))
 					const heldPastItsWorker = yield* collectedAround(caseRunner(cluster), root, [
 						marksTemplate
 					])(run).pipe(Effect.provideService(ConfigProvider.ConfigProvider, reaching(family)))
@@ -573,41 +581,36 @@ export const pooledOnce = property.explore(array(boolean, { min: 1, max: 12 }), 
 				const held = yield* Ref.make<ReadonlySet<string>>(new Set())
 				const taken = yield* Ref.make<ReadonlyArray<string>>([])
 				const twice = yield* Ref.make(false)
-				yield* Effect.provideContext(
-					Effect.scoped(
+				yield* Effect.gen(function* () {
+					const take = yield* Database.fresh(marksTemplate).open
+					const takeOne = Effect.scoped(
 						Effect.gen(function* () {
-							const take = yield* Database.fresh(marksTemplate).open
-							const takeOne = Effect.scoped(
-								Effect.gen(function* () {
-									const database = yield* take
-									const already = yield* Ref.modify(
-										held,
-										(names): readonly [boolean, ReadonlySet<string>] => [
-											names.has(database.name),
-											new Set([...names, database.name])
-										]
-									)
-									if (already) {
-										yield* Ref.set(twice, true)
-									}
-									yield* Ref.update(taken, (names) => [...names, database.name])
-									yield* Effect.yieldNow
-									yield* Ref.update(
-										held,
-										(names) => new Set(Arr.filter([...names], (name) => name !== database.name))
-									)
-								})
+							const database = yield* take
+							const already = yield* Ref.modify(
+								held,
+								(names): readonly [boolean, ReadonlySet<string>] => [
+									names.has(database.name),
+									new Set([...names, database.name])
+								]
 							)
-							yield* Effect.forEach(
-								runsOf(atOnce),
-								(run) =>
-									Effect.forEach(run, () => takeOne, { concurrency: "unbounded", discard: true }),
-								{ discard: true }
+							if (already) {
+								yield* Ref.set(twice, true)
+							}
+							yield* Ref.update(taken, (names) => [...names, database.name])
+							yield* Effect.yieldNow
+							yield* Ref.update(
+								held,
+								(names) => new Set(Arr.filter([...names], (name) => name !== database.name))
 							)
 						})
-					),
-					ctx
-				)
+					)
+					yield* Effect.forEach(
+						runsOf(atOnce),
+						(run) =>
+							Effect.forEach(run, () => takeOne, { concurrency: "unbounded", discard: true }),
+						{ discard: true }
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 				const names = yield* Ref.get(taken)
 				const handedTwice = yield* Ref.get(twice)
 				assert.ok(!handedTwice)
@@ -638,27 +641,22 @@ export const clonedAsAsked = property.exhaust(finite(int(0, 50)), {
 					budget: marksTemplate.budget,
 					build: marksTemplate.build,
 					open: Effect.map(marksTemplate.open, (opened) => ({
-						clone: Effect.andThen(
-							Ref.update(started, (clones) => clones + 1),
-							opened.clone
+						clone: started.pipe(
+							Ref.update((clones) => clones + 1),
+							Effect.andThen(opened.clone)
 						)
 					}))
 				}
-				const startedInCase = yield* Effect.provideContext(
-					Effect.scoped(
+				const startedInCase = yield* Effect.gen(function* () {
+					const take = yield* Database.fresh(counted).open
+					return yield* Effect.scoped(
 						Effect.gen(function* () {
-							const take = yield* Database.fresh(counted).open
-							return yield* Effect.scoped(
-								Effect.gen(function* () {
-									yield* take
-									yield* heldFor(holdMillis)
-									return yield* Ref.get(started)
-								})
-							)
+							yield* take
+							yield* heldFor(holdMillis)
+							return yield* Ref.get(started)
 						})
-					),
-					ctx
-				)
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 				assert.ok(startedInCase <= 2)
 			}),
 	oracle: {
@@ -694,10 +692,9 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 							Effect.gen(function* () {
 								const cluster = yield* PgCluster
 								const member = yield* cluster.memberAt(0)
-								return yield* Effect.scoped(
-									Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-										single(session, freshHex, [])
-									)
+								return yield* cluster.connect(member, cluster.maintenance).pipe(
+									Effect.flatMap((session) => single(session, freshHex, [])),
+									Effect.scoped
 								)
 							}),
 							ctx
@@ -711,7 +708,7 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 								hashOf: () => runnerClosures.hashOf(module)
 							}).pipe(Context.add(RunValues, runValuesOf([])))
 						const ended = yield* Scope.make()
-						const endedCluster = yield* Scope.provide(Layer.build(ownCluster(prefix)), ended)
+						const endedCluster = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(ended))
 						const left = yield* Effect.provideContext(
 							Effect.gen(function* () {
 								const opened = yield* template.open
@@ -727,7 +724,7 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 						)
 						yield* Scope.close(ended, Exit.void)
 						const alive = yield* Scope.make()
-						const live = yield* Scope.provide(Layer.build(ownCluster(prefix)), alive)
+						const live = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(alive))
 						const inLive = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 							Effect.provideContext(
 								effect,
@@ -736,9 +733,10 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 									Context.merge(closure(import.meta.url), Context.make(WorkerIndex, worker))
 								)
 							)
-						const current = yield* Scope.provide(
-							inLive(Effect.flatMap(template.open, (opened) => opened.clone)),
-							alive
+						const current = yield* template.open.pipe(
+							Effect.flatMap((opened) => opened.clone),
+							inLive,
+							Scope.provide(alive)
 						)
 						const collected = yield* inLive(collect)
 						const gone = yield* inLive(
@@ -747,9 +745,9 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 						const kept = yield* inLive(exists(current))
 						yield* Scope.close(alive, Exit.void)
 						const after = yield* Layer.build(ownCluster(prefix))
-						yield* Effect.provideContext(
-							Effect.andThen(claimsGone(current.member, prefix), collect),
-							Context.merge(after, closure(import.meta.url))
+						yield* claimsGone(current.member, prefix).pipe(
+							Effect.andThen(collect),
+							Effect.provideContext(Context.merge(after, closure(import.meta.url)))
 						)
 						return { collected, gone, kept }
 					})
@@ -784,58 +782,53 @@ export const aProgramsResourcesAreHeldAndCollected = property.exhaust(finite(int
 				const ctx = yield* context
 				const cluster = Context.get(ctx, PgCluster)
 				const member = yield* cluster.memberAt(0)
-				const prefixToken = yield* Effect.scoped(
-					Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+				const prefixToken = yield* cluster.connect(member, cluster.maintenance).pipe(
+					Effect.flatMap((session) =>
 						Effect.flatMap(single(session, freshHex, []), (drawn) =>
 							Effect.fromOption(Option.fromNullishOr(drawn))
 						)
-					)
+					),
+					Effect.scoped
 				)
 				const prefix = `tco${prefixToken}_`
 				const template = tokenTemplate(prefix, () => Effect.void)
 				const outcome = yield* Effect.scoped(
 					Effect.gen(function* () {
 						const ended = yield* Scope.make()
-						const program = yield* Scope.provide(
-							Layer.build(
-								Resources.layer({
-									config: ownRunner(prefix),
-									root: Context.get(ctx, ModuleClosure).root,
-									worker: { index: 0, workers: 1 }
-								})
-							),
-							ended
-						)
+						const program = yield* Resources.layer({
+							config: ownRunner(prefix),
+							root: Context.get(ctx, ModuleClosure).root,
+							worker: { index: 0, workers: 1 }
+						}).pipe(Layer.build, Scope.provide(ended))
 						const inProgram = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 							Effect.provideContext(effect, program)
-						const opened = yield* Scope.provide(inProgram(template.open), ended)
+						const opened = yield* template.open.pipe(inProgram, Scope.provide(ended))
 						const programCluster = yield* inProgram(
 							required(PgCluster, "the program's runner config provides its cluster")
 						)
 						const owner = yield* programCluster.owner(member)
-						const standing = Effect.scoped(
-							Effect.flatMap(
-								programCluster.connect(member, programCluster.maintenance),
-								(session) =>
-									Effect.all({
-										clones: Effect.map(
-											single(
-												session,
-												"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
-												[`${prefix}c_${owner.key}_`]
-											),
-											Number
+						const standing = programCluster.connect(member, programCluster.maintenance).pipe(
+							Effect.flatMap((session) =>
+								Effect.all({
+									clones: Effect.map(
+										single(
+											session,
+											"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
+											[`${prefix}c_${owner.key}_`]
 										),
-										templates: Effect.map(
-											single(
-												session,
-												"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
-												[`${prefix}tpl_`]
-											),
-											Number
-										)
-									})
-							)
+										Number
+									),
+									templates: Effect.map(
+										single(
+											session,
+											"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
+											[`${prefix}tpl_`]
+										),
+										Number
+									)
+								})
+							),
+							Effect.scoped
 						)
 						const reading = Effect.all({ held: programCluster.held, standing })
 						const made = yield* Effect.forEach(
@@ -862,7 +855,7 @@ export const aProgramsResourcesAreHeldAndCollected = property.exhaust(finite(int
 							clone: yield* inCollecting(exists(left)),
 							template: yield* inCollecting(exists({ member, name: left.template }))
 						}
-						yield* inCollecting(Effect.andThen(claimsGone(member, prefix), collect))
+						yield* claimsGone(member, prefix).pipe(Effect.andThen(collect), inCollecting)
 						return {
 							reads: [...Arr.map(made, ({ read }) => read), ...dropped, before],
 							after
@@ -923,10 +916,9 @@ export const runnersKeepTheirOwnTemplates = property.exhaust(finite(boolean), {
 							Effect.gen(function* () {
 								const cluster = yield* PgCluster
 								const member = yield* cluster.memberAt(0)
-								return yield* Effect.scoped(
-									Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-										single(session, freshHex, [])
-									)
+								return yield* cluster.connect(member, cluster.maintenance).pipe(
+									Effect.flatMap((session) => single(session, freshHex, [])),
+									Effect.scoped
 								)
 							}),
 							ctx
@@ -946,8 +938,9 @@ export const runnersKeepTheirOwnTemplates = property.exhaust(finite(boolean), {
 						const asRunner =
 							(root: string, module: string) =>
 							<A, E, R>(effect: Effect.Effect<A, E, R>) =>
-								Effect.scoped(
-									Effect.flatMap(Layer.build(ownCluster(prefix)), (cluster) =>
+								ownCluster(prefix).pipe(
+									Layer.build,
+									Effect.flatMap((cluster) =>
 										Effect.provide(
 											effect,
 											Context.merge(
@@ -961,7 +954,8 @@ export const runnersKeepTheirOwnTemplates = property.exhaust(finite(boolean), {
 												)
 											)
 										)
-									)
+									),
+									Effect.scoped
 								)
 						const first = asRunner("/runners/first", fixturesModule)
 						const second = asRunner("/runners/second", alike ? fixturesModule : import.meta.url)
@@ -972,7 +966,10 @@ export const runnersKeepTheirOwnTemplates = property.exhaust(finite(boolean), {
 						yield* second(opened)
 						yield* first(collect)
 						const kept = yield* Effect.all([first(opened), second(opened)])
-						yield* first(Effect.andThen(claimsGone(Arr.getUnsafe(kept, 0).member, prefix), collect))
+						yield* claimsGone(Arr.getUnsafe(kept, 0).member, prefix).pipe(
+							Effect.andThen(collect),
+							first
+						)
 						return {
 							builds: builds.count,
 							templates: Arr.dedupe(Arr.map(kept, (one) => one.template)).length
@@ -1016,10 +1013,9 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 								Effect.gen(function* () {
 									const cluster = yield* PgCluster
 									const member = yield* cluster.memberAt(0)
-									return yield* Effect.scoped(
-										Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-											single(session, freshHex, [])
-										)
+									return yield* cluster.connect(member, cluster.maintenance).pipe(
+										Effect.flatMap((session) => single(session, freshHex, [])),
+										Effect.scoped
 									)
 								}),
 								ctx
@@ -1046,8 +1042,9 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 							 * life, as a worker of another run opens it: its own owner session, holds and claims.
 							 */
 							const asRunner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-								Effect.scoped(
-									Effect.flatMap(Layer.build(ownCluster(prefix)), (cluster) =>
+								ownCluster(prefix).pipe(
+									Layer.build,
+									Effect.flatMap((cluster) =>
 										Effect.provide(
 											effect,
 											Context.merge(
@@ -1061,7 +1058,8 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 												)
 											)
 										)
-									)
+									),
+									Effect.scoped
 								)
 							const opened = Effect.flatMap(template.open, (open) => Effect.scoped(open.clone))
 							const first = yield* asRunner(opened)
@@ -1070,7 +1068,7 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 							})
 							opening.by = "second"
 							const [second, collected] = yield* opened.pipe(collectedOf, asRunner)
-							yield* asRunner(Effect.andThen(claimsGone(first.member, prefix), collect))
+							yield* claimsGone(first.member, prefix).pipe(Effect.andThen(collect), asRunner)
 							return {
 								builds,
 								same: first.template === second.template,
@@ -1156,10 +1154,9 @@ export const aBuildAndItsTemplateShareAKey = property.exhaust(finite(int(1, 2)),
 							Effect.gen(function* () {
 								const cluster = yield* PgCluster
 								const member = yield* cluster.memberAt(0)
-								return yield* Effect.scoped(
-									Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-										single(session, freshHex, [])
-									)
+								return yield* cluster.connect(member, cluster.maintenance).pipe(
+									Effect.flatMap((session) => single(session, freshHex, [])),
+									Effect.scoped
 								)
 							}),
 							ctx
@@ -1178,8 +1175,9 @@ export const aBuildAndItsTemplateShareAKey = property.exhaust(finite(int(1, 2)),
 							})
 						)
 						const asRunner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-							Effect.scoped(
-								Effect.flatMap(Layer.build(ownCluster(prefix)), (cluster) =>
+							ownCluster(prefix).pipe(
+								Layer.build,
+								Effect.flatMap((cluster) =>
 									Effect.provide(
 										effect,
 										Context.merge(
@@ -1193,7 +1191,8 @@ export const aBuildAndItsTemplateShareAKey = property.exhaust(finite(int(1, 2)),
 											)
 										)
 									)
-								)
+								),
+								Effect.scoped
 							)
 						const opened = Effect.flatMap(template.open, (open) => Effect.scoped(open.clone))
 						const clones = yield* Effect.forEach(
@@ -1204,8 +1203,9 @@ export const aBuildAndItsTemplateShareAKey = property.exhaust(finite(int(1, 2)),
 									asRunner(opened)
 								)
 						)
-						yield* asRunner(
-							Effect.andThen(claimsGone(Arr.getUnsafe(clones, 0).member, prefix), collect)
+						yield* claimsGone(Arr.getUnsafe(clones, 0).member, prefix).pipe(
+							Effect.andThen(collect),
+							asRunner
 						)
 						return { built: builtIn, cloned: Arr.map(clones, (clone) => clone.template) }
 					})
@@ -1254,20 +1254,21 @@ export const claimedTemplatesKept = property.exhaust(finite(boolean), {
 					Effect.gen(function* () {
 						const cluster = Context.get(ctx, PgCluster)
 						const member = yield* cluster.memberAt(0)
-						const prefixToken = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						const prefixToken = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								Effect.flatMap(single(session, freshHex, []), (drawn) =>
 									Effect.fromOption(Option.fromNullishOr(drawn))
 								)
-							)
+							),
+							Effect.scoped
 						)
 						const prefix = `tcs${prefixToken}_`
 						const template = tokenTemplate(prefix, () => Effect.void)
 						const opener = yield* Scope.make()
-						const openers = yield* Scope.provide(Layer.build(ownCluster(prefix)), opener)
-						const clone = yield* Effect.provideContext(
-							Effect.flatMap(template.open, (opened) => opened.clone),
-							Context.merge(openers, runner)
+						const openers = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(opener))
+						const clone = yield* template.open.pipe(
+							Effect.flatMap((opened) => opened.clone),
+							Effect.provideContext(Context.merge(openers, runner))
 						)
 						yield* Scope.close(opener, Exit.void)
 						const other = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-claims-" })
@@ -1280,9 +1281,9 @@ export const claimedTemplatesKept = property.exhaust(finite(boolean), {
 						}
 						yield* Effect.provideContext(collect, collecting)
 						const kept = yield* Effect.provideContext(exists(built), collecting)
-						yield* Effect.provideContext(
-							Effect.andThen(claimsGone(clone.member, prefix), collect),
-							collecting
+						yield* claimsGone(clone.member, prefix).pipe(
+							Effect.andThen(collect),
+							Effect.provideContext(collecting)
 						)
 						return { kept, left: yield* Effect.provideContext(exists(built), collecting) }
 					})
@@ -1334,33 +1335,33 @@ export const inUseKept = property.exhaust(
 						Effect.gen(function* () {
 							const cluster = Context.get(ctx, PgCluster)
 							const member = yield* cluster.memberAt(0)
-							const prefixToken = yield* Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+							const prefixToken = yield* cluster.connect(member, cluster.maintenance).pipe(
+								Effect.flatMap((session) =>
 									Effect.flatMap(single(session, freshHex, []), (drawn) =>
 										Effect.fromOption(Option.fromNullishOr(drawn))
 									)
-								)
+								),
+								Effect.scoped
 							)
 							const prefix = `tcs${prefixToken}_`
 							const own = tokenTemplate(prefix, () => Effect.void)
 							const template = derived ? derivedTemplate(own, prefix) : own
-							const templates = Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+							const templates = cluster.connect(member, cluster.maintenance).pipe(
+								Effect.flatMap((session) =>
 									single(
 										session,
 										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE pg_catalog.starts_with(datname, $1)",
 										[`${prefix}tpl_`]
 									)
-								)
+								),
+								Effect.scoped
 							)
 							const opener = yield* Scope.make()
-							const openers = yield* Scope.provide(Layer.build(ownCluster(prefix)), opener)
-							yield* Effect.provideContext(
-								Scope.provide(
-									Effect.flatMap(template.open, (opened) => opened.clone),
-									opener
-								),
-								Context.merge(openers, runner)
+							const openers = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(opener))
+							yield* template.open.pipe(
+								Effect.flatMap((opened) => opened.clone),
+								Scope.provide(opener),
+								Effect.provideContext(Context.merge(openers, runner))
 							)
 							const built = yield* templates
 							if (ended) {
@@ -1435,20 +1436,21 @@ export const cloneOutlivesNoTemplate = property.exhaust(
 						Effect.gen(function* () {
 							const cluster = Context.get(ctx, PgCluster)
 							const member = yield* cluster.memberAt(0)
-							const prefixToken = yield* Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+							const prefixToken = yield* cluster.connect(member, cluster.maintenance).pipe(
+								Effect.flatMap((session) =>
 									Effect.flatMap(single(session, freshHex, []), (drawn) =>
 										Effect.fromOption(Option.fromNullishOr(drawn))
 									)
-								)
+								),
+								Effect.scoped
 							)
 							const prefix = `tcs${prefixToken}_`
 							const template = tokenTemplate(prefix, () => Effect.void)
 							const opener = yield* Scope.make()
-							const openers = yield* Scope.provide(Layer.build(ownCluster(prefix)), opener)
-							const clone = yield* Effect.provideContext(
-								Effect.flatMap(template.open, (opened) => opened.clone),
-								Context.merge(openers, runner)
+							const openers = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(opener))
+							const clone = yield* template.open.pipe(
+								Effect.flatMap((opened) => opened.clone),
+								Effect.provideContext(Context.merge(openers, runner))
 							)
 							yield* Effect.provideContext(
 								claimsGone(clone.member, prefix),
@@ -1519,13 +1521,14 @@ export const freshInItsLocale = property.explore(localeCases, {
 					Effect.gen(function* () {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
-						const facts = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						const facts = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								Effect.all({
 									token: single(session, "SELECT pg_catalog.gen_random_uuid()::text", []),
 									collations: runIn(session, UTF8_COLLATIONS, [])
 								})
-							)
+							),
+							Effect.scoped
 						)
 						const token = facts.token ?? ""
 						const collation = Arr.get(
@@ -1534,8 +1537,9 @@ export const freshInItsLocale = property.explore(localeCases, {
 						)
 						if (!asked.known || Option.isNone(collation)) {
 							c.note("refused")
-							const refused = yield* Effect.flip(
-								Effect.scoped(freshTemplate(asked.unknown, token).open)
+							const refused = yield* freshTemplate(asked.unknown, token).open.pipe(
+								Effect.scoped,
+								Effect.flip
 							)
 							assert.equal(
 								refused.need,
@@ -1565,13 +1569,14 @@ export const freshInItsLocale = property.explore(localeCases, {
 								return { ordered, template: clone.template }
 							})
 						)
-						const reference = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+						const reference = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								single(session, `SELECT ($1 COLLATE ${quoteIdent(name ?? "")} < $2)::text`, [
 									asked.left,
 									asked.right
 								])
-							)
+							),
+							Effect.scoped
 						)
 						yield* dropTemplate({ member, name: read.template })
 						if (reference !== `${asked.left < asked.right}`) {
@@ -1612,70 +1617,58 @@ export const cloneDropBehindAWorkingHolder = property.exhaust(finite(backendShap
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
+				Effect.gen(function* () {
+					const opened = yield* marksTemplate.open
+					const outer = yield* Effect.scope
+					const holding = yield* Scope.make()
+					const survivedHold = yield* Deferred.make<string>()
+					const held = shape.deadline * shape.deadlines
+					const cluster = yield* PgCluster
+					const dropped = Effect.scoped(
 						Effect.gen(function* () {
-							const opened = yield* marksTemplate.open
-							const outer = yield* Effect.scope
-							const holding = yield* Scope.make()
-							const survivedHold = yield* Deferred.make<string>()
-							const held = shape.deadline * shape.deadlines
-							const cluster = yield* PgCluster
-							const dropped = Effect.scoped(
-								Effect.gen(function* () {
-									const clone = yield* opened.clone
-									const holder = yield* Scope.provide(
-										cluster.connect(clone.member, clone.name),
-										holding
-									)
-									yield* runIn(holder, "BEGIN", [])
-									yield* runIn(
-										holder,
-										`COMMENT ON DATABASE ${quoteIdent(clone.name)} IS 'held'`,
-										[]
-									)
-									const released = Effect.gen(function* () {
-										const ended = yield* Effect.option(
-											Effect.flip(
-												Effect.andThen(
-													Effect.andThen(
-														runIn(holder, busyFor(held), []),
-														runIn(holder, "COMMIT", [])
-													),
-													runIn(holder, "SELECT 1::text", [])
-												)
-											)
-										)
-										yield* Deferred.succeed(
-											survivedHold,
-											Option.match(ended, {
-												onNone: () => "survived",
-												onSome: (failed) => failed.message
-											})
-										)
-										yield* Scope.close(holding, Exit.void)
-									})
-									yield* Effect.forkIn(released, outer)
-								})
+							const clone = yield* opened.clone
+							const holder = yield* Scope.provide(
+								cluster.connect(clone.member, clone.name),
+								holding
 							)
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.raceFirst(
-								Effect.as(dropped, "passed"),
-								Effect.map(
-									overrun(work, {
-										...deadlineBound(shape.deadline),
-										cpu: Number.POSITIVE_INFINITY,
-										waited: Number.POSITIVE_INFINITY
-									}),
-									overrunText
+							yield* runIn(holder, "BEGIN", [])
+							yield* runIn(holder, `COMMENT ON DATABASE ${quoteIdent(clone.name)} IS 'held'`, [])
+							const released = Effect.gen(function* () {
+								const ended = yield* runIn(holder, busyFor(held), []).pipe(
+									Effect.andThen(runIn(holder, "COMMIT", [])),
+									Effect.andThen(runIn(holder, "SELECT 1::text", [])),
+									Effect.flip,
+									Effect.option
 								)
-							)
-							const survived = yield* Deferred.await(survivedHold)
-							assert.deepEqual({ verdict, survived }, { verdict: "passed", survived: "survived" })
+								yield* Deferred.succeed(
+									survivedHold,
+									Option.match(ended, {
+										onNone: () => "survived",
+										onSome: (failed) => failed.message
+									})
+								)
+								yield* Scope.close(holding, Exit.void)
+							})
+							yield* Effect.forkIn(released, outer)
 						})
-					),
-					ctx
-				)
+					)
+					const work = yield* ownWorkNow
+					const verdict = yield* dropped.pipe(
+						Effect.as("passed"),
+						Effect.raceFirst(
+							Effect.map(
+								overrun(work, {
+									...deadlineBound(shape.deadline),
+									cpu: Number.POSITIVE_INFINITY,
+									waited: Number.POSITIVE_INFINITY
+								}),
+								overrunText
+							)
+						)
+					)
+					const survived = yield* Deferred.await(survivedHold)
+					assert.deepEqual({ verdict, survived }, { verdict: "passed", survived: "survived" })
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -1700,29 +1693,26 @@ export const statementWorkIsTheCases = property.exhaust(finite(backendShapes), {
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const session = yield* cluster.connect(clone.member, clone.name)
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.raceFirst(
-								Effect.as(session.query(busyFor(shape.deadline * shape.deadlines), []), "passed"),
-								Effect.map(
-									overrun(work, {
-										...deadlineBound(shape.deadline),
-										cpu: Number.POSITIVE_INFINITY
-									}),
-									overrunText
-								)
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const session = yield* cluster.connect(clone.member, clone.name)
+					const work = yield* ownWorkNow
+					const verdict = yield* session.query(busyFor(shape.deadline * shape.deadlines), []).pipe(
+						Effect.as("passed"),
+						Effect.raceFirst(
+							Effect.map(
+								overrun(work, {
+									...deadlineBound(shape.deadline),
+									cpu: Number.POSITIVE_INFINITY
+								}),
+								overrunText
 							)
-							assert.equal(verdict, "passed")
-						})
-					),
-					ctx
-				)
+						)
+					)
+					assert.equal(verdict, "passed")
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -1749,26 +1739,21 @@ export const siblingWorkIsNoCases = property.exhaust(finite(backendShapes), {
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const sibling = yield* outsideSession(clone.member, clone.name)
-							yield* sibling(busyFor(shape.deadline * 40))
-							const session = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(session, "SELECT '1'", [])
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.map(
-								overrun(work, deadlineBound(shape.deadline)),
-								(judged) => judged.kind
-							)
-							assert.equal(verdict, "stalled")
-						})
-					),
-					ctx
-				)
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const sibling = yield* outsideSession(clone.member, clone.name)
+					yield* sibling(busyFor(shape.deadline * 40))
+					const session = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(session, "SELECT '1'", [])
+					const work = yield* ownWorkNow
+					const verdict = yield* Effect.map(
+						overrun(work, deadlineBound(shape.deadline)),
+						(judged) => judged.kind
+					)
+					assert.equal(verdict, "stalled")
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -1801,43 +1786,38 @@ export const anOutsideSessionEndsWithItsScope = property.exhaust(finite(constant
 		({ services: context }) =>
 		() =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const member = clone.member
+					const working = cluster.superuser(member, cluster.maintenance).pipe(
+						Effect.flatMap((superuser) =>
+							single(
+								superuser,
+								"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = $1::name AND state = 'active' AND query LIKE 'DO %'",
+								[clone.name]
+							)
+						),
+						Effect.scoped
+					)
+					yield* Effect.scoped(
 						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const member = clone.member
-							const working = Effect.scoped(
-								Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
-									single(
-										superuser,
-										"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE datname = $1::name AND state = 'active' AND query LIKE 'DO %'",
-										[clone.name]
-									)
-								)
-							)
-							yield* Effect.scoped(
-								Effect.gen(function* () {
-									const sibling = yield* outsideSession(member, clone.name)
-									yield* sibling(busyFor(OUTSIDE_BUSY_MILLIS))
-									yield* awaitFact(
-										Effect.map(working, (count) =>
-											count === "1" ? Option.some(true) : Option.none()
-										)
-									)
-								})
-							)
-							const left = yield* superuserSessions(clone)
-							assert.deepEqual(
-								{ left },
-								{ left: 0 },
-								"no session of an outside session is left in its database once its scope has closed"
+							const sibling = yield* outsideSession(member, clone.name)
+							yield* sibling(busyFor(OUTSIDE_BUSY_MILLIS))
+							yield* working.pipe(
+								Effect.map((count) => (count === "1" ? Option.some(true) : Option.none())),
+								awaitFact
 							)
 						})
-					),
-					ctx
-				)
+					)
+					const left = yield* superuserSessions(clone)
+					assert.deepEqual(
+						{ left },
+						{ left: 0 },
+						"no session of an outside session is left in its database once its scope has closed"
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -1903,39 +1883,36 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const waiter = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(waiter, "CREATE TABLE held (x int)", [])
-							const holder = yield* outsideSession(clone.member, clone.name)
-							yield* holder("BEGIN")
-							yield* holder("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
-							yield* holder(busyFor(shape.deadline * shape.deadlines))
-							yield* holder("COMMIT")
-							yield* awaitFact(
-								Effect.map(
-									single(
-										waiter,
-										"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'held'::regclass AND granted",
-										[]
-									),
-									(granted) => (granted === "1" ? Option.some(true) : Option.none())
-								)
-							)
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.raceFirst(
-								Effect.as(waiter.query("SELECT count(*)::text FROM held", []), "passed"),
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const waiter = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(waiter, "CREATE TABLE held (x int)", [])
+					const holder = yield* outsideSession(clone.member, clone.name)
+					yield* holder("BEGIN")
+					yield* holder("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
+					yield* holder(busyFor(shape.deadline * shape.deadlines))
+					yield* holder("COMMIT")
+					yield* single(
+						waiter,
+						"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'held'::regclass AND granted",
+						[]
+					).pipe(
+						Effect.map((granted) => (granted === "1" ? Option.some(true) : Option.none())),
+						awaitFact
+					)
+					const work = yield* ownWorkNow
+					const verdict = yield* waiter
+						.query("SELECT count(*)::text FROM held", [])
+						.pipe(
+							Effect.as("passed"),
+							Effect.raceFirst(
 								Effect.map(overrun(work, deadlineBound(shape.deadline)), overrunText)
 							)
-							assert.equal(verdict, "passed")
-						})
-					),
-					ctx
-				)
+						)
+					assert.equal(verdict, "passed")
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -1958,8 +1935,8 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 		},
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tScope.provide(memberRegistered(member), scope)\n",
-			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tEffect.void\n",
+			original: "\t\t\t\t\t\t\t\t\t\t\t\tScope.provide(memberRegistered(member), scope)\n",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\t\tEffect.void\n",
 			why: "The cluster registers no member it brings up, so only a client that registers its own server is asked what its backends wait on, and a repository's own sessions never are (grizzle's, 2026-11-26): a case behind an outside holder that works is judged stalled; the property fails, the locked read judged."
 		}
 	]
@@ -1981,61 +1958,49 @@ export const deferredBehindAWorkingWriterIsWork = property.exhaust(finite(backen
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const reader = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(reader, "CREATE TABLE written (x int)", [])
-							const writer = yield* outsideSession(clone.member, clone.name)
-							yield* writer("BEGIN ISOLATION LEVEL SERIALIZABLE")
-							yield* writer("SELECT count(*) FROM written")
-							yield* writer("INSERT INTO written VALUES (1)")
-							yield* writer(busyFor(shape.deadline * shape.deadlines))
-							yield* writer("COMMIT")
-							yield* awaitFact(
-								Effect.map(
-									single(
-										reader,
-										"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'written'::regclass AND mode = 'SIReadLock'",
-										[]
-									),
-									(held) => (held === "0" ? Option.none() : Option.some(true))
-								)
-							)
-							const readerPid = yield* single(
-								reader,
-								"SELECT pg_catalog.pg_backend_pid()::text",
-								[]
-							)
-							const watcher = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(reader, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE", [])
-							const read = yield* Effect.forkScoped(
-								reader.query("SELECT count(*)::text FROM written", [])
-							)
-							yield* awaitFact(
-								Effect.map(
-									single(
-										watcher,
-										"SELECT wait_event FROM pg_catalog.pg_stat_activity WHERE pid = $1::int4",
-										[readerPid ?? ""]
-									),
-									(event) => (event === "SafeSnapshot" ? Option.some(true) : Option.none())
-								)
-							)
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.raceFirst(
-								Effect.as(Fiber.join(read), "passed"),
-								Effect.map(overrun(work, deadlineBound(shape.deadline)), overrunText)
-							)
-							yield* runIn(reader, "COMMIT", [])
-							assert.equal(verdict, "passed")
-						})
-					),
-					ctx
-				)
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const reader = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(reader, "CREATE TABLE written (x int)", [])
+					const writer = yield* outsideSession(clone.member, clone.name)
+					yield* writer("BEGIN ISOLATION LEVEL SERIALIZABLE")
+					yield* writer("SELECT count(*) FROM written")
+					yield* writer("INSERT INTO written VALUES (1)")
+					yield* writer(busyFor(shape.deadline * shape.deadlines))
+					yield* writer("COMMIT")
+					yield* single(
+						reader,
+						"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'written'::regclass AND mode = 'SIReadLock'",
+						[]
+					).pipe(
+						Effect.map((held) => (held === "0" ? Option.none() : Option.some(true))),
+						awaitFact
+					)
+					const readerPid = yield* single(reader, "SELECT pg_catalog.pg_backend_pid()::text", [])
+					const watcher = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(reader, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE", [])
+					const read = yield* Effect.forkScoped(
+						reader.query("SELECT count(*)::text FROM written", [])
+					)
+					yield* single(
+						watcher,
+						"SELECT wait_event FROM pg_catalog.pg_stat_activity WHERE pid = $1::int4",
+						[readerPid ?? ""]
+					).pipe(
+						Effect.map((event) => (event === "SafeSnapshot" ? Option.some(true) : Option.none())),
+						awaitFact
+					)
+					const work = yield* ownWorkNow
+					const verdict = yield* read.pipe(
+						Fiber.join,
+						Effect.as("passed"),
+						Effect.raceFirst(Effect.map(overrun(work, deadlineBound(shape.deadline)), overrunText))
+					)
+					yield* runIn(reader, "COMMIT", [])
+					assert.equal(verdict, "passed")
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -2067,68 +2032,57 @@ export const carriedFromItsNaming = property.exhaust(finite(int(1, 2)), {
 		({ services: context }) =>
 		(quarters) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const waiter = yield* cluster.connect(clone.member, clone.name)
-							const watcher = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(waiter, "CREATE TABLE named (x int)", [])
-							const holder = yield* outsideSession(clone.member, clone.name)
-							yield* holder("BEGIN")
-							yield* holder("LOCK TABLE named IN ACCESS EXCLUSIVE MODE")
-							yield* holder(busyFor(HOLDER_BUSY_MILLIS))
-							yield* holder("COMMIT")
-							const holderPid = yield* awaitFact(
-								Effect.map(
-									single(
-										watcher,
-										"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND granted",
-										[]
-									),
-									Option.fromNullishOr
-								)
-							)
-							const read = yield* Effect.forkScoped(
-								waiter.query("SELECT count(*)::text FROM named", [])
-							)
-							yield* awaitFact(
-								Effect.map(
-									single(
-										watcher,
-										"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND NOT granted",
-										[]
-									),
-									(waiting) => (waiting === "0" ? Option.none() : Option.some(true))
-								)
-							)
-							const work = yield* ownWorkNow
-							yield* work.refresh
-							const named = yield* backendCpuOf(holderPid)
-							yield* awaitFact(
-								Effect.map(backendCpuOf(holderPid), (now) =>
-									now >= named + 250 * quarters ? Option.some(true) : Option.none()
-								)
-							)
-							const carried = readingOf(work, work.began.wall).carried
-							const superuser = yield* cluster.superuser(clone.member, clone.name)
-							yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
-								holderPid
-							])
-							yield* Fiber.join(read)
-							assert.deepEqual(
-								{
-									carried:
-										carried >= 200 ? "the holder's CPU since its naming" : `${String(carried)} ms`
-								},
-								{ carried: "the holder's CPU since its naming" }
-							)
-						})
-					),
-					ctx
-				)
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const waiter = yield* cluster.connect(clone.member, clone.name)
+					const watcher = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(waiter, "CREATE TABLE named (x int)", [])
+					const holder = yield* outsideSession(clone.member, clone.name)
+					yield* holder("BEGIN")
+					yield* holder("LOCK TABLE named IN ACCESS EXCLUSIVE MODE")
+					yield* holder(busyFor(HOLDER_BUSY_MILLIS))
+					yield* holder("COMMIT")
+					const holderPid = yield* single(
+						watcher,
+						"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND granted",
+						[]
+					).pipe(Effect.map(Option.fromNullishOr), awaitFact)
+					const read = yield* Effect.forkScoped(
+						waiter.query("SELECT count(*)::text FROM named", [])
+					)
+					yield* single(
+						watcher,
+						"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND NOT granted",
+						[]
+					).pipe(
+						Effect.map((waiting) => (waiting === "0" ? Option.none() : Option.some(true))),
+						awaitFact
+					)
+					const work = yield* ownWorkNow
+					yield* work.refresh
+					const named = yield* backendCpuOf(holderPid)
+					yield* backendCpuOf(holderPid).pipe(
+						Effect.map((now) =>
+							now >= named + 250 * quarters ? Option.some(true) : Option.none()
+						),
+						awaitFact
+					)
+					const carried = readingOf(work, work.began.wall).carried
+					const superuser = yield* cluster.superuser(clone.member, clone.name)
+					yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
+						holderPid
+					])
+					yield* Fiber.join(read)
+					assert.deepEqual(
+						{
+							carried:
+								carried >= 200 ? "the holder's CPU since its naming" : `${String(carried)} ms`
+						},
+						{ carried: "the holder's CPU since its naming" }
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -2161,71 +2115,58 @@ export const aFreshCarrierCountsFromItsNaming = property.exhaust(finite(int(1, 2
 		({ services: context }) =>
 		(halves) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const waiter = yield* cluster.connect(clone.member, clone.name)
-							const watcher = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(waiter, "CREATE TABLE named (x int)", [])
-							const work = yield* ownWorkNow
-							const holder = yield* outsideSession(clone.member, clone.name)
-							yield* holder("BEGIN")
-							yield* holder("LOCK TABLE named IN ACCESS EXCLUSIVE MODE")
-							yield* holder(busyFor(HOLDER_BUSY_MILLIS))
-							yield* holder("COMMIT")
-							const holderPid = yield* awaitFact(
-								Effect.map(
-									single(
-										watcher,
-										"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND granted",
-										[]
-									),
-									Option.fromNullishOr
-								)
-							)
-							yield* awaitFact(
-								Effect.map(backendCpuOf(holderPid), (spent) =>
-									spent >= 500 * halves ? Option.some(true) : Option.none()
-								)
-							)
-							const read = yield* Effect.forkScoped(
-								waiter.query("SELECT count(*)::text FROM named", [])
-							)
-							yield* awaitFact(
-								Effect.map(
-									single(
-										watcher,
-										"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND NOT granted",
-										[]
-									),
-									(waiting) => (waiting === "0" ? Option.none() : Option.some(true))
-								)
-							)
-							const named = yield* backendCpuOf(holderPid)
-							yield* work.refresh
-							const carried = readingOf(work, work.began.wall).carried
-							const after = yield* backendCpuOf(holderPid)
-							const superuser = yield* cluster.superuser(clone.member, clone.name)
-							yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
-								holderPid
-							])
-							yield* Fiber.join(read)
-							assert.deepEqual(
-								{
-									carried:
-										carried <= after - named
-											? "no more than the holder's CPU since its naming"
-											: `${String(carried)} ms, the holder's CPU since its naming ${String(after - named)} ms`
-								},
-								{ carried: "no more than the holder's CPU since its naming" }
-							)
-						})
-					),
-					ctx
-				)
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const waiter = yield* cluster.connect(clone.member, clone.name)
+					const watcher = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(waiter, "CREATE TABLE named (x int)", [])
+					const work = yield* ownWorkNow
+					const holder = yield* outsideSession(clone.member, clone.name)
+					yield* holder("BEGIN")
+					yield* holder("LOCK TABLE named IN ACCESS EXCLUSIVE MODE")
+					yield* holder(busyFor(HOLDER_BUSY_MILLIS))
+					yield* holder("COMMIT")
+					const holderPid = yield* single(
+						watcher,
+						"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND granted",
+						[]
+					).pipe(Effect.map(Option.fromNullishOr), awaitFact)
+					yield* backendCpuOf(holderPid).pipe(
+						Effect.map((spent) => (spent >= 500 * halves ? Option.some(true) : Option.none())),
+						awaitFact
+					)
+					const read = yield* Effect.forkScoped(
+						waiter.query("SELECT count(*)::text FROM named", [])
+					)
+					yield* single(
+						watcher,
+						"SELECT count(*)::text FROM pg_catalog.pg_locks WHERE relation = 'named'::regclass AND NOT granted",
+						[]
+					).pipe(
+						Effect.map((waiting) => (waiting === "0" ? Option.none() : Option.some(true))),
+						awaitFact
+					)
+					const named = yield* backendCpuOf(holderPid)
+					yield* work.refresh
+					const carried = readingOf(work, work.began.wall).carried
+					const after = yield* backendCpuOf(holderPid)
+					const superuser = yield* cluster.superuser(clone.member, clone.name)
+					yield* single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
+						holderPid
+					])
+					yield* Fiber.join(read)
+					assert.deepEqual(
+						{
+							carried:
+								carried <= after - named
+									? "no more than the holder's CPU since its naming"
+									: `${String(carried)} ms, the holder's CPU since its naming ${String(after - named)} ms`
+						},
+						{ carried: "no more than the holder's CPU since its naming" }
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -2281,71 +2222,68 @@ export const aProcessLeavingOrFirstCountedMovesItsWindow = property.exhaust(
 			({ services: context }) =>
 			(moved) =>
 				Effect.flatMap(context, (ctx) =>
-					Effect.provideContext(
-						Effect.scoped(
-							Effect.gen(function* () {
-								const cluster = yield* PgCluster
-								const member = yield* cluster.memberAt(0)
-								const ended = Effect.gen(function* () {
-									const [work, window] = yield* Effect.scoped(
-										Effect.gen(function* () {
-											const session = yield* cluster.connect(member, cluster.maintenance)
-											const opened = yield* ownWorkNow
-											const first = yield* firstWindowOf(opened)
-											yield* runIn(session, busyFor(500), [])
-											return [opened, first] as const
-										})
-									)
-									return yield* windowStandingAfter(work, window)
+					Effect.gen(function* () {
+						const cluster = yield* PgCluster
+						const member = yield* cluster.memberAt(0)
+						const ended = Effect.gen(function* () {
+							const [work, window] = yield* Effect.scoped(
+								Effect.gen(function* () {
+									const session = yield* cluster.connect(member, cluster.maintenance)
+									const opened = yield* ownWorkNow
+									const first = yield* firstWindowOf(opened)
+									yield* runIn(session, busyFor(500), [])
+									return [opened, first] as const
 								})
-								const carried = Effect.gen(function* () {
-									const waiter = yield* cluster.connect(member, cluster.maintenance)
-									const watcher = yield* cluster.superuser(member, cluster.maintenance)
-									const pid = yield* single(waiter, "SELECT pg_catalog.pg_backend_pid()::text", [])
-									const key = pid ?? ""
-									const holder = yield* outsideSession(member, cluster.maintenance)
-									yield* holder("BEGIN")
-									yield* holder(`SELECT pg_catalog.pg_advisory_xact_lock(0, ${key})`)
-									yield* holder(busyFor(HOLDER_BUSY_MILLIS))
-									yield* holder("COMMIT")
-									const lockOf = (granted: string) =>
-										`SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::oid AND objsubid = 2 AND ${granted}`
-									const holderPid = yield* awaitFact(
-										Effect.map(single(watcher, lockOf("granted"), [key]), Option.fromNullishOr)
-									)
-									const work = yield* ownWorkNow
-									const window = yield* firstWindowOf(work)
-									const read = yield* Effect.forkScoped(
-										waiter.query(
-											"SELECT count(*)::text FROM (SELECT pg_catalog.pg_advisory_xact_lock(0, $1::int4)) AS taken",
-											[key]
-										)
-									)
-									yield* awaitFact(
-										Effect.map(single(watcher, lockOf("NOT granted"), [key]), Option.fromNullishOr)
-									)
-									const standing = yield* windowStandingAfter(work, window)
-									yield* single(watcher, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
-										holderPid
-									])
-									yield* Fiber.join(read)
-									return standing
-								})
-								const idle = Effect.gen(function* () {
-									yield* cluster.connect(member, cluster.maintenance)
-									const work = yield* ownWorkNow
-									const window = yield* firstWindowOf(work)
-									return yield* windowStandingAfter(work, window)
-								})
-								const standing = yield* { ended, carried, idle }[moved]
-								assert.deepEqual(
-									{ moved, standing },
-									{ moved, standing: moved === "idle" ? "stalled" : "working" }
+							)
+							return yield* windowStandingAfter(work, window)
+						})
+						const carried = Effect.gen(function* () {
+							const waiter = yield* cluster.connect(member, cluster.maintenance)
+							const watcher = yield* cluster.superuser(member, cluster.maintenance)
+							const pid = yield* single(waiter, "SELECT pg_catalog.pg_backend_pid()::text", [])
+							const key = pid ?? ""
+							const holder = yield* outsideSession(member, cluster.maintenance)
+							yield* holder("BEGIN")
+							yield* holder(`SELECT pg_catalog.pg_advisory_xact_lock(0, ${key})`)
+							yield* holder(busyFor(HOLDER_BUSY_MILLIS))
+							yield* holder("COMMIT")
+							const lockOf = (granted: string) =>
+								`SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::oid AND objsubid = 2 AND ${granted}`
+							const holderPid = yield* single(watcher, lockOf("granted"), [key]).pipe(
+								Effect.map(Option.fromNullishOr),
+								awaitFact
+							)
+							const work = yield* ownWorkNow
+							const window = yield* firstWindowOf(work)
+							const read = yield* Effect.forkScoped(
+								waiter.query(
+									"SELECT count(*)::text FROM (SELECT pg_catalog.pg_advisory_xact_lock(0, $1::int4)) AS taken",
+									[key]
 								)
-							})
-						),
-						ctx
-					)
+							)
+							yield* single(watcher, lockOf("NOT granted"), [key]).pipe(
+								Effect.map(Option.fromNullishOr),
+								awaitFact
+							)
+							const standing = yield* windowStandingAfter(work, window)
+							yield* single(watcher, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
+								holderPid
+							])
+							yield* Fiber.join(read)
+							return standing
+						})
+						const idle = Effect.gen(function* () {
+							yield* cluster.connect(member, cluster.maintenance)
+							const work = yield* ownWorkNow
+							const window = yield* firstWindowOf(work)
+							return yield* windowStandingAfter(work, window)
+						})
+						const standing = yield* { ended, carried, idle }[moved]
+						assert.deepEqual(
+							{ moved, standing },
+							{ moved, standing: moved === "idle" ? "stalled" : "working" }
+						)
+					}).pipe(Effect.scoped, Effect.provideContext(ctx))
 				),
 		oracle: {
 			kind: "specification",
@@ -2383,55 +2321,48 @@ export const lockedByAnIdleHolderIsHung = property.exhaust(finite(backendShapes)
 		({ services: context }) =>
 		(shape) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const opened = yield* marksTemplate.open
-							const clone = yield* opened.clone
-							const sibling = yield* outsideSession(clone.member, clone.name)
-							yield* sibling(busyFor(shape.deadline * 40))
-							const superuser = yield* cluster.superuser(clone.member, clone.name)
-							const siblingPid = yield* awaitFact(
-								Effect.map(
-									single(
-										superuser,
-										"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'active' AND query LIKE 'DO %'",
-										[]
-									),
-									Option.fromNullishOr
-								)
-							)
-							yield* Effect.addFinalizer(() =>
-								Effect.ignore(
-									single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [
-										siblingPid
-									])
-								)
-							)
-							const holder = yield* undeclaredSession(clone.member, clone.name)
-							const waiter = yield* cluster.connect(clone.member, clone.name)
-							yield* runIn(waiter, "CREATE TABLE held (x int)", [])
-							yield* holder("BEGIN")
-							yield* holder("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
-							const work = yield* ownWorkNow
-							const verdict = yield* Effect.raceFirst(
-								Effect.as(waiter.query("SELECT count(*)::text FROM held", []), "answered"),
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const opened = yield* marksTemplate.open
+					const clone = yield* opened.clone
+					const sibling = yield* outsideSession(clone.member, clone.name)
+					yield* sibling(busyFor(shape.deadline * 40))
+					const superuser = yield* cluster.superuser(clone.member, clone.name)
+					const siblingPid = yield* single(
+						superuser,
+						"SELECT pg_catalog.min(pid)::text FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'active' AND query LIKE 'DO %'",
+						[]
+					).pipe(Effect.map(Option.fromNullishOr), awaitFact)
+					yield* Effect.addFinalizer(() =>
+						Effect.ignore(
+							single(superuser, "SELECT pg_catalog.pg_cancel_backend($1::int4)::text", [siblingPid])
+						)
+					)
+					const holder = yield* undeclaredSession(clone.member, clone.name)
+					const waiter = yield* cluster.connect(clone.member, clone.name)
+					yield* runIn(waiter, "CREATE TABLE held (x int)", [])
+					yield* holder("BEGIN")
+					yield* holder("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
+					const work = yield* ownWorkNow
+					const verdict = yield* waiter
+						.query("SELECT count(*)::text FROM held", [])
+						.pipe(
+							Effect.as("answered"),
+							Effect.raceFirst(
 								Effect.map(overrun(work, deadlineBound(shape.deadline)), (judged) => judged.kind)
-							).pipe(Effect.ensuring(Effect.orDie(holder("ROLLBACK"))))
-							const siblingThen = yield* single(
-								superuser,
-								"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE pid = $1::int4 AND state = 'active'",
-								[siblingPid]
-							)
-							assert.deepEqual(
-								{ verdict, sibling: siblingThen === "1" ? "working" : "done" },
-								{ verdict: "stalled", sibling: "working" }
-							)
-						})
-					),
-					ctx
-				)
+							),
+							Effect.ensuring(Effect.orDie(holder("ROLLBACK")))
+						)
+					const siblingThen = yield* single(
+						superuser,
+						"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_stat_activity WHERE pid = $1::int4 AND state = 'active'",
+						[siblingPid]
+					)
+					assert.deepEqual(
+						{ verdict, sibling: siblingThen === "1" ? "working" : "done" },
+						{ verdict: "stalled", sibling: "working" }
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",
@@ -2462,19 +2393,19 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 					Effect.gen(function* () {
 						const cluster = yield* PgCluster
 						const member = yield* cluster.memberAt(0)
-						const token = yield* Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-								single(session, freshHex, [])
-							)
+						const token = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) => single(session, freshHex, [])),
+							Effect.scoped
 						)
 						const login = `tcl_${token ?? ""}`
 						const asSuperuser = (statements: ReadonlyArray<string>) =>
-							Effect.scoped(
-								Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
+							cluster.superuser(member, cluster.maintenance).pipe(
+								Effect.flatMap((superuser) =>
 									Effect.forEach(statements, (statement) => runIn(superuser, statement, []), {
 										discard: true
 									})
-								)
+								),
+								Effect.scoped
 							)
 						const template = tokenTemplate(`role setting ${login}`, (target) =>
 							asSuperuser([
@@ -2482,21 +2413,21 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 								`ALTER ROLE ${quoteIdent(login)} IN DATABASE ${quoteIdent(target.name)} SET search_path = ${quoteIdent(login)}, public`
 							])
 						)
-						const read = yield* Effect.ensuring(
-							Effect.scoped(
-								Effect.gen(function* () {
-									const opened = yield* template.open
-									const clone = yield* opened.clone
-									const session = yield* cluster.connect(clone.member, cluster.maintenance)
-									const set = yield* single(
-										session,
-										"SELECT pg_catalog.array_to_string(s.setconfig, ',') FROM pg_catalog.pg_db_role_setting AS s JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase WHERE d.datname = $1::name AND s.setrole = $2::regrole",
-										[clone.name, login]
-									)
-									return { set, template: clone.template }
-								})
-							),
-							Effect.ignore(asSuperuser([`DROP ROLE IF EXISTS ${quoteIdent(login)}`]))
+						const read = yield* Effect.gen(function* () {
+							const opened = yield* template.open
+							const clone = yield* opened.clone
+							const session = yield* cluster.connect(clone.member, cluster.maintenance)
+							const set = yield* single(
+								session,
+								"SELECT pg_catalog.array_to_string(s.setconfig, ',') FROM pg_catalog.pg_db_role_setting AS s JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase WHERE d.datname = $1::name AND s.setrole = $2::regrole",
+								[clone.name, login]
+							)
+							return { set, template: clone.template }
+						}).pipe(
+							Effect.scoped,
+							Effect.ensuring(
+								Effect.ignore(asSuperuser([`DROP ROLE IF EXISTS ${quoteIdent(login)}`]))
+							)
 						)
 						yield* dropTemplate({ member, name: read.template })
 						assert.equal(read.set, `search_path=${login}, public`)
@@ -2512,9 +2443,8 @@ export const roleSettingCloned = property.exhaust(finite(constant(undefined)), {
 	kills: [
 		{
 			file: "packages/testing/src/resources/template.ts",
-			original:
-				"\t\t\t\t\tEffect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>\n",
-			replacement: "\t\t\t\t\tEffect.flatMap(Effect.succeed(session), (superuser) =>\n",
+			original: "\t\t\t\tcluster.superuser(member, cluster.maintenance).pipe(\n",
+			replacement: "\t\t\t\tEffect.succeed(session).pipe(\n",
 			why: "A clone's role settings are made again on the owner's session, as they were: a role the build's superuser made is none the owner holds the ADMIN option on, and the server refuses its setting, so every clone of the template fails (5442, 2026-11-20: grizzle's laws/families and laws/projections, 42501); the property fails."
 		}
 	]
@@ -2534,71 +2464,59 @@ export const aCloneCopiesNoBlockThroughWal = property.exhaust(finite(int(1, 3)),
 		({ services: context }) =>
 		(tables) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const cluster = yield* PgCluster
-							const member = yield* cluster.memberAt(0)
-							const token = yield* Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-									single(session, freshHex, [])
-								)
-							)
-							const inBuild = yield* Effect.context<PgCluster>()
-							const template = tokenTemplate(`copied ${token ?? ""}`, (target) =>
-								Effect.provideContext(
-									Effect.forEach(
-										Array.from({ length: tables }, (_, at) => at),
-										(at) =>
-											inDatabase(
-												target,
-												`CREATE TABLE copied_${String(at)} AS SELECT g, pg_catalog.repeat('x', 40) AS m FROM pg_catalog.generate_series(1, 2000) AS g`,
-												[]
-											),
-										{ discard: true }
+				Effect.gen(function* () {
+					const cluster = yield* PgCluster
+					const member = yield* cluster.memberAt(0)
+					const token = yield* cluster.connect(member, cluster.maintenance).pipe(
+						Effect.flatMap((session) => single(session, freshHex, [])),
+						Effect.scoped
+					)
+					const inBuild = yield* Effect.context<PgCluster>()
+					const template = tokenTemplate(`copied ${token ?? ""}`, (target) =>
+						Effect.provideContext(
+							Effect.forEach(
+								Array.from({ length: tables }, (_, at) => at),
+								(at) =>
+									inDatabase(
+										target,
+										`CREATE TABLE copied_${String(at)} AS SELECT g, pg_catalog.repeat('x', 40) AS m FROM pg_catalog.generate_series(1, 2000) AS g`,
+										[]
 									),
-									inBuild
-								)
-							)
-							const built = yield* template.open
-							const owner = yield* cluster.owner(member)
-							const pid = yield* single(
-								owner.session,
-								"SELECT pg_catalog.pg_backend_pid()::text",
-								[]
-							)
-							const imagesNow = Effect.andThen(
-								runIn(owner.session, "SELECT pg_catalog.pg_stat_force_next_flush()", []),
-								single(
-									owner.session,
-									"SELECT wal_fpi::text FROM pg_catalog.pg_stat_get_backend_wal($1::int)",
-									[pid ?? ""]
-								)
-							)
-							const before = yield* imagesNow
-							const clone = yield* built.clone
-							const after = yield* imagesNow
-							const blocks = yield* single(
-								owner.session,
-								"SELECT (pg_catalog.pg_database_size($1) / pg_catalog.current_setting('block_size')::int)::text",
-								[clone.template]
-							)
-							yield* dropTemplate({ member, name: clone.template })
-							const images = Number(after) - Number(before)
-							assert.deepEqual(
-								{
-									images:
-										images * 2 < Number(blocks)
-											? "under half its template's blocks"
-											: String(images)
-								},
-								{ images: "under half its template's blocks" },
-								`a clone of a template of ${String(blocks)} blocks wrote ${String(images)} page images into WAL`
-							)
-						})
-					),
-					ctx
-				)
+								{ discard: true }
+							),
+							inBuild
+						)
+					)
+					const built = yield* template.open
+					const owner = yield* cluster.owner(member)
+					const pid = yield* single(owner.session, "SELECT pg_catalog.pg_backend_pid()::text", [])
+					const imagesNow = Effect.andThen(
+						runIn(owner.session, "SELECT pg_catalog.pg_stat_force_next_flush()", []),
+						single(
+							owner.session,
+							"SELECT wal_fpi::text FROM pg_catalog.pg_stat_get_backend_wal($1::int)",
+							[pid ?? ""]
+						)
+					)
+					const before = yield* imagesNow
+					const clone = yield* built.clone
+					const after = yield* imagesNow
+					const blocks = yield* single(
+						owner.session,
+						"SELECT (pg_catalog.pg_database_size($1) / pg_catalog.current_setting('block_size')::int)::text",
+						[clone.template]
+					)
+					yield* dropTemplate({ member, name: clone.template })
+					const images = Number(after) - Number(before)
+					assert.deepEqual(
+						{
+							images:
+								images * 2 < Number(blocks) ? "under half its template's blocks" : String(images)
+						},
+						{ images: "under half its template's blocks" },
+						`a clone of a template of ${String(blocks)} blocks wrote ${String(images)} page images into WAL`
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "postgresql",
@@ -2623,60 +2541,47 @@ export const buildLeftSessionsEmptied = property.exhaust(finite(int(1, 3)), {
 		({ services: context }) =>
 		(leftOpen) =>
 			Effect.flatMap(context, (ctx) =>
-				Effect.provideContext(
-					Effect.scoped(
-						Effect.gen(function* () {
-							const outer = yield* Effect.scope
-							const cluster = yield* PgCluster
-							const member = yield* cluster.memberAt(0)
-							const token = yield* Effect.scoped(
-								Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
-									single(session, freshHex, [])
+				Effect.gen(function* () {
+					const outer = yield* Effect.scope
+					const cluster = yield* PgCluster
+					const member = yield* cluster.memberAt(0)
+					const token = yield* cluster.connect(member, cluster.maintenance).pipe(
+						Effect.flatMap((session) => single(session, freshHex, [])),
+						Effect.scoped
+					)
+					const inBuild = yield* Effect.context<
+						ChildProcessSpawner.ChildProcessSpawner | PgCluster
+					>()
+					const template = tokenTemplate(`left open ${token ?? ""}`, (target) =>
+						Effect.forEach(
+							Array.from({ length: leftOpen }),
+							() => superuserSessionIn(target).pipe(Scope.provide(outer), Effect.orDie),
+							{ discard: true }
+						).pipe(
+							Effect.andThen(
+								superuserSessions(target).pipe(
+									Effect.map((held) => (held >= leftOpen ? Option.some(held) : Option.none())),
+									awaitFact
 								)
-							)
-							const inBuild = yield* Effect.context<
-								ChildProcessSpawner.ChildProcessSpawner | PgCluster
-							>()
-							const template = tokenTemplate(`left open ${token ?? ""}`, (target) =>
-								Effect.provideContext(
-									Effect.asVoid(
-										Effect.andThen(
-											Effect.forEach(
-												Array.from({ length: leftOpen }),
-												() => Effect.orDie(Scope.provide(outer)(superuserSessionIn(target))),
-												{ discard: true }
-											),
-											awaitFact(
-												Effect.map(superuserSessions(target), (held) =>
-													held >= leftOpen ? Option.some(held) : Option.none()
-												)
-											)
-										)
-									),
-									inBuild
-								)
-							)
-							const opened = yield* Effect.result(
-								Effect.scoped(
-									Effect.gen(function* () {
-										const built = yield* template.open
-										const clone = yield* built.clone
-										return clone.template
-									})
-								)
-							)
-							if (opened._tag === "Success") {
-								yield* dropTemplate({ member, name: opened.success })
-							}
-							assert.deepEqual(
-								{ opened: opened._tag },
-								{ opened: "Success" },
-								`a template whose build left ${leftOpen} sessions in its build database opens: ${opened._tag === "Failure" ? opened.failure.message : ""}`
-							)
-						})
-					),
-					ctx
-				)
+							),
+							Effect.asVoid,
+							Effect.provideContext(inBuild)
+						)
+					)
+					const opened = yield* Effect.gen(function* () {
+						const built = yield* template.open
+						const clone = yield* built.clone
+						return clone.template
+					}).pipe(Effect.scoped, Effect.result)
+					if (opened._tag === "Success") {
+						yield* dropTemplate({ member, name: opened.success })
+					}
+					assert.deepEqual(
+						{ opened: opened._tag },
+						{ opened: "Success" },
+						`a template whose build left ${leftOpen} sessions in its build database opens: ${opened._tag === "Failure" ? opened.failure.message : ""}`
+					)
+				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 			),
 	oracle: {
 		kind: "specification",

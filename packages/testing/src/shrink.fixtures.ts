@@ -622,16 +622,14 @@ export const ranOn =
 	) =>
 	(values: Float64Array): Effect.Effect<Ran> => {
 		const leaves: Array<number> = []
-		return Effect.map(
-			Effect.exit(
-				Effect.sync(() =>
-					drawOn(recorded, form, leaves, stops, forcedChooser(values, values.length))
-				)
-			),
-			(): Ran => {
+		return Effect.sync(() =>
+			drawOn(recorded, form, leaves, stops, forcedChooser(values, values.length))
+		).pipe(
+			Effect.exit,
+			Effect.map((): Ran => {
 				const tape = recorded.tape()
 				return fails(leaves) ? { kind: "fails", tape, failure: leaves } : { kind: "holds", tape }
-			}
+			})
 		)
 	}
 
@@ -1020,11 +1018,9 @@ export const mostLoweringsOf = (rounds: ReadonlyArray<Round>): number => {
 	const counted = Arr.filter(countedOf(rounds), ({ best, candidate }) => lowered(best, candidate))
 	const lowerings = Arr.flatMap(counted, ({ best, candidate }) => {
 		const values = valuesOf(best)
-		return Option.toArray(
-			Option.map(
-				Arr.findFirstIndex(values, (value, at) => value !== candidate[at]),
-				(position) => `${Arr.join(Arr.map(values, String), ",")}@${position}`
-			)
+		return Arr.findFirstIndex(values, (value, at) => value !== candidate[at]).pipe(
+			Option.map((position) => `${Arr.join(Arr.map(values, String), ",")}@${position}`),
+			Option.toArray
 		)
 	})
 	return Arr.reduce(Rec.values(Arr.groupBy(lowerings, (key) => key)), 0, (most, same) =>

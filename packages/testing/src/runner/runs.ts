@@ -25,31 +25,30 @@ const openedOne = (
 		open: Effect.Effect<A, NeedFailed, R>
 	) => Effect.Effect<A, NeedFailed, R>
 ): Effect.Effect<RunValue, never, RunNeedContext> =>
-	Effect.match(
+	within(
+		run.key,
+		Effect.flatMap(run.open(directory), (value) =>
+			Effect.mapError(Schema.encodeEffect(run.value)(value), (error) =>
+				NeedFailed.make({
+					need: run.key,
+					message: `its value does not encode as its schema states: ${error.message}`
+				})
+			)
+		)
+	).pipe(
 		Effect.catchCauseIf(
-			within(
-				run.key,
-				Effect.flatMap(run.open(directory), (value) =>
-					Effect.mapError(Schema.encodeEffect(run.value)(value), (error) =>
-						NeedFailed.make({
-							need: run.key,
-							message: `its value does not encode as its schema states: ${error.message}`
-						})
-					)
-				)
-			),
 			(cause) => !Cause.hasInterruptsOnly(cause),
 			(cause) =>
-				Effect.fail(
-					Option.getOrElse(Cause.findErrorOption(cause), () =>
-						NeedFailed.make({ need: run.key, message: failureText(cause) })
-					)
+				cause.pipe(
+					Cause.findErrorOption,
+					Option.getOrElse(() => NeedFailed.make({ need: run.key, message: failureText(cause) })),
+					Effect.fail
 				)
 		),
-		{
+		Effect.match({
 			onFailure: (failed): RunValue => ({ kind: "failed", key: run.key, message: failed.message }),
 			onSuccess: (value): RunValue => ({ kind: "opened", key: run.key, value })
-		}
+		})
 	)
 
 /**

@@ -125,10 +125,8 @@ export const hangsOnTheLiveClock = property.explore(
 			},
 			{
 				file: "packages/testing/src/live.ts",
-				original:
-					"\t\t\tEffect.andThen(liveSleepUntil(readAt), Effect.andThen(work.refresh, liveMillis)),",
-				replacement:
-					"\t\t\tEffect.andThen(Effect.sleep(Duration.millis(readAt - window.wall)), Effect.andThen(work.refresh, liveMillis)),",
+				original: "\t\tliveSleepUntil(readAt).pipe(\n",
+				replacement: "\t\tEffect.sleep(Duration.millis(readAt - window.wall)).pipe(\n",
 				why: "The case deadline's timer sleeps on the Effect clock, which a TestClock never moves, so a hanging case under one is never read and never stopped (hang-on-test-clock, re-anchored from guarded's race to live.ts overrun's reading timer); the hanging case property fails, red by its own case deadline."
 			}
 		]
@@ -518,10 +516,8 @@ export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/case.ts",
-			original:
-				"\t\t\t\t\t\tEffect.forkIn(Deferred.into(openOf(need, entry, judging), entry.slot), entry.held)",
-			replacement:
-				"\t\t\t\t\t\tEffect.forkDetach(Deferred.into(openOf(need, entry, judging), entry.slot))",
+			original: "\t\t\t\t\t\t\t\tEffect.forkIn(entry.held)\n",
+			replacement: "\t\t\t\t\t\t\t\tEffect.forkDetach\n",
 			why: "An open runs on a fiber no hold owns, so a release that overtakes it leaves it running: it builds its process's services, opens and acquires after the release returned, as a refused property's second need did on begin's detached fiber (neon tc-runner2.1 #1); this property fails."
 		},
 		{
@@ -571,22 +567,20 @@ export const aCaseHoldsWhatItTakes = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original:
-					"\t\t\t\tEffect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {",
-				replacement: "\t\t\t\tEffect.forkIn(Deferred.into(take, taken), scope, {",
+				original: "\t\t\tScope.provide(scope),\n",
+				replacement: "",
 				why: "A take runs in whatever scope encloses its first yield, as `once` took it (neon tc-runner2.1 #3), so a check that first takes a resource inside a scope of its own releases it there and goes on with a released resource; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original:
-					"\t\t\t\tEffect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {\n\t\t\t\t\tstartImmediately: true\n\t\t\t\t}),",
-				replacement: "\t\t\t\trestore(Deferred.into(Scope.provide(take, scope), taken)),",
+				original: "\t\t\tEffect.forkIn(scope, {\n\t\t\t\tstartImmediately: true\n\t\t\t}),",
+				replacement: "\t\t\trestore,",
 				why: "A take runs on the fiber of its first yield, as `once` ran it (neon tc-runner2.1 #3), so interrupting that fiber mid-take settles the take interrupted for every other fiber taking it, and the case fails though nothing of it was interrupted; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original: "\t\t\t\tDeferred.succeed(begun, undefined)",
-				replacement: "\t\t\t\tEffect.succeed(true)",
+				original: "Effect.when(Deferred.succeed(begun, undefined))",
+				replacement: "Effect.when(Effect.succeed(true))",
 				why: "Every yield of a resource takes it again, so a case that yields it twice holds two (two clones, two lease permits); this property fails."
 			}
 		]

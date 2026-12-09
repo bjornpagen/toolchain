@@ -120,7 +120,10 @@ const textOf = (path: string): Option.Option<string> => {
 /** A directory's entries, none when it cannot be read. */
 const entriesOf = (path: string): ReadonlyArray<string> => {
 	guardReadCounted()
-	return Option.getOrElse(Result.getSuccess(Result.try(() => readdirSync(path))), () => [])
+	return Result.try(() => readdirSync(path)).pipe(
+		Result.getSuccess,
+		Option.getOrElse(() => [])
+	)
 }
 
 /** The link a path names, none when it cannot be read. */
@@ -138,7 +141,7 @@ export const socketOf = (link: string): Option.Option<string> =>
 /** The inodes of the sockets a process holds. */
 const socketsAt = (root: string, pid: string): ReadonlyArray<string> =>
 	Arr.flatMap(entriesOf(`${root}/${pid}/fd`), (fd) =>
-		Option.toArray(Option.flatMap(linkOf(`${root}/${pid}/fd/${fd}`), socketOf))
+		linkOf(`${root}/${pid}/fd/${fd}`).pipe(Option.flatMap(socketOf), Option.toArray)
 	)
 
 /** A process's command, parent and start, none for a process gone. */
@@ -492,7 +495,12 @@ const ledgerOf = (): BackendLedger => {
 
 /** The processes no work counts: the helper that reads the socket table for this process. */
 export const observerPids = (): ReadonlySet<string> =>
-	new Set(Option.toArray(Option.map(ledgerOf().helper, (helper) => helper.pid)))
+	new Set(
+		ledgerOf().helper.pipe(
+			Option.map((helper) => helper.pid),
+			Option.toArray
+		)
+	)
 
 /**
  * A server this process may ask what its backends wait on, by the socket it listens on: its postmaster's pid is the
@@ -506,16 +514,14 @@ export const registerServerAt = (
 	port: number,
 	carriers: Carriers
 ): Option.Option<string> =>
-	Option.map(
-		Option.flatMap(textOf(`${socket}/.s.PGSQL.${String(port)}.lock`), (text) =>
-			Arr.head(Str.split("\n")(Str.trim(text)))
-		),
-		(line) => {
+	textOf(`${socket}/.s.PGSQL.${String(port)}.lock`).pipe(
+		Option.flatMap((text) => Arr.head(Str.split("\n")(Str.trim(text)))),
+		Option.map((line) => {
 			const postmaster = Str.trim(line)
 			const servers = ledgerOf().servers
 			servers.set(postmaster, [...(servers.get(postmaster) ?? []), carriers])
 			return postmaster
-		}
+		})
 	)
 
 /** What a guard asks `postmaster`'s server through: its newest registration `ledger` still holds, none where none is. */

@@ -239,9 +239,11 @@ const mutateArgsOf = (args: ReadonlyArray<string>) =>
 							message: `--sample and --mutant choose mutants two ways; name one: ${usage}`
 						})
 					}
-					const given = yield* Effect.mapError(
-						Effect.fromOption(seed),
-						refusedWith(`a --sample is drawn by a --seed, which names none: ${usage}`)
+					const given = yield* seed.pipe(
+						Effect.fromOption,
+						Effect.mapError(
+							refusedWith(`a --sample is drawn by a --seed, which names none: ${usage}`)
+						)
 					)
 					const decodedCount = yield* Effect.mapError(
 						Schema.decodeEffect(Count)(count),
@@ -316,11 +318,14 @@ export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 			const packageRoot = yield* realPathOf(root)
 			const { config, discovered } = yield* loadPackage(root, parsed.against)
 			const mutation = yield* loadedMutation(config)
-			const subjects = yield* Effect.mapError(
-				Effect.fromOption(
-					Option.liftPredicate(subjectsOf(discovered), Arr.isReadonlyArrayNonEmpty)
-				),
-				refusedWith(`no property of ${root} is named by ${Arr.join(parsed.against, ", ")}`)
+			const subjects = yield* Option.liftPredicate(
+				subjectsOf(discovered),
+				Arr.isReadonlyArrayNonEmpty
+			).pipe(
+				Effect.fromOption,
+				Effect.mapError(
+					refusedWith(`no property of ${root} is named by ${Arr.join(parsed.against, ", ")}`)
+				)
 			)
 			const every: ReadonlyArray<string> = [
 				...OPERATORS,
@@ -369,7 +374,7 @@ export const mutateCommand = (root: string, args: ReadonlyArray<string>) =>
 				choice: parsed.choice
 			})
 			const { edits } = yield* verdictsAt(root, config, discovered, files)
-			const hashing = yield* Layer.build(Layer.merge(moduleSyntax, layerDigest))
+			const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 			yield* Effect.forEach(
 				judged,
 				({ mutant, verdict }) =>
@@ -570,7 +575,7 @@ export const censusCommand = (root: string, args: ReadonlyArray<string>) =>
 				: noVerdicts
 			const trees = yield* treesOf(checkout)
 			const images = yield* imagesOf(checkout, trees)
-			const hashing = yield* Layer.build(Layer.merge(moduleSyntax, layerDigest))
+			const hashing = yield* moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
 			const spawner = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
 			const settled = (one: Counted) => {
 				const { by, why } = shownBy(one.standing)

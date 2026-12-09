@@ -164,7 +164,7 @@ export const binPrints = (bin: string) =>
 			const handle = yield* ChildProcess.make(bin, [], { stdin: "ignore" })
 			const [printed] = yield* Effect.all(
 				[
-					Stream.mkString(Stream.decodeText(handle.stdout)),
+					handle.stdout.pipe(Stream.decodeText, Stream.mkString),
 					Stream.runDrain(handle.stderr),
 					handle.exitCode
 				],

@@ -46,8 +46,10 @@ export const awaitedFact = property.explore(
 					for (let fiber = 0; fiber < fibers; fiber += 1) {
 						yield* Effect.forkChild(countUp)
 					}
-					const reached = yield* awaitFact(
-						Effect.map(Ref.get(count), (n) => (n >= threshold ? Option.some(n) : Option.none()))
+					const reached = yield* count.pipe(
+						Ref.get,
+						Effect.map((n) => (n >= threshold ? Option.some(n) : Option.none())),
+						awaitFact
 					)
 					assert.deepEqual(
 						{ holds: reached >= threshold, within: reached <= total },

@@ -61,9 +61,11 @@ export const fuzzTimeRefused = property.exhaust(finite(nearFuzzTimes), {
 	check:
 		() =>
 		([digits, unit]) =>
-			Effect.map(
-				Effect.exit(Schema.decodeEffect(FuzzTime)(`${Str.repeat(digits)("7")}${unit}`)),
-				(exit) => assert.equal(Exit.isSuccess(exit), digits >= 1 && digits <= 9 && isUnit(unit))
+			Schema.decodeEffect(FuzzTime)(`${Str.repeat(digits)("7")}${unit}`).pipe(
+				Effect.exit,
+				Effect.map((exit) =>
+					assert.equal(Exit.isSuccess(exit), digits >= 1 && digits <= 9 && isUnit(unit))
+				)
 			),
 	oracle: {
 		kind: "specification",

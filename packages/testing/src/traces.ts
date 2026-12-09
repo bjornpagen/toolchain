@@ -136,9 +136,9 @@ const changeOf = (
 	status: (path: string) => Promise<Readonly<{ mtimeMs: number; ctimeMs: number }>>,
 	path: string
 ): Effect.Effect<Option.Option<number>> =>
-	Effect.map(
-		Effect.option(Effect.tryPromise({ try: () => status(path), catch: () => "nothing there" })),
-		Option.map((info) => Math.max(info.mtimeMs, info.ctimeMs))
+	Effect.tryPromise({ try: () => status(path), catch: () => "nothing there" }).pipe(
+		Effect.option,
+		Effect.map(Option.map((info) => Math.max(info.mtimeMs, info.ctimeMs)))
 	)
 
 /** node:fs/promises, whose stat and lstat state a path's status change time (changeOf). */

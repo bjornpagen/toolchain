@@ -88,8 +88,8 @@ export const judgedAlone = <E, R>(
 const aloneOn =
 	(spec: Omit<PoolSpec, "places">, property: Property, id: string) =>
 	(token: string): Effect.Effect<Verdict, PoolFailed> =>
-		Effect.scoped(
-			Effect.flatMap(poolOf({ ...spec, places: placesOf(widthOf(1)) }), (pool) =>
+		poolOf({ ...spec, places: placesOf(widthOf(1)) }).pipe(
+			Effect.flatMap((pool) =>
 				property.replay(
 					{
 						id,
@@ -101,7 +101,8 @@ const aloneOn =
 					},
 					token
 				)
-			)
+			),
+			Effect.scoped
 		)
 
 /**
@@ -122,9 +123,9 @@ export const searchedAlone = <A, E, R>(
 		const searched = yield* property.search({
 			...run,
 			bestSoFar: (token) =>
-				Effect.andThen(
-					Ref.update(held, Arr.append(token)),
-					Console.log(bestSoFarLineOf(run.id, token))
+				held.pipe(
+					Ref.update(Arr.append(token)),
+					Effect.andThen(Console.log(bestSoFarLineOf(run.id, token)))
 				)
 		})
 		const after = yield* ended

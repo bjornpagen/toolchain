@@ -89,8 +89,10 @@ export const consumersRunInEveryLayout = property.exhaust(layouts, {
 		},
 		{
 			file: "packages/testing/src/runner/affected.ts",
-			original: "const weighing = yield* Effect.result(\n\t\t\tEffect.flatMap(",
-			replacement: "const weighing = yield* Effect.map(Result.succeed)(\n\t\t\tEffect.flatMap(",
+			original:
+				"weighingOf(grounds.packageRoot, repository, config, discovered, [], seeding)\n\t\t\t),\n\t\t\tEffect.result\n",
+			replacement:
+				"weighingOf(grounds.packageRoot, repository, config, discovered, [], seeding)\n\t\t\t),\n\t\t\tEffect.map(Result.succeed)\n",
 			why: "a package with no lockfile, or in no git repository, fails its run, where it records nothing and says why"
 		},
 		{

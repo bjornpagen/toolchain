@@ -268,25 +268,23 @@ const pgSession = (
 ): Effect.Effect<PgSession, NeedFailed, Scope.Scope> =>
 	Effect.map(
 		Effect.acquireRelease(
-			Effect.flatMap(
-				Effect.tap(
-					Effect.sync(
-						() =>
-							new pg.Client({
-								...config,
-								port: member.port,
-								database,
-								application_name: applicationName,
-								pipeline: true
-							})
-					),
-					(client) =>
-						Effect.tryPromise({
-							try: () => client.connect(),
-							catch: sessionFailed(member, `a session in ${database}`)
-						})
+			Effect.sync(
+				() =>
+					new pg.Client({
+						...config,
+						port: member.port,
+						database,
+						application_name: applicationName,
+						pipeline: true
+					})
+			).pipe(
+				Effect.tap((client) =>
+					Effect.tryPromise({
+						try: () => client.connect(),
+						catch: sessionFailed(member, `a session in ${database}`)
+					})
 				),
-				(client) =>
+				Effect.flatMap((client) =>
 					Effect.map(
 						Effect.tryPromise({
 							try: () =>
@@ -302,6 +300,7 @@ const pgSession = (
 							return { client, pids }
 						}
 					)
+				)
 			),
 			({ client, pids }) =>
 				Effect.andThen(

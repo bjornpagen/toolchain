@@ -498,9 +498,9 @@ const runsCounted = (silence: RunAgain): Need<Ref.Ref<number>> => ({
 /** A case that passes its first time on its worker and silences the worker, as `silence` says, every time after. */
 const silencedAgain = <E, R>(silence: RunAgain, counted: Effect.Effect<Ref.Ref<number>, E, R>) =>
 	Effect.flatMap(counted, (count) =>
-		Effect.flatMap(
-			Ref.updateAndGet(count, (runs) => runs + 1),
-			(runs) => (runs > 1 ? silenced(silence) : Effect.void)
+		count.pipe(
+			Ref.updateAndGet((runs) => runs + 1),
+			Effect.flatMap((runs) => (runs > 1 ? silenced(silence) : Effect.void))
 		)
 	)
 
@@ -922,7 +922,10 @@ const placeOf: Need<Readonly<{ index: number; workers: number }>> = {
 	key: "pool.fixtures.ts place",
 	budget: plantedBudget,
 	runNeeds: [],
-	open: Effect.map(Effect.service(WorkerIndex), (place) => Effect.succeed(place))
+	open: WorkerIndex.pipe(
+		Effect.service,
+		Effect.map((place) => Effect.succeed(place))
+	)
 }
 
 /**
@@ -1085,7 +1088,7 @@ export const waitsOnTheRunsHelper = property.exhaust(finite(int(0, 1)), {
 	box: "two values",
 	needs: {},
 	situations: [],
-	check: () => () => Effect.flatMap(Effect.orDie(Config.String(HELPER_SOCKET)), askedOf),
+	check: () => () => Config.String(HELPER_SOCKET).pipe(Effect.orDie, Effect.flatMap(askedOf)),
 	oracle: { kind: "specification", name: "a property planted to block on its run's helper" },
 	kept: [],
 	kills: []

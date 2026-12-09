@@ -54,17 +54,15 @@ const workspaceOf = (
 	fs: FileSystem.FileSystem,
 	directory: string
 ): Effect.Effect<Option.Option<string>, NeedFailed> =>
-	Effect.flatMap(
-		Effect.mapError(fs.exists(`${directory}/pnpm-lock.yaml`), (error) =>
-			NeedFailed.make({ need: "ModuleClosure", message: error.message })
-		),
-		(found) => {
+	fs.exists(`${directory}/pnpm-lock.yaml`).pipe(
+		Effect.mapError((error) => NeedFailed.make({ need: "ModuleClosure", message: error.message })),
+		Effect.flatMap((found) => {
 			if (found) {
 				return Effect.succeedSome(directory)
 			}
 			const parent = Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/")
 			return Str.isNonEmpty(parent) ? workspaceOf(fs, parent) : Effect.succeedNone
-		}
+		})
 	)
 
 /**
@@ -79,23 +77,20 @@ const loadedFiles = (
 	served: Option.Option<MutatedFile>,
 	pathOf: (relative: string) => Option.Option<RepoPath>
 ): Files =>
-	Option.match(
-		Option.flatMap(served, (mutant) =>
-			Option.map(
-				Option.flatMap(
-					Option.liftPredicate(mutant.target, Str.startsWith(`${workspace}/`)),
-					(target) => pathOf(Str.slice(workspace.length + 1)(target))
-				),
-				(path) => ({ path, bytes: new TextEncoder().encode(mutant.text) })
+	served.pipe(
+		Option.flatMap((mutant) =>
+			Option.liftPredicate(mutant.target, Str.startsWith(`${workspace}/`)).pipe(
+				Option.flatMap((target) => pathOf(Str.slice(workspace.length + 1)(target))),
+				Option.map((path) => ({ path, bytes: new TextEncoder().encode(mutant.text) }))
 			)
 		),
-		{
+		Option.match({
 			onNone: () => tree,
 			onSome: (replaced) => ({
 				read: (path) =>
 					path === replaced.path ? Effect.succeedSome(replaced.bytes) : tree.read(path)
 			})
-		}
+		})
 	)
 
 declare global {
@@ -118,20 +113,19 @@ const sharedWalk = (key: string, walk: Effect.Effect<Walk, NeedFailed>) =>
 		}
 		const made = Deferred.makeUnsafe<Walk, NeedFailed>()
 		walks.set(key, made)
-		return Effect.andThen(
-			Effect.forkDetach(
-				Effect.onExit(walk, (exit) =>
-					Effect.andThen(
-						Effect.sync(() => {
-							if (Exit.isFailure(exit)) {
-								walks.delete(key)
-							}
-						}),
-						Deferred.done(made, exit)
-					)
+		return walk.pipe(
+			Effect.onExit((exit) =>
+				Effect.andThen(
+					Effect.sync(() => {
+						if (Exit.isFailure(exit)) {
+							walks.delete(key)
+						}
+					}),
+					Deferred.done(made, exit)
 				)
 			),
-			Deferred.await(made)
+			Effect.forkDetach,
+			Effect.andThen(Deferred.await(made))
 		)
 	})
 
@@ -162,8 +156,10 @@ export const moduleClosureAt = (
 							message: `the closure hasher did not load (TypeScript 7, an optional peer, must be installed): ${Predicate.isError(cause) ? cause.message : Inspectable.toStringUnknown(cause)}`
 						})
 				})
-				const services = yield* Scope.provide(scope)(
-					Layer.build(Layer.merge(closure.moduleSyntax, layerDigest))
+				const services = yield* closure.moduleSyntax.pipe(
+					Layer.merge(layerDigest),
+					Layer.build,
+					Scope.provide(scope)
 				)
 				return { closure, services }
 			})
@@ -173,22 +169,26 @@ export const moduleClosureAt = (
 			Effect.gen(function* () {
 				const { closure, services } = yield* compiler
 				const found = yield* workspaceOf(fs, root)
-				const nearest = yield* Effect.mapError(Effect.fromOption(found), () =>
-					NeedFailed.make({ need: "ModuleClosure", message: `${root} lies in no pnpm workspace` })
+				const nearest = yield* found.pipe(
+					Effect.fromOption,
+					Effect.mapError(() =>
+						NeedFailed.make({ need: "ModuleClosure", message: `${root} lies in no pnpm workspace` })
+					)
 				)
 				const workspace = yield* Effect.mapError(fs.realPath(nearest), failed(module))
 				const real = yield* Effect.mapError(fs.realPath(fileURLToPath(module)), failed(module))
-				const path = yield* Effect.mapError(
-					Effect.fromOption(
-						Str.startsWith(`${workspace}/`)(real)
-							? closure.repoPathOf(Str.slice(workspace.length + 1)(real))
-							: Option.none()
-					),
-					() =>
+				const path = yield* (
+					Str.startsWith(`${workspace}/`)(real)
+						? closure.repoPathOf(Str.slice(workspace.length + 1)(real))
+						: Option.none()
+				).pipe(
+					Effect.fromOption,
+					Effect.mapError(() =>
 						NeedFailed.make({
 							need: "ModuleClosure",
 							message: `${module} lies outside the workspace ${workspace}`
 						})
+					)
 				)
 				const working = yield* closure
 					.workingTree(workspace)
@@ -213,9 +213,9 @@ export const moduleClosureAt = (
 					closure.closuresOfWalk(walk).pipe(Effect.provideContext(services)),
 					failed(module)
 				)
-				const hashed = yield* Effect.mapError(
-					Effect.fromOption(Option.fromUndefinedOr(closures.get(path))),
-					failed(module)
+				const hashed = yield* Option.fromUndefinedOr(closures.get(path)).pipe(
+					Effect.fromOption,
+					Effect.mapError(failed(module))
 				)
 				return hashed.hash
 			})
@@ -230,9 +230,9 @@ export const moduleClosureAt = (
 					}
 					const made = Deferred.makeUnsafe<ClosureHash, NeedFailed>()
 					hashes.set(module, made)
-					return Effect.andThen(
-						Effect.onExit(hashOf(module), (exit) => Deferred.done(made, exit)),
-						Deferred.await(made)
+					return hashOf(module).pipe(
+						Effect.onExit((exit) => Deferred.done(made, exit)),
+						Effect.andThen(Deferred.await(made))
 					)
 				})
 		})

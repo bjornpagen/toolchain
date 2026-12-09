@@ -721,8 +721,9 @@ export const storedSizes: Gen<number> = map(int(0, 1), (step) => (1 << 18) << (2
 export const storageDirectory = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
 	const home = yield* Effect.orDie(Config.String("HOME"))
-	const cache = yield* Effect.orDie(
-		Config.withDefault(Config.String("XDG_CACHE_HOME"), `${home}/.cache`)
+	const cache = yield* Config.String("XDG_CACHE_HOME").pipe(
+		Config.withDefault(`${home}/.cache`),
+		Effect.orDie
 	)
 	const parent = `${cache}/toolchain-test`
 	yield* Effect.orDie(fs.makeDirectory(parent, { recursive: true }))
@@ -1011,9 +1012,11 @@ export const helperSeen = (burnMillis: number): Effect.Effect<HelperSeen> =>
 			yield* line("ready")
 			const work = yield* processWorkNow(Option.fromUndefinedOr(child.pid), toldLedger())
 			child.stdin.write("go\n")
-			const verdict = yield* Effect.raceFirst(
-				Effect.as(line("done"), "answered" as const),
-				Effect.as(overrun(work, boundOver(60_000, HELPER_STALL_MILLIS)), "hung" as const)
+			const verdict = yield* line("done").pipe(
+				Effect.as("answered" as const),
+				Effect.raceFirst(
+					Effect.as(overrun(work, boundOver(60000, HELPER_STALL_MILLIS)), "hung" as const)
+				)
 			)
 			return { verdict, spent: work.effort().cpu - work.began.cpu }
 		})

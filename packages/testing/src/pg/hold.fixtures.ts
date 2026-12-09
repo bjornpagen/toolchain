@@ -87,7 +87,7 @@ const heldAsProgram = (checkout: string, states: string, width: number) =>
 			yield* Console.log(
 				Exit.isSuccess(outcome)
 					? `${readyLine}${process.pid}`
-					: `failed: ${Arr.join(Str.split("\n")(failureText(outcome.cause)), " ")}`
+					: `failed: ${outcome.cause.pipe(failureText, Str.split("\n"), Arr.join(" "))}`
 			)
 			return yield* Effect.never
 		})
@@ -115,9 +115,9 @@ const holdsOf = (pid: number, family: CheckoutFamily) =>
 		)
 		const children = Arr.map(Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty), Number)
 		return yield* Effect.filter(children, (child) =>
-			Effect.map(
-				Effect.orElseSucceed(fs.readFileString(`/proc/${child}/cgroup`), () => ""),
-				(cgroup) =>
+			fs.readFileString(`/proc/${child}/cgroup`).pipe(
+				Effect.orElseSucceed(() => ""),
+				Effect.map((cgroup) =>
 					Arr.some(
 						Str.split("\n")(cgroup),
 						(line) =>
@@ -125,6 +125,7 @@ const holdsOf = (pid: number, family: CheckoutFamily) =>
 							Str.includes(`/${family.name}-hold-`)(line) &&
 							Str.endsWith(".scope")(line)
 					)
+				)
 			)
 		)
 	})
@@ -170,8 +171,11 @@ export const runStarted = (checkout: CheckoutDir, family: CheckoutFamily, index:
 				)
 			)
 		)
-		const said = yield* Effect.orDie(
-			Stream.runHead(Stream.splitLines(Stream.decodeText(handle.stdout)))
+		const said = yield* handle.stdout.pipe(
+			Stream.decodeText,
+			Stream.splitLines,
+			Stream.runHead,
+			Effect.orDie
 		)
 		const line = Option.getOrElse(said, () => "")
 		if (!Str.startsWith(readyLine)(line)) {
@@ -209,11 +213,9 @@ type UnitNow = Readonly<{ state: string; job: string; pid: number }>
 
 /** A `systemctl show` line: a property's name, `=`, its value. */
 const shown = (lines: string, name: string): string =>
-	Option.getOrElse(
-		Option.map(Arr.findFirst(Str.split("\n")(lines), Str.startsWith(`${name}=`)), (line) =>
-			Str.slice(name.length + 1)(line)
-		),
-		() => ""
+	Arr.findFirst(Str.split("\n")(lines), Str.startsWith(`${name}=`)).pipe(
+		Option.map((line) => Str.slice(name.length + 1)(line)),
+		Option.getOrElse(() => "")
 	)
 
 /** `unit` as systemd says it is now (UnitNow), read by `systemctl --user show`. */
@@ -415,14 +417,13 @@ export const stopHeld = (family: CheckoutFamily, name: string, scratch: string) 
 				return fs.openSync(fifo, fs.constants.O_RDWR)
 			}),
 			(fd) =>
-				Effect.ensuring(
+				Effect.sync(() => fs.writeSync(fd, "go\n")).pipe(
 					Effect.andThen(
-						Effect.sync(() => fs.writeSync(fd, "go\n")),
 						Effect.ignore(
 							spawner.exitCode(ChildProcess.make("systemctl", ["--user", "stop", unit]))
 						)
 					),
-					Effect.sync(() => fs.closeSync(fd))
+					Effect.ensuring(Effect.sync(() => fs.closeSync(fd)))
 				)
 		)
 		const started = yield* Effect.orDie(
@@ -460,13 +461,9 @@ export const stopHeld = (family: CheckoutFamily, name: string, scratch: string) 
  */
 export const leaseStopBegun = (name: string) =>
 	Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
-		Effect.asVoid(
-			Effect.orDie(
-				spawner.exitCode(
-					ChildProcess.make("systemctl", ["--user", "stop", "--no-block", leaseOf(name)])
-				)
-			)
-		)
+		spawner
+			.exitCode(ChildProcess.make("systemctl", ["--user", "stop", "--no-block", leaseOf(name)]))
+			.pipe(Effect.orDie, Effect.asVoid)
 	)
 
 /**
@@ -480,27 +477,28 @@ export const holdWaitingOn = (
 	name: string
 ): Effect.Effect<void, never, ChildProcessSpawner.ChildProcessSpawner> =>
 	Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) => {
-		const blocks = Effect.map(
-			Effect.orDie(
-				spawner.string(
-					ChildProcess.make("systemctl", [
-						"--user",
-						"list-jobs",
-						"--after",
-						"--no-legend",
-						"--plain",
-						unitOf(name)
-					])
+		const blocks = spawner
+			.string(
+				ChildProcess.make("systemctl", [
+					"--user",
+					"list-jobs",
+					"--after",
+					"--no-legend",
+					"--plain",
+					unitOf(name)
+				])
+			)
+			.pipe(
+				Effect.orDie,
+				Effect.map((lines) =>
+					Arr.some(
+						Str.split("\n")(lines),
+						(line) =>
+							Str.includes(`(${family.name}-hold-`)(line) &&
+							Str.includes("-jobs.service/start)")(line)
+					)
 				)
-			),
-			(lines) =>
-				Arr.some(
-					Str.split("\n")(lines),
-					(line) =>
-						Str.includes(`(${family.name}-hold-`)(line) &&
-						Str.includes("-jobs.service/start)")(line)
-				)
-		)
+			)
 		const waiting: Effect.Effect<void> = Effect.flatMap(blocks, (blocked) =>
 			blocked ? Effect.void : Effect.suspend(() => waiting)
 		)

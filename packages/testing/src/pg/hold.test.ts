@@ -222,14 +222,10 @@ export const aRestartUnderItsRunsEndEndsCleanly = property.exhaust(finite(ending
 					yield* removedAtEnd(cluster)
 					const family = yield* familyIn(cluster, widths.wide)
 					const run = yield* runStarted(dir, family, 0)
-					const restarting = yield* Effect.forkChild(
-						Effect.result(
-							leaseRestarted(family, Arr.headNonEmpty(memberNames(family)), {
-								cluster: family.name,
-								doing: "restarting its first member as its run ends"
-							})
-						)
-					)
+					const restarting = yield* leaseRestarted(family, Arr.headNonEmpty(memberNames(family)), {
+						cluster: family.name,
+						doing: "restarting its first member as its run ends"
+					}).pipe(Effect.result, Effect.forkChild)
 					yield* runEnded(run, ending, scratch)
 					yield* Fiber.join(restarting)
 					const left = yield* leftOnceUnheld(family, scratch)
@@ -334,19 +330,16 @@ export const aHoldMidStopWaitsForTheStop = property.exhaust(finite(whichMember),
 						Effect.gen(function* () {
 							yield* stopHeld(family, name, scratch)
 							yield* leaseStopBegun(name)
-							const forked = yield* Effect.forkChild(
-								Effect.scoped(
-									Effect.gen(function* () {
-										const held = yield* familyHeld(family)
-										const members = yield* membersNow(family)
-										const running = yield* membersRunning(held)
-										return { members, running: Arr.map(running, (member) => member.name) }
-									})
-								)
-							)
-							const first = yield* Effect.raceFirst(
-								Effect.as(Fiber.await(forked), false),
-								Effect.as(holdWaitingOn(family, name), true)
+							const forked = yield* Effect.gen(function* () {
+								const held = yield* familyHeld(family)
+								const members = yield* membersNow(family)
+								const running = yield* membersRunning(held)
+								return { members, running: Arr.map(running, (member) => member.name) }
+							}).pipe(Effect.scoped, Effect.forkChild)
+							const first = yield* forked.pipe(
+								Fiber.await,
+								Effect.as(false),
+								Effect.raceFirst(Effect.as(holdWaitingOn(family, name), true))
 							)
 							return { holding: forked, waited: first }
 						})
@@ -375,9 +368,8 @@ export const aHoldMidStopWaitsForTheStop = property.exhaust(finite(whichMember),
 	kills: [
 		{
 			file: "packages/testing/src/pg/hold.ts",
-			original:
-				"\t\tEffect.tap(Effect.acquireRelease(holderMade(family), holderEnded), (holder) =>\n\t\t\tjobsEnded(family, holder)\n\t\t),\n",
-			replacement: "\t\tEffect.acquireRelease(holderMade(family), holderEnded),\n",
+			original: "\t\tEffect.tap((holder) => jobsEnded(family, holder)),\n",
+			replacement: "",
 			why: "A hold is handed out as soon as its scope is made, as it was: a hold made as the last before it ends, its leases' stops stopping their members, hands out a member mid-stop, which a collection then reads and loses mid-read (grizzle's gate runs, 2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, the stopping member read as running."
 		},
 		{

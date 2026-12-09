@@ -391,8 +391,8 @@ export const mutationOf = <E, O extends string>(
 			Arr.map(sources, (source) => source.target)
 		)
 		yield* probed(pool, run.witnesses, images, map, sources)
-		const plans = yield* Effect.scoped(
-			Effect.flatMap(typecheckerOf(run.pkg), (mistyped) =>
+		const plans = yield* typecheckerOf(run.pkg).pipe(
+			Effect.flatMap((mistyped) =>
 				Effect.forEach(chosen, ({ source, mutant }) => {
 					const why = equivalentWhy.get(judgedKey(source.file, mutant.id))
 					if (why !== undefined) {
@@ -409,7 +409,8 @@ export const mutationOf = <E, O extends string>(
 							: { kind: "uncovered" }
 					})
 				})
-			)
+			),
+			Effect.scoped
 		)
 		const planned = Arr.map(
 			Arr.zip(chosen, plans),

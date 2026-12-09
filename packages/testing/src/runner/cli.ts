@@ -89,13 +89,15 @@ const usageWritten = (packageRoot: string, seed: number, millis: number, usage: 
  * the run's one seed and nothing kept.
  */
 const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding) =>
-	Effect.flatMap(
-		Effect.result(affectedModule),
-		Result.match({
-			onSuccess: (module) => module.runKeyingAt(at, selected, seeding),
-			onFailure: (unloaded): Effect.Effect<RunKeying> =>
-				Effect.succeed({ kind: "unkeyed", why: unloaded.message })
-		})
+	affectedModule.pipe(
+		Effect.result,
+		Effect.flatMap(
+			Result.match({
+				onSuccess: (module) => module.runKeyingAt(at, selected, seeding),
+				onFailure: (unloaded): Effect.Effect<RunKeying> =>
+					Effect.succeed({ kind: "unkeyed", why: unloaded.message })
+			})
+		)
 	)
 
 /**
@@ -121,14 +123,15 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 			const drawn = yield* drawnSeed
 			const seedOf =
 				keying.kind === "keyed" ? keying.seedOf : () => Option.getOrElse(given, () => drawn)
-			yield* Console.log(
-				Option.match(given, {
+			yield* given.pipe(
+				Option.match({
 					onSome: (seed) => `TEST_SEED=${seed}`,
 					onNone: () =>
 						keying.kind === "keyed"
 							? "each property's rotating stream seeded by its verdict key (TEST_SEED=<n> seeds every property with n)"
 							: `TEST_SEED=${drawn} (drawn by this run; set it to reproduce the run)`
-				})
+				}),
+				Console.log
 			)
 			const cached = keying.kind === "keyed" ? keying.cached : []
 			if (keying.kind === "unkeyed") {
@@ -221,9 +224,11 @@ const run = (selected: ReadonlyArray<string>) =>
 const replay = (args: ReadonlyArray<string>) =>
 	Effect.scoped(
 		Effect.gen(function* () {
-			const token = yield* Effect.mapError(
-				Effect.fromOption(Arr.head(args)),
-				() => "replay takes the token a failure printed: toolchain-test replay '<token>'"
+			const token = yield* Arr.head(args).pipe(
+				Effect.fromOption,
+				Effect.mapError(
+					() => "replay takes the token a failure printed: toolchain-test replay '<token>'"
+				)
 			)
 			const named = yield* Effect.mapError(replayOf(token), (unreadable) => unreadable.message)
 			const replayed = yield* replayToken(root, named.suite, token)
@@ -261,11 +266,14 @@ const failing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 	Effect.catchCause(effect, (cause) =>
 		Effect.fail(
 			CommandFailed.make({
-				message: Option.match(Cause.findErrorOption(cause), {
-					onNone: () => Cause.pretty(cause),
-					onSome: (error) =>
-						Schema.is(CommandFailed)(error) ? error.message : Inspectable.toStringUnknown(error)
-				})
+				message: cause.pipe(
+					Cause.findErrorOption,
+					Option.match({
+						onNone: () => Cause.pretty(cause),
+						onSome: (error) =>
+							Schema.is(CommandFailed)(error) ? error.message : Inspectable.toStringUnknown(error)
+					})
+				)
 			})
 		)
 	)
@@ -297,9 +305,11 @@ const keep = (args: ReadonlyArray<string>) =>
 			})
 		}
 		const { discovered } = yield* loadPackage(root, [id])
-		const found = yield* Effect.mapError(
-			Effect.fromOption(Arr.findFirst(discovered, (one) => one.id === id)),
-			() => CommandFailed.make({ message: `${id} names no property of this package` })
+		const found = yield* Arr.findFirst(discovered, (one) => one.id === id).pipe(
+			Effect.fromOption,
+			Effect.mapError(() =>
+				CommandFailed.make({ message: `${id} names no property of this package` })
+			)
 		)
 		const values = yield* keptValuesAt(root, file)
 		const tokens = Arr.map(values, (value) => ({
@@ -333,13 +343,15 @@ const load = (args: ReadonlyArray<string>) =>
 			return yield* CommandFailed.make({ message: "load takes no argument: toolchain-test load" })
 		}
 		return yield* loadCommand(root, (config, modules) =>
-			Effect.flatMap(
-				Effect.result(affectedModule),
-				Result.match({
-					onSuccess: (module) => module.loadKeyingAt(root, config, modules),
-					onFailure: (unloaded) =>
-						Effect.succeed({ kind: "unkeyed", why: unloaded.message } satisfies LoadKeying)
-				})
+			affectedModule.pipe(
+				Effect.result,
+				Effect.flatMap(
+					Result.match({
+						onSuccess: (module) => module.loadKeyingAt(root, config, modules),
+						onFailure: (unloaded) =>
+							Effect.succeed({ kind: "unkeyed", why: unloaded.message } satisfies LoadKeying)
+					})
+				)
 			)
 		)
 	})
@@ -352,13 +364,25 @@ const commands: Readonly<Record<string, Command>> = {
 	run: (args) => failing(run(args)),
 	replay: (args) => failing(replay(args)),
 	census: (args) =>
-		failing(Effect.flatMap(mutateModule, (module) => module.censusCommand(root, args))),
+		mutateModule.pipe(
+			Effect.flatMap((module) => module.censusCommand(root, args)),
+			failing
+		),
 	kills: (args) =>
-		failing(Effect.flatMap(mutateModule, (module) => module.killsCommand(root, args))),
+		mutateModule.pipe(
+			Effect.flatMap((module) => module.killsCommand(root, args)),
+			failing
+		),
 	mutate: (args) =>
-		failing(Effect.flatMap(mutateModule, (module) => module.mutateCommand(root, args))),
+		mutateModule.pipe(
+			Effect.flatMap((module) => module.mutateCommand(root, args)),
+			failing
+		),
 	verified: (args) =>
-		failing(Effect.flatMap(affectedModule, (module) => module.verified(root, args))),
+		affectedModule.pipe(
+			Effect.flatMap((module) => module.verified(root, args)),
+			failing
+		),
 	fuzz: (args) => failing(fuzz(root, args)),
 	load: (args) => failing(load(args)),
 	keep: (args) => failing(keep(args))
@@ -399,7 +423,7 @@ const main = Effect.gen(function* () {
 
 NodeRuntime.runMain(
 	main.pipe(
-		Effect.catchCause((cause) => Effect.as(Console.error(Cause.pretty(cause)), 2)),
+		Effect.catchCause((cause) => cause.pipe(Cause.pretty, Console.error, Effect.as(2))),
 		Effect.flatMap((status) =>
 			Effect.sync(() => {
 				process.exitCode = status

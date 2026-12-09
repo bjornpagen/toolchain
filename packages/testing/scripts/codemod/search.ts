@@ -486,19 +486,22 @@ const fieldsOf = (
 			return refuse("spec-shape", lineAt(module, p), Str.slice(0, 60)(textOf(p)))
 		}
 	)
-	return Result.flatMap(Result.map(gathered(fields), Arr.flatten), (entries) => {
-		const unknown = Arr.filter(entries, ([name]) => !Arr.contains(FIELDS[kind], name))
-		return Arr.isReadonlyArrayNonEmpty(unknown)
-			? refuse(
-					"spec-shape",
-					lineAt(module, bare),
-					`fields ${Arr.join(
-						Arr.map(unknown, ([n]) => n),
-						", "
-					)}`
-				)
-			: Result.succeed(new Map(entries))
-	})
+	return gathered(fields).pipe(
+		Result.map(Arr.flatten),
+		Result.flatMap((entries) => {
+			const unknown = Arr.filter(entries, ([name]) => !Arr.contains(FIELDS[kind], name))
+			return Arr.isReadonlyArrayNonEmpty(unknown)
+				? refuse(
+						"spec-shape",
+						lineAt(module, bare),
+						`fields ${Arr.join(
+							Arr.map(unknown, ([n]) => n),
+							", "
+						)}`
+					)
+				: Result.succeed(new Map(entries))
+		})
+	)
 }
 
 /** A field a search must state, or a refusal naming it. */
@@ -1247,10 +1250,11 @@ const builtOf = (
 	}
 	const typed = (name: string, type: Option.Option<string>) =>
 		Option.match(type, { onNone: () => name, onSome: (t) => `${name}: ${t}` })
-	const caseType = Option.orElse(
-		Option.map(vocabulary, (v) => `${module.locals.Case}<${v}>`),
-		() =>
+	const caseType = vocabulary.pipe(
+		Option.map((v) => `${module.locals.Case}<${v}>`),
+		Option.orElse(() =>
 			parts.situations.text === "[]" ? Option.some(`${module.locals.Case}<string>`) : Option.none()
+		)
 	)
 	const valueName = freshName("value", used)
 	const caseName = freshName("c", used)
@@ -1357,9 +1361,9 @@ const builtOf = (
 			!Arr.some(names, (n) => Arr.contains(layer.names, n))
 		switch (inner.kind) {
 			case "body":
-				return Option.match(
-					Option.filter(inlined, (body) => apart(body.names)),
-					{
+				return inlined.pipe(
+					Option.filter((body) => apart(body.names)),
+					Option.match({
 						onNone: (): Wrapped => ({
 							kind: "gen",
 							lines: layer.lines,
@@ -1372,7 +1376,7 @@ const builtOf = (
 							names: [...layer.names, ...body.names],
 							tail: body.text
 						})
-					}
+					})
 				)
 			case "gen":
 				return apart(inner.names)
@@ -1413,7 +1417,13 @@ const builtOf = (
 				return `Effect.provideServiceEffect(${effect}, ${provision.service}, ${resources[needs.indexOf(provision)] ?? provision.resource})`
 		}
 	})
-	const taking = [...resources, ...Option.toArray(Option.map(need, (n) => n.name))]
+	const taking = [
+		...resources,
+		...need.pipe(
+			Option.map((n) => n.name),
+			Option.toArray
+		)
+	]
 	const resourcesParameter = Arr.isReadonlyArrayNonEmpty(taking)
 		? Option.some(`{ ${Arr.join(taking, ", ")} }`)
 		: Option.map(caseParameter, () => freshName("_", used))
@@ -1426,7 +1436,10 @@ const builtOf = (
 		`needs: { ${Arr.join(
 			[
 				...Arr.map(needs, (given, i) => `${resources[i] ?? given.resource}: ${given.need}`),
-				...Option.toArray(Option.map(need, (n) => n.name))
+				...need.pipe(
+					Option.map((n) => n.name),
+					Option.toArray
+				)
 			],
 			", "
 		)} }`,
@@ -1437,16 +1450,19 @@ const builtOf = (
 		})}`,
 		`check: ${check}`,
 		`oracle: ${textOf(parts.oracle)}`,
-		...Option.toArray(Option.map(parts.box, (box) => `box: ${box.text}`)),
-		...Option.toArray(
+		...parts.box.pipe(
+			Option.map((box) => `box: ${box.text}`),
+			Option.toArray
+		),
+		...parts.budget.pipe(
 			Option.map(
-				parts.budget,
 				(b) =>
 					`budget: { runs: ${textOf(b.runs)}, steered: ${Option.match(b.cases, {
 						onNone: () => RUNNER_STEERED,
 						onSome: textOf
 					})} }`
-			)
+			),
+			Option.toArray
 		),
 		"kept: []",
 		"kills: []"

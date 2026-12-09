@@ -809,9 +809,12 @@ const runRecorded = <S, T, F extends string, E, R, K>(
 				}
 				const work = yield* workSince(begun)
 				const guards: ReadonlyArray<Effect.Effect<Settled>> = [
-					Effect.map(Fiber.await(running), settledOf),
+					running.pipe(Fiber.await, Effect.map(settledOf)),
 					Effect.map(
-						overrun(work, deadlineBound(Duration.toMillis(Duration.fromInputUnsafe(caseHang)))),
+						overrun(
+							work,
+							Duration.fromInputUnsafe(caseHang).pipe(Duration.toMillis, deadlineBound)
+						),
 						(ran): Settled => ({
 							kind: "hung",
 							overrun: ran,

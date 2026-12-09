@@ -47,17 +47,17 @@ const failed = (message: string) => (cause: unknown) =>
 /** What git prints for `args` in `directory`. */
 const gitOutput = Effect.fnUntraced(function* (directory: string, args: ReadonlyArray<string>) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const [output, exitCode] = yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make("git", args, { cwd: directory, stdin: "ignore", stderr: "inherit" })
-			),
-			(handle) =>
-				Effect.all([Stream.mkString(Stream.decodeText(handle.stdout)), handle.exitCode], {
+	const [output, exitCode] = yield* spawner
+		.spawn(ChildProcess.make("git", args, { cwd: directory, stdin: "ignore", stderr: "inherit" }))
+		.pipe(
+			Effect.flatMap((handle) =>
+				Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
 					concurrency: "unbounded"
 				})
+			),
+			Effect.scoped,
+			Effect.mapError(failed(`git ${Arr.join(args, " ")} in ${directory} did not run`))
 		)
-	).pipe(Effect.mapError(failed(`git ${Arr.join(args, " ")} in ${directory} did not run`)))
 	return exitCode === 0
 		? output
 		: yield* TreeFailed.make({
@@ -377,7 +377,7 @@ export const mutantIn = Effect.fn("testing.mutate.mutantIn")(function* (
 			yield* fs.remove(place)
 			yield* fs.writeFileString(place, mutant.text, { mode: info.mode & READ_ONLY })
 		}).pipe(Effect.mapError(failed(`writing ${place}`))),
-		() => Effect.orDie(Effect.andThen(fs.remove(place), fs.link(own, place)))
+		() => fs.remove(place).pipe(Effect.andThen(fs.link(own, place)), Effect.orDie)
 	)
 })
 
@@ -422,18 +422,20 @@ export const treesOf = Effect.fn("testing.mutate.treesOf")(function* (checkout: 
 		})
 	)
 	const free = yield* Ref.make<ReadonlyArray<Tree>>([])
-	const lent = Effect.flatMap(
-		Ref.modify(free, (trees): readonly [Option.Option<Tree>, ReadonlyArray<Tree>] => [
+	const lent = free.pipe(
+		Ref.modify((trees): readonly [Option.Option<Tree>, ReadonlyArray<Tree>] => [
 			Arr.head(trees),
 			Arr.drop(trees, 1)
 		]),
-		Option.match({
-			onNone: () =>
-				Effect.flatMap(Effect.all([base, fresh]), ([of, root]) =>
-					treeOf(of, root, path.join(home, "compile"))
-				),
-			onSome: Effect.succeed
-		})
+		Effect.flatMap(
+			Option.match({
+				onNone: () =>
+					Effect.flatMap(Effect.all([base, fresh]), ([of, root]) =>
+						treeOf(of, root, path.join(home, "compile"))
+					),
+				onSome: Effect.succeed
+			})
+		)
 	)
 	const trees: Trees = {
 		take: Effect.acquireRelease(Effect.provideContext(lent, services), (tree) =>

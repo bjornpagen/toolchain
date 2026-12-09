@@ -64,11 +64,12 @@ const listed = (
 		),
 		(rows) =>
 			Arr.flatMap(rows, ([name, template]) =>
-				Option.toArray(
-					Option.map(namedOf(collector.prefix, name ?? ""), (database) => ({
+				namedOf(collector.prefix, name ?? "").pipe(
+					Option.map((database) => ({
 						database,
 						template: template === "true"
-					}))
+					})),
+					Option.toArray
 				)
 			)
 	)
@@ -173,8 +174,8 @@ const templatesCollected: CollectionPhase = (collector) =>
 
 /** Drops every clone whose owner's lock is free: its worker has ended (cluster.ts Owner), a crashed one's included. */
 const clonesCollected: CollectionPhase = (collector) =>
-	Effect.map(
-		Effect.flatMap(listed(collector), (named) =>
+	listed(collector).pipe(
+		Effect.flatMap((named) =>
 			Effect.forEach(named, ({ database }) =>
 				Effect.gen(function* () {
 					if (
@@ -188,7 +189,7 @@ const clonesCollected: CollectionPhase = (collector) =>
 				})
 			)
 		),
-		Arr.getSomes
+		Effect.map(Arr.getSomes)
 	)
 
 /**

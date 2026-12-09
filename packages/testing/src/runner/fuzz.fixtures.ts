@@ -154,15 +154,15 @@ export const cutRanExpected = (cut: CutSeries): CutRan => {
 		cut.source === "rotating"
 			? Math.min(SERIES_CASES, Math.ceil(cut.cutAfter / cut.group) * cut.group)
 			: SERIES_CASES
-	return Option.match(
-		Option.filter(cut.failsAt, (failsAt) => failsAt < reach),
-		{
+	return cut.failsAt.pipe(
+		Option.filter((failsAt) => failsAt < reach),
+		Option.match({
 			onNone: () => ({ ran: reach, passed: reach, stopped: "none", evaluated: reach }),
 			onSome: (failsAt) => {
 				const ran = Math.min(reach, (Math.floor(failsAt / cut.group) + 1) * cut.group)
 				return { ran, passed: failsAt, stopped: "stopped", evaluated: ran }
 			}
-		}
+		})
 	)
 }
 
@@ -407,12 +407,12 @@ export const fuzzed = (directory: string, checkout: string, budget: string, name
 			shown
 		)
 		const lines = yield* shown.logLines
-		return Option.map(
-			Option.flatMap(Arr.last(lines), (line) => Option.fromNullishOr(FUZZED.exec(String(line)))),
-			(matched) => ({
+		return Arr.last(lines).pipe(
+			Option.flatMap((line) => Option.fromNullishOr(FUZZED.exec(String(line)))),
+			Option.map((matched) => ({
 				code,
 				rounds: Number(matched[1]),
 				short: Number(matched[2]) < casesToTarget(0, 0)
-			})
+			}))
 		)
 	})

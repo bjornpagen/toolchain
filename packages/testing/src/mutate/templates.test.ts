@@ -55,22 +55,23 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 				const scratch = yield* directory
 				const ctx = yield* context
 				const fs = yield* FileSystem.FileSystem
-				const member = yield* Effect.provideContext(
-					Effect.flatMap(PgCluster, (cluster) => cluster.memberAt(0)),
-					ctx
+				const member = yield* PgCluster.pipe(
+					Effect.flatMap((cluster) => cluster.memberAt(0)),
+					Effect.provideContext(ctx)
 				)
-				const token = yield* Effect.provideContext(
-					Effect.flatMap(PgCluster, (cluster) =>
-						Effect.scoped(
-							Effect.flatMap(cluster.connect(member, cluster.maintenance), (session) =>
+				const token = yield* PgCluster.pipe(
+					Effect.flatMap((cluster) =>
+						cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
 								Effect.flatMap(
 									single(session, "SELECT pg_catalog.gen_random_uuid()::text", []),
 									(drawn) => Effect.fromOption(Option.fromNullishOr(drawn))
 								)
-							)
+							),
+							Effect.scoped
 						)
 					),
-					ctx
+					Effect.provideContext(ctx)
 				)
 				const target = yield* realPathOf(`${packageRoot}/src/mutate/mark.fixtures.ts`)
 				const trees = yield* treesOf(packageRoot)

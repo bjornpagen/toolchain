@@ -315,7 +315,7 @@ export const presenceOf = (mix: Swarm<QueueCommand>, command: QueueCommand): 0 |
 
 /** Whether a program fails on a ring buffer built as `build`: a step answered otherwise than the queue, or a check. */
 const failsOn = (build: Build, steps: Program<QueueParameters>): boolean =>
-	Exit.isFailure(Effect.runSyncExit(runProgram(QUEUE, realOf(ringBuffer(build)), steps)))
+	runProgram(QUEUE, realOf(ringBuffer(build)), steps).pipe(Effect.runSyncExit, Exit.isFailure)
 
 /** The queue machine over pushes of 0 or 1: two values are all a ring buffer's wrong read needs to show. */
 const TWO_VALUED = queueOf(EVEN, int(0, 1))

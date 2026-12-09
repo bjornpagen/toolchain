@@ -48,7 +48,7 @@ const TracedRead = Schema.Struct({ ...FileRead.fields, kind: Schema.Literals(RUN
 const ReadsFile = Schema.fromJsonString(
 	Schema.Struct({
 		reads: Schema.Array(TracedRead),
-		workers: Schema.Array(Schema.Array(Schema.Int))
+		workers: Schema.Int.pipe(Schema.Array, Schema.Array)
 	})
 )
 

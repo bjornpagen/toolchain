@@ -577,7 +577,10 @@ export const boundedOutsideACase = property.exhaust(finite(outsides), {
 					assert.equal(Result.isFailure(ended) ? ended.failure.overrun.kind : "ended", "stalled")
 					assert.equal(
 						Result.isFailure(ended)
-							? Option.getOrNull(Option.map(ended.failure.within, (span) => span.name))
+							? ended.failure.within.pipe(
+									Option.map((span) => span.name),
+									Option.getOrNull
+								)
 							: null,
 						OUTSIDE_STEP
 					)
@@ -599,8 +602,8 @@ export const boundedOutsideACase = property.exhaust(finite(outsides), {
 		{
 			file: "packages/testing/src/live.ts",
 			original:
-				"\t\t\t\tEffect.flatMap(ownWorkNow, (work) => overrun(work, bound)),\n\t\t\t\t(ran) => Result.fail(",
-			replacement: "\t\t\t\tEffect.never,\n\t\t\t\t(ran) => Result.fail(",
+				"\t\t\t\townWorkNow.pipe(\n\t\t\t\t\tEffect.flatMap((work) => overrun(work, bound)),\n",
+			replacement: "\t\t\t\tEffect.never.pipe(\n",
 			why: "Work under withinBound has no guard, so a mutant's hung trial holds its caller forever, as syzkaller-browser's journeys kills did on 2026-11-22 (the refresh journey's first kill, stopped after twenty minutes); the runaway and the deadlocked wait end of themselves, and this property fails."
 		},
 		{
@@ -611,9 +614,8 @@ export const boundedOutsideACase = property.exhaust(finite(outsides), {
 		},
 		{
 			file: "packages/testing/src/live.ts",
-			original:
-				"Effect.map(Effect.withTracer(effect, spans.tracer), (outcome) => Result.succeed(outcome))",
-			replacement: "Effect.map(effect, (outcome) => Result.succeed(outcome))",
+			original: "\t\t\tEffect.withTracer(spans.tracer),\n",
+			replacement: "",
 			why: "Work its guard ended is reported without the step it stood in, so a kill trial hung on a page that never comes says only that its tree spent its budget, not which step waited (a clean refresh journey hung over five minutes at seed 17 on 2026-11-22, its step unknown); this property fails."
 		}
 	]

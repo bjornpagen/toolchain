@@ -17,12 +17,14 @@ export const closuresAt = (
 	roots: Arr.NonEmptyReadonlyArray<RepoPath>,
 	conditions: ReadonlyArray<string>
 ) =>
-	Effect.scoped(
-		Effect.flatMap(
-			Effect.all([workingTree(checkout), Layer.build(Layer.merge(moduleSyntax, layerDigest))]),
-			([tree, services]) =>
-				closuresOf({ tree, conditions, runtime: process.version, roots }).pipe(
-					Effect.provideContext(services)
-				)
-		)
+	Effect.all([
+		workingTree(checkout),
+		moduleSyntax.pipe(Layer.merge(layerDigest), Layer.build)
+	]).pipe(
+		Effect.flatMap(([tree, services]) =>
+			closuresOf({ tree, conditions, runtime: process.version, roots }).pipe(
+				Effect.provideContext(services)
+			)
+		),
+		Effect.scoped
 	)

@@ -98,9 +98,9 @@ export const aChangeAfterAMarkReadsAsChanged = property.exhaust(
 					yield* fs.writeFileString(file, "first\n")
 					yield* fs.writeFileString(`${scratch}/mark`, "")
 					const marked = yield* fs.stat(`${scratch}/mark`)
-					const began = Option.getOrElse(
-						Option.map(marked.mtime, (at) => at.getTime()),
-						() => 0
+					const began = marked.mtime.pipe(
+						Option.map((at) => at.getTime()),
+						Option.getOrElse(() => 0)
 					)
 					yield* fs.writeFileString(file, "second\n")
 					if (change === "edited, then restored with an older modification time") {
@@ -123,8 +123,8 @@ export const aChangeAfterAMarkReadsAsChanged = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/traces.ts",
-				original: "\t\tOption.map((info) => Math.max(info.mtimeMs, info.ctimeMs))\n",
-				replacement: "\t\tOption.map((info) => info.mtimeMs)\n",
+				original: "Option.map((info) => Math.max(info.mtimeMs, info.ctimeMs))",
+				replacement: "Option.map((info) => info.mtimeMs)",
 				why: "A read's change is its modification time alone, which cp -p, rsync -a or a backup moved back set to an older one, so an edit reverted so after a run began reads as unchanged since, and a pass keeps a trace of what the run may not have read; the restored file fails."
 			}
 		]

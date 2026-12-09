@@ -45,7 +45,7 @@ const layer = (
 				spec.config.services,
 				Context.add(runner, Scope.Scope, scope)
 			)
-			return Context.add(Context.merge(runner, built), RunValues, runValuesOf([]))
+			return runner.pipe(Context.merge(built), Context.add(RunValues, runValuesOf([])))
 		})
 	)
 

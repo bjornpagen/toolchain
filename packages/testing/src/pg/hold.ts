@@ -181,11 +181,9 @@ export const familyHeld = (
 	ClusterFailed,
 	Scope.Scope | ChildProcessSpawner.ChildProcessSpawner
 > =>
-	Effect.as(
-		Effect.tap(Effect.acquireRelease(holderMade(family), holderEnded), (holder) =>
-			jobsEnded(family, holder)
-		),
-		heldOf(family)
+	Effect.acquireRelease(holderMade(family), holderEnded).pipe(
+		Effect.tap((holder) => jobsEnded(family, holder)),
+		Effect.as(heldOf(family))
 	)
 
 /**

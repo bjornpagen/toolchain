@@ -279,10 +279,13 @@ const sessionOf = (pkg: RealPath, config: string) =>
 		return yield* Effect.acquireRelease(
 			SynchronizedRef.make<Session>({ live, files: new Map(), imports: new Map() }),
 			(state) =>
-				Effect.flatMap(SynchronizedRef.get(state), (last) =>
-					Effect.sync(() => {
-						last.live[Symbol.dispose]()
-					})
+				state.pipe(
+					SynchronizedRef.get,
+					Effect.flatMap((last) =>
+						Effect.sync(() => {
+							last.live[Symbol.dispose]()
+						})
+					)
 				)
 		)
 	})
@@ -311,7 +314,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 	const fs = yield* FileSystem.FileSystem
 	const config = path.join(pkg, "tsconfig.json")
 	const scope = yield* Scope.Scope
-	const opened = yield* Effect.cached(Scope.provide(scope)(sessionOf(pkg, config)))
+	const opened = yield* sessionOf(pkg, config).pipe(Scope.provide(scope), Effect.cached)
 	/** The live snapshot updated with `file` holding `text`, and the snapshot it came from disposed. */
 	const succeeded = (snapshot: Snapshot, file: RealPath, text: string) =>
 		Effect.try({

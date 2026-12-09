@@ -58,8 +58,8 @@ export const loadsOnce = property.exhaust(packages, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/cache.ts",
-			original: "\t\t\tplacedOf(directory, key.module, record)\n",
-			replacement: "\t\t\tplacedOf(directory, key.module, key.module)\n",
+			original: "placedOf(directory, key.module, record)",
+			replacement: "placedOf(directory, key.module, key.module)",
 			why: "A load is cached by its module's path, not its closure, so a module whose fixture was changed to throw is taken as loading and its failure is never seen; the property fails."
 		},
 		{

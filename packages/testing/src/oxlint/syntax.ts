@@ -78,10 +78,13 @@ const constantInitOf = (definition: Definition): Option.Option<AnyNode> =>
 export const valueOf = (context: Context, node: AnyNode): AnyNode => {
 	const plain = bare(node)
 	return plain.type === "Identifier"
-		? Option.match(Option.flatMap(definitionOf(context, plain), constantInitOf), {
-				onNone: () => plain,
-				onSome: bare
-			})
+		? definitionOf(context, plain).pipe(
+				Option.flatMap(constantInitOf),
+				Option.match({
+					onNone: () => plain,
+					onSome: bare
+				})
+			)
 		: plain
 }
 
@@ -243,9 +246,11 @@ export const sidesOf = (
 	call: AnyNode,
 	names: ReadonlyArray<string>
 ): Option.Option<readonly [AnyNode, AnyNode]> =>
-	Option.flatMap(
-		Option.filter(assertionOf(context, call), (assertion) => Arr.contains(names, assertion.name)),
-		(assertion) => Option.all([Arr.get(assertion.subjects, 0), Arr.get(assertion.subjects, 1)])
+	assertionOf(context, call).pipe(
+		Option.filter((assertion) => Arr.contains(names, assertion.name)),
+		Option.flatMap((assertion) =>
+			Option.all([Arr.get(assertion.subjects, 0), Arr.get(assertion.subjects, 1)])
+		)
 	)
 
 /** The function a node sits in, none at the top of the program. */

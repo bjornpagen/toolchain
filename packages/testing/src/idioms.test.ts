@@ -1041,8 +1041,11 @@ export const wildData = property.exhaust(finite(map(wildKind, wildOf)), {
 				const target = new Object(handed)
 				return Arr.map(Reflect.ownKeys(target), (key): unknown => Reflect.get(target, key))
 			})
-			const thrown = Option.flatMap(Result.getFailure(asData), (failure) =>
-				Schema.is(WildTouched)(failure) ? Option.some(failure) : Option.none()
+			const thrown = asData.pipe(
+				Result.getFailure,
+				Option.flatMap((failure) =>
+					Schema.is(WildTouched)(failure) ? Option.some(failure) : Option.none()
+				)
 			)
 			const touched = Option.map(thrown, (failure) => failure.touch.kind)
 			assert.deepEqual<{ data: boolean; touched: Option.Option<string> }>(
@@ -1054,7 +1057,7 @@ export const wildData = property.exhaust(finite(map(wildKind, wildOf)), {
 			)
 			assert.deepEqual(
 				Option.map(thrown, (failure) => {
-					const report = failureText(Cause.die(failure))
+					const report = failure.pipe(Cause.die, failureText)
 					return {
 						said: failure.message !== "",
 						data: Str.includes(Formatter.format(failure.touch))(report),

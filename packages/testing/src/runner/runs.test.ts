@@ -78,8 +78,11 @@ export const aRunNeedMakesOnceAClosure = property.exhaust(finite(int(1, 3)), {
 				const fs = yield* FileSystem.FileSystem
 				const scratch = yield* directory
 				yield* closureWorkspaceIn(scratch, depth, 1)
-				const did = Effect.map(Effect.scoped(openedRuns([skipping], scratch, 60_000)), (values) =>
-					Arr.map(values, (value) => (value.kind === "opened" ? value.value : value.message))
+				const did = openedRuns([skipping], scratch, 60000).pipe(
+					Effect.scoped,
+					Effect.map((values) =>
+						Arr.map(values, (value) => (value.kind === "opened" ? value.value : value.message))
+					)
 				)
 				const first = yield* did
 				const again = yield* did

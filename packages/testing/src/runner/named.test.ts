@@ -39,14 +39,12 @@ export const namedArguments = property.exhaust(finite(selections), {
 				c.noteAll(situationsOf(selection))
 				const root = yield* directory
 				yield* writtenPackage(root)
-				const loaded = yield* Effect.result(
-					Effect.map(
-						loadPackage(
-							root,
-							Arr.map(selection, (named) => named.text)
-						),
-						(package_) => package_.discovered
-					)
+				const loaded = yield* loadPackage(
+					root,
+					Arr.map(selection, (named) => named.text)
+				).pipe(
+					Effect.map((package_) => package_.discovered),
+					Effect.result
 				)
 				assert.deepEqual(loadedOf(loaded), expectedOf(selection))
 			}),

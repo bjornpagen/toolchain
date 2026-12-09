@@ -80,16 +80,16 @@ export const workerTree = property.explore(checkoutGen, {
 				fs.readFileString(target)
 			])
 			const modeOf = (at: string) => Effect.map(fs.stat(at), (info) => info.mode & 0o7777)
-			const during = yield* Effect.scoped(
+			const during = yield* mutantIn(mutated, { target, text: "export const pkg = 2\n" }).pipe(
 				Effect.andThen(
-					mutantIn(mutated, { target, text: "export const pkg = 2\n" }),
 					Effect.all({
 						texts: textsOf,
 						mode: modeOf(path.join(mutated.root, file)),
 						files: filesHeld(held),
 						bin: binPrints(path.join(mutated.root, "node_modules/.bin/pkg-cli"))
 					})
-				)
+				),
+				Effect.scoped
 			)
 			const written = yield* Effect.exit(
 				fs.writeFileString(path.join(other.root, file), "written in place\n")
@@ -164,7 +164,7 @@ export const workerTree = property.explore(checkoutGen, {
 		},
 		{
 			file: "packages/testing/src/mutate/tree.ts",
-			original: "() => Effect.orDie(Effect.andThen(fs.remove(place), fs.link(own, place)))",
+			original: "() => fs.remove(place).pipe(Effect.andThen(fs.link(own, place)), Effect.orDie)",
 			replacement: "() => Effect.void",
 			why: "The tree keeps a mutant after its scope closes."
 		},

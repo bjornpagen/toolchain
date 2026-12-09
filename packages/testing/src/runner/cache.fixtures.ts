@@ -221,8 +221,9 @@ export const digests: Need<Context.Service.Shape<typeof Digest.Digest>> = {
 	key: "@bjornpagen/testing/runner/cache.fixtures/digest",
 	budget: plantedBudget,
 	runNeeds: [],
-	open: Effect.map(Layer.build(layerDigest), (built) =>
-		Effect.succeed(Context.get(built, Digest.Digest))
+	open: layerDigest.pipe(
+		Layer.build,
+		Effect.map((built) => built.pipe(Context.get(Digest.Digest), Effect.succeed))
 	)
 }
 
@@ -254,19 +255,20 @@ export const identities: Gen<string> = oneOf([
 /** git's own blob hash of a text: `printf '%s' | git hash-object --stdin`. */
 export const gitBlobHashOf = Effect.fn("gitBlobHashOf")(function* (text: string) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const [stdout, exitCode] = yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make("git", ["hash-object", "--stdin"], {
-					stdin: { stream: Stream.make(new TextEncoder().encode(text)) }
-				})
-			),
-			(handle) =>
-				Effect.all([Stream.mkString(Stream.decodeText(handle.stdout)), handle.exitCode], {
+	const [stdout, exitCode] = yield* spawner
+		.spawn(
+			ChildProcess.make("git", ["hash-object", "--stdin"], {
+				stdin: { stream: Stream.make(new TextEncoder().encode(text)) }
+			})
+		)
+		.pipe(
+			Effect.flatMap((handle) =>
+				Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
 					concurrency: "unbounded"
 				})
+			),
+			Effect.scoped
 		)
-	)
 	if (exitCode !== 0) {
 		return yield* Effect.die(`git hash-object exited ${exitCode}`)
 	}

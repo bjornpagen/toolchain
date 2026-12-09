@@ -111,9 +111,9 @@ export const compiledEnvironmentOf = (
 }
 
 /** Whether this process reads V8's coverage through NODE_V8_COVERAGE. */
-export const readsCoverage = Effect.map(
-	Config.option(Config.String("NODE_V8_COVERAGE")),
-	Option.isSome
+export const readsCoverage = Config.String("NODE_V8_COVERAGE").pipe(
+	Config.option,
+	Effect.map(Option.isSome)
 )
 
 /**

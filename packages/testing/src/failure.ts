@@ -51,10 +51,13 @@ const dataOf = (value: unknown): Option.Option<string> => {
 const reasonText = (reason: Cause.Reason<unknown>): string => {
 	const ending = endings[reason._tag]
 	const rendered = Result.try(() => {
-		const head = Option.match(Option.flatMap(carried(reason), dataOf), {
-			onNone: () => ending,
-			onSome: (data) => `${ending}: ${data}`
-		})
+		const head = carried(reason).pipe(
+			Option.flatMap(dataOf),
+			Option.match({
+				onNone: () => ending,
+				onSome: (data) => `${ending}: ${data}`
+			})
+		)
 		return `${head}\n${Cause.pretty(Cause.fromReasons([reason]))}`
 	})
 	return Result.getOrElse(rendered, () => `${ending}: its value unreadable, as reading it throws`)

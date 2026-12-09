@@ -309,21 +309,23 @@ const registration = (
 		if (method === "layer") {
 			return shapeOf(walk, call, `${frame.it}.layer called without its registration`)
 		}
-		return withComments(
-			Result.map(nameOf(walk, call.arguments[0], call), (name) => [
+		return nameOf(walk, call.arguments[0], call).pipe(
+			Result.map((name) => [
 				{ kind: "test", test: { frame, name, call, live: method === "live" } }
-			])
+			]),
+			withComments
 		)
 	}
 	if (isVitest(imports, callee, "describe")) {
-		return withComments(
-			Result.flatMap(nameOf(walk, call.arguments[0], call), (name) =>
+		return nameOf(walk, call.arguments[0], call).pipe(
+			Result.flatMap((name) =>
 				Result.flatMap(blockOf(walk, call.arguments[1], call), ({ statements, parameter }) =>
 					Option.isSome(parameter)
 						? shapeOf(walk, call, "a describe callback with a parameter")
 						: blockPieces(walk, { ...frame, names: [...frame.names, name] }, statements)
 				)
-			)
+			),
+			withComments
 		)
 	}
 	if (ts.isCallExpression(callee)) {
@@ -339,8 +341,8 @@ const registration = (
 			return other
 		}
 		const named = call.arguments.length === 2
-		return withComments(
-			Result.flatMap(testServicesOf(walk, callee.arguments[1]), (testServices) =>
+		return testServicesOf(walk, callee.arguments[1]).pipe(
+			Result.flatMap((testServices) =>
 				Result.flatMap(named ? nameOf(walk, call.arguments[0], call) : Result.succeed(""), (name) =>
 					Result.flatMap(
 						blockOf(walk, named ? call.arguments[1] : call.arguments[0], call),
@@ -357,7 +359,8 @@ const registration = (
 							)
 					)
 				)
-			)
+			),
+			withComments
 		)
 	}
 	return refuse(otherwise, lineOf(parsed, statement), calleeOf(call))

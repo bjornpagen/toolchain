@@ -719,12 +719,12 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			return Arr.sort(drained, byId)
 		},
 		choose: (worker, view) =>
-			Option.match(
-				Option.flatMap(chosenFor(worker, view), (chosen) => take(worker, chosen)),
-				{
+			chosenFor(worker, view).pipe(
+				Option.flatMap((chosen) => take(worker, chosen)),
+				Option.match({
 					onNone: () => stealFor(worker, view),
 					onSome: (units) => ({ kind: "take", units })
-				}
+				})
 			),
 		takes: (worker, view) => view.idle(worker) && keptBy(worker).length === 0,
 		spreads: (worker, module, view) =>
@@ -735,8 +735,8 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				wanted +=
 					(holders.get(module)?.size ?? 0) === 0
 						? 1
-						: Option.getOrElse(
-								Option.flatMap(starting, (start) =>
+						: starting.pipe(
+								Option.flatMap((start) =>
 									unstartedBy(module, view, (opened) =>
 										Option.map(
 											readyingOf(module, opened, Option.none()),
@@ -744,7 +744,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 										)
 									)
 								),
-								() => 0
+								Option.getOrElse(() => 0)
 							)
 			}
 			return wanted
@@ -767,10 +767,13 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		},
 		holds: (worker, module) => holds[worker]?.has(module) ?? false,
 		ran: (worker, unit, view) => {
-			const rivals = Option.match(Option.flatMap(chosenFor(worker, view), criticalOf), {
-				onNone: () => 0,
-				onSome: ([, rank]) => rank.chain
-			})
+			const rivals = chosenFor(worker, view).pipe(
+				Option.flatMap(criticalOf),
+				Option.match({
+					onNone: () => 0,
+					onSome: ([, rank]) => rank.chain
+				})
+			)
 			if (
 				unit.ahead * chainWorkOf(unit) > rivals &&
 				!(queue.get(unit.module)?.byProperty.has(unit.property) ?? false) &&

@@ -246,8 +246,9 @@ const namedIn = (
 			Arr.filter(included, (module) => Arr.some(named, (argument) => reaches(argument, module)))
 		)
 		const unnamed = Arr.flatMap(named, (argument) =>
-			Option.toArray(
-				Option.map(unnamedOf(argument, included, loaded), (why) => ({ argument, why }))
+			unnamedOf(argument, included, loaded).pipe(
+				Option.map((why) => ({ argument, why })),
+				Option.toArray
 			)
 		)
 		if (Arr.isReadonlyArrayNonEmpty(unnamed)) {
@@ -327,18 +328,17 @@ const collectorOf = (
 	config: RunnerConfig,
 	root: string
 ): Effect.Effect<Option.Option<PgClusterShape>, never, NodeServices | Scope.Scope> =>
-	Effect.catchCause(
-		Effect.map(
-			Layer.build(Resources.layer({ config, root, worker: { index: 0, workers: 1 } })),
-			(built) => Context.getOption(built, PgCluster)
-		),
-		(cause) =>
+	Resources.layer({ config, root, worker: { index: 0, workers: 1 } }).pipe(
+		Layer.build,
+		Effect.map((built) => Context.getOption(built, PgCluster)),
+		Effect.catchCause((cause) =>
 			Effect.as(
 				Console.error(
 					`toolchain-test: the cluster's services did not build, so it is collected neither before the run nor after it (its stale clones and templates stay): ${failureText(cause)}`
 				),
 				Option.none()
 			)
+		)
 	)
 
 /**
@@ -356,9 +356,13 @@ const collectedBy = (
 	Option.match(cluster, {
 		onNone: () => Effect.void,
 		onSome: (shape) =>
-			Effect.catchCause(Effect.asVoid(Effect.provideService(collect, PgCluster, shape)), (cause) =>
-				Console.error(
-					`toolchain-test: the cluster was not collected ${when} the run (its stale clones and templates stay): ${failureText(cause)}`
+			collect.pipe(
+				Effect.provideService(PgCluster, shape),
+				Effect.asVoid,
+				Effect.catchCause((cause) =>
+					Console.error(
+						`toolchain-test: the cluster was not collected ${when} the run (its stale clones and templates stay): ${failureText(cause)}`
+					)
 				)
 			)
 	})
@@ -376,10 +380,13 @@ export const collectedAround =
 	<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R | NodeServices> =>
 		Arr.isReadonlyArrayNonEmpty(templates)
 			? Effect.scopedWith((scope) =>
-					Effect.flatMap(Scope.provide(collectorOf(config, root), scope), (cluster) =>
-						Effect.andThen(
-							collectedBy(cluster, "before"),
-							Effect.ensuring(effect, collectedBy(cluster, "after"))
+					collectorOf(config, root).pipe(
+						Scope.provide(scope),
+						Effect.flatMap((cluster) =>
+							Effect.andThen(
+								collectedBy(cluster, "before"),
+								Effect.ensuring(effect, collectedBy(cluster, "after"))
+							)
 						)
 					)
 				)
@@ -391,9 +398,13 @@ const SeedText = Schema.String.check(Schema.isPattern(regex("^(0x[0-9a-fA-F]{1,8
 export const givenSeed: Effect.Effect<
 	Option.Option<number>,
 	Config.ConfigError | Schema.SchemaError
-> = Effect.flatMap(Config.option(Config.String("TEST_SEED")), (given) =>
-	Effect.transposeOption(
-		Option.map(given, (text) => Effect.map(Schema.decodeEffect(SeedText)(text), Number))
+> = Config.String("TEST_SEED").pipe(
+	Config.option,
+	Effect.flatMap((given) =>
+		given.pipe(
+			Option.map((text) => Effect.map(Schema.decodeEffect(SeedText)(text), Number)),
+			Effect.transposeOption
+		)
 	)
 )
 
@@ -419,162 +430,148 @@ export const runPackage = (
 		const runTimed = yield* stopwatch
 		const { config, discovered, stackOf } = yield* loadPackage(request.root, request.selected)
 		const templates = Arr.flatMap(discovered, (found) => templatesOf(found.property.needs))
-		return yield* collectedAround(
-			config,
-			request.root,
-			templates
-		)(
-			Effect.scoped(
-				Effect.gen(function* () {
-					const opening = yield* Effect.sync(() => process.cpuUsage())
-					const values = yield* openedRuns(
-						runNeedsOf(Arr.map(discovered, (found) => found.property.needs)),
-						request.root,
-						needStallMillis
-					)
-					const opened = yield* Effect.sync(() => process.cpuUsage(opening))
-					const runs = Arr.map(discovered, (found) => ({ found, stack: stackOf(found) }))
-					const kinds = new Map(
-						Arr.map(runs, ({ found, stack }) => {
-							const kind = workersOf(stack, found, request.conductOf(found.id))
-							return [labelOfWorkers(kind), kind] as const
-						})
-					)
-					const weighed = Arr.map(Arr.fromIterable(kinds), ([label, kind]) => ({
-						label,
-						kind,
-						properties: Arr.filter(
-							runs,
-							({ found, stack }) =>
-								labelOfWorkers(workersOf(stack, found, request.conductOf(found.id))) === label
-						).length
-					}))
-					const shared = Arr.isReadonlyArrayNonEmpty(weighed)
-						? placesShared(
-								runWorkers(runs.length),
-								Arr.map(weighed, ({ properties }) => properties)
-							)
-						: []
-					const pooling = yield* Effect.sync(() => process.cpuUsage())
-					/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
-					const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> => ({
-						entry: WORKER_ENTRY,
-						root: request.root,
-						cwd: request.root,
-						env: workerEnvironmentOf(config.environment, process.env),
-						compile: sharedStore,
-						execArgv: flagsOf(stack),
-						served: Option.none(),
-						coverage,
-						runs: values,
-						stall: needStallMillis,
-						bounding: "summed"
-					})
-					const pools = new Map<string, Pool>()
-					for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
-						const pool = yield* poolOf({ ...specOf(kind), places })
-						pools.set(label, pool)
-					}
-					const properties = yield* Effect.forEach(
-						runs,
-						({ found, stack }) =>
-							Effect.gen(function* () {
-								const label = labelOf(found.id, stack)
-								const kind = workersOf(stack, found, request.conductOf(found.id))
-								const pool = yield* Effect.mapError(
-									Effect.fromOption(Option.fromUndefinedOr(pools.get(labelOfWorkers(kind)))),
-									() => PoolFailed.make({ message: `no pool was forked for ${label}` })
-								)
-								const evaluator = pool.evaluator
-								const [verdict, reruns] = yield* searchedAlone(
-									found.property,
-									{
-										id: label,
-										seed: request.seedOf(found.id),
-										limits: runnerLimits,
-										evaluator,
-										reach: request.reach
-									},
-									specOf(kind),
-									pool.retire(label)
-								)
-								const usage = yield* pool.usage
-								const observed = yield* pool.observed(label)
-								const timeline = timelineOf(
-									Arr.reduce(
-										Arr.filter(usage.properties, (one) => one.label === label),
-										unused(label),
-										summed
-									)
-								)
-								yield* Console.log(
-									Arr.join(
-										[
-											`${lineOf(label, found.property.oracle, verdict)}; ${timelineText(timeline)}`,
-											...Option.match(observed.unclean, {
-												onNone: () => {
-													const reads = Arr.reduce(observed.traces, 0, (sum, one) => sum + one.upTo)
-													return reads > 0
-														? [
-																`  its verdict is kept with the trace of ${reads} reads its workers made at run time, and answers while they read alike`
-															]
-														: []
-												},
-												onSome: (observation) => [
-													`  observed past its key, so its verdict is never cached: ${observationText(observation)}`
-												]
-											}),
-											...failureLines(verdict),
-											...Arr.map(reruns, (report) => `  ${report}`)
-										],
-										"\n"
-									)
-								)
-								return {
-									id: found.id,
-									stack,
-									label,
-									module: found.module,
-									kind: found.property.kind,
-									oracle: found.property.oracle,
-									verdict,
-									timeline,
-									observed
-								}
-							}),
-						{ concurrency: "unbounded" }
-					)
-					const counted = yield* Effect.forEach(
-						Arr.fromIterable(pools.values()),
-						(pool) => pool.cases
-					)
-					const held = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.held)
-					const usages = yield* Effect.forEach(
-						Arr.fromIterable(pools.values()),
-						(pool) => pool.usage
-					)
-					const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
-					const parent = yield* Effect.sync(() => process.cpuUsage())
-					const ran = yield* runTimed.elapsed
-					return {
-						properties,
-						millis: ran,
-						workers: Arr.flatten(counted),
-						held: Arr.flatten(held),
-						usage: {
-							parent: cpuOf(parent).work,
-							runNeeds: cpuOf(opened).work,
-							pooled: cpuOf(pooled).work,
-							properties: Arr.flatMap(usages, (usage) => usage.properties),
-							workers: Arr.flatMap(usages, (usage) => usage.workers),
-							children: Arr.every(usages, (usage) => usage.children === "stated")
-								? ("stated" as const)
-								: ("unstated" as const)
-						}
-					}
+		return yield* Effect.gen(function* () {
+			const opening = yield* Effect.sync(() => process.cpuUsage())
+			const values = yield* openedRuns(
+				runNeedsOf(Arr.map(discovered, (found) => found.property.needs)),
+				request.root,
+				needStallMillis
+			)
+			const opened = yield* Effect.sync(() => process.cpuUsage(opening))
+			const runs = Arr.map(discovered, (found) => ({ found, stack: stackOf(found) }))
+			const kinds = new Map(
+				Arr.map(runs, ({ found, stack }) => {
+					const kind = workersOf(stack, found, request.conductOf(found.id))
+					return [labelOfWorkers(kind), kind] as const
 				})
 			)
-		)
+			const weighed = Arr.map(Arr.fromIterable(kinds), ([label, kind]) => ({
+				label,
+				kind,
+				properties: Arr.filter(
+					runs,
+					({ found, stack }) =>
+						labelOfWorkers(workersOf(stack, found, request.conductOf(found.id))) === label
+				).length
+			}))
+			const shared = Arr.isReadonlyArrayNonEmpty(weighed)
+				? placesShared(
+						runWorkers(runs.length),
+						Arr.map(weighed, ({ properties }) => properties)
+					)
+				: []
+			const pooling = yield* Effect.sync(() => process.cpuUsage())
+			/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
+			const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> => ({
+				entry: WORKER_ENTRY,
+				root: request.root,
+				cwd: request.root,
+				env: workerEnvironmentOf(config.environment, process.env),
+				compile: sharedStore,
+				execArgv: flagsOf(stack),
+				served: Option.none(),
+				coverage,
+				runs: values,
+				stall: needStallMillis,
+				bounding: "summed"
+			})
+			const pools = new Map<string, Pool>()
+			for (const [{ label, kind }, places] of Arr.zip(weighed, shared)) {
+				const pool = yield* poolOf({ ...specOf(kind), places })
+				pools.set(label, pool)
+			}
+			const properties = yield* Effect.forEach(
+				runs,
+				({ found, stack }) =>
+					Effect.gen(function* () {
+						const label = labelOf(found.id, stack)
+						const kind = workersOf(stack, found, request.conductOf(found.id))
+						const pool = yield* Option.fromUndefinedOr(pools.get(labelOfWorkers(kind))).pipe(
+							Effect.fromOption,
+							Effect.mapError(() => PoolFailed.make({ message: `no pool was forked for ${label}` }))
+						)
+						const evaluator = pool.evaluator
+						const [verdict, reruns] = yield* searchedAlone(
+							found.property,
+							{
+								id: label,
+								seed: request.seedOf(found.id),
+								limits: runnerLimits,
+								evaluator,
+								reach: request.reach
+							},
+							specOf(kind),
+							pool.retire(label)
+						)
+						const usage = yield* pool.usage
+						const observed = yield* pool.observed(label)
+						const timeline = timelineOf(
+							Arr.reduce(
+								Arr.filter(usage.properties, (one) => one.label === label),
+								unused(label),
+								summed
+							)
+						)
+						yield* Console.log(
+							Arr.join(
+								[
+									`${lineOf(label, found.property.oracle, verdict)}; ${timelineText(timeline)}`,
+									...Option.match(observed.unclean, {
+										onNone: () => {
+											const reads = Arr.reduce(observed.traces, 0, (sum, one) => sum + one.upTo)
+											return reads > 0
+												? [
+														`  its verdict is kept with the trace of ${reads} reads its workers made at run time, and answers while they read alike`
+													]
+												: []
+										},
+										onSome: (observation) => [
+											`  observed past its key, so its verdict is never cached: ${observationText(observation)}`
+										]
+									}),
+									...failureLines(verdict),
+									...Arr.map(reruns, (report) => `  ${report}`)
+								],
+								"\n"
+							)
+						)
+						return {
+							id: found.id,
+							stack,
+							label,
+							module: found.module,
+							kind: found.property.kind,
+							oracle: found.property.oracle,
+							verdict,
+							timeline,
+							observed
+						}
+					}),
+				{ concurrency: "unbounded" }
+			)
+			const counted = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.cases)
+			const held = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.held)
+			const usages = yield* Effect.forEach(Arr.fromIterable(pools.values()), (pool) => pool.usage)
+			const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
+			const parent = yield* Effect.sync(() => process.cpuUsage())
+			const ran = yield* runTimed.elapsed
+			return {
+				properties,
+				millis: ran,
+				workers: Arr.flatten(counted),
+				held: Arr.flatten(held),
+				usage: {
+					parent: cpuOf(parent).work,
+					runNeeds: cpuOf(opened).work,
+					pooled: cpuOf(pooled).work,
+					properties: Arr.flatMap(usages, (usage) => usage.properties),
+					workers: Arr.flatMap(usages, (usage) => usage.workers),
+					children: Arr.every(usages, (usage) => usage.children === "stated")
+						? ("stated" as const)
+						: ("unstated" as const)
+				}
+			}
+		}).pipe(Effect.scoped, collectedAround(config, request.root, templates))
 	})
 
 /**

@@ -331,12 +331,13 @@ const replayedOn = (
 		Arr.match(replayed.superuser, {
 			onEmpty: () => Effect.void,
 			onNonEmpty: (statements) =>
-				Effect.scoped(
-					Effect.flatMap(cluster.superuser(member, cluster.maintenance), (superuser) =>
+				cluster.superuser(member, cluster.maintenance).pipe(
+					Effect.flatMap((superuser) =>
 						Effect.forEach(statements, (statement) => run(superuser, statement, []), {
 							discard: true
 						})
-					)
+					),
+					Effect.scoped
 				)
 		})
 	)
@@ -514,25 +515,23 @@ const createdFresh = (
  * (runner/infrastructure.ts), no property's.
  */
 const buildBegan = (template: DatabaseTemplate): Effect.Effect<number, NeedFailed, NeedContext> =>
-	asInfrastructure(
-		Effect.scoped(
-			Effect.gen(function* () {
-				const fs = yield* FileSystem.FileSystem
-				const mark = yield* fs.makeTempFileScoped({ prefix: "toolchain-build-" })
-				const info = yield* fs.stat(mark)
-				return Option.getOrElse(
-					Option.map(info.mtime, (at) => at.getTime()),
-					() => 0
-				)
-			})
-		).pipe(
-			Effect.mapError((failure) =>
-				NeedFailed.make({
-					need: template.key,
-					message: `the start of template ${template.name}'s build could not be marked: ${failure.message}`
-				})
-			)
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const mark = yield* fs.makeTempFileScoped({ prefix: "toolchain-build-" })
+		const info = yield* fs.stat(mark)
+		return info.mtime.pipe(
+			Option.map((at) => at.getTime()),
+			Option.getOrElse(() => 0)
 		)
+	}).pipe(
+		Effect.scoped,
+		Effect.mapError((failure) =>
+			NeedFailed.make({
+				need: template.key,
+				message: `the start of template ${template.name}'s build could not be marked: ${failure.message}`
+			})
+		),
+		asInfrastructure
 	)
 
 /**
@@ -747,9 +746,9 @@ const builtIn = (
 					)
 				)
 		})
-		const [, collected] = yield* collectedOf(
-			Effect.scoped(template.build({ member, name: building }))
-		)
+		const [, collected] = yield* template
+			.build({ member, name: building })
+			.pipe(Effect.scoped, collectedOf)
 		const weighed = yield* weighedOf(checkout, collected.reads, began)
 		return weighed.changed
 			? yield* builtIn(cluster, owner, gate, identified, member, building, checkout)
@@ -826,9 +825,12 @@ const ensureBuilt = (
 				const stale = yield* run(gate, templatesQuery, [buildPrefixOf(cluster.prefix, digest)])
 				yield* Effect.forEach(
 					Arr.filterMap(stale, ([name]) =>
-						Option.match(
-							Option.flatMap(Option.fromNullishOr(name), (text) => namedOf(cluster.prefix, text)),
-							{ onNone: () => Result.failVoid, onSome: (build) => Result.succeed(build.name) }
+						Option.fromNullishOr(name).pipe(
+							Option.flatMap((text) => namedOf(cluster.prefix, text)),
+							Option.match({
+								onNone: () => Result.failVoid,
+								onSome: (build) => Result.succeed(build.name)
+							})
 						)
 					),
 					(name) =>
@@ -839,11 +841,14 @@ const ensureBuilt = (
 					{ discard: true }
 				)
 				const key = yield* Effect.flatMap(single(gate, buildKeyQuery, []), (minted) =>
-					Effect.mapError(Effect.fromOption(Option.fromNullishOr(minted)), () =>
-						NeedFailed.make({
-							need: template.name,
-							message: `the build of template ${template.name} on member ${member.name} was given no key`
-						})
+					Option.fromNullishOr(minted).pipe(
+						Effect.fromOption,
+						Effect.mapError(() =>
+							NeedFailed.make({
+								need: template.name,
+								message: `the build of template ${template.name} on member ${member.name} was given no key`
+							})
+						)
 					)
 				)
 				const building = buildName(cluster.prefix, digest, key)
@@ -893,13 +898,9 @@ const ensureBuilt = (
  * between its statements).
  */
 const holdInUse = (owner: Owner, identified: Identified): Effect.Effect<void, NeedFailed> =>
-	Effect.asVoid(
-		waitingOn(`the collection of template ${identified.template.name}`)(
-			run(owner.session, `SELECT pg_catalog.pg_advisory_lock_shared(${useKey("$1")})::text`, [
-				Str.slice(0, 16)(identified.digest)
-			])
-		)
-	)
+	run(owner.session, `SELECT pg_catalog.pg_advisory_lock_shared(${useKey("$1")})::text`, [
+		Str.slice(0, 16)(identified.digest)
+	]).pipe(waitingOn(`the collection of template ${identified.template.name}`), Effect.asVoid)
 
 /**
  * The template `built` and every origin it is built from claimed by `runner`, the package directory of the runner
@@ -920,23 +921,25 @@ const claimed = (
 	checkout: string,
 	runner: string
 ): Effect.Effect<void, NeedFailed> =>
-	Effect.andThen(
-		Option.match(built.identified.origin, {
+	built.identified.origin.pipe(
+		Option.match({
 			onNone: () => Effect.void,
 			onSome: (origin) => claimed(owner, origin, checkout, runner)
 		}),
-		run(
-			owner.session,
-			`WITH superseded AS (DELETE FROM public.${templateClaimsTable} WHERE checkout = $1 AND runner = $4 AND logical = $2 AND template <> $3) INSERT INTO public.${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()`,
-			[
-				checkout,
-				canonicalText({
-					template: built.identified.template.name,
-					declaredIn: built.identified.template.declaredIn
-				}),
-				built.name,
-				runner
-			]
+		Effect.andThen(
+			run(
+				owner.session,
+				`WITH superseded AS (DELETE FROM public.${templateClaimsTable} WHERE checkout = $1 AND runner = $4 AND logical = $2 AND template <> $3) INSERT INTO public.${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()`,
+				[
+					checkout,
+					canonicalText({
+						template: built.identified.template.name,
+						declaredIn: built.identified.template.declaredIn
+					}),
+					built.name,
+					runner
+				]
+			)
 		)
 	)
 
@@ -953,15 +956,18 @@ const refusedDropLogged = (
 	clone: DatabaseName,
 	refused: NeedFailed
 ): Effect.Effect<void> =>
-	Effect.flatMap(Effect.result(single(session, sessionsInQuery, [clone])), (sessions) =>
-		Effect.logWarning(
-			`the drop of clone ${clone} was refused, and the run's collection drops it: ${refused.message}; the sessions in it: ${Result.match(
-				sessions,
-				{
-					onFailure: (unread) => `unread (${unread.message})`,
-					onSuccess: (listed) => listed ?? "none"
-				}
-			)}`
+	single(session, sessionsInQuery, [clone]).pipe(
+		Effect.result,
+		Effect.flatMap((sessions) =>
+			Effect.logWarning(
+				`the drop of clone ${clone} was refused, and the run's collection drops it: ${refused.message}; the sessions in it: ${Result.match(
+					sessions,
+					{
+						onFailure: (unread) => `unread (${unread.message})`,
+						onSuccess: (listed) => listed ?? "none"
+					}
+				)}`
+			)
 		)
 	)
 
@@ -1001,8 +1007,9 @@ const openDatabaseTemplate = (
 		const worker = yield* WorkerIndex
 		const member = yield* cluster.memberOf(worker)
 		const owner = yield* cluster.owner(member)
-		const digest = yield* Effect.map(Layer.build(layerDigest), (services) =>
-			Context.get(services, Digest.Digest)
+		const digest = yield* layerDigest.pipe(
+			Layer.build,
+			Effect.map((services) => Context.get(services, Digest.Digest))
 		)
 		const built = yield* Effect.provideService(
 			resolved(cluster, closures, owner, member, template),

@@ -170,5 +170,8 @@ export const defineRunner = <E>(spec: RunnerSpec<E>): RunnerConfig =>
 		spec.conditions,
 		spec.environment,
 		spec.mutation,
-		Effect.catchCause(Layer.build(spec.layer), (cause) => Effect.fail(servicesFailed(cause)))
+		spec.layer.pipe(
+			Layer.build,
+			Effect.catchCause((cause) => cause.pipe(servicesFailed, Effect.fail))
+		)
 	)

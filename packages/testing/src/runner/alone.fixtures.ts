@@ -339,12 +339,14 @@ export const plantedAloneRoot = (directory: string, planted: Planted) =>
 
 /** What a token's replay (`toolchain-test replay`, runner/run.ts replayToken) gave in the package at `root`: its verdict's kind, or its finding's. */
 const replayedOf = (root: string, token: string) =>
-	Effect.scoped(
-		Effect.flatMap(Effect.orDie(replayOf(token)), (named) =>
+	replayOf(token).pipe(
+		Effect.orDie,
+		Effect.flatMap((named) =>
 			Effect.map(replayToken(root, named.suite, token), ({ verdict }) =>
 				verdict.kind === "failed" ? verdict.finding.kind : verdict.kind
 			)
-		)
+		),
+		Effect.scoped
 	)
 
 /**

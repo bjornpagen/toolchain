@@ -281,7 +281,7 @@ const untilTheWatchdogSays = (
 		Effect.flatMap(watchdogWakes, (wakes) =>
 			said(wakes)
 				? Effect.void
-				: Effect.andThen(liveSleep(Duration.millis(1)), untilTheWatchdogSays(said))
+				: Duration.millis(1).pipe(liveSleep, Effect.andThen(untilTheWatchdogSays(said)))
 		)
 	)
 
@@ -326,37 +326,29 @@ const watchdogAsleep: Property = property.exhaust(finite(values), {
  * is not told never ends it, whatever the machine's load.
  */
 const searchedAsProgram = (planted: Planted, seed: number) =>
-	Effect.runPromise(
-		Effect.scoped(
-			Effect.gen(function* () {
-				const asleep = yield* searchInline(watchdogAsleep, {
-					id: `${idOf(planted)} after the watchdog sleeps`,
-					seed,
-					reach: "full",
-					limits: { ...runnerLimits, deadline: asleepDeadlineMillis },
-					stall: needStallMillis
-				})
-				yield* Console.log(`asleep: ${asleep.kind}`)
-				yield* watchdogWaitsForACase
-				const began = yield* wallNow
-				const wakes = yield* watchdogWakes
-				yield* Console.log(`began: ${began}`)
-				yield* Console.log(
-					`wakes: ${Option.match(wakes, { onNone: () => "none", onSome: String })}`
-				)
-				const verdict = yield* searchInline(plantedSearch(planted), {
-					id: idOf(planted),
-					seed,
-					reach: "full",
-					limits: { ...runnerLimits, deadline: planted.deadlineMillis },
-					stall: needStallMillis
-				})
-				yield* Console.log(
-					`ended: ${verdict.kind === "failed" ? verdict.finding.kind : verdict.kind}`
-				)
-			})
-		).pipe(Effect.provide(NodeServices.layer))
-	)
+	Effect.gen(function* () {
+		const asleep = yield* searchInline(watchdogAsleep, {
+			id: `${idOf(planted)} after the watchdog sleeps`,
+			seed,
+			reach: "full",
+			limits: { ...runnerLimits, deadline: asleepDeadlineMillis },
+			stall: needStallMillis
+		})
+		yield* Console.log(`asleep: ${asleep.kind}`)
+		yield* watchdogWaitsForACase
+		const began = yield* wallNow
+		const wakes = yield* watchdogWakes
+		yield* Console.log(`began: ${began}`)
+		yield* Console.log(`wakes: ${Option.match(wakes, { onNone: () => "none", onSome: String })}`)
+		const verdict = yield* searchInline(plantedSearch(planted), {
+			id: idOf(planted),
+			seed,
+			reach: "full",
+			limits: { ...runnerLimits, deadline: planted.deadlineMillis },
+			stall: needStallMillis
+		})
+		yield* Console.log(`ended: ${verdict.kind === "failed" ? verdict.finding.kind : verdict.kind}`)
+	}).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise)
 
 /** A whole number written in decimal, or none. */
 const wholeOf = (text: string | undefined): Option.Option<number> =>
@@ -517,15 +509,15 @@ export const endingOf = (planted: Planted): Option.Option<string> => {
 if (import.meta.main) {
 	await Option.match(commandOf(process.argv.slice(2)), {
 		onNone: () =>
-			Effect.runPromise(
+			Console.error(
+				"usage: node blocking.fixtures.ts <loop|backtrack|returns|pauses|sleeps|blocks> <threshold> <deadline ms> <pause ms> <seed>"
+			).pipe(
 				Effect.andThen(
-					Console.error(
-						"usage: node blocking.fixtures.ts <loop|backtrack|returns|pauses|sleeps|blocks> <threshold> <deadline ms> <pause ms> <seed>"
-					),
 					Effect.sync(() => {
 						process.exitCode = 2
 					})
-				)
+				),
+				Effect.runPromise
 			),
 		onSome: ([planted, seed]) => searchedAsProgram(planted, seed)
 	})

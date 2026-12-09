@@ -156,8 +156,9 @@ const socketNow = (
 				Option.map(Option.fromNullishOr(socketFile.exec(entry)), ([, port]) => Number(port))
 			)
 		)
-		const port = yield* Effect.mapError(Effect.fromOption(Arr.head(ports)), () =>
-			failed(step, `${socket} holds no socket: is ${unitOf(name)} running?`)
+		const port = yield* Arr.head(ports).pipe(
+			Effect.fromOption,
+			Effect.mapError(() => failed(step, `${socket} holds no socket: is ${unitOf(name)} running?`))
 		)
 		const at: SocketAt = { socket, port }
 		return at
@@ -359,11 +360,9 @@ const settingName = (name: string): string =>
 /** The statement that undoes `drift` (Drift): the spec's value set again, or an unstated setting reset. */
 const undone = (drift: Drift, expected: ReadonlyArray<Setting>): string =>
 	drift.kind === "held"
-		? `ALTER SYSTEM SET ${settingLine(
-				Option.getOrElse(
-					Arr.findFirst(expected, ([named]) => named === drift.name),
-					(): Setting => [drift.name, ""]
-				)
+		? `ALTER SYSTEM SET ${Arr.findFirst(expected, ([named]) => named === drift.name).pipe(
+				Option.getOrElse((): Setting => [drift.name, ""]),
+				settingLine
 			)}`
 		: `ALTER SYSTEM RESET ${settingName(drift.name)}`
 
@@ -375,27 +374,29 @@ const blockSizeOf = (bin: string, at: SocketAt, step: Step) =>
 			doing: `${step.doing}: reading its block size`
 		}),
 		(lines) =>
-			Effect.mapError(
-				Effect.fromOption(Option.filter(Option.map(Arr.head(lines), Number), Number.isInteger)),
-				() => failed(step, `SHOW block_size printed [${Arr.join(lines, "\n")}]`)
+			Arr.head(lines).pipe(
+				Option.map(Number),
+				Option.filter(Number.isInteger),
+				Effect.fromOption,
+				Effect.mapError(() => failed(step, `SHOW block_size printed [${Arr.join(lines, "\n")}]`))
 			)
 	)
 
 /** A file of a cluster's state written, this account's alone. */
 const written = (step: Step, file: string, text: string) =>
 	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		Effect.mapError(
-			Effect.andThen(fs.writeFileString(file, text), fs.chmod(file, 0o600)),
-			(error) => failed(step, `${file}: ${error.message}`)
+		fs.writeFileString(file, text).pipe(
+			Effect.andThen(fs.chmod(file, 384)),
+			Effect.mapError((error) => failed(step, `${file}: ${error.message}`))
 		)
 	)
 
 /** A file of a cluster's state, if it holds one. */
 const readIfThere = (file: string) =>
 	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		Effect.orElseSucceed(
-			Effect.map(fs.readFileString(file), (text) => Option.some(Str.trim(text))),
-			() => Option.none<string>()
+		fs.readFileString(file).pipe(
+			Effect.map((text) => Option.some(Str.trim(text))),
+			Effect.orElseSucceed(() => Option.none<string>())
 		)
 	)
 
@@ -591,14 +592,13 @@ const seededFromImage = (family: CheckoutFamily, name: string, step: Step) =>
 					{ ...step, doing: `${step.doing}: making it from its family's image ${image}` },
 					ChildProcess.make("cp", ["-a", `${images}/${image}`, seeding])
 				)
-				yield* Effect.mapError(
-					Effect.andThen(
-						Effect.forEach(["postgresql.auto.conf", "postmaster.pid"], (file) =>
-							fs.remove(`${seeding}/${file}`, { force: true })
-						),
-						fs.rename(seeding, path)
-					),
-					(error) => failed(step, `${path}, made from ${images}/${image}: ${error.message}`)
+				yield* Effect.forEach(["postgresql.auto.conf", "postmaster.pid"], (file) =>
+					fs.remove(`${seeding}/${file}`, { force: true })
+				).pipe(
+					Effect.andThen(fs.rename(seeding, path)),
+					Effect.mapError((error) =>
+						failed(step, `${path}, made from ${images}/${image}: ${error.message}`)
+					)
 				)
 				return true
 			})
@@ -659,8 +659,9 @@ const familyState = (
 			return yield* unsettled(`${stateOf(family)} records no width its state was settled for`)
 		}
 		const keptPassword = yield* readIfThere(files.password)
-		const password = yield* Effect.mapError(Effect.fromOption(keptPassword), () =>
-			unsettled(`${files.password} holds no owner password`)
+		const password = yield* keptPassword.pipe(
+			Effect.fromOption,
+			Effect.mapError(() => unsettled(`${files.password} holds no owner password`))
 		)
 		const tlsOf = Effect.gen(function* () {
 			const caFile = yield* caFileOf(step)
@@ -668,8 +669,9 @@ const familyState = (
 				failed(step, `${caFile}: ${error.message}`)
 			)
 			const keptWrongCa = yield* readIfThere(files.wrongCa)
-			const wrongCa = yield* Effect.mapError(Effect.fromOption(keptWrongCa), () =>
-				unsettled(`${files.wrongCa} holds no unrelated CA`)
+			const wrongCa = yield* keptWrongCa.pipe(
+				Effect.fromOption,
+				Effect.mapError(() => unsettled(`${files.wrongCa} holds no unrelated CA`))
 			)
 			const verified: MemberTls = { kind: "tls", ca, caFile, wrongCa }
 			return verified
@@ -693,8 +695,11 @@ const familyState = (
 
 /** Member `index`'s name and port in `state`, or a failure at `step` naming the members there are. */
 const memberIn = (state: FamilyState, index: number, step: Step) =>
-	Effect.mapError(Effect.fromOption(Arr.get(state.members, index)), () =>
-		failed(step, `it has no member ${index}: its members are 0 to ${state.members.length - 1}`)
+	Arr.get(state.members, index).pipe(
+		Effect.fromOption,
+		Effect.mapError(() =>
+			failed(step, `it has no member ${index}: its members are 0 to ${state.members.length - 1}`)
+		)
 	)
 
 /**
@@ -780,9 +785,9 @@ export const memberAtPort = (
 	Effect.gen(function* () {
 		const step: Step = { cluster: family.name, doing: `reading its member at port ${port}` }
 		const state = yield* familyState(family, step)
-		const index = yield* Effect.mapError(
-			Effect.fromOption(Arr.findFirstIndex(state.members, ([, held]) => held === port)),
-			() =>
+		const index = yield* Arr.findFirstIndex(state.members, ([, held]) => held === port).pipe(
+			Effect.fromOption,
+			Effect.mapError(() =>
 				failed(
 					step,
 					`no member of it is at port ${port}: its members are at ${Arr.join(
@@ -790,6 +795,7 @@ export const memberAtPort = (
 						", "
 					)}`
 				)
+			)
 		)
 		return yield* memberReadIn(family, state, index)
 	})
@@ -994,7 +1000,10 @@ export const settled = (
 ): Effect.Effect<PgMember, ClusterFailed, Platform> =>
 	Effect.andThen(
 		familySettled(family),
-		Effect.scoped(Effect.flatMap(familyHeld(family), (held) => memberBroughtUp(held, 0, settle)))
+		familyHeld(family).pipe(
+			Effect.flatMap((held) => memberBroughtUp(held, 0, settle)),
+			Effect.scoped
+		)
 	)
 
 /**
@@ -1020,11 +1029,11 @@ export const membersRunningAt = (
 	checkout: Checkout,
 	homes: Homes
 ): Effect.Effect<ReadonlyArray<PgMember>, ClusterFailed, Platform | Scope.Scope> =>
-	Effect.map(
-		Effect.flatMap(familiesAsSettled(cluster, checkout, homes), (families) =>
+	familiesAsSettled(cluster, checkout, homes).pipe(
+		Effect.flatMap((families) =>
 			Effect.forEach(families, (family) => Effect.flatMap(familyHeld(family), membersRunning))
 		),
-		Arr.flatten
+		Effect.map(Arr.flatten)
 	)
 
 /**

@@ -115,11 +115,9 @@ const declaredOf = (repo: Repo, module: Module, name: string): Option.Option<Dec
 			for (const element of statement.importClause.namedBindings.elements) {
 				if (element.name.text === name) {
 					const exported = element.propertyName === undefined ? name : textOf(element.propertyName)
-					return Option.flatMap(
-						Option.flatMap(repo.resolve(module.file, statement.moduleSpecifier.text), (file) =>
-							Option.fromUndefinedOr(repo.modules.get(file))
-						),
-						(other) => declaredOf(repo, other, exported)
+					return repo.resolve(module.file, statement.moduleSpecifier.text).pipe(
+						Option.flatMap((file) => Option.fromUndefinedOr(repo.modules.get(file))),
+						Option.flatMap((other) => declaredOf(repo, other, exported))
 					)
 				}
 			}
@@ -420,16 +418,15 @@ const countOf = (repo: Repo, module: Module, expression: ts.Expression): Option.
 		return Option.some(Number(Str.replaceAll("_", "")(node.text)))
 	}
 	if (ts.isPropertyAccessExpression(node) && node.name.text === "length") {
-		return Option.orElse(
-			Option.map(
-				Result.getSuccess(listedOf(repo, module, node.expression)),
-				(listed) => listed.values.length
-			),
-			() =>
-				Option.map(
-					Result.getSuccess(entriesOf(repo, module, node.expression)),
-					(read) => read.entries.length
+		return listedOf(repo, module, node.expression).pipe(
+			Result.getSuccess,
+			Option.map((listed) => listed.values.length),
+			Option.orElse(() =>
+				entriesOf(repo, module, node.expression).pipe(
+					Result.getSuccess,
+					Option.map((read) => read.entries.length)
 				)
+			)
 		)
 	}
 	return Option.none()
@@ -636,7 +633,10 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 		Effect.gen(function* () {
 			const manifest = path.join(repoDir, dir, "package.json")
 			const read = yield* Effect.option(fs.readFileString(manifest))
-			const parsed = Option.map(Option.flatMap(read, manifestOf), (held) => held.imports)
+			const parsed = read.pipe(
+				Option.flatMap(manifestOf),
+				Option.map((held) => held.imports)
+			)
 			if (Option.isSome(parsed)) {
 				return Option.some([dir, parsed.value] as const)
 			}
@@ -662,9 +662,9 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 			if (!Str.startsWith("#")(specifier)) {
 				return Option.none()
 			}
-			return Option.flatMap(
-				Option.flatten(Option.fromUndefinedOr(mapsByDir.get(path.dirname(from)))),
-				([dir, imports]) =>
+			return Option.fromUndefinedOr(mapsByDir.get(path.dirname(from))).pipe(
+				Option.flatten,
+				Option.flatMap(([dir, imports]) =>
 					Arr.findFirst(Rec.toEntries(imports), ([pattern]) =>
 						Str.endsWith("*")(pattern)
 							? Str.startsWith(Str.slice(0, -1)(pattern))(specifier)
@@ -681,6 +681,7 @@ const run = Effect.fn("codemod.aimed")(function* (input: {
 							)
 						)
 					)
+				)
 			)
 		}
 	}
