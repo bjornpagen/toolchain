@@ -12,11 +12,13 @@ import {
 import { ChildProcess } from "effect/process"
 import { element, finite } from "#gen.ts"
 
-/** A call the rewrite must leave: the module's lines that hold it, the line of its report among them, and why. */
+/** A call the rewrite must leave: the module's lines that hold it, the line of its report among them, the lines of the
+ * kills of it src/kills.ts states, and why. */
 type Unsafe = Readonly<{
 	situation: string
 	lines: ReadonlyArray<string>
 	reported: number
+	kills: ReadonlyArray<string>
 	why: string
 }>
 
@@ -33,6 +35,7 @@ const UNSAFE: ReadonlyArray<Unsafe> & Readonly<{ 0: Unsafe }> = [
 			"\t)"
 		],
 		reported: 4,
+		kills: [],
 		why: "its pipe adds The 'this' context of type 'Option<never> | Option<readonly [Point, ...Point[]]>' is not assignable to method's 'this' of type 'Option<never>'."
 	},
 	{
@@ -41,6 +44,7 @@ const UNSAFE: ReadonlyArray<Unsafe> & Readonly<{ 0: Unsafe }> = [
 			"export const cleared = (faults: Ref.Ref<ReadonlyArray<string>>) => Effect.andThen(Ref.set(faults, []), Effect.void)"
 		],
 		reported: 1,
+		kills: [],
 		why: "its pipe adds The 'this' context of type 'Ref<readonly string[]>' is not assignable to method's 'this' of type 'Ref<never[]>'.; its pipe infers [: (faults: Ref<readonlystring[]>) => never, : never] where the nested calls inferred [: (faults: Ref<readonlystring[]>) => Effect<void,never,never>, : Effect<void,never,never>]"
 	},
 	{
@@ -56,7 +60,20 @@ const UNSAFE: ReadonlyArray<Unsafe> & Readonly<{ 0: Unsafe }> = [
 			")"
 		],
 		reported: 5,
+		kills: [],
 		why: "its pipe adds Parameter 'digest' implicitly has an 'any' type."
+	},
+	{
+		situation:
+			"a kill another module of the checkout states finds its original nowhere once the call is piped",
+		lines: [
+			"export const quadrupled = (n: Option.Option<number>) => Option.getOrElse(Option.map(n, (x) => x * 4), () => 0)"
+		],
+		reported: 1,
+		kills: [
+			'\t{ file: "pkg/src/sites.ts", original: "(x) => x * 4", replacement: "(x) => x * 5", why: "quadrupling is quintupling" }'
+		],
+		why: 'its pipe disarms the kill "quadrupling is quintupling" that pkg/src/kills.ts states'
 	}
 ]
 
@@ -68,20 +85,49 @@ export const unsafeCases = finite((source) => source.draw(element(UNSAFE)))
 
 const IMPORTS = 'import { Array as Arr, Context, Effect, Layer, Option, Ref } from "effect"'
 
-/** The safe calls after the unsafe one in its module, nested and as the rewrite writes them. */
+const moduleOf = (lines: ReadonlyArray<string>) => `${Arr.join(lines, "\n")}\n`
+
+/** The safe calls after the unsafe one in its module, nested and as the rewrite writes them: the last two hold a `//`
+ * in a template and in a regular expression, which open no comment. */
 const SAFE: ReadonlyArray<string> = [
 	"export const lengths = (named: Option.Option<ReadonlyArray<string>>) =>",
 	"\tArr.map(Arr.fromIterable(Option.getOrElse(named, () => [])), (name) => name.length)",
 	"",
-	"export const doubled = (n: Option.Option<number>) => Option.getOrElse(Option.map(n, (x) => x * 2), () => 0)"
+	"export const doubled = (n: Option.Option<number>) => Option.getOrElse(Option.map(n, (x) => x * 2), () => 0)",
+	"",
+	`export const hostOf = (port: Option.Option<number>) => Option.getOrElse(Option.map(port, (p) => \`http://localhost:\${p}/write\`), () => "none")`,
+	"",
+	'export const unslashed = (path: Option.Option<string>) => Option.getOrElse(Option.map(path, (s) => s.replace(/\\/\\//g, "/")), () => "/")'
 ]
 
 const SAFE_PIPED: ReadonlyArray<string> = [
 	"export const lengths = (named: Option.Option<ReadonlyArray<string>>) =>",
 	"\tnamed.pipe(Option.getOrElse(() => []), Arr.fromIterable, Arr.map(name => name.length))",
 	"",
-	"export const doubled = (n: Option.Option<number>) => n.pipe(Option.map(x => x * 2), Option.getOrElse(() => 0))"
+	"export const doubled = (n: Option.Option<number>) => n.pipe(Option.map(x => x * 2), Option.getOrElse(() => 0))",
+	"",
+	`export const hostOf = (port: Option.Option<number>) => port.pipe(Option.map(p => \`http://localhost:\${p}/write\`), Option.getOrElse(() => "none"))`,
+	"",
+	'export const unslashed = (path: Option.Option<string>) => path.pipe(Option.map(s => s.replace(/\\/\\//g, "/")), Option.getOrElse(() => "/"))'
 ]
+
+/** The kills of src/sites.ts, in a module of the project's own: one doubled's pipe keeps armed, then the unsafe
+ * call's. */
+const killsModuleOf = (unsafe: Unsafe) =>
+	moduleOf([
+		"export const kills = [",
+		'\t{ file: "pkg/src/sites.ts", original: "x * 2", replacement: "x * 3", why: "doubling is tripling" },',
+		...unsafe.kills,
+		"]"
+	])
+
+/** A test module of a checkout nested in the project's, at vendor: a kill of that checkout's own pkg/src/sites.ts,
+ * whose original doubled's pipe would rewrite in the project's. */
+const VENDORED_KILLS = moduleOf([
+	"export const kills = [",
+	'\t{ file: "pkg/src/sites.ts", original: "(x) => x * 2", replacement: "(x) => x * 0", why: "doubling is nothing" }',
+	"]"
+])
 
 /** The module another language server reads: one safe call, nested and piped. */
 const MORE: ReadonlyArray<string> = [
@@ -95,8 +141,6 @@ const MORE_PIPED: ReadonlyArray<string> = [
 	"",
 	"export const tripled = (n: Option.Option<number>) => n.pipe(Option.map(x => x * 3), Option.getOrElse(() => 0))"
 ]
-
-const moduleOf = (lines: ReadonlyArray<string>) => `${Arr.join(lines, "\n")}\n`
 
 /** The project's tsconfig: strict, its modules under src, missedPipeableOpportunity reported at error. */
 const TSCONFIG = `{
@@ -122,14 +166,19 @@ const TSCONFIG = `{
 `
 
 /**
- * A project in a scoped temporary directory holding `unsafe` before the safe calls in src/sites.ts and one more safe
- * call in src/more.ts, its node_modules the testing package's own: its root, the Effect-patched tsc it checks with,
- * and what the rewrite must leave of it (the left report, at its line, and each module's text).
+ * A project, pkg, in a checkout in a scoped temporary directory, holding `unsafe` before the safe calls in src/sites.ts,
+ * the kills of it in src/kills.ts and one more safe call in src/more.ts, its node_modules the testing package's own,
+ * beside a checkout nested at vendor whose test module states a kill of its own: the project's root, the
+ * Effect-patched tsc it checks with, and what the rewrite must leave of it (the left report, at its line, and each
+ * module's text).
  */
 export const projectWith = Effect.fn("projectWith")(function* (unsafe: Unsafe) {
 	const fs = yield* FileSystem.FileSystem
 	const path = yield* Path.Path
-	const root = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-pipe-style-test-" })
+	const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-pipe-style-test-" })
+	yield* fs.writeFileString(path.join(checkout, ".git"), "")
+	const root = path.join(checkout, "pkg")
+	yield* fs.makeDirectory(root)
 	const effect = yield* path.fromFileUrl(new URL(import.meta.resolve("effect/package.json")))
 	const typescript = yield* path.fromFileUrl(
 		new URL(import.meta.resolve("typescript/package.json"))
@@ -142,6 +191,10 @@ export const projectWith = Effect.fn("projectWith")(function* (unsafe: Unsafe) {
 	const more = path.join(root, "src", "more.ts")
 	yield* fs.writeFileString(sites, moduleOf([IMPORTS, "", ...unsafe.lines, "", ...SAFE]))
 	yield* fs.writeFileString(more, moduleOf(MORE))
+	yield* fs.writeFileString(path.join(root, "src", "kills.ts"), killsModuleOf(unsafe))
+	yield* fs.makeDirectory(path.join(checkout, "vendor"))
+	yield* fs.writeFileString(path.join(checkout, "vendor", ".git"), "")
+	yield* fs.writeFileString(path.join(checkout, "vendor", "kills.test.ts"), VENDORED_KILLS)
 	const line = unsafe.reported + 2
 	return {
 		root,

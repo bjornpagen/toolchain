@@ -11,6 +11,7 @@ import {
 	Option,
 	Order,
 	Path,
+	type PlatformError,
 	identity,
 	Queue,
 	Record as Rec,
@@ -22,25 +23,38 @@ import {
 } from "effect"
 import { Command, Flag } from "effect/cli"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import * as ts from "typescript/ast"
+import { stringValueOf } from "#codemod/syntax.ts"
+import { killApplied } from "#mutants.ts"
+import type { Kill } from "#property.ts"
+import { type SyntaxUnread, syntaxOf } from "#syntax.ts"
 
 /**
  * `node packages/testing/scripts/codemod/pipe-style.ts --tsc <tsc> --project <dir> [--servers <n>]`: rewrites, in place,
  * every nested call that @effect/tsgo's missedPipeableOpportunity reports in the project of `<dir>` (its tsconfig.json)
  * into the pipe form, with the fix the Effect language server offers for it ("Convert to pipe style"), wherever the
- * pipe leaves its module as the checker reads it. `<tsc>` is the Effect-patched tsc the project installs (its
- * node_modules/.bin/tsc, patched by `effect-tsgo patch`): the project is checked with it once to find the modules
- * holding a report, and they are shared out over `<n>` language servers (`tsc --lsp --stdio`; one unless given), each
- * server opening its modules one after another. Round after round, each fix of a module's reports is applied alone,
- * from the module's end, and the module read again: the fix is kept where the module holds no diagnostic it did not
- * (the reports this rewrites aside) and every type the checker infers in it outside the fix's own text as it did (each
- * inlay hint's there: a variable's, a parameter's, a return's, a class property's; the fix writes a sole parameter
- * without parentheses, which the server hints no type for, so its own text is not compared); otherwise it is undone. The
- * rounds end when one keeps no fix, and the reports that round leaves, with their module, line and why (the diagnostics
- * each pipe adds, the types it infers otherwise), are listed for a person, as is a report with no fix, or whose fix
- * drops a comment of the text it replaces. A pipe's `this` is its receiver's type wherever the check adds no TS2684:
- * the checker reports exactly the `this` its receiver is not assignable to. The fix writes its pipe on one line: format
- * the modules it wrote with the repository's formatter afterwards, and check the project again, since a type nested past
- * the depth an inlay hint prints may still change in a module that reads it.
+ * pipe leaves its module as the checker, its comments and its kills read it. `<tsc>` is the Effect-patched tsc the
+ * project installs (its node_modules/.bin/tsc, patched by `effect-tsgo patch`): the project is checked with it once to
+ * find the modules holding a report, and they are shared out over `<n>` language servers (`tsc --lsp --stdio`; one
+ * unless given), each server opening its modules one after another. Round after round, each fix of a module's reports
+ * is applied alone, from the module's end, and the module read again. The fix is kept where the module holds:
+ * - no diagnostic it did not, the reports this rewrites aside;
+ * - every type the checker infers in it outside the fix's own text as it did: each inlay hint's there, a variable's, a
+ *   parameter's, a return's, a class property's. The fix writes a sole parameter without parentheses, which the server
+ *   hints no type for, so its own text is not compared;
+ * - every comment it did, as TypeScript's parser reads them: a `//` in a string, a template or a regular expression is
+ *   none;
+ * - every kill of it it did: each a module of the checkout (the nearest directory at or above `<dir>` holding `.git`,
+ *   as the kill census finds it) states as an object literal whose file, original, replacement and why are string
+ *   literals, its file read from the checkout the stating module lies in, and that finds its original in the module
+ *   once.
+ * Otherwise it is undone. The rounds end when one keeps no fix, and the reports that round leaves, with their module,
+ * line and why (the diagnostics each pipe adds, the types it infers otherwise, the comments it drops, the kills it
+ * disarms), are listed for a person, as is a report with no fix. A pipe's `this` is its receiver's type wherever the
+ * check adds no TS2684: the checker reports exactly the `this` its receiver is not assignable to. The fix writes its
+ * pipe on one line: format the modules it wrote with the repository's formatter afterwards, check the project again,
+ * since a type nested past the depth an inlay hint prints may still change in a module that reads it, and run the kill
+ * census, since a kill its module builds otherwise is not read.
  */
 
 /** The diagnostic this rewrites, as the language server's messages end with its name. */
@@ -52,8 +66,23 @@ const FIX_TITLE = "Convert to pipe style"
 /** The line of a check's output that opens a diagnostic: its module, relative to the project, then its position. */
 const diagnosticHead = regex("^(.+)\\(\\d+,\\d+\\): error TS\\d+: ")
 
-/** A comment of a span of TypeScript, as the fix's comment guard reads it. */
+/** A comment of TypeScript's text between its literal tokens, where nothing else opens with `//` or `/*`. */
 const comment = regex("//[^\\n]*|/\\*[\\s\\S]*?\\*/", "g")
+
+/** The tokens whose text is no code, so that a `//` or `/*` in it opens no comment: a string's, a template's parts',
+ * a regular expression's and JSX text's. */
+const LITERALS: ReadonlySet<ts.SyntaxKind> = new Set([
+	ts.SyntaxKind.StringLiteral,
+	ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+	ts.SyntaxKind.TemplateHead,
+	ts.SyntaxKind.TemplateMiddle,
+	ts.SyntaxKind.TemplateTail,
+	ts.SyntaxKind.RegularExpressionLiteral,
+	ts.SyntaxKind.JsxText
+])
+
+/** The modules of a checkout a kill may be stated in: every TypeScript module, as the kill linter lints them. */
+const MODULES = "**/*.{ts,tsx}"
 
 /** What ends a message's header in the language server protocol's framing. */
 const HEADER_END = "\r\n\r\n"
@@ -151,9 +180,18 @@ type Rewritten = Readonly<{ text: string; fixed: number; left: ReadonlyArray<Lef
 /** A type the checker infers in a module, an inlay hint's, at the offset of the module's text the hint stands at. */
 type Inferred = Readonly<{ at: number; type: string }>
 
-/** What the server reads of a module that a fix must keep: the messages of its diagnostics but the reports this
- * rewrites, and the types of its inlay hints. */
-type Checked = Readonly<{ diagnostics: ReadonlyArray<string>; types: ReadonlyArray<Inferred> }>
+/** A kill a module of the checkout states: that module's path from the checkout, the path of the module the kill
+ * mutates, and the kill. */
+type Stated = Readonly<{ module: string; target: string; kill: Kill }>
+
+/** What a module holds that a fix must keep: the messages of its diagnostics but the reports this rewrites, the types
+ * of its inlay hints, its comments, trimmed, and the kills of it that find their original in it once. */
+type Checked = Readonly<{
+	diagnostics: ReadonlyArray<string>
+	types: ReadonlyArray<Inferred>
+	comments: ReadonlyArray<string>
+	armed: ReadonlyArray<Stated>
+}>
 
 /** A round's rewrite of a module so far: its text, which the server holds at `version`, what the server reads of it,
  * the fixes the round kept, and the reports it leaves for a person. */
@@ -192,9 +230,60 @@ const lineStartsOf = (text: string): ReadonlyArray<number> =>
 const offsetOf = (lineStarts: ReadonlyArray<number>, position: typeof Position.Type): number =>
 	Option.getOrElse(Arr.get(lineStarts, position.line), () => 0) + position.character
 
-/** The comments of `text`, trimmed. */
-const commentsOf = (text: string): ReadonlyArray<string> =>
-	Arr.map(Arr.fromIterable(Str.matchAll(comment)(text)), (match) => Str.trim(match[0]))
+/** The comments of `tree`'s text, trimmed: what the comment pattern reads between its literal tokens. */
+const commentsOf = (tree: ts.SourceFile): ReadonlyArray<string> => {
+	const literals: Array<Readonly<{ start: number; end: number }>> = []
+	const visit = (node: ts.Node): undefined => {
+		if (LITERALS.has(node.kind)) {
+			literals.push({ start: node.getStart(tree), end: node.end })
+		}
+		node.forEachChild(visit)
+		return undefined
+	}
+	tree.forEachChild(visit)
+	const gaps = Arr.zipWith(
+		[{ start: 0, end: 0 }, ...literals],
+		[...literals, { start: tree.text.length, end: tree.text.length }],
+		(before, after) => Str.slice(before.end, after.start)(tree.text)
+	)
+	return Arr.flatMap(gaps, (gap) =>
+		Arr.map(Arr.fromIterable(Str.matchAll(comment)(gap)), (match) => Str.trim(match[0]))
+	)
+}
+
+/** The string literal the property of `object` named `name` is written as; none where it is no such literal. */
+const literalOf = (object: ts.ObjectLiteralExpression, name: string): Option.Option<string> =>
+	Arr.findFirst(object.properties, (property) =>
+		ts.isPropertyAssignment(property) &&
+		ts.isIdentifier(property.name) &&
+		property.name.text === name
+			? stringValueOf(property.initializer)
+			: Option.none()
+	)
+
+/** The kills `tree` states: each object literal whose file, original, replacement and why are string literals. */
+const killsIn = (tree: ts.SourceFile): ReadonlyArray<Kill> => {
+	let kills: ReadonlyArray<Kill> = []
+	const visit = (node: ts.Node): undefined => {
+		if (ts.isObjectLiteralExpression(node)) {
+			kills = Arr.appendAll(
+				kills,
+				Option.toArray(
+					Option.all({
+						file: literalOf(node, "file"),
+						original: literalOf(node, "original"),
+						replacement: literalOf(node, "replacement"),
+						why: literalOf(node, "why")
+					})
+				)
+			)
+		}
+		node.forEachChild(visit)
+		return undefined
+	}
+	tree.forEachChild(visit)
+	return kills
+}
 
 /** Offers from the module's end: a later start first, and of one start, the shorter fix. */
 const fromTheEnd = Order.combine(
@@ -233,12 +322,13 @@ const typesOutside = (
 
 /** Why `fix` is refused, its module read `before` and `after` it: each diagnostic it adds, then the types it infers
  * otherwise outside its own text (whose sole parameters it writes without parentheses, where the server gives no
- * hint); none where the checker reads the module as it did. */
+ * hint), the comments it drops and each kill it disarms; none where the module reads as it did. */
 const refusals = (before: Checked, after: Checked, fix: Fix): ReadonlyArray<string> => {
 	const was = typesOutside(before.types, fix.start, fix.end)
 	const is = typesOutside(after.types, fix.start, fix.start + fix.text.length)
 	const inferred = gained(was, is)
 	const lost = gained(is, was)
+	const dropped = gained(after.comments, before.comments)
 	return [
 		...Arr.map(
 			gained(before.diagnostics, after.diagnostics),
@@ -248,7 +338,14 @@ const refusals = (before: Checked, after: Checked, fix: Fix): ReadonlyArray<stri
 			? [
 					`its pipe infers [${Arr.join(inferred, ", ")}] where the nested calls inferred [${Arr.join(lost, ", ")}]`
 				]
-			: [])
+			: []),
+		...(Arr.isReadonlyArrayNonEmpty(dropped)
+			? [`its fix drops the comments ${Arr.join(dropped, " ")}`]
+			: []),
+		...Arr.map(
+			Arr.difference(before.armed, after.armed),
+			({ module, kill }) => `its pipe disarms the kill "${kill.why}" that ${module} states`
+		)
 	]
 }
 
@@ -362,15 +459,19 @@ type Server = Effect.Success<ReturnType<typeof serverOf>>
 /** A report as the server sends it: what this reads of it, beside the whole report it is sent back as. */
 type Report = Readonly<{ read: typeof Diagnostic.Type; item: unknown }>
 
-/** The module of `uri`, `text` as the server reads it now: its reports, and what of it a fix must keep. */
-const readOf = (server: Server, uri: string, text: string) =>
+/** A module as the rewrite holds it open: the server it is open in, its path and URI, and the kills of it that the
+ * checkout's modules state. */
+type Opened = Readonly<{ server: Server; file: string; uri: string; kills: ReadonlyArray<Stated> }>
+
+/** `opened` as `text` holds it, read now: its reports, as the server reads them, and what of it a fix must keep. */
+const readOf = (opened: Opened, text: string) =>
 	Effect.all({
-		report: server
-			.request("textDocument/diagnostic", { textDocument: { uri } })
+		report: opened.server
+			.request("textDocument/diagnostic", { textDocument: { uri: opened.uri } })
 			.pipe(Effect.flatMap(Schema.decodeUnknownEffect(DiagnosticReport))),
-		hints: server
+		hints: opened.server
 			.request("textDocument/inlayHint", {
-				textDocument: { uri },
+				textDocument: { uri: opened.uri },
 				range: {
 					start: { line: 0, character: 0 },
 					end: { line: lineStartsOf(text).length, character: 0 }
@@ -386,48 +487,57 @@ const readOf = (server: Server, uri: string, text: string) =>
 						item
 					}))
 				),
-				(items) => {
-					const [reports, diagnostics] = Arr.partition(items, (item) =>
-						Str.includes(DIAGNOSTIC)(item.read.message)
-							? Result.succeed(item)
-							: Result.fail(item.read.message)
-					)
-					const lineStarts = lineStartsOf(text)
-					const types = Arr.map(hints ?? [], (hint) => ({
-						at: offsetOf(lineStarts, hint.position),
-						type:
-							typeof hint.label === "string"
-								? hint.label
-								: Arr.join(
-										Arr.map(hint.label, (part) => part.value),
-										""
-									)
-					}))
-					return { reports, checked: { diagnostics, types } }
-				}
+				(items) => ({ items, hints })
 			)
 		),
 		Effect.mapError((cause) =>
-			ServerFailure.make({ detail: `${uri}'s diagnostics and inferred types: ${String(cause)}` })
+			ServerFailure.make({
+				detail: `${opened.uri}'s diagnostics and inferred types: ${String(cause)}`
+			})
+		),
+		Effect.flatMap(({ items, hints }) =>
+			Effect.map(syntaxOf(opened.file, text, commentsOf), (comments) => {
+				const [reports, diagnostics] = Arr.partition(items, (item) =>
+					Str.includes(DIAGNOSTIC)(item.read.message)
+						? Result.succeed(item)
+						: Result.fail(item.read.message)
+				)
+				const lineStarts = lineStartsOf(text)
+				const types = Arr.map(hints ?? [], (hint) => ({
+					at: offsetOf(lineStarts, hint.position),
+					type:
+						typeof hint.label === "string"
+							? hint.label
+							: Arr.join(
+									Arr.map(hint.label, (part) => part.value),
+									""
+								)
+				}))
+				const armed = Arr.filter(opened.kills, ({ kill }) =>
+					Result.isSuccess(killApplied(kill, text))
+				)
+				return { reports, checked: { diagnostics, types, comments, armed } }
+			})
 		)
 	)
 
-/** The fix the server offers for `report` of `uri`, as `text` holds it, or why none applies. */
-const fixOf = (server: Server, uri: string, text: string, report: Report) =>
-	server
+/** The fix the server offers for `report` of `opened`, as `text` holds it, or why none applies. */
+const fixOf = (opened: Opened, text: string, report: Report) =>
+	opened.server
 		.request("textDocument/codeAction", {
-			textDocument: { uri },
+			textDocument: { uri: opened.uri },
 			range: report.read.range,
 			context: { diagnostics: [report.item], only: ["quickfix"] }
 		})
 		.pipe(
 			Effect.flatMap(Schema.decodeUnknownEffect(CodeActions)),
 			Effect.mapBoth({
-				onFailure: (cause) => ServerFailure.make({ detail: `${uri}'s fixes: ${String(cause)}` }),
+				onFailure: (cause) =>
+					ServerFailure.make({ detail: `${opened.uri}'s fixes: ${String(cause)}` }),
 				onSuccess: (actions): Offered => {
 					const edits = Option.fromNullOr(actions).pipe(
 						Option.flatMap(Arr.findFirst((action) => action.title === FIX_TITLE)),
-						Option.flatMap((action) => Option.fromUndefinedOr(action.edit?.changes?.[uri]))
+						Option.flatMap((action) => Option.fromUndefinedOr(action.edit?.changes?.[opened.uri]))
 					)
 					if (Option.isNone(edits)) {
 						return { kind: "left", why: `no "${FIX_TITLE}" fix is offered` }
@@ -437,24 +547,22 @@ const fixOf = (server: Server, uri: string, text: string, report: Report) =>
 						return { kind: "left", why: `its fix holds ${edits.value.length} edits` }
 					}
 					const lineStarts = lineStartsOf(text)
-					const start = offsetOf(lineStarts, edit.range.start)
-					const end = offsetOf(lineStarts, edit.range.end)
-					const kept = commentsOf(edit.newText)
-					const dropped = Arr.filter(
-						commentsOf(Str.slice(start, end)(text)),
-						(c) => !Arr.contains(kept, c)
-					)
-					return Arr.isReadonlyArrayNonEmpty(dropped)
-						? { kind: "left", why: `its fix drops the comments ${Arr.join(dropped, " ")}` }
-						: { kind: "fix", fix: { start, end, text: edit.newText } }
+					return {
+						kind: "fix",
+						fix: {
+							start: offsetOf(lineStarts, edit.range.start),
+							end: offsetOf(lineStarts, edit.range.end),
+							text: edit.newText
+						}
+					}
 				}
 			})
 		)
 
-/** Tells the server the module of `uri` holds `text` now, at `version`. */
-const changed = (server: Server, uri: string, text: string, version: number) =>
-	server.notify("textDocument/didChange", {
-		textDocument: { uri, version },
+/** Tells the server `opened` holds `text` now, at `version`. */
+const changed = (opened: Opened, text: string, version: number) =>
+	opened.server.notify("textDocument/didChange", {
+		textDocument: { uri: opened.uri, version },
 		contentChanges: [{ text }]
 	})
 
@@ -462,14 +570,14 @@ const changed = (server: Server, uri: string, text: string, version: number) =>
  * and left for a person, with why, where it does not; and skipped for the next round where it overlaps a fix the round
  * kept, whose text its span no longer reads. */
 const triedIn =
-	(server: Server, file: string, uri: string) =>
-	(round: Round, offer: Offer): Effect.Effect<Round, ServerFailure> =>
+	(opened: Opened) =>
+	(round: Round, offer: Offer): Effect.Effect<Round, ServerFailure | SyntaxUnread> =>
 		Arr.some(round.kept, (other) => offer.fix.start < other.end && other.start < offer.fix.end)
 			? Effect.succeed(round)
 			: Effect.gen(function* () {
 					const text = appliedTo(round.text, offer.fix)
-					yield* changed(server, uri, text, round.version + 1)
-					const { checked } = yield* readOf(server, uri, text)
+					yield* changed(opened, text, round.version + 1)
+					const { checked } = yield* readOf(opened, text)
 					const whys = refusals(round.checked, checked, offer.fix)
 					if (!Arr.isReadonlyArrayNonEmpty(whys)) {
 						return {
@@ -480,28 +588,29 @@ const triedIn =
 							kept: [...round.kept, offer.fix]
 						}
 					}
-					yield* changed(server, uri, round.text, round.version + 2)
+					yield* changed(opened, round.text, round.version + 2)
 					return {
 						...round,
 						version: round.version + 2,
-						left: [...round.left, { file, line: offer.line, why: Arr.join(whys, "; ") }]
+						left: [
+							...round.left,
+							{ file: opened.file, line: offer.line, why: Arr.join(whys, "; ") }
+						]
 					}
 				})
 
-/** `text`, the module of `uri` at `version` in the server, with each fix of its reports tried, round after round, until
- * a round keeps none: the reports that round leaves are the module's left. */
+/** `text`, `opened` at `version` in its server, with each fix of its reports tried, round after round, until a round
+ * keeps none: the reports that round leaves are the module's left. */
 const rewrittenFrom = (
-	server: Server,
-	file: string,
-	uri: string,
+	opened: Opened,
 	text: string,
 	version: number,
 	fixed: number
-): Effect.Effect<Rewritten, ServerFailure> =>
+): Effect.Effect<Rewritten, ServerFailure | SyntaxUnread> =>
 	Effect.gen(function* () {
-		const { reports, checked } = yield* readOf(server, uri, text)
+		const { reports, checked } = yield* readOf(opened, text)
 		const offers = yield* Effect.forEach(reports, (report) =>
-			Effect.map(fixOf(server, uri, text, report), (offered) => ({
+			Effect.map(fixOf(opened, text, report), (offered) => ({
 				line: report.read.range.start.line + 1,
 				offered
 			}))
@@ -509,24 +618,63 @@ const rewrittenFrom = (
 		const [fixes, left] = Arr.partition(offers, ({ line, offered }) =>
 			offered.kind === "fix"
 				? Result.succeed({ line, fix: offered.fix })
-				: Result.fail({ file, line, why: offered.why })
+				: Result.fail({ file: opened.file, line, why: offered.why })
 		)
 		const round = yield* Effect.reduce(
 			Arr.sort(fixes, fromTheEnd),
 			(): Round => ({ text, version, checked, kept: [], left }),
-			triedIn(server, file, uri)
+			triedIn(opened)
 		)
 		return Arr.isReadonlyArrayNonEmpty(round.kept)
-			? yield* rewrittenFrom(
-					server,
-					file,
-					uri,
-					round.text,
-					round.version,
-					fixed + round.kept.length
-				)
+			? yield* rewrittenFrom(opened, round.text, round.version, fixed + round.kept.length)
 			: { text, fixed, left: round.left }
 	})
+
+/** The checkout the directory `at` lies in, as the kill census finds it: the nearest directory at or above it that
+ * holds `.git`; none outside a checkout. */
+const checkoutOf = (
+	at: string
+): Effect.Effect<
+	Option.Option<string>,
+	PlatformError.PlatformError,
+	FileSystem.FileSystem | Path.Path
+> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const path = yield* Path.Path
+		if (yield* fs.exists(path.join(at, ".git"))) {
+			return Option.some(at)
+		}
+		return path.dirname(at) === at ? Option.none() : yield* checkoutOf(path.dirname(at))
+	})
+
+/** The kills the modules of the checkout at `checkout` state, past every node_modules, each of the module its file
+ * names from the checkout its stating module lies in (a checkout nested in this one, such as a vendored submodule,
+ * holds its own). A module whose text holds no `original` states none, so it is not parsed. */
+const killsUnder = Effect.fn("killsUnder")(function* (checkout: string) {
+	const fs = yield* FileSystem.FileSystem
+	const path = yield* Path.Path
+	const modules = yield* fs.glob(MODULES, { root: checkout, exclude: ["**/node_modules"] })
+	const texts = yield* Effect.forEach(modules, (module) =>
+		Effect.map(fs.readFileString(path.join(checkout, module)), (text) => ({ module, text }))
+	)
+	const stated = yield* Effect.forEach(
+		Arr.filter(texts, ({ text }) => Str.includes("original")(text)),
+		({ module, text }) =>
+			Effect.gen(function* () {
+				const file = path.join(checkout, module)
+				const kills = yield* syntaxOf(file, text, killsIn)
+				const found = yield* checkoutOf(path.dirname(file))
+				const own = Option.getOrElse(found, () => checkout)
+				return Arr.map(kills, (kill): Stated => ({
+					module,
+					target: path.resolve(own, kill.file),
+					kill
+				}))
+			})
+	)
+	return Arr.flatten(stated)
+})
 
 /** The modules of the project at `project` holding a report, as its check with `tsc` names them. */
 const reportedModules = Effect.fn("reportedModules")(function* (tsc: string, project: string) {
@@ -572,6 +720,11 @@ export const pipeStyle = Effect.fn("pipeStyle")(function* (
 	const tsc = path.resolve(input.tsc)
 	const project = path.resolve(input.project)
 	const modules = yield* reportedModules(tsc, project)
+	const checkout = yield* checkoutOf(project)
+	const kills = yield* Option.match(checkout, {
+		onNone: () => Effect.succeed([]),
+		onSome: killsUnder
+	})
 	const shares = Array.from({ length: input.servers }, (_slot, server) =>
 		Arr.filter(modules, (_, index) => index % input.servers === server)
 	)
@@ -587,7 +740,13 @@ export const pipeStyle = Effect.fn("pipeStyle")(function* (
 						yield* server.notify("textDocument/didOpen", {
 							textDocument: { uri, languageId: "typescript", version: 1, text }
 						})
-						const module = yield* rewrittenFrom(server, file, uri, text, 1, 0)
+						const opened: Opened = {
+							server,
+							file,
+							uri,
+							kills: Arr.filter(kills, ({ target }) => target === file)
+						}
+						const module = yield* rewrittenFrom(opened, text, 1, 0)
 						yield* server.notify("textDocument/didClose", { textDocument: { uri } })
 						if (module.text !== text) {
 							yield* fs.writeFileString(file, module.text)

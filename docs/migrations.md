@@ -203,10 +203,13 @@ What the new tools ask:
   missedPipeableOpportunity, at error already, now reports nested data-first calls 0.73.2 did not:
   `node vendor/toolchain/packages/testing/scripts/codemod/pipe-style.ts --tsc node_modules/.bin/tsc --project <dir>`,
   from each package's directory, rewrites each in the pipe form with the language server's own fix wherever the pipe
-  adds no diagnostic to its module and changes no type the checker infers there outside the fix's own text, and lists,
-  for a person, each it leaves with why (the diagnostics its pipe adds, the types it infers otherwise), and any whose
-  fix would drop a comment; `--servers <n>` shares the modules out over n language servers. Format the modules it wrote
-  and check again, since a type nested past the depth an inlay hint prints may still change in a module that reads it.
+  adds no diagnostic to its module, changes no type the checker infers there outside the fix's own text, drops none of
+  its comments as TypeScript's parser reads them (a `//` in a string, a template or a regular expression is none), and
+  disarms no kill of it that a module of the checkout states as literals, and lists, for a person, each it leaves
+  with why (the diagnostics its pipe adds, the types it infers otherwise, the comments it drops, the kills it
+  disarms); `--servers <n>` shares the modules out over n language servers. Format the modules it wrote, check again,
+  since a type nested past the depth an inlay hint prints may still change in a module that reads it, and run the kill
+  census, since a kill its module builds otherwise is not read.
 - **fallow 3.54.0.** Its unused-type finding, at error, reads an exported type no other module imports as unused, even
   where its own module uses it: drop the `export` (the toolchain's 418, 1cca849). A type a package entry exports is
   no finding.
