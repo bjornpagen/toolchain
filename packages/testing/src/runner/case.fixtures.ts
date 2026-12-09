@@ -1,7 +1,8 @@
 import { createHook } from "node:async_hooks"
-import type { NodeServices } from "@effect/platform-node/NodeServices"
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import {
 	Array as Arr,
+	Console,
 	Context,
 	Deferred,
 	Duration,
@@ -9,10 +10,13 @@ import {
 	Fiber,
 	Option,
 	Record as Rec,
-	Scope
+	Schema,
+	Scope,
+	String as Str
 } from "effect"
 import { element, finite, followed, type Gen, int, map, subarray } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep } from "#live.ts"
+import type { CheckoutDir } from "#mutate/checkout.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import {
 	type Case,
@@ -26,8 +30,10 @@ import { Database } from "#resources/database.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
 import { guardReads } from "#runner/backends.ts"
 import { needCacheOf } from "#runner/case.ts"
+import { HARDENED_FLAGS } from "#runner/config.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
+import { guardInstalled, unwatched } from "#runner/observe.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { fullRun, searchedAt, widths } from "#runner/search.fixtures.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
@@ -35,7 +41,8 @@ import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 /**
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
  * after it ended, that run synchronously, whose cases hold a resource with a cleanup of a drawn length, and whose needs
- * take a drawn time to open and end as drawn.
+ * take a drawn time to open and end as drawn; and the reads of planted cases' guards, measured in a process of their
+ * own, which this module is when run (readsOver).
  */
 
 /** The oracle of an inner search: a property planted to exercise a case's evaluation. */
@@ -589,7 +596,7 @@ const countedNeed = (key: string, counts: HeldCounts): Need<number> => ({
  */
 const processNeedContext = Effect.gen(function* () {
 	const scope = yield* Scope.Scope
-	const platform = yield* Effect.context<NodeServices>()
+	const platform = yield* Effect.context<NodeServices.NodeServices>()
 	const closures = yield* moduleClosureAt(process.cwd(), Option.none())
 	return platform.pipe(
 		Context.add(WorkerIndex, { index: 0, workers: 1 }),
@@ -968,10 +975,13 @@ export const choosing = (
  * How a planted case's check ends (endingProperty): at once, its effect running to its end synchronously, or once it
  * has yielded to the scheduler, so its guard makes its work.
  */
-type CaseEnd = "synchronously" | "after a yield"
+const CASE_ENDS = ["synchronously", "after a yield"] as const
+
+/** A way a planted case's check ends (CASE_ENDS). */
+type CaseEnd = (typeof CASE_ENDS)[number]
 
 /** Every way a planted case ends (CaseEnd). */
-export const caseEnds: Gen<CaseEnd> = element(["synchronously", "after a yield"] as const)
+export const caseEnds: Gen<CaseEnd> = element(CASE_ENDS)
 
 /** A planted property of `cases` cases, each one's check ending as `end` says (CaseEnd) and reading nothing. */
 const endingProperty = (end: CaseEnd, cases: number): Property =>
@@ -986,10 +996,10 @@ const endingProperty = (end: CaseEnd, cases: number): Property =>
 	})
 
 /**
- * The files, directories and links the guards' readings of works read (runner/backends.ts guardReads) over an inline search of
- * `cases` planted cases that end as `end` says.
+ * The files, directories and links the guards' readings of works read (runner/backends.ts guardReads) over an inline
+ * search of `cases` planted cases that end as `end` says.
  */
-export const workReadsOver = (end: CaseEnd, cases: number) =>
+const workReadsOver = (end: CaseEnd, cases: number) =>
 	Effect.gen(function* () {
 		const before = guardReads()
 		yield* searchedAt(endingProperty(end, cases), fullRun(`work-reads/${end}`, 0))
@@ -1001,7 +1011,7 @@ export const workReadsOver = (end: CaseEnd, cases: number) =>
  * `held` times, closed after, so a guard that walked the process's descriptors for its sockets would read `held` links
  * more at each yielding case's first refresh.
  */
-export const withDescriptors = <A, E, R>(
+const withDescriptors = <A, E, R>(
 	held: number,
 	effect: Effect.Effect<A, E, R>
 ): Effect.Effect<A, E, R> =>
@@ -1019,3 +1029,97 @@ export const withDescriptors = <A, E, R>(
 				}
 			})
 	)
+
+/** A count of the program's (readsOver): a whole number. */
+const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/**
+ * A measure of the guards' reads (readsOver): an inline search of `cases` planted cases, with `held` descriptors more
+ * open in the process while it runs (withDescriptors).
+ */
+const Measure = Schema.Struct({ cases: Whole, held: Whole })
+
+/** A measure of the guards' reads (Measure). */
+type Measure = typeof Measure.Type
+
+/** The program's one argument: how its planted cases end and its two measures, in order. */
+const Measures = Schema.fromJsonString(
+	Schema.Struct({ end: Schema.Literals(CASE_ENDS), first: Measure, second: Measure })
+)
+
+/** What the program prints: the reads of its two measures, in order. */
+const Reads = Schema.fromJsonString(Schema.Tuple([Whole, Whole]))
+
+/**
+ * The reads of `first` and `second` (Measure), in order, over inline searches of planted cases that end as `end` says,
+ * in a process of their own: this module run from the checkout at `checkout` (Checkout.dir, so a kill's mutant is what
+ * it loads), its guard installed as a worker's is (runner/worker-entry.ts), after two searches of 8 that name the
+ * runtime's threads and read what a process reads once. That process holds what it opened alone and nothing else guards
+ * there, where a worker's reads are every guard's of it over whatever its earlier properties left open
+ * (case.test.ts aCaseReadsNoneOfItsDescriptors). It is started by Node's spawn as it was before the worker's guard
+ * wrapped it (runner/observe.ts unwatched), as blocking.fixtures.ts programRun's is, and killed when its case is
+ * interrupted.
+ */
+export const readsOver = (
+	checkout: CheckoutDir,
+	end: CaseEnd,
+	first: Measure,
+	second: Measure
+): Effect.Effect<readonly [number, number]> =>
+	Effect.gen(function* () {
+		const given = yield* Schema.encodeEffect(Measures)({ end, first, second })
+		const run = yield* Effect.callback<Readonly<{ stdout: string; stderr: string }>>((resume) => {
+			const child = unwatched.spawn(
+				process.execPath,
+				[...HARDENED_FLAGS, `${checkout}/src/runner/case.fixtures.ts`, given],
+				{ stdio: ["ignore", "pipe", "pipe"] }
+			)
+			let stdout = ""
+			let stderr = ""
+			child.stdout.setEncoding("utf8")
+			child.stderr.setEncoding("utf8")
+			child.stdout.on("data", (chunk: string) => {
+				stdout += chunk
+			})
+			child.stderr.on("data", (chunk: string) => {
+				stderr += chunk
+			})
+			child.once("error", (cause) => {
+				resume(Effect.die(cause))
+			})
+			child.once("close", () => {
+				resume(Effect.succeed({ stdout, stderr }))
+			})
+			return Effect.sync(() => {
+				child.kill("SIGKILL")
+			})
+		})
+		return yield* Effect.mapError(
+			Schema.decodeEffect(Reads)(Str.trim(run.stdout)),
+			(error) => `the program printed no reads (${error.message}): ${run.stdout} ${run.stderr}`
+		)
+	}).pipe(Effect.orDie)
+
+/**
+ * The program (readsOver): its argument decoded (Measures), two searches of 8 planted cases that end as it says, then
+ * its two measures, one after the other, their reads printed (Reads).
+ */
+const measuredAsProgram = (given: unknown) =>
+	Effect.gen(function* () {
+		const { end, first, second } = yield* Schema.decodeUnknownEffect(Measures)(given)
+		yield* workReadsOver(end, 8)
+		yield* workReadsOver(end, 8)
+		const firstReads = yield* withDescriptors(first.held, workReadsOver(end, first.cases))
+		const secondReads = yield* withDescriptors(second.held, workReadsOver(end, second.cases))
+		const printed = yield* Schema.encodeEffect(Reads)([firstReads, secondReads])
+		yield* Console.log(printed)
+	})
+
+if (import.meta.main) {
+	guardInstalled(() => undefined)
+	await measuredAsProgram(process.argv[2]).pipe(
+		Effect.scoped,
+		Effect.provide(NodeServices.layer),
+		Effect.runPromise
+	)
+}

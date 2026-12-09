@@ -1,6 +1,7 @@
 /**
  * A case's evaluation (runner/case.ts), held to what it promises over inner searches run in this process
- * (search.fixtures.ts, case.fixtures.ts):
+ * (search.fixtures.ts, case.fixtures.ts), and its guard's reads over inner searches in a process of their own
+ * (case.fixtures.ts readsOver):
  *
  * - A hanging case is stopped at the case deadline on the live clock, even when its search runs under a TestClock that
  *   never moves.
@@ -28,6 +29,8 @@
  *   and opens again when asked.
  * - A choice's member (resources/database.ts Database.oneOf) opens on a process only when a case there takes it, and
  *   once however often its cases take it: a member no case takes never opens.
+ * - A case's guard reads no file for a case that runs to its end synchronously, as many for every case that yields,
+ *   and none of its process's descriptors, however many the process holds.
  *
  * Oracles are stated per property.
  */
@@ -35,11 +38,11 @@ import { Array as Arr, Clock, Effect, Option, Order, String as Str } from "effec
 import { TestClock } from "effect/testing"
 import { assert } from "#assert.ts"
 import { aimed, element, finite, int } from "#gen.ts"
+import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
 import {
 	CASE_NEED_FAILURES,
 	caseEnds,
-	withDescriptors,
 	caseNeedFailures,
 	checkings,
 	CHECKINGS,
@@ -66,6 +69,7 @@ import {
 	openEndedEarly,
 	openEnds,
 	pastTheGrace,
+	readsOver,
 	releasedAt,
 	scheduledBy,
 	shortReleases,
@@ -78,8 +82,7 @@ import {
 	takingAs,
 	UNOPENED_ENDINGS,
 	unopenedEndings,
-	usingLate,
-	workReadsOver
+	usingLate
 } from "#runner/case.fixtures.ts"
 import { holdingsOf } from "#runner/case.ts"
 import { runnerLimits } from "#runner/limits.ts"
@@ -811,38 +814,40 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
 })
 
 /**
- * A case's guard costs it no file unless it yields: the bound of a case of a few draws and a check is microseconds of
- * work, and a guard that read /proc as each case began cost an inline case of steer.test.ts#climbs's lock 4.1 ms of
- * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
- * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
- * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
- * yields reads as many as every other, so twice the cases read twice the files. A count, never a clock.
- */
-/**
  * A yielding case's guard reads none of its process's descriptors, however many the process holds: the process's own
  * sockets are those its guard saw connect and not close (runner/observe.ts guardSockets, runner/backends.ts socketsOf),
  * read in work bounded by its open connections, where each case's first refresh walked /proc/self/fd, a link read a
- * descriptor. Inline searches of 16 yielding cases read as many files with 16 or 48 descriptors more open as with none.
- * A count, never a clock.
+ * descriptor. Inline searches of 16 yielding cases read as many files with 16 or 48 descriptors more open as with none,
+ * in a process of their own (case.fixtures.ts readsOver), which holds what it opened alone and where nothing else
+ * guards. In the worker every guard's reads were counted, its own case's among them, over whatever the worker's earlier
+ * properties left open: a client of a PostgreSQL server one left open made every yielding case's refresh read the
+ * servers' children again, and the machine's processes where its peer was no backend's (runner/backends.ts scanned), so
+ * the count followed the machine (lane N-TC-RUNNER's run of the package, 2026-12-09: 14935 files with no descriptor
+ * more open, 11905 with 16). A count, never a clock.
  */
 export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 	finite((source) => source.draw(element([16, 48] as const))),
 	{
-		box: "inline searches of 16 planted cases that each yield once, with no descriptor more open in the process and with 16 or 48 more, after two searches of 8 that name the runtime's threads and read what a process reads once",
-		needs: {},
+		box: "searches of 16 planted cases that each yield once, in a process of their own, with no descriptor more open there and with 16 or 48 more, after two searches of 8 that name the runtime's threads and read what a process reads once",
+		needs: { checkout: Checkout.dir },
 		situations: [],
-		check: () => (held) =>
-			Effect.gen(function* () {
-				yield* workReadsOver("after a yield", 8)
-				yield* workReadsOver("after a yield", 8)
-				const none = yield* workReadsOver("after a yield", 16)
-				const more = yield* withDescriptors(held, workReadsOver("after a yield", 16))
-				assert.equal(
-					more,
-					none,
-					`16 yielding cases read ${String(none)} files with no descriptor more open, ${String(more)} with ${String(held)}`
-				)
-			}),
+		check:
+			({ checkout }) =>
+			(held) =>
+				Effect.gen(function* () {
+					const dir = yield* checkout
+					const [none, more] = yield* readsOver(
+						dir,
+						"after a yield",
+						{ cases: 16, held: 0 },
+						{ cases: 16, held }
+					)
+					assert.equal(
+						more,
+						none,
+						`16 yielding cases read ${String(none)} files with no descriptor more open, ${String(more)} with ${String(held)}`
+					)
+				}),
 		oracle: {
 			kind: "specification",
 			name: "the bound: a case's guard reads its process's own sockets off what it saw connect, so the descriptors the process holds cost no case a read"
@@ -860,26 +865,40 @@ export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 	}
 )
 
+/**
+ * A case's guard costs it no file unless it yields: the bound of a case of a few draws and a check is microseconds of
+ * work, and a guard that read /proc as each case began cost an inline case of steer.test.ts#climbs's lock 4.1 ms of
+ * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
+ * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
+ * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
+ * yields reads as many as every other, so twice the cases read twice the files. Counted in a process of their own, as
+ * aCaseReadsNoneOfItsDescriptors's are. A count, never a clock.
+ */
 export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
-	box: "inline searches of 16 and 24 planted cases, each ending synchronously or after one yield, after two searches of 8 that name the runtime's threads and read what a process reads once",
-	needs: {},
+	box: "searches of 16 and 24 planted cases, in a process of their own, each ending synchronously or after one yield, after two searches of 8 that name the runtime's threads and read what a process reads once",
+	needs: { checkout: Checkout.dir },
 	situations: [],
-	check: () => (end) =>
-		Effect.gen(function* () {
-			yield* workReadsOver(end, 8)
-			yield* workReadsOver(end, 8)
-			const sixteen = yield* workReadsOver(end, 16)
-			const twentyFour = yield* workReadsOver(end, 24)
-			assert.deepEqual(
-				end === "synchronously"
-					? { sixteen, twentyFour }
-					: { perCase: sixteen * 3 === twentyFour * 2 },
-				end === "synchronously" ? { sixteen: 0, twentyFour: 0 } : { perCase: true },
-				end === "synchronously"
-					? "a case that runs to its end synchronously reads no file"
-					: `each case that yields reads as many files as every other: ${String(sixteen)} over 16 cases, ${String(twentyFour)} over 24`
-			)
-		}),
+	check:
+		({ checkout }) =>
+		(end) =>
+			Effect.gen(function* () {
+				const dir = yield* checkout
+				const [sixteen, twentyFour] = yield* readsOver(
+					dir,
+					end,
+					{ cases: 16, held: 0 },
+					{ cases: 24, held: 0 }
+				)
+				assert.deepEqual(
+					end === "synchronously"
+						? { sixteen, twentyFour }
+						: { perCase: sixteen * 3 === twentyFour * 2 },
+					end === "synchronously" ? { sixteen: 0, twentyFour: 0 } : { perCase: true },
+					end === "synchronously"
+						? "a case that runs to its end synchronously reads no file"
+						: `each case that yields reads as many files as every other: ${String(sixteen)} over 16 cases, ${String(twentyFour)} over 24`
+				)
+			}),
 	oracle: {
 		kind: "specification",
 		name: "the bound: a guard reads nothing for a case that never yields, and the same for every case that does"
