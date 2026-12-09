@@ -49,7 +49,7 @@ import {
 	placesShared,
 	poolOf
 } from "#runner/pool.ts"
-import type { Reach, Verdict } from "#runner/protocol.ts"
+import { type Reach, type Verdict, verdictPassed } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
 import { openedRuns } from "#runner/runs.ts"
 import { labelOf, runOfLabel, type Stack } from "#runner/stack.ts"
@@ -103,13 +103,14 @@ export const emptyOutcome: RunOutcome = {
 	usage: { parent: 0, runNeeds: 0, pooled: 0, properties: [], workers: [], children: "stated" }
 }
 
-/** Whether every run of a property (on every stack it ran on) passed its search, and it ran at all. */
-export const searchedPassed = (outcome: RunOutcome, id: PropertyId): boolean => {
-	const runs = Arr.filter(outcome.properties, (ran) => ran.id === id)
-	return (
-		Arr.isReadonlyArrayNonEmpty(runs) && Arr.every(runs, (ran) => ran.verdict.kind !== "failed")
+/**
+ * A property's run in an outcome, if its search passed (protocol.ts verdictPassed): its one PropertyRun, a run running
+ * each property once, on its one stack (loadPackage).
+ */
+export const passedRunOf = (outcome: RunOutcome, id: PropertyId): Option.Option<PropertyRun> =>
+	Arr.findFirst(outcome.properties, (ran) => ran.id === id).pipe(
+		Option.filter((ran) => verdictPassed(ran.verdict))
 	)
-}
 
 /**
  * What a property is known to do past its key (runner/observe.ts), as its last run did in windows of its own: nothing

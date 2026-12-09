@@ -53,9 +53,9 @@ import type { Observed } from "#runner/pool.ts"
 import {
 	type Conduct,
 	loadPackage,
+	passedRunOf,
 	type RunOutcome,
 	Seed,
-	searchedPassed,
 	WORKER_ENTRY
 } from "#runner/run.ts"
 import { traceLookupOf, traceStands, tracesRemoved, tracesWritten } from "#runner/traces.ts"
@@ -1041,15 +1041,12 @@ const notesAt = (home: string) =>
 	})
 
 /**
- * Whether a property's run answers for its key and its trace: every search of it passed, and no worker that ran it had
- * observed past both by then (runner/observe.ts), so its verdict depends on nothing they do not hold.
+ * Whether a property's run answers for its key and its trace: the run ran it and its search passed (run.ts
+ * passedRunOf), and no worker that ran it had observed past both by then (runner/observe.ts), so its verdict depends on
+ * nothing they do not hold.
  */
 const answersForItsKey = (outcome: RunOutcome, id: PropertyId): boolean =>
-	searchedPassed(outcome, id) &&
-	Arr.every(
-		Arr.filter(outcome.properties, (ran) => ran.id === id),
-		(ran) => Option.isNone(ran.observed.unclean)
-	)
+	passedRunOf(outcome, id).pipe(Option.exists((ran) => Option.isNone(ran.observed.unclean)))
 
 /**
  * Records each weighed property's verdict under its key: a pass when its run answers for its key (answersForItsKey) and

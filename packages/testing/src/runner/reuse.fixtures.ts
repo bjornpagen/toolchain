@@ -26,7 +26,7 @@ import {
  * repository with its lockfile, so its verdicts are keyed, whose one property `toolchain-test run` runs twice, one input
  * of its verdict's key changed between the runs, or none, or one input that is no part of it; or whose property observes
  * past its key, which no run answers from the cache; or whose property clones a database template on a cluster of the
- * consumer's own, the template's build reading a file.
+ * consumer's own, the template's build reading a file; or whose property fails, which no run answers from the cache.
  */
 
 /**
@@ -39,7 +39,7 @@ import {
  * file's status, which no key holds; nothing, or the file, of a property that clones a database template whose
  * build reads a file, the property reading nothing itself; and nothing, of one that does so and starts a Node child
  * that reads its member's socket directory, a path the member holds (its substrate's state), which no key holds and
- * which changes whenever the member starts.
+ * which changes whenever the member starts; and nothing, of a property that fails, whose failure keeps no pass.
  */
 const CHANGES = [
 	"nothing",
@@ -60,7 +60,8 @@ const CHANGES = [
 	"nothing, a file's status read at run time",
 	"nothing, a file its template's build reads",
 	"a file its template's build reads",
-	"nothing, its child reads its member's socket directory"
+	"nothing, its child reads its member's socket directory",
+	"nothing, a property that fails"
 ] as const
 
 type Change = (typeof CHANGES)[number]
@@ -104,6 +105,9 @@ const READS_LINK = `() => (a) => (readlinkSync(new URL("./pointer", import.meta.
 /** A check that reads a file's status at run time, which no key holds (its times, its inode). */
 const STATUS = `() => (a) => (statSync(new URL("./data.txt", import.meta.url)).size + a >= 0 ? Effect.void : Effect.die("never"))`
 
+/** A check that fails on every case. */
+const FAILS = `() => () => Effect.die("it fails")`
+
 /** Both runs' variables: the given one's and the ungiven one's first values. */
 const FIRST: Readonly<Record<string, string>> = { [GIVEN]: "first", [UNGIVEN]: "first" }
 
@@ -122,24 +126,35 @@ type ConsumerProperty =
 	| Readonly<{ kind: "database"; child: "none" | "the member's socket directory" }>
 
 /**
- * What a change is: the consumer's property, what is written before the first run and between the runs, the second
- * run's variables, and the checkout the second run runs in: the first run's, or another of the same repository, written
- * alike.
+ * What a change is: the consumer's property and whether it passes, what is written before the first run and between
+ * the runs, the second run's variables, and the checkout the second run runs in: the first run's, or another of the same
+ * repository, written alike.
  */
 type Making = Readonly<{
 	property: ConsumerProperty
+	passes: boolean
 	first: ReadonlyArray<Write>
 	between: ReadonlyArray<Write>
 	second: Readonly<Record<string, string>>
 	checkout: "same" | "another"
 }>
 
-/** A change whose check is `check`, `between` written between its runs, `second` the second run's variables. */
+/**
+ * A change whose check is `check`, a passing one, `between` written between its runs, `second` the second run's
+ * variables.
+ */
 const making = (
 	check: string,
 	between: ReadonlyArray<Write>,
 	second: Readonly<Record<string, string>>
-): Making => ({ property: { kind: "check", check }, first: [], between, second, checkout: "same" })
+): Making => ({
+	property: { kind: "check", check },
+	passes: true,
+	first: [],
+	between,
+	second,
+	checkout: "same"
+})
 
 /**
  * A change of the property that clones a template whose build reads a file, its Node child `child`, `between` written
@@ -150,6 +165,7 @@ const databaseMaking = (
 	child: "none" | "the member's socket directory"
 ): Making => ({
 	property: { kind: "database", child },
+	passes: true,
 	first: [],
 	between,
 	second: FIRST,
@@ -216,7 +232,8 @@ const MAKINGS: Readonly<Record<Change, Making>> = {
 	"nothing, its child reads its member's socket directory": databaseMaking(
 		[],
 		"the member's socket directory"
-	)
+	),
+	"nothing, a property that fails": { ...making(FAILS, [], FIRST), passes: false }
 }
 
 /** Writes `write` in the consumer at `consumer`, a link replacing whatever its path held. */
@@ -551,7 +568,8 @@ export const reusedOf = (directory: string, library: string, change: Change) =>
  * Whether the second run answers its one property from the cache, by the specification: exactly when nothing its key
  * or its trace holds changed (nothing, or a variable no worker is given, a file it, its child or its template's build
  * reads, a path it resolves or a link it reads unchanged, another checkout of the repository, a child's read of what its
- * member holds, which no key holds) and the property observes nothing past both (a file's status).
+ * member holds, which no key holds), the property observes nothing past both (a file's status), and it passed: a
+ * failure keeps no pass.
  */
 const ANSWERED: Readonly<Record<Change, boolean>> = {
 	nothing: true,
@@ -572,7 +590,8 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 	"nothing, a file's status read at run time": false,
 	"nothing, a file its template's build reads": true,
 	"a file its template's build reads": false,
-	"nothing, its child reads its member's socket directory": true
+	"nothing, its child reads its member's socket directory": true,
+	"nothing, a property that fails": false
 }
 
 /**
@@ -583,12 +602,12 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 const VERIFIED: Readonly<Record<Change, boolean>> = { ...ANSWERED, TEST_SEED: true }
 
 /**
- * How the second run must go: it passes, and answers its property from the cache or runs it (ANSWERED); and the gate
- * before it lets the property land or refuses it (VERIFIED).
+ * How the second run must go: it passes exactly when its property does (Making's passes), and answers its property from
+ * the cache or runs it (ANSWERED); and the gate before it lets the property land or refuses it (VERIFIED).
  */
 export const expectedOf = (change: Change): Option.Option<Reused> =>
 	Option.some({
-		passed: true,
+		passed: MAKINGS[change].passes,
 		cached: ANSWERED[change] ? 1 : 0,
 		ran: ANSWERED[change] ? 0 : 1,
 		left: [],

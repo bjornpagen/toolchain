@@ -834,6 +834,17 @@ export type Verdict =
 	| Readonly<{ kind: "replayed"; printed: Printed }>
 	| Readonly<{ kind: "failed"; finding: Finding }>
 
+/** Whether a verdict of each kind is a pass: every kind but a finding's, so a kind added to Verdict states whether. */
+const passingVerdicts: Readonly<Record<Verdict["kind"], boolean>> = {
+	explored: true,
+	exhausted: true,
+	replayed: true,
+	failed: false
+}
+
+/** Whether a search's verdict is a pass (`passingVerdicts`, by its kind). */
+export const verdictPassed = (verdict: Verdict): boolean => passingVerdicts[verdict.kind]
+
 /**
  * One run need's value as the runner's process opened it (runner/runs.ts), by its key: its value's JSON encoding, or why
  * it did not open (or did not encode), which every need reading it fails with.

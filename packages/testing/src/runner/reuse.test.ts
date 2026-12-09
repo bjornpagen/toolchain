@@ -1,22 +1,21 @@
 /**
  * `toolchain-test run` answers a property from the verdict cache exactly when nothing its verdict can observe changed:
- * of a consumer's one property run twice, the second run answers it cached when nothing changed between them, or only
- * a variable no worker is given (which the property finds unset); it runs it again when a module it imports, a file of
+ * of a consumer's one property run twice, the second run answers it cached when nothing changed between them, or only a
+ * variable no worker is given (which the property finds unset); it runs it again when a module it imports, a file of
  * the toolchain no module imports, a variable the runner config gives its workers, or TEST_SEED changed; a property
  * that reads a fixture file at run time, or whose child process reads it, resolves a path or reads a link, is answered
  * cached while what it read stands and runs again once it changed (runner/traces.ts); another checkout of the
- * repository answers from the first's verdicts, its property resolving its own root; one that reads a file's
- * status, which no key holds, runs every time (runner/observe.ts); and one that clones a database template on a
- * cluster of the consumer's own, whose build reads a file, is answered cached while the file stands and runs again once
- * it changed, its connections to its own member keyed by the PostgreSQL serving it, and its family's state kept in the
- * case's own states home, none of it in the account's; and one that does so and starts a Node child that reads its
- * member's socket directory, which the member holds (the substrate's state, no key's), is answered cached. Before
- * each second run, `toolchain-test verified` lets the property land exactly when that run would answer it from the
- * cache (under its key's own seed, never TEST_SEED's): the gate reads a pass with its trace, so a pass whose fixture,
- * child's read, link or template's build file changed lands nothing. Each case
- * writes the consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it) and runs the runner's
- * own entry in a child process, on one worker. Oracle: the specification, stated per case (reuse.fixtures.ts
- * expectedOf).
+ * repository answers from the first's verdicts, its property resolving its own root; one that reads a file's status,
+ * which no key holds, runs every time (runner/observe.ts), as one that fails does, its failure keeping no pass; and one
+ * that clones a database template on a cluster of the consumer's own, whose build reads a file, is answered cached
+ * while the file stands and runs again once it changed, its connections to its own member keyed by the PostgreSQL
+ * serving it, and its family's state kept in the case's own states home, none of it in the account's; and one that does
+ * so and starts a Node child that reads its member's socket directory, which the member holds (the substrate's state,
+ * no key's), is answered cached. Before each second run, `toolchain-test verified` lets the property land exactly when
+ * that run would answer it from the cache (under its key's own seed, never TEST_SEED's): the gate reads a pass with its
+ * trace, so a pass whose fixture, child's read, link or template's build file changed lands nothing. Each case writes
+ * the consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it) and runs the runner's own
+ * entry in a child process, on one worker. Oracle: the specification, stated per case (reuse.fixtures.ts expectedOf).
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
@@ -26,7 +25,7 @@ import { Scratch } from "#resources/scratch.ts"
 import { changes, expectedOf, reusedOf } from "#runner/reuse.fixtures.ts"
 
 export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
-	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that clones a template of its own cluster whose build reads a file, the file changed or not; and one that does so and whose child reads its member's socket directory",
+	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that clones a template of its own cluster whose build reads a file, the file changed or not; one that does so and whose child reads its member's socket directory; and one that fails",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -40,7 +39,7 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a run answers a property from the cache exactly when nothing its key or its trace holds changed and it observed nothing past both, and the gate lets it land exactly then; a variable no worker is given never reaches one"
+		name: "a run answers a property from the cache exactly when nothing its key or its trace holds changed and it observed nothing past both, and it passed, and the gate lets it land exactly then; a variable no worker is given never reaches one"
 	},
 	kept: [],
 	kills: [
@@ -83,9 +82,16 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		},
 		{
 			file: "packages/testing/src/runner/affected.ts",
-			original: "\t\t(ran) => Option.isNone(ran.observed.unclean)\n",
-			replacement: "\t\t(ran) => Option.isNone(ran.observed.unclean) || true\n",
+			original:
+				"\tpassedRunOf(outcome, id).pipe(Option.exists((ran) => Option.isNone(ran.observed.unclean)))\n",
+			replacement: "\tpassedRunOf(outcome, id).pipe(Option.exists(() => true))\n",
 			why: "A property that observed past its key is kept as a pass, so a run answers from the cache a property that reads a file's status, which no key holds; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/protocol.ts",
+			original: "\treplayed: true,\n\tfailed: false\n",
+			replacement: "\treplayed: true,\n\tfailed: true\n",
+			why: "A failed search is a pass, so its property's verdict is kept as one and the second run answers from the cache a property that fails; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/intercept.ts",
