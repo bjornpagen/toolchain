@@ -87,6 +87,7 @@ export default defineRunner({
 		"src/runner/observe.test.ts",
 		"src/runner/strace.test.ts",
 		"src/runner/trace-reader.test.ts",
+		"src/runner/traces.test.ts",
 		"src/runner/recorder.test.ts",
 		"src/resources/scratch.test.ts",
 		"src/resources/isolate.test.ts",

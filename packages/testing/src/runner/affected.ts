@@ -61,7 +61,6 @@ import {
 	WORKER_ENTRY
 } from "#runner/run.ts"
 import { traceLookupOf, traceStands, tracesRemoved, tracesWritten } from "#runner/traces.ts"
-import type { Standing } from "#traces.ts"
 
 /**
  * The verdict cache's side of `toolchain-test run` (runKeyingAt) and of the commands that judge kills and mutants
@@ -1149,8 +1148,7 @@ const recorded = (
 			Arr.map(
 				Arr.filter(placed, (each) => each.answers),
 				(each) => ({ record: each.record, traces: each.ran.observed.traces })
-			),
-			new Map<string, Standing>()
+			)
 		)
 		yield* Effect.forEach(
 			placed,

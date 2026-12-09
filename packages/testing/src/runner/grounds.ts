@@ -4,7 +4,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { type ContentHash, contentHashOf } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { workerEnvironmentOf, workerEnvironmentText } from "#runner/environment.ts"
-import type { Standing } from "#traces.ts"
+import type { ReadStanding } from "#runner/traces.ts"
 import { allowanceVariable, processors } from "#workers.ts"
 
 /**
@@ -86,10 +86,25 @@ const filesUnder = (
 		return yield* walk("")
 	})
 
+/** When something last changed, in milliseconds since the epoch, and the path of what changed then. */
+type Changed = Readonly<{ at: number; where: string }>
+
+/** Changes by when they were made, so the latest of them is their max (the first of those made at once). */
+const byWhen = Order.mapInput(Order.Number, (changed: Changed) => changed.at)
+
+/** When the file system entry `info` at `where` last changed: its modification time, the epoch where it states none. */
+const changeAt = (where: string, info: FileSystem.File.Info): Changed => ({
+	at: info.mtime.pipe(
+		Option.map((at) => at.getTime()),
+		Option.getOrElse(() => 0)
+	),
+	where
+})
+
 /**
  * The digest of the tree at `directory`: each file's path and the SHA-256 of its bytes (filesUnder), so two trees
- * digest alike exactly when they hold the same files with the same bytes; and when it last changed, the latest
- * modification time of its directory and its files, in milliseconds.
+ * digest alike exactly when they hold the same files with the same bytes; and when it last changed: its latest file's
+ * modification time, in milliseconds, and that file's path (the directory's own, at the epoch, where it holds none).
  */
 const treeStandingOf = (directory: string) =>
 	Effect.gen(function* () {
@@ -100,20 +115,19 @@ const treeStandingOf = (directory: string) =>
 				const path = `${directory}/${file}`
 				const hash = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
 				const info = yield* Effect.orDie(fs.stat(path))
-				return {
-					file,
-					hash,
-					changed: info.mtime.pipe(
-						Option.map((at) => at.getTime()),
-						Option.getOrElse(() => 0)
-					)
-				}
+				return { file, hash, changed: changeAt(path, info) }
 			})
 		)
 		const digest = yield* listDigestOf(Arr.map(entries, (one) => [one.file, one.hash] as const))
 		return {
 			digest,
-			changed: Arr.reduce(entries, 0, (latest, one) => Math.max(latest, one.changed))
+			changed: Arr.max(
+				Arr.prepend(
+					Arr.map(entries, (one) => one.changed),
+					{ at: 0, where: directory }
+				),
+				byWhen
+			)
 		}
 	})
 
@@ -160,7 +174,8 @@ const outputOf = (command: string, args: ReadonlyArray<string>) =>
  * `postgres`, runner/traces.ts): the digest of the installation the workbench's units run (the directory above `pg_config --bindir`, its programs,
  * libraries and shared files, every byte), of the workbench's unit template (`systemctl --user cat postgres@.service`,
  * its drop-ins among it) and of each file or directory its lines name under the account's home (its cluster script and
- * configuration files, %h read as the home), so another build, version or cluster configuration keys anew.
+ * configuration files, %h read as the home), so another build, version or cluster configuration keys anew; changed when
+ * the latest file of them changed, which it names where the read no longer stands, since the read's path is empty.
  */
 export const postgresStanding = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
@@ -183,16 +198,12 @@ export const postgresStanding = Effect.gen(function* () {
 			if (Option.isNone(info)) {
 				return Option.none()
 			}
-			const changed = info.value.mtime.pipe(
-				Option.map((at) => at.getTime()),
-				Option.getOrElse(() => 0)
-			)
 			switch (ENTRY_ROLES[info.value.type]) {
 				case "directory":
 					return Option.some([path, yield* treeStandingOf(path)] as const)
 				case "file": {
 					const digest = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
-					return Option.some([path, { digest, changed }] as const)
+					return Option.some([path, { digest, changed: changeAt(path, info.value) }] as const)
 				}
 				case "none":
 					return Option.none()
@@ -210,17 +221,22 @@ export const postgresStanding = Effect.gen(function* () {
 			)
 		)
 	])
-	const changed = Arr.reduce(
-		Arr.getSomes(
-			Arr.map(
-				configured,
-				Option.map(([, standing]) => standing.changed)
-			)
+	const changed = Arr.max(
+		Arr.prepend(
+			Arr.getSomes(
+				Arr.map(
+					configured,
+					Option.map(([, standing]) => standing.changed)
+				)
+			),
+			installation.changed
 		),
-		installation.changed,
-		(latest, one) => Math.max(latest, one)
+		byWhen
 	)
-	return { digest, there: { kind: "present", changed: Option.some(changed) } } satisfies Standing
+	return {
+		standing: { digest, there: { kind: "present", changed: Option.some(changed.at) } },
+		named: `the PostgreSQL serving the run's clusters (${changed.where})`
+	} satisfies ReadStanding
 })
 
 /**

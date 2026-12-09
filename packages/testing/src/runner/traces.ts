@@ -78,8 +78,15 @@ const decodeTraceFile = Schema.decodeUnknownEffect(TraceFile)
 export type WorkerReads = Readonly<{ reads: ReadonlyArray<KeyedRead>; upTo: number }>
 
 /**
- * What a runner's read reads as it stands (traces.ts Standing), in the repository at `repository`: a file-system read's
- * as traces.ts standingOf states it, the one implementation; a read of the PostgreSQL serving the run's own members, the
+ * A runner's read as it stands (traces.ts Standing), and what it names where it no longer stands since its run began: a
+ * file-system read, its path; a read of the PostgreSQL, whose path is empty, the PostgreSQL and whichever file of its
+ * installation and configuration changed last (grounds.ts postgresStanding).
+ */
+export type ReadStanding = Readonly<{ standing: Standing; named: string }>
+
+/**
+ * What a runner's read reads as it stands (ReadStanding), in the repository at `repository`: a file-system read's as
+ * traces.ts standingOf states it, the one implementation; a read of the PostgreSQL serving the run's own members, the
  * installation and the cluster configuration as they stand (grounds.ts postgresStanding).
  */
 const standingOf = (
@@ -87,10 +94,13 @@ const standingOf = (
 	kind: KeyedRead["kind"],
 	path: string
 ): Effect.Effect<
-	Standing,
+	ReadStanding,
 	never,
 	FileSystem.FileSystem | Digest.Digest | ChildProcessSpawner.ChildProcessSpawner
-> => (kind === "postgres" ? postgresStanding : fileStandingOf(repository, kind, path))
+> =>
+	kind === "postgres"
+		? postgresStanding
+		: Effect.map(fileStandingOf(repository, kind, path), (standing) => ({ standing, named: path }))
 
 /**
  * What a read reads as it stands (standingOf), in the repository at `repository`, read once a run through `standings`,
@@ -98,7 +108,7 @@ const standingOf = (
  */
 const standingIn = (
 	repository: string,
-	standings: Map<string, Standing>,
+	standings: Map<string, ReadStanding>,
 	kind: KeyedRead["kind"],
 	path: string
 ) =>
@@ -108,9 +118,9 @@ const standingIn = (
 		if (known !== undefined) {
 			return known
 		}
-		const standing = yield* standingOf(repository, kind, path)
-		standings.set(memo, standing)
-		return standing
+		const weighed = yield* standingOf(repository, kind, path)
+		standings.set(memo, weighed)
+		return weighed
 	})
 
 /** A file written in place whole: renamed from a temporary file beside it, so no reader sees part of it. */
@@ -141,17 +151,17 @@ type Kept = Readonly<{ record: string; traces: ReadonlyArray<WorkerReads> }>
  * The traces of a run's passes `passes`, in the repository at `repository`, under the cache's verdicts directory
  * `verdicts`: each pass's trace beside its record, then the run's reads file, written once, so a reads file no trace
  * names was never one a trace needed. A pass is kept exactly when every read of its trace stands since `began`
- * (milliseconds since the epoch), the run's start (traces.ts standsSince); it gives, by its record file, each other's
- * first read that does not. Each read is weighed once, through `standings`.
+ * (milliseconds since the epoch), the run's start (traces.ts standsSince); it gives, by its record file, what each
+ * other's first read that does not names (ReadStanding). Each read is weighed once a call.
  */
 export const tracesWritten = (
 	repository: string,
 	verdicts: string,
 	began: number,
-	passes: ReadonlyArray<Kept>,
-	standings: Map<string, Standing>
+	passes: ReadonlyArray<Kept>
 ) =>
 	Effect.gen(function* () {
+		const standings = new Map<string, ReadStanding>()
 		const workers = new Map<ReadonlyArray<KeyedRead>, number>()
 		for (const pass of passes) {
 			for (const trace of pass.traces) {
@@ -161,18 +171,15 @@ export const tracesWritten = (
 		const table = new Map<string, number>()
 		const reads: Array<typeof TracedRead.Type> = []
 		const orders: Array<ReadonlyArray<number>> = []
-		const changedFrom: Array<number> = []
-		const changedPaths: Array<string> = []
 		const indexOf = new Map<ReadonlyArray<KeyedRead>, number>()
+		/** Each worker's first read that does not stand since the run began: where in its reads, and what it names. */
+		const changes = new Map<ReadonlyArray<KeyedRead>, Readonly<{ at: number; named: string }>>()
 		for (const [made, upTo] of workers) {
 			const order: Array<number> = []
-			let changed = upTo
-			let changedPath = ""
 			for (const [at, read] of Arr.take(made, upTo).entries()) {
-				const standing = yield* standingIn(repository, standings, read.kind, read.path)
-				if (!standsSince(read.outcome, standing, began) && at < changed) {
-					changed = at
-					changedPath = read.path
+				const weighed = yield* standingIn(repository, standings, read.kind, read.path)
+				if (!changes.has(made) && !standsSince(read.outcome, weighed.standing, began)) {
+					changes.set(made, { at, named: weighed.named })
 				}
 				const place = placeOf(repository, read.path)
 				const entry = {
@@ -180,7 +187,7 @@ export const tracesWritten = (
 					place: place.kind,
 					path: place.path,
 					outcome: read.outcome,
-					digest: standing.digest
+					digest: weighed.standing.digest
 				}
 				const key = `${entry.kind}\u0000${entry.place}\u0000${entry.path}\u0000${entry.outcome}\u0000${entry.digest}`
 				const known = table.get(key)
@@ -194,22 +201,20 @@ export const tracesWritten = (
 			}
 			indexOf.set(made, orders.length)
 			orders.push(order)
-			changedFrom.push(changed)
-			changedPaths.push(changedPath)
 		}
-		/** The read of a pass's trace that changed since the run began, the first its workers made; none where none did. */
+		/** What the read of a pass's trace that changed since the run began names, the first its workers made; none where none did. */
 		const changedIn = (pass: Kept): Option.Option<string> =>
-			Arr.findFirst(pass.traces, (trace) => {
-				const worker = indexOf.get(trace.reads) ?? -1
-				return trace.upTo > (changedFrom[worker] ?? 0)
-					? Option.some(changedPaths[worker] ?? "")
-					: Option.none()
-			})
+			Arr.findFirst(pass.traces, (trace) =>
+				Option.fromUndefinedOr(changes.get(trace.reads)).pipe(
+					Option.filter((change) => change.at < trace.upTo),
+					Option.map((change) => change.named)
+				)
+			)
 		const changed = new Map(
 			Arr.filterMap(passes, (pass) =>
 				Option.match(changedIn(pass), {
 					onNone: () => Result.failVoid,
-					onSome: (path) => Result.succeed([pass.record, path] as const)
+					onSome: (named) => Result.succeed([pass.record, named] as const)
 				})
 			)
 		)
@@ -266,7 +271,7 @@ type ReadsWeighed = Readonly<{
 type TraceLookup = Readonly<{
 	repository: string
 	verdicts: string
-	standings: Map<string, Standing>
+	standings: Map<string, ReadStanding>
 	readsFiles: Map<string, Option.Option<ReadsWeighed>>
 }>
 
@@ -331,7 +336,7 @@ const prefixStands = (lookup: TraceLookup, file: ReadsWeighed, worker: number, u
 						read.kind,
 						absoluteOf(lookup.repository, { kind: read.place, path: read.path })
 					),
-					(standing) => standing.digest === read.digest
+					({ standing }) => standing.digest === read.digest
 				))
 			file.stands.set(index, stands)
 			if (!stands) {
