@@ -11,7 +11,7 @@ import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { runPackage } from "#runner/run.ts"
+import { runPackage, Seed } from "#runner/run.ts"
 import {
 	closureWorkspaceIn,
 	countedRunRoot,
@@ -34,7 +34,7 @@ export const runNeedOpensOnce = property.exhaust(finite(int(1, 3)), {
 				const root = yield* countedRunRoot(scratch, modules)
 				const outcome = yield* runPackage({
 					root,
-					seedOf: () => 1,
+					seedOf: () => Seed.make(1),
 					conductOf: () => "clean",
 					reach: "full",
 					selected: []

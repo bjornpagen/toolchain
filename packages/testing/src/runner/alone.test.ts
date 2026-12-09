@@ -22,7 +22,7 @@ import {
 	searchedOf
 } from "#runner/alone.fixtures.ts"
 import { judgedAlone } from "#runner/alone.ts"
-import { runPackage } from "#runner/run.ts"
+import { runPackage, Seed } from "#runner/run.ts"
 
 export const aFailureNamesOnlyATokenThatFailsSoAlone = property.exhaust(finite(aloneCases), {
 	box: "zero to three held tokens, each way a search ends, its token the last held or one never held, and each token passing, failing so or failing otherwise alone",
@@ -81,7 +81,7 @@ export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedS
 				const root = yield* plantedAloneRoot(scratch, planted)
 				const outcome = yield* runPackage({
 					root,
-					seedOf: () => 1,
+					seedOf: () => Seed.make(1),
 					conductOf: () => "clean",
 					reach: "full",
 					selected: []

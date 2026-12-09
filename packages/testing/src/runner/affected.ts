@@ -54,6 +54,7 @@ import {
 	type Conduct,
 	loadPackage,
 	type RunOutcome,
+	Seed,
 	searchedPassed,
 	WORKER_ENTRY
 } from "#runner/run.ts"
@@ -87,13 +88,13 @@ import type { Standing } from "#traces.ts"
  * its rotating stream by `seed`, which a run derives from the rest of the key (derivedSeedOf) unless TEST_SEED names
  * one, so a search is a function of its key: a pass answers for exactly the cases a run at that key draws.
  */
-const runSeedsOf = (seed: number): SeedPolicy =>
+const runSeedsOf = (seed: Seed): SeedPolicy =>
 	SeedPolicy(
 		`full reach: floor and steered phases seeded by the property's identity, the rotating stream by ${seed}`
 	)
 
 /** How a run seeds its searches' rotating streams: by TEST_SEED's seed, the same for every property, or each by its key. */
-export type Seeding = Readonly<{ kind: "given"; seed: number }> | Readonly<{ kind: "derived" }>
+export type Seeding = Readonly<{ kind: "given"; seed: Seed }> | Readonly<{ kind: "derived" }>
 
 /**
  * The seed a key's rest derives: the first 32 bits of the SHA-256 of its record with its seeds unnamed, so a property
@@ -106,7 +107,7 @@ const derivedSeedOf = (unseeded: VerdictKey) =>
 		const digest = yield* Digest.Digest
 		const record = yield* recordOf({ ...unseeded, seeds: SeedPolicy("derived") })
 		const hex = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(record))
-		return Number.parseInt(Str.slice(0, 8)(hex), 16)
+		return Seed.make(Number.parseInt(Str.slice(0, 8)(hex), 16))
 	})
 
 /**
@@ -1150,7 +1151,7 @@ export type RunKeying =
 	| Readonly<{
 			kind: "keyed"
 			cached: ReadonlyArray<Cached>
-			seedOf: (id: PropertyId) => number
+			seedOf: (id: PropertyId) => Seed
 			conductOf: (id: PropertyId) => Conduct
 			record: (
 				outcome: RunOutcome

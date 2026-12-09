@@ -12,6 +12,7 @@ import {
 	type Path,
 	Random,
 	Schema,
+	SchemaGetter,
 	Scope,
 	String as Str
 } from "effect"
@@ -136,7 +137,7 @@ export type Conduct = "clean" | "reading" | "spawning" | "observing"
  */
 export type RunRequest = Readonly<{
 	root: string
-	seedOf: (id: PropertyId) => number
+	seedOf: (id: PropertyId) => Seed
 	conductOf: (id: PropertyId) => Conduct
 	reach: Reach
 	selected: ReadonlyArray<string>
@@ -411,25 +412,38 @@ export const collectedAround =
 				)
 			: effect
 
-/** A 32-bit run seed as a person writes it: decimal, or hexadecimal after `0x`. */
-const SeedText = Schema.String.check(Schema.isPattern(regex("^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$")))
+/** A run seed: a 32-bit word, the seed space a search's rotating stream is drawn from (random.ts rotatingSeed). */
+export const Seed = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff_ffff })).pipe(
+	Schema.brand("Seed")
+)
+
+export type Seed = typeof Seed.Type
+
+/**
+ * A run seed as a person writes it, decimal or hexadecimal after `0x`, decoded into the seed it names; a decimal past
+ * 32 bits (4294967296 to 9999999999) is refused, as a text outside the grammar is, never read as another seed.
+ */
+const SeedText = Schema.String.check(
+	Schema.isPattern(regex("^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$"))
+).pipe(
+	Schema.decodeTo(Seed, { decode: SchemaGetter.transform(Number), encode: SchemaGetter.String() })
+)
 
 /** TEST_SEED's seed, which reproduces a run, when it names one. */
 export const givenSeed: Effect.Effect<
-	Option.Option<number>,
+	Option.Option<Seed>,
 	Config.ConfigError | Schema.SchemaError
 > = Config.String("TEST_SEED").pipe(
 	Config.option,
 	Effect.flatMap((given) =>
-		given.pipe(
-			Option.map((text) => Effect.map(Schema.decodeEffect(SeedText)(text), Number)),
-			Effect.transposeOption
-		)
+		given.pipe(Option.map(Schema.decodeEffect(SeedText)), Effect.transposeOption)
 	)
 )
 
 /** A run seed drawn fresh, for a run whose seeds no key derives and TEST_SEED names none. */
-export const drawnSeed: Effect.Effect<number> = Random.nextIntBetween(0, 0xffff_ffff)
+export const drawnSeed: Effect.Effect<Seed> = Random.nextIntBetween(0, 0xffff_ffff).pipe(
+	Effect.map((drawn) => Seed.make(drawn))
+)
 
 /**
  * Runs a package's properties on the pool, every property's search at once, its cases spread over every worker, and

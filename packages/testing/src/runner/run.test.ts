@@ -3,18 +3,23 @@
  * pool of one worker it forked for the property its token names, that worker ended, before it answers, inside a scope
  * of the caller's that is still open; a token naming a property its module does not hold forks nothing; and one whose
  * label is no property identity loads no module. Over a planted package whose config and test module say which
- * processes loaded them. Oracles are stated per property.
+ * processes loaded them. And a run's TEST_SEED (givenSeed) names a seed exactly when its text writes a 32-bit word, in
+ * decimal or in hexadecimal after `0x`; every other text is refused. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
+	EXPECTED_SEED_READS,
 	expectedLeftOf,
 	leftOf,
 	plantedReplayRoot,
 	REPLAYED,
 	replayedTokens,
+	SEED_TEXTS,
+	seedReadOf,
+	seedTexts,
 	tokenOf
 } from "#runner/run.fixtures.ts"
 import { replayToken } from "#runner/run.ts"
@@ -61,6 +66,31 @@ export const aReplayHoldsNothingPastItsAnswer = property.exhaust(replayedTokens,
 			replacement:
 				'\t\tconst pointed = Option.some({ module: Str.replace(/#.*/, "")(named.id), name: "", key: Option.none() })\n',
 			why: "A label that is no property identity is read as a module's path, as a command's argument is, so the replay imports the module it names before it finds no property there; the property fails."
+		}
+	]
+})
+
+export const aSeedTextNamesAThirtyTwoBitSeed = property.exhaust(seedTexts, {
+	box: "TEST_SEED unset; the least and the greatest 32-bit seeds, in decimal and in hexadecimal; the least decimal past 32 bits and the greatest the grammar admits; nine hexadecimal digits; a negative; a fraction",
+	needs: {},
+	situations: SEED_TEXTS,
+	check: (_resources, c) => (text) =>
+		Effect.gen(function* () {
+			c.note(text)
+			const read = yield* seedReadOf(text)
+			assert.deepEqual(read, EXPECTED_SEED_READS[text])
+		}),
+	oracle: {
+		kind: "specification",
+		name: "TEST_SEED names a seed exactly when its text writes a 32-bit word, in decimal or in hexadecimal after 0x; every other text is refused"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/run.ts",
+			original: "Schema.isBetween({ minimum: 0, maximum: 0xffff_ffff })",
+			replacement: "Schema.isBetween({ minimum: 0, maximum: 9_999_999_999 })",
+			why: "A decimal past 32 bits names a seed outside the space a search's rotating stream is drawn from, as the grammar alone admits it; the property fails."
 		}
 	]
 })

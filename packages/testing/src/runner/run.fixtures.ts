@@ -1,7 +1,8 @@
-import { Array as Arr, Effect, FileSystem, String as Str } from "effect"
+import { Array as Arr, ConfigProvider, Effect, FileSystem, Option, String as Str } from "effect"
 import { element, type FiniteSpace, finite } from "#gen.ts"
 import { replayTokenOf } from "#replay.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
+import { givenSeed } from "#runner/run.ts"
 
 /**
  * Each token a replay (`toolchain-test replay`, runner/run.ts replayToken) is given in the planted package: one naming
@@ -151,4 +152,87 @@ export const expectedLeftOf = (
 		case "is no property identity":
 			return { verdict: "stale", workers: 0, running: 0, imported: false }
 	}
+}
+
+/**
+ * Each TEST_SEED a run is given (runner/run.ts givenSeed): none; the least and the greatest 32-bit seeds, in decimal and
+ * in hexadecimal, either case; the least decimal past 32 bits and the greatest decimal the grammar admits; and texts
+ * outside the grammar: nine hexadecimal digits, a negative, a fraction.
+ */
+export const SEED_TEXTS = [
+	"unset",
+	"0",
+	"4294967295",
+	"0x0",
+	"0xffffffff",
+	"0xFFFFFFFF",
+	"4294967296",
+	"9999999999",
+	"0x100000000",
+	"-1",
+	"1.5"
+] as const
+
+/** A TEST_SEED a run is given (SEED_TEXTS). */
+export type SeedText = (typeof SEED_TEXTS)[number]
+
+/** Every TEST_SEED a run is given, none the simplest. */
+export const seedTexts: FiniteSpace<SeedText> = finite((source) => source.draw(element(SEED_TEXTS)))
+
+/** What a run reads of a TEST_SEED: no seed, the seed it names, or that it is refused. */
+type SeedRead =
+	| Readonly<{ kind: "unset" }>
+	| Readonly<{ kind: "seed"; seed: number }>
+	| Readonly<{ kind: "refused" }>
+
+/** The environment each TEST_SEED is given in: none set, or the text. */
+const SEED_ENVIRONMENTS: Readonly<Record<SeedText, Readonly<Record<string, string>>>> = {
+	unset: {},
+	"0": { TEST_SEED: "0" },
+	"4294967295": { TEST_SEED: "4294967295" },
+	"0x0": { TEST_SEED: "0x0" },
+	"0xffffffff": { TEST_SEED: "0xffffffff" },
+	"0xFFFFFFFF": { TEST_SEED: "0xFFFFFFFF" },
+	"4294967296": { TEST_SEED: "4294967296" },
+	"9999999999": { TEST_SEED: "9999999999" },
+	"0x100000000": { TEST_SEED: "0x100000000" },
+	"-1": { TEST_SEED: "-1" },
+	"1.5": { TEST_SEED: "1.5" }
+}
+
+/** What givenSeed reads of `text`, TEST_SEED set to it alone: a text its schema refuses is `refused`. */
+export const seedReadOf = (text: SeedText): Effect.Effect<SeedRead> =>
+	givenSeed.pipe(
+		Effect.map(
+			Option.match({
+				onNone: (): SeedRead => ({ kind: "unset" }),
+				onSome: (seed): SeedRead => ({ kind: "seed", seed })
+			})
+		),
+		Effect.catchTag("SchemaError", (): Effect.Effect<SeedRead> =>
+			Effect.succeed({ kind: "refused" })
+		),
+		Effect.orDie,
+		Effect.provideService(
+			ConfigProvider.ConfigProvider,
+			ConfigProvider.fromEnvRecord(SEED_ENVIRONMENTS[text])
+		)
+	)
+
+/**
+ * What a run reads of each TEST_SEED, by the specification: the 32-bit word a text writes, in decimal or in hexadecimal
+ * after `0x`, and every other text refused, a decimal past 32 bits as a text outside the grammar is.
+ */
+export const EXPECTED_SEED_READS: Readonly<Record<SeedText, SeedRead>> = {
+	unset: { kind: "unset" },
+	"0": { kind: "seed", seed: 0 },
+	"4294967295": { kind: "seed", seed: 0xffff_ffff },
+	"0x0": { kind: "seed", seed: 0 },
+	"0xffffffff": { kind: "seed", seed: 0xffff_ffff },
+	"0xFFFFFFFF": { kind: "seed", seed: 0xffff_ffff },
+	"4294967296": { kind: "refused" },
+	"9999999999": { kind: "refused" },
+	"0x100000000": { kind: "refused" },
+	"-1": { kind: "refused" },
+	"1.5": { kind: "refused" }
 }

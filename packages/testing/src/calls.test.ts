@@ -15,7 +15,7 @@ import { coverageMode } from "#coverage.ts"
 import { element, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { runPackage } from "#runner/run.ts"
+import { runPackage, Seed } from "#runner/run.ts"
 
 export const aCountOfCallsIsExactWhateverItsFunctionRanBefore = property.exhaust(
 	finite((source) => ({
@@ -79,7 +79,7 @@ export const aPropertyCountsCallsOnWorkersThatCountThem = property.exhaust(
 					const planted = yield* routedRunRoot(scratch, beside)
 					const outcome = yield* runPackage({
 						root: planted.directory,
-						seedOf: () => 1,
+						seedOf: () => Seed.make(1),
 						conductOf: () => "clean",
 						reach: "full",
 						selected: []

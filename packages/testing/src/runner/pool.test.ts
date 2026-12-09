@@ -82,7 +82,7 @@ import {
 } from "#runner/pool.fixtures.ts"
 import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 import { unwritten } from "#runner/protocol.ts"
-import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
+import { runPackage, Seed, WORKER_ENTRY } from "#runner/run.ts"
 import { widthOf } from "#workers.ts"
 
 export const workersLeaveNoChild = property.exhaust(finite(leavings), {
@@ -933,7 +933,7 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 					Effect.gen(function* () {
 						const outcome = yield* runPackage({
 							root,
-							seedOf: () => 1,
+							seedOf: () => Seed.make(1),
 							conductOf: () => "clean",
 							reach: "full",
 							selected: []
@@ -980,7 +980,7 @@ export const aWorkerStillClosingIsWaitedForNeverEndedByAClock = property.exhaust
 					Effect.gen(function* () {
 						const outcome = yield* runPackage({
 							root,
-							seedOf: () => 1,
+							seedOf: () => Seed.make(1),
 							conductOf: () => "clean",
 							reach: "full",
 							selected: []
