@@ -88,29 +88,58 @@ const method = (node: ts.Node) =>
 		? { call: node, callee: node.expression }
 		: undefined
 
-/** The node a function is the value of: its parent, or the declaration of the `fn`/`fnUntraced` it is the body of. */
-const holderOf = (fn: ts.ArrowFunction | ts.FunctionExpression): ts.Node => {
-	const call = fn.parent
-	const name =
-		ts.isCallExpression(call) && call.arguments[0] === fn
-			? method(call)?.callee.name.text
-			: undefined
-	return name === "fnUntraced" || name === "fn" ? call.parent : call
-}
+/** The method names an Effect function is made by: `fn`, traced, and `fnUntraced`. */
+const EFFECT_FNS: ReadonlySet<string> = new Set(["fn", "fnUntraced"])
 
-/** The name a function is known by, where it has one. */
-const nameOf = (node: ts.Node): string | undefined => {
-	if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
-		return node.name.text
-	}
-	if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) {
+/** An Effect function's making: the call that makes it, what its body and pipeables are applied to, and both. */
+type EffectFn = Readonly<{
+	head: ts.Expression
+	body: ts.Expression
+	pipeables: ReadonlyArray<ts.Expression>
+}>
+
+/**
+ * The Effect function a call makes: `Effect.fn(body, ...pipeables)`, `Effect.fnUntraced(body, ...pipeables)`, or the
+ * traced `Effect.fn("name", options)(body, ...pipeables)`, its head `Effect.fn("name", options)`. A call that is
+ * itself applied is a head, never a making, so a span's name and options are never read as a body and pipeables.
+ */
+const effectFnOf = (node: ts.Node): EffectFn | undefined => {
+	if (
+		!ts.isCallExpression(node) ||
+		(ts.isCallExpression(node.parent) && node.parent.expression === node)
+	) {
 		return undefined
 	}
-	const holder = holderOf(node)
-	return ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name)
-		? holder.name.text
+	const head = node.expression
+	const made = method(ts.isCallExpression(head) ? head : node)
+	const [body, ...pipeables] = node.arguments
+	return made !== undefined && EFFECT_FNS.has(made.callee.name.text) && body !== undefined
+		? { head, body, pipeables }
 		: undefined
 }
+
+/** A declaration's name where an identifier spells it: a function's, a method's, or a variable's or property's. */
+const declaredName = (node: ts.Node): string | undefined =>
+	(ts.isFunctionDeclaration(node) ||
+		ts.isMethodDeclaration(node) ||
+		ts.isVariableDeclaration(node) ||
+		ts.isPropertyAssignment(node) ||
+		ts.isPropertyDeclaration(node)) &&
+	node.name !== undefined &&
+	ts.isIdentifier(node.name)
+		? node.name.text
+		: undefined
+
+/**
+ * The name a function is known by, where it has one: a declared function's or method's own, an Effect function body's
+ * the declaration's that holds its making (effectFnOf), and any other function's the declaration's that holds it.
+ */
+const nameOf = (node: ts.Node): string | undefined =>
+	ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+		? declaredName(effectFnOf(node.parent)?.body === node ? node.parent.parent : node.parent)
+		: ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
+			? declaredName(node)
+			: undefined
 
 /** The operands of a left-nested chain of one binary operator, from its top node. */
 const chainOf = (node: ts.BinaryExpression, kind: ts.SyntaxKind): Array<ts.Expression> => {
@@ -134,7 +163,8 @@ const isChainTop = (node: ts.BinaryExpression, kind: ts.SyntaxKind) =>
 
 /**
  * Where a rule finds its spans: the file by its name and its text, its syntax tree, the text and the span of a node,
- * and the one way to record a mutant, which records an edit once however many rules propose it.
+ * and the one way to record a mutant, which records the text an edit makes once however many rules propose it, over
+ * whatever spans.
  */
 export type Site<O extends string> = Readonly<{
 	file: string
@@ -226,14 +256,11 @@ const quantifier: LibraryRule = (node, { add, span }) => {
 	}
 }
 
-/** One stage of a pipe dropped, or one pipeable of an `Effect.fn` or `Effect.fnUntraced`. */
+/** One stage of a pipe dropped, or one pipeable of an Effect function's making (effectFnOf). */
 const pipeStage: LibraryRule = (node, { add, slice, span }) => {
 	const found = method(node)
-	if (found === undefined) {
-		return
-	}
-	const subject = slice(found.callee.expression)
-	if (found.callee.name.text === "pipe") {
+	if (found?.callee.name.text === "pipe") {
+		const subject = slice(found.callee.expression)
 		const stages = Arr.map(found.call.arguments, slice)
 		for (const index of stages.keys()) {
 			const kept = without(stages, index)
@@ -244,15 +271,14 @@ const pipeStage: LibraryRule = (node, { add, slice, span }) => {
 			)
 		}
 	}
-	const [body, ...pipeables] = found.call.arguments
-	const fn = found.callee.name.text
-	if ((fn === "fnUntraced" || fn === "fn") && body !== undefined) {
-		const stages = Arr.map(pipeables, slice)
+	const made = effectFnOf(node)
+	if (made !== undefined) {
+		const stages = Arr.map(made.pipeables, slice)
 		for (const index of stages.keys()) {
 			add(
 				"pipe-stage",
 				span(node),
-				`${subject}.${fn}(${Arr.join([slice(body), ...without(stages, index)], ", ")})`
+				`${slice(made.head)}(${Arr.join([slice(made.body), ...without(stages, index)], ", ")})`
 			)
 		}
 	}
@@ -509,9 +535,42 @@ const RULES: ReadonlyArray<LibraryRule> = [
 type Located<O extends string> = Omit<Mutant<O>, "id"> & Readonly<{ key: string }>
 
 /**
+ * What an edit of `text` changes, whatever span it was proposed over, as a key: where the edited text first differs
+ * from `text`, where the two last differ, and what the edited text holds between. Two edits that make one text make
+ * one change, however their spans were drawn (a predicate's body `{ return true }` made `{ return false }`, and its
+ * `true` made `false`), and an edit that makes `text` itself makes the change an empty edit at its end makes. It reads
+ * the edited text through the edit, never building it: from the edit's start onward while the two agree, and back
+ * from where the text after the edit begins, which both hold alike.
+ */
+const changeOf = (text: string, { start, end }: Span, replacement: string): string => {
+	const after = (offset: number) =>
+		offset < replacement.length ? replacement[offset] : text[end + offset - replacement.length]
+	const length = text.length - end + start + replacement.length
+	const shorter = Math.min(text.length, length)
+	let first = start
+	while (first < shorter && text[first] === after(first - start)) {
+		first += 1
+	}
+	let last = Math.min(text.length - end, shorter - first)
+	while (
+		first + last < shorter &&
+		text[text.length - 1 - last] === after(length - 1 - last - start)
+	) {
+		last += 1
+	}
+	const [from, to] = [first - start, length - last - start]
+	const holds = `${Str.slice(from, to)(replacement)}${Str.slice(
+		end + Math.max(from - replacement.length, 0),
+		end + Math.max(to - replacement.length, 0)
+	)(text)}`
+	return Arr.join([String(first), String(text.length - last), holds], "\u0000")
+}
+
+/**
  * Every mutant of one parsed source by the library's rules and those of each family that mutates the file, outside
- * type positions (an expression a heritage clause extends is code, and is visited) and imports. An edit proposed twice,
- * by two rules or by two visits, is one mutant.
+ * type positions (an expression a heritage clause extends is code, and is visited) and imports. Two edits that make one
+ * text (changeOf), by two rules, by two visits or over two spans, are one mutant, the first proposed; an edit that
+ * makes the source itself is none.
  */
 const locatedOf = <O extends string>(
 	file: string,
@@ -520,7 +579,7 @@ const locatedOf = <O extends string>(
 	families: ReadonlyArray<Family<O>>
 ): ReadonlyArray<Located<Operator | O>> => {
 	const drafts: Array<Draft<Operator | O>> = []
-	const proposed = new Set<string>()
+	const made = new Set([changeOf(text, { start: text.length, end: text.length }, "")])
 	const functions: Array<string> = []
 	const rules: ReadonlyArray<Rule<Operator | O>> = [
 		...RULES,
@@ -533,9 +592,9 @@ const locatedOf = <O extends string>(
 		slice: (node) => Str.slice(node.getStart(source), node.end)(text),
 		span: (node) => ({ start: node.getStart(source), end: node.end }),
 		add: (operator, { start, end }, replacement) => {
-			const edit = Arr.join([operator, String(start), String(end), replacement], "\u0000")
-			if (Str.slice(start, end)(text) !== replacement && !proposed.has(edit)) {
-				proposed.add(edit)
+			const change = changeOf(text, { start, end }, replacement)
+			if (!made.has(change)) {
+				made.add(change)
 				drafts.push({ operator, start, end, replacement, fn: functions.at(-1) ?? "<module>" })
 			}
 		}

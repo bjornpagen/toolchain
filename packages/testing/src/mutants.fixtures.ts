@@ -22,6 +22,10 @@ export const SHAPES = [
 	"array",
 	"pipe",
 	"effect-fn",
+	"traced-effect-fn",
+	"traced-effect-fn-options",
+	"predicate",
+	"predicate-block",
 	"option-some",
 	"loose",
 	"negative",
@@ -88,6 +92,14 @@ const textOf = (statement: Statement, index: number): string => {
 			return `const ${v} = ${x}.pipe(${y}, ${z})`
 		case "effect-fn":
 			return `const ${v} = Effect.${statement.fn}(function* () {}, ${y}, ${z})`
+		case "traced-effect-fn":
+			return `const ${v} = Effect.fn("span")(function* () {}, ${y}, ${z})`
+		case "traced-effect-fn-options":
+			return `const ${v} = Effect.fn("span", { kind: ${x} })(function* () {}, ${y}, ${z})`
+		case "predicate":
+			return `${x}(() => ${String(statement.flag)})`
+		case "predicate-block":
+			return `${x}(() => { return ${String(statement.flag)} })`
 		case "option-some":
 			return `const ${v} = Option.some(${x})`
 		case "loose":
@@ -149,7 +161,15 @@ export const expectedOf = (shape: Shape): Counts => {
 		case "pipe":
 			return [["pipe-stage", 2]]
 		case "effect-fn":
+		case "traced-effect-fn":
+		case "traced-effect-fn-options":
 			return [["pipe-stage", 2]]
+		case "predicate":
+		case "predicate-block":
+			return [
+				["statement", 1],
+				["boolean-return", 1]
+			]
 		case "option-some":
 			return []
 		case "loose":
@@ -353,7 +373,7 @@ export type ElementEdit = Readonly<{ start: number; original: string; replacemen
  * Each element's mutant, by the rule's contract: the first from the bracket to the next element, the bracket written
  * back; any other from where the element before it ends to its own end, nothing written.
  */
-export const elementEditsOf = (literal: Literal, at: number): ReadonlyArray<ElementEdit> => {
+const elementEditsOf = (literal: Literal, at: number): ReadonlyArray<ElementEdit> => {
 	const pad = literal.padded ? " " : ""
 	const edits: Array<ElementEdit> = []
 	let end = at + 1 + pad.length
@@ -369,6 +389,26 @@ export const elementEditsOf = (literal: Literal, at: number): ReadonlyArray<Elem
 	return edits
 }
 
+/** The literal's text with an element edit made. */
+const madeOf = (literal: Literal, at: number, edit: ElementEdit): string => {
+	const text = literalText(literal)
+	return `${Str.slice(0, edit.start - at)(text)}${edit.replacement}${Str.slice(edit.start - at + edit.original.length)(text)}`
+}
+
+/**
+ * The element mutants a literal yields, each an element's edit (elementEditsOf) and the element it drops: the first of
+ * the edits that make one literal, since two edits that make one text are one mutant (dropping either of two equal
+ * neighbours joined alike).
+ */
+export const elementMutantsOf = (
+	literal: Literal,
+	at: number
+): ReadonlyArray<Readonly<{ edit: ElementEdit; dropped: number }>> =>
+	Arr.dedupeWith(
+		Arr.map(elementEditsOf(literal, at), (edit, dropped) => ({ edit, dropped })),
+		(one, other) => madeOf(literal, at, one.edit) === madeOf(literal, at, other.edit)
+	)
+
 /** A text with every space, tab and line break taken out. */
 export const unspaced = (text: string) =>
 	Arr.join(
@@ -379,3 +419,72 @@ export const unspaced = (text: string) =>
 /** The literal with element `index` dropped, as its elements and commas read with every space removed. */
 export const droppedShape = (literal: Literal, index: number) =>
 	unspaced(`[${Arr.join(Arr.remove(literal.items, index), ",")}${literal.trailing ? "," : ""}]`)
+
+/**
+ * Where a function is declared or held, each naming it: declared, a class's or an object literal's method, the value
+ * of a variable, of an object literal's property or of a class field, and the body of an Effect function's making,
+ * direct, untraced, traced, and traced with span options.
+ */
+export const HOLDERS = [
+	"function",
+	"method",
+	"object method",
+	"arrow",
+	"function expression",
+	"property",
+	"class field",
+	"effect fn",
+	"untraced effect fn",
+	"traced effect fn",
+	"traced effect fn with options"
+] as const
+
+type Holder = (typeof HOLDERS)[number]
+
+/** A held function: where it is held, the name it is held by, and the pipeables an Effect function's making applies. */
+type Held = Readonly<{ holder: Holder; name: string; pipeables: ReadonlyArray<string> }>
+
+export const heldGen: Gen<Held> = (source) => ({
+	holder: source.draw(element(HOLDERS)),
+	name: source.draw(element(["alpha", "beta", "gamma"])),
+	pipeables: source.draw(shuffled(["p0", "p1", "p2"], { min: 0, max: 3 }))
+})
+
+/** The one statement of a held function's body, whose one mutant (a statement deleted) must carry the function's name. */
+export const HELD_BODY = "call()"
+
+/** A module declaring the held function, its body HELD_BODY, an Effect function's making applying `pipeables`. */
+export const heldText = (held: Held, pipeables: ReadonlyArray<string>): string => {
+	const body = `{ ${HELD_BODY} }`
+	const made = `function* () ${body}${Arr.join(
+		Arr.map(pipeables, (pipeable) => `, ${pipeable}`),
+		""
+	)}`
+	switch (held.holder) {
+		case "function":
+			return `function ${held.name}() ${body}\n`
+		case "method":
+			return `class Holder {\n\t${held.name}() ${body}\n}\n`
+		case "object method":
+			return `const holder = {\n\t${held.name}() ${body}\n}\n`
+		case "arrow":
+			return `const ${held.name} = () => ${body}\n`
+		case "function expression":
+			return `const ${held.name} = function () ${body}\n`
+		case "property":
+			return `const holder = {\n\t${held.name}: () => ${body}\n}\n`
+		case "class field":
+			return `class Holder {\n\t${held.name} = () => ${body}\n}\n`
+		case "effect fn":
+			return `const ${held.name} = Effect.fn(${made})\n`
+		case "untraced effect fn":
+			return `const ${held.name} = Effect.fnUntraced(${made})\n`
+		case "traced effect fn":
+			return `const ${held.name} = Effect.fn("span")(${made})\n`
+		case "traced effect fn with options":
+			return `const ${held.name} = Effect.fn("span", { kind: "internal" })(${made})\n`
+	}
+}
+
+/** Whether the function is the body of an Effect function's making, whose pipeables are each a mutant to drop. */
+export const isMade = (held: Held): boolean => Str.includes("effect fn")(held.holder)

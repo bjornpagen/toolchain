@@ -11,9 +11,14 @@ import {
 	counted,
 	type Counts,
 	droppedShape,
-	elementEditsOf,
+	elementMutantsOf,
 	expectedOf,
 	familyCase,
+	HELD_BODY,
+	heldGen,
+	heldText,
+	HOLDERS,
+	isMade,
 	killCase,
 	literalGen,
 	literalProgram,
@@ -31,7 +36,7 @@ import {
 	unspaced
 } from "#mutants.fixtures.ts"
 import { applied, killApplied, mutantsOf, noFamilies } from "#mutants.ts"
-import { property } from "#property.ts"
+import { property, ReplayToken } from "#property.ts"
 
 /**
  * The operators against programs built from statements whose mutants are known: each statement shape names exactly the
@@ -75,8 +80,59 @@ export const statementMutants = property.explore(programGen, {
 		kind: "specification",
 		name: "a table of the mutants each statement shape must yield"
 	},
-	kept: [],
+	kept: [
+		{
+			token: ReplayToken("src/mutants.test.ts#statementMutants:-:1.f.0.0.0.0.0.0"),
+			reason:
+				'a traced Effect.fn("span")(body, b, c), whose two pipeables yielded no pipe-stage mutant (lane N-TC-TESTING, tc-mut.1 finding 2)',
+			since: "2026-12-08"
+		},
+		{
+			token: ReplayToken("src/mutants.test.ts#statementMutants:-:1.g.0.0.0.0.0.0"),
+			reason:
+				'a traced Effect.fn("span", { kind: a })(body, b, c), whose span options were dropped as a pipeable and whose two pipeables yielded none (lane N-TC-TESTING, tc-mut.1 finding 2)',
+			since: "2026-12-08"
+		},
+		{
+			token: ReplayToken("src/mutants.test.ts#statementMutants:-:1.h.0.0.0.0.0.0"),
+			reason:
+				"a(() => false), whose one edit, false made true, was a boolean-return mutant and a boolean mutant both (lane N-TC-TESTING, tc-mut.1 finding 5)",
+			since: "2026-12-08"
+		},
+		{
+			token: ReplayToken("src/mutants.test.ts#statementMutants:-:1.i.0.0.0.0.0.0"),
+			reason:
+				"a(() => { return false }), whose body made { return true } and whose false made true make one text, two mutants (lane N-TC-TESTING, tc-mut.1 finding 5)",
+			since: "2026-12-08"
+		}
+	],
 	kills: [
+		{
+			file: "packages/testing/src/mutants.ts",
+			original: "\tconst made = method(ts.isCallExpression(head) ? head : node)",
+			replacement: "\tconst made = method(node)",
+			why: 'A traced Effect.fn("span")(body, ...pipeables) is no making, so its pipeables yield no mutant; the property fails.'
+		},
+		{
+			file: "packages/testing/src/mutants.ts",
+			original:
+				"\t\t!ts.isCallExpression(node) ||\n\t\t(ts.isCallExpression(node.parent) && node.parent.expression === node)\n",
+			replacement: "\t\t!ts.isCallExpression(node)\n",
+			why: "A traced Effect.fn's head is read as a making of its own, the span's name its body and its options a pipeable dropped; the property fails."
+		},
+		{
+			file: "packages/testing/src/mutants.ts",
+			original: "\t\t\tconst change = changeOf(text, { start, end }, replacement)",
+			replacement:
+				'\t\t\tconst change = Arr.join([operator, changeOf(text, { start, end }, replacement)], "\\u0000")',
+			why: "An edit is recorded once per operator, so a(() => false)'s false made true is a boolean-return and a boolean mutant; the property fails."
+		},
+		{
+			file: "packages/testing/src/mutants.ts",
+			original: "\twhile (first < shorter && text[first] === after(first - start)) {",
+			replacement: "\twhile (false) {",
+			why: "A change starts where its edit's span does, so { return false } made { return true } and its false made true are two changes of one text; the property fails."
+		},
 		{
 			file: "packages/testing/src/mutants.ts",
 			original:
@@ -89,6 +145,90 @@ export const statementMutants = property.explore(programGen, {
 			original: `syntaxOf(\`/\${source.file}\`, `,
 			replacement: `syntaxOf(\`/\${source.file}.ts\`, `,
 			why: "Every source is parsed as a TypeScript module, so a TSX module's markup is read as type assertions and comparisons and its mutants are not its code's, as every .tsx file given to `mutate` was; the property fails."
+		}
+	]
+})
+
+/**
+ * A function's mutants carry the name it is known by wherever it is held: declared, a method of a class or of an object
+ * literal, the value of a variable, of a property or of a class field, or the body of an Effect function's making, the
+ * traced, curried `Effect.fn("span")(body, ...pipeables)` among them; and a making's mutants drop each of its
+ * pipeables, never a traced span's options, each named by the function the making stands in.
+ */
+export const heldMutants = property.explore(heldGen, {
+	needs: {},
+	situations: [...HOLDERS, "a pipeable dropped"],
+	check: (_resources, c) => (held) =>
+		Effect.gen(function* () {
+			c.note(held.holder)
+			const text = heldText(held, held.pipeables)
+			const mutants = yield* mutantsOf([{ file: "held.ts", text }], noFamilies)
+			assert.deepEqual(
+				Arr.map(
+					Arr.filter(mutants, (mutant) => mutant.operator !== "pipe-stage"),
+					({ operator, fn, original }) => ({ operator, fn, original })
+				),
+				[{ operator: "statement", fn: held.name, original: HELD_BODY }],
+				"the body's one mutant, named by the function"
+			)
+			const dropped = isMade(held)
+				? Arr.map(held.pipeables, (_, at) => heldText(held, Arr.remove(held.pipeables, at)))
+				: []
+			if (Arr.isReadonlyArrayNonEmpty(dropped)) {
+				c.note("a pipeable dropped")
+			}
+			assert.deepEqual(
+				Arr.map(
+					Arr.filter(mutants, (mutant) => mutant.operator === "pipe-stage"),
+					(mutant) => [mutant.fn, applied(mutant)]
+				),
+				Arr.map(dropped, (made) => ["<module>", made]),
+				"each pipeable dropped, and nothing else"
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "the function's own name on its body's one mutant, and the making with each pipeable dropped"
+	},
+	kept: [
+		{
+			token: ReplayToken("src/mutants.test.ts#heldMutants:-:1.0.0"),
+			reason:
+				"a class's method alpha, whose body's mutant was named <module> (lane N-TC-TESTING, tc-mut.1 finding 2)",
+			since: "2026-12-08"
+		},
+		{
+			token: ReplayToken("src/mutants.test.ts#heldMutants:-:5.0.0"),
+			reason:
+				"an object literal's property alpha holding an arrow, whose body's mutant was named <module> (lane N-TC-TESTING, tc-mut.1 finding 2)",
+			since: "2026-12-08"
+		},
+		{
+			token: ReplayToken("src/mutants.test.ts#heldMutants:-:a.0.1.0"),
+			reason:
+				'alpha = Effect.fn("span", { kind: "internal" })(body, a pipeable), whose body\'s mutant was named <module> (lane N-TC-TESTING, tc-mut.1 finding 2)',
+			since: "2026-12-08"
+		}
+	],
+	kills: [
+		{
+			file: "packages/testing/src/mutants.ts",
+			original: "\t\tts.isPropertyAssignment(node) ||\n",
+			replacement: "",
+			why: "An arrow an object literal's property holds is named by nothing, so its body's mutant is named <module>; the property fails."
+		},
+		{
+			file: "packages/testing/src/mutants.ts",
+			original: "\t\t: ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)",
+			replacement: "\t\t: ts.isFunctionDeclaration(node)",
+			why: "A method is named by nothing, so its body's mutant is named <module>; the property fails."
+		},
+		{
+			file: "packages/testing/src/mutants.ts",
+			original:
+				"\t\t? declaredName(effectFnOf(node.parent)?.body === node ? node.parent.parent : node.parent)",
+			replacement: "\t\t? declaredName(node.parent)",
+			why: "An Effect function's body is named by the call that makes it, which names nothing, so its mutants are named <module>; the property fails."
 		}
 	]
 })
@@ -142,8 +282,9 @@ export const familyMutants = property.explore(familyCase, {
 	kills: [
 		{
 			file: "packages/testing/src/mutants.ts",
-			original: "\t\t\tif (Str.slice(start, end)(text) !== replacement && !proposed.has(edit)) {",
-			replacement: "\t\t\tif (Str.slice(start, end)(text) !== replacement) {",
+			original: "\t\t\tif (!made.has(change)) {",
+			replacement:
+				'\t\t\tif (change !== changeOf(text, { start: text.length, end: text.length }, "")) {',
 			why: "An edit proposed twice, by two rules or by two visits, is a mutant each time; the property fails."
 		}
 	]
@@ -199,6 +340,7 @@ export const killAppliedOnce = property.explore(killCase, {
  * An array literal's element mutants: one an element, each dropping that element with the separator that joins it to
  * its neighbour, so the literal that is left holds the other elements in order with no hole; each as long as its
  * element and separator, never the literal; and each beginning outside every element, the place a coverage map reads.
+ * Two drops that leave one literal (two equal neighbours joined alike) are one mutant, the first.
  */
 export const elementMutants = property.explore(literalGen, {
 	needs: {},
@@ -207,7 +349,8 @@ export const elementMutants = property.explore(literalGen, {
 		"a later element",
 		"an element a function",
 		"a trailing comma",
-		"a separator over lines"
+		"a separator over lines",
+		"two drops that leave one literal"
 	],
 	check: (_resources, c) => (literal) =>
 		Effect.gen(function* () {
@@ -223,6 +366,10 @@ export const elementMutants = property.explore(literalGen, {
 				c.note("a separator over lines")
 			}
 			const { text, at } = literalProgram(literal)
+			const expected = elementMutantsOf(literal, at)
+			if (expected.length < literal.items.length) {
+				c.note("two drops that leave one literal")
+			}
 			const mutants = yield* mutantsOf([{ file: "program.ts", text }], noFamilies)
 			const edits = Arr.map(mutants, ({ operator, start, original, replacement }) => ({
 				operator,
@@ -232,7 +379,7 @@ export const elementMutants = property.explore(literalGen, {
 			}))
 			assert.deepEqual(
 				edits,
-				Arr.map(elementEditsOf(literal, at), (edit) => ({ operator: "element", ...edit }))
+				Arr.map(expected, ({ edit }) => ({ operator: "element", ...edit }))
 			)
 			const literalEnd = at + literalText(literal).length
 			assert.deepEqual(
@@ -244,7 +391,7 @@ export const elementMutants = property.explore(literalGen, {
 						)(applied(mutant))
 					)
 				),
-				Arr.map(literal.items, (_, index) => droppedShape(literal, index))
+				Arr.map(expected, ({ dropped }) => droppedShape(literal, dropped))
 			)
 		}),
 	oracle: {
