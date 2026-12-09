@@ -11,7 +11,6 @@ import {
 	Inspectable,
 	Layer,
 	Option,
-	Predicate,
 	Scope,
 	String as Str
 } from "effect"
@@ -19,6 +18,7 @@ import type { MutatedFile } from "#mutate/mutated.ts"
 import type { ClosureHash } from "#runner/closure-hash.ts"
 import type { Files, RepoPath, Walk } from "#runner/closure.ts"
 import { ModuleClosure, NeedFailed } from "#runner/services.ts"
+import { withTypeScript } from "#runner/typescript-peer.ts"
 
 /**
  * ModuleClosure computed in this process: a module's import-closure hash, as closure.ts computes it for a verdict key,
@@ -148,14 +148,14 @@ export const moduleClosureAt = (
 			})
 		const compiler = yield* Effect.cached(
 			Effect.gen(function* () {
-				const closure = yield* Effect.tryPromise({
-					try: () => import("#runner/closure.ts"),
-					catch: (cause) =>
+				const closure = yield* withTypeScript(() => import("#runner/closure.ts")).pipe(
+					Effect.mapError((absent) =>
 						NeedFailed.make({
 							need: "ModuleClosure",
-							message: `the closure hasher did not load (TypeScript 7, an optional peer, must be installed): ${Predicate.isError(cause) ? cause.message : Inspectable.toStringUnknown(cause)}`
+							message: `the closure hasher did not load: ${absent.message}`
 						})
-				})
+					)
+				)
 				const services = yield* closure.moduleSyntax.pipe(
 					Layer.merge(layerDigest),
 					Layer.build,

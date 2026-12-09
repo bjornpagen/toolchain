@@ -9,7 +9,6 @@ import {
 	Formatter,
 	Inspectable,
 	Option,
-	Predicate,
 	Record as Rec,
 	Result,
 	Schema
@@ -31,6 +30,7 @@ import {
 } from "#runner/run.ts"
 import { affectedModule } from "#runner/settle.ts"
 import { labelOf, runOfLabel } from "#runner/stack.ts"
+import { withTypeScript } from "#runner/typescript-peer.ts"
 import { reportOf, spentOf, type UsageReport, usageJson, usageLines } from "#runner/usage.ts"
 
 /**
@@ -287,13 +287,11 @@ const failing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
  * of the library, as the verdict cache's does (settle.ts affectedModule): only the commands that use them load them, so
  * `run`, `replay`, `fuzz` and `keep` start without TypeScript installed.
  */
-const mutateModule = Effect.tryPromise({
-	try: () => import("#mutate/commands.ts"),
-	catch: (cause) =>
-		CommandFailed.make({
-			message: `the mutator did not load (TypeScript 7, an optional peer, must be installed): ${Predicate.isError(cause) ? cause.message : Inspectable.toStringUnknown(cause)}`
-		})
-})
+const mutateModule = withTypeScript(() => import("#mutate/commands.ts")).pipe(
+	Effect.mapError((absent) =>
+		CommandFailed.make({ message: `the mutator did not load: ${absent.message}` })
+	)
+)
 
 /**
  * `keep <id> <value file>`: each value the file keeps (its default export, an array of { value, reason, since }) as the

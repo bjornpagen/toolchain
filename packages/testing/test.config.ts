@@ -74,6 +74,7 @@ export default defineRunner({
 		"src/runner/consumer.test.ts",
 		"src/runner/named.test.ts",
 		"src/runner/flags.test.ts",
+		"src/runner/typescript-peer.test.ts",
 		"src/runner/loads.test.ts",
 		"src/runner/norun.test.ts",
 		"src/vitest/timeouts.test.ts",
