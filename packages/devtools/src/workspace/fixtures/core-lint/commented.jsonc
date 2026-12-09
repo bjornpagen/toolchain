@@ -1,0 +1,11 @@
+// A JSON configuration with comments, as oxlint reads it: it loads the dev tools' plugin by its path, holds two core
+// rules at error, and turns on a rule of a built-in plugin it does not load, after a trailing comma.
+{
+	"jsPlugins": ["../../../oxlint-plugin.ts"],
+	"plugins": ["typescript"],
+	"rules": {
+		"devtools/no-comment": "error",
+		"devtools/no-raw-regexp": "error",
+		"jsdoc/check-tag-names": "error",
+	},
+}

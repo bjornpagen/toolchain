@@ -1,0 +1,7 @@
+{
+	"extends": ["./path-extends/base.json"],
+	"rules": {
+		"devtools/no-comment": "error",
+		"devtools/no-raw-regexp": "error"
+	}
+}

@@ -1,0 +1,7 @@
+{
+	"jsPlugins": ["../../../../oxlint-plugin.ts"],
+	"plugins": ["typescript"],
+	"rules": {
+		"promise/prefer-await-to-then": "error"
+	}
+}

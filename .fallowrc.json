@@ -5,6 +5,7 @@
 		"packages/devtools/src/land.ts",
 		"packages/devtools/src/oxlint/fixtures.config.ts",
 		"packages/devtools/src/style/classes.config.ts",
+		"packages/devtools/src/workspace/core-lint-stated.ts",
 		"packages/testing/src/mutate/hook.ts",
 		"packages/testing/src/mutate/templates.fixtures.ts",
 		"packages/testing/src/pg/cli.ts",

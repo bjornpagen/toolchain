@@ -6,6 +6,7 @@ import {
 	Order,
 	Path,
 	Record,
+	Result,
 	Schema,
 	String as Str
 } from "effect"
@@ -13,6 +14,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CORE_RULES, PLUGIN_MODULE } from "#preset.ts"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import type { Finding } from "#shared/finding.ts"
+import { jsoncValueOf } from "#shared/jsonc.ts"
+import { pluginFileOf, STATED, STATED_MODULE } from "#workspace/core-lint-stated.ts"
 
 /**
  * The core lint set (core-lint): every oxlint configuration a repository holds loads the dev tools' plugin and holds
@@ -23,33 +26,46 @@ import type { Finding } from "#shared/finding.ts"
  * standard builds holds the set. No exception excuses it: a repository that lints without the core set runs none of
  * the rules that hold its code, as qti-pie's package configuration, built on another preset, ran none.
  *
- * And no rule a configuration turns on is silent: oxlint runs a built-in plugin's rules only where the configuration's
- * `plugins` list it (eslint's always), drops a rule of one it does not load from its resolution and says nothing of it,
- * and refuses only a rule of no plugin it knows, so a rule named for a built-in plugin the configuration does not load
- * never runs (edullm-bd, 2026-11-27: jsdoc/check-tag-names and promise/prefer-await-to-then, named on a preset that
- * loaded neither plugin). A rule the configuration's value turns on, at its top, in an override or in a configuration
- * it extends, that oxlint's resolution holds in none of its scopes is silent.
+ * And no rule a configuration turns on is silent: oxlint runs a built-in plugin's rules only where the scope that names
+ * them loads the plugin (eslint's always; an override loads its own plugins beside its configuration's), drops a rule
+ * of one it does not load from that scope's resolution and says nothing of it, and refuses only a rule of no plugin it
+ * knows, so a rule named for a built-in plugin its scope does not load never runs there (edullm-bd, 2026-11-27:
+ * jsdoc/check-tag-names and promise/prefer-await-to-then, named on a preset that loaded neither plugin). What a
+ * configuration states, oxlint reads too: the configuration resolved with every built-in plugin loaded and every
+ * category off (core-lint-stated.ts) holds exactly the rules each of its scopes names, at the levels it names them,
+ * under oxlint's own names for them, each configuration it extends merged in as oxlint merges it (by path from a JSON
+ * configuration, by value from a module), JSON with comments read as oxlint reads it. A rule a scope states at warn or
+ * deny that oxlint's resolution of the same scope does not hold is silent there: the configuration's top, which every
+ * file reads, or one of its overrides, in the order oxlint's resolution lists them, an extended configuration's first.
  */
 
 /** The rule's id, as its findings name it. */
 const CORE_LINT = "core-lint"
 
 /**
- * Whether a repository's file is an oxlint configuration oxlint reads: `.oxlintrc.json` or `.oxlintrc.jsonc`, or a
- * JavaScript or TypeScript configuration named `oxlint.config.<ext>` or `oxlint.<variant>.config.<ext>` (the commit
- * gate's oxlint.ast.config.ts among them).
+ * An oxlint configuration of the repository's, by how oxlint reads it: JSON with comments (`.oxlintrc.json` or
+ * `.oxlintrc.jsonc`), which extends other JSON configurations by their paths, or a JavaScript or TypeScript module whose
+ * default export is the configuration (`oxlint.config.<ext>` or `oxlint.<variant>.config.<ext>`, the commit gate's
+ * oxlint.ast.config.ts among them), which extends configurations it holds as values.
  */
-const isLintConfiguration = (file: string): boolean => {
+export type LintConfiguration = Readonly<{ kind: "json" | "module"; file: string }>
+
+/** The extensions a module configuration is named with. */
+const MODULE_EXTENSIONS: ReadonlyArray<string> = ["ts", "mts", "js", "mjs"]
+
+/** The configuration a repository's file is to oxlint (LintConfiguration), by its name; none where oxlint reads none. */
+const lintConfigurationOf = (file: string): Option.Option<LintConfiguration> => {
 	const name = Arr.lastNonEmpty(Str.split("/")(file))
 	const parts = Str.split(".")(name)
-	return (
-		name === ".oxlintrc.json" ||
-		name === ".oxlintrc.jsonc" ||
-		(Arr.headNonEmpty(parts) === "oxlint" &&
-			(parts.length === 3 || parts.length === 4) &&
-			parts[parts.length - 2] === "config" &&
-			Arr.contains(["ts", "mts", "js", "mjs"], Arr.lastNonEmpty(parts)))
-	)
+	if (name === ".oxlintrc.json" || name === ".oxlintrc.jsonc") {
+		return Option.some({ kind: "json", file })
+	}
+	return Arr.headNonEmpty(parts) === "oxlint" &&
+		(parts.length === 3 || (parts.length === 4 && parts[1] !== "")) &&
+		parts[parts.length - 2] === "config" &&
+		Arr.contains(MODULE_EXTENSIONS, Arr.lastNonEmpty(parts))
+		? Option.some({ kind: "module", file })
+		: Option.none()
 }
 
 /**
@@ -65,133 +81,101 @@ const PluginEntry = Schema.Union([
 const specifierOf = (entry: typeof PluginEntry.Type): string =>
 	typeof entry === "string" ? entry : entry.specifier
 
-/** A scope's rules, each name with its level and options, as oxlint resolves them or as a configuration states them. */
-const Rules = Schema.Record(Schema.String, Schema.Unknown)
+/** A scope's JavaScript plugins, as oxlint's ExternalPluginEntry list: none where it states none. */
+const PluginEntries = PluginEntry.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey)
 
-/** A configuration's overrides, each with its rules, where it states any. */
-const Overrides = Schema.Struct({ rules: Schema.optionalKey(Rules) }).pipe(
-	Schema.Array,
-	Schema.optionalKey
-)
+/** A rule's level as oxlint's resolution prints it: allow (off), warn or deny (error). */
+const Level = Schema.Literals(["allow", "warn", "deny"])
+
+/** A rule's level as oxlint's resolution prints it (Level). */
+export type Level = typeof Level.Type
+
+/** A rule's entry as oxlint's resolution prints it: its level, alone or before the rule's options. */
+const Entry = Schema.Union([Level, Schema.TupleWithRest(Schema.Tuple([Level]), [Schema.Unknown])])
+
+/** A scope's rules as oxlint's resolution prints them, each under the name oxlint gives it. */
+const Rules = Schema.Record(Schema.String, Entry)
 
 /**
- * A configuration as oxlint resolves it, as far as the gate reads it: the JavaScript plugins it loads (none, or none
- * stated: oxlint's `null | ExternalPluginEntry[]`), its rules and each override's.
+ * A configuration as oxlint resolves it (`--print-config`), as far as the gate reads it: the JavaScript plugins its top
+ * loads, its top's rules, and each of its overrides, every configuration it extends merged in, with the files it holds
+ * and its rules.
  */
-const Resolved = Schema.fromJsonString(
+const Resolution = Schema.fromJsonString(
 	Schema.Struct({
-		jsPlugins: PluginEntry.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey),
-		rules: Schema.optionalKey(Rules),
-		overrides: Overrides
+		jsPlugins: PluginEntries,
+		rules: Rules,
+		overrides: Schema.Struct({ files: Schema.Array(Schema.String), rules: Rules }).pipe(
+			Schema.Array,
+			Schema.withDecodingDefaultKey(Effect.succeed([]))
+		)
 	})
 )
 
-/**
- * A configuration's value as it states itself, before oxlint resolves it: its rules, its overrides' and the
- * configurations it extends, each stated the same way; one it extends by a path, which the value does not hold, states
- * nothing here.
- */
-interface Stated {
-	readonly rules?: Readonly<Record<string, unknown>>
-	readonly overrides?: ReadonlyArray<Readonly<{ rules?: Readonly<Record<string, unknown>> }>>
-	readonly extends?: ReadonlyArray<Stated | string>
-}
-
-const StatedConfiguration: Schema.Codec<Stated> = Schema.Struct({
-	rules: Schema.optionalKey(Rules),
-	overrides: Overrides,
-	extends: Schema.Union([
-		Schema.String,
-		Schema.suspend((): Schema.Codec<Stated> => StatedConfiguration)
-	]).pipe(Schema.Array, Schema.optionalKey)
+/** A JSON configuration as it locates its plugins: the JavaScript plugins it loads and the JSON configurations it
+ * extends, each by a path relative to its own directory. */
+const JsonPlugins = Schema.Struct({
+	jsPlugins: PluginEntries,
+	extends: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([])))
 })
 
-/** A configuration's value as STATED_PRINTER prints it. */
-const StatedText = Schema.fromJsonString(StatedConfiguration)
+/** A scope's rules, each by the name oxlint gives it, at its level. */
+export type ScopeRules = Readonly<Record<string, Level>>
+
+/** A scope's rules as oxlint prints them, each at its level alone (ScopeRules). */
+const scopeRulesOf = (rules: typeof Rules.Type): ScopeRules =>
+	Record.map(rules, (entry) => (typeof entry === "string" ? entry : entry[0]))
 
 /**
- * The program node runs to print a configuration's value as it states it, its file the one argument: a JSON
- * configuration's parsed text, a JavaScript or TypeScript one's default export, the value oxlint resolves.
+ * A scope of a configuration, its rules as oxlint resolves them (those of the plugins the scope loads, a category's
+ * among them) and as the configuration states them (every rule the scope names, at the level it names it, whatever
+ * plugin runs it).
  */
-const STATED_PRINTER = Arr.join(
-	[
-		'import { readFileSync } from "node:fs"',
-		'import { pathToFileURL } from "node:url"',
-		"const [file] = process.argv.slice(1)",
-		'const value = file.endsWith(".json") || file.endsWith(".jsonc") ? JSON.parse(readFileSync(file, "utf8")) : (await import(pathToFileURL(file).href)).default',
-		"process.stdout.write(JSON.stringify(value))"
-	],
-	"\n"
-)
+export type Scope = Readonly<{ resolved: ScopeRules; stated: ScopeRules }>
 
-/** A configuration of the repository as the gate judges it: its path, whether it loads the plugin, which core rules it
- * holds at error, as oxlint resolves it, and the rules its value turns on that oxlint's resolution holds nowhere. */
+/**
+ * A configuration of the repository as the gate judges it: its path, whether its top loads the dev tools' plugin, and
+ * its scopes, as oxlint resolves them and as the configuration states them: its top, which every file reads, and each
+ * of its overrides, in the order oxlint's resolution lists them, with the files it holds.
+ */
 export type JudgedConfiguration = Readonly<{
 	file: string
 	loadsPlugin: boolean
-	rules: Readonly<Record<string, unknown>>
-	silent: ReadonlyArray<string>
+	top: Scope
+	overrides: ReadonlyArray<Scope & Readonly<{ files: ReadonlyArray<string> }>>
 }>
 
-/** Whether a stated rule entry turns its rule on: anything but `"off"` or `0`, alone or before its options. */
-const turnedOn = (entry: unknown): boolean => {
-	const level = Arr.isArray(entry) ? entry[0] : entry
-	return level !== "off" && level !== 0
-}
+/** Where a configuration names a rule: at its top, or in one of its overrides, by the override's index in oxlint's
+ * resolution and the files it holds. */
+export type Place =
+	| Readonly<{ kind: "top" }>
+	| Readonly<{ kind: "override"; index: number; files: ReadonlyArray<string> }>
 
-/**
- * The prefixes a configuration may name a built-in plugin's rule by that oxlint's resolution spells otherwise: eslint's
- * rules unprefixed, typescript-eslint's under typescript, and jsx-a11y's under jsx_a11y, the one built-in plugin whose
- * name oxlint's `plugins` and its rules' prefix spell apart (oxlint 1.94.0; bjornpagen.com, 2026-11-28, the first
- * repository of the web part under this check, was refused for the preset's own jsx-a11y/anchor-ambiguous-text, which
- * its configuration loads and runs).
- */
-const RESOLVED_PREFIXES: ReadonlyArray<readonly [string, string]> = [
-	["eslint/", ""],
-	["@typescript-eslint/", "typescript/"],
-	["jsx-a11y/", "jsx_a11y/"]
-]
+/** A rule a configuration turns on where oxlint never runs it, and where. */
+export type SilentRule = Readonly<{ rule: string; place: Place }>
 
-/** A rule's name as oxlint's resolution spells it (RESOLVED_PREFIXES). */
-const resolvedName = (rule: string): string =>
-	Option.match(
-		Arr.findFirst(RESOLVED_PREFIXES, ([stated]) => Str.startsWith(stated)(rule)),
-		{
-			onNone: () => rule,
-			onSome: ([stated, resolved]) => `${resolved}${Str.slice(stated.length)(rule)}`
-		}
-	)
-
-/** The rules of `rules` it turns on, each as oxlint's resolution spells it. */
-const onIn = (rules: Readonly<Record<string, unknown>> | undefined): ReadonlyArray<string> =>
-	Arr.map(
-		Arr.filter(Record.toEntries(rules ?? {}), ([, entry]) => turnedOn(entry)),
-		([rule]) => resolvedName(rule)
-	)
-
-/** Every rule a configuration's value turns on: at its top, in its overrides and in each configuration it extends. */
-const statedOn = (stated: Stated): ReadonlyArray<string> => [
-	...onIn(stated.rules),
-	...Arr.flatMap(stated.overrides ?? [], (override) => onIn(override.rules)),
-	...Arr.flatMap(stated.extends ?? [], (extended) =>
-		typeof extended === "string" ? [] : statedOn(extended)
-	)
-]
-
-/** Whether a resolved rule entry holds its rule at error: oxlint prints `deny`, alone or before the rule's options. */
-const atError = (entry: unknown): boolean => {
-	const level = Arr.isArray(entry) ? entry[0] : entry
-	return level === "deny" || level === "error" || level === 2
-}
-
-/** What a configuration lacks of the core set: whether it loads no dev tools plugin, and each core rule it holds at
- * less than error, in the set's order; and each rule its value turns on that oxlint's resolution holds nowhere, in name
- * order. */
+/** What a configuration lacks of the core set: whether its top loads no dev tools plugin, each core rule its top holds
+ * at less than error, in the set's order, and each rule a scope turns on that oxlint's resolution of the scope does not
+ * hold, scope by scope, the top's first, in name order within each. */
 export type CoreFaults = Readonly<{
 	noPlugin: boolean
 	missing: ReadonlyArray<string>
-	silent: ReadonlyArray<string>
+	silent: ReadonlyArray<SilentRule>
 }>
+
+/** The rules `scope` states at warn or deny that oxlint's resolution of it does not hold, in name order, at `place`. */
+const silentIn = (scope: Scope, place: Place): ReadonlyArray<SilentRule> =>
+	Arr.map(
+		Arr.sort(
+			Arr.filterMap(Record.toEntries(scope.stated), ([rule, level]) =>
+				level !== "allow" && !Record.has(scope.resolved, rule)
+					? Result.succeed(rule)
+					: Result.failVoid
+			),
+			Order.String
+		),
+		(rule) => ({ rule, place })
+	)
 
 /** What a configuration lacks of `core` (CoreFaults). */
 export const coreFaults = (
@@ -199,16 +183,25 @@ export const coreFaults = (
 	core: ReadonlyArray<string>
 ): CoreFaults => ({
 	noPlugin: !configuration.loadsPlugin,
-	missing: Arr.filter(
-		core,
-		(rule) => !Record.get(configuration.rules, rule).pipe(Option.getOrUndefined, atError)
-	),
-	silent: configuration.silent
+	missing: Arr.filter(core, (rule) => configuration.top.resolved[rule] !== "deny"),
+	silent: [
+		...silentIn(configuration.top, { kind: "top" }),
+		...Arr.flatMap(configuration.overrides, (override, index) =>
+			silentIn(override, { kind: "override", index, files: override.files })
+		)
+	]
 })
+
+/** A silent rule as a finding names it: the rule, and at the configuration's top or in which override. */
+const silentText = ({ rule, place }: SilentRule): string =>
+	place.kind === "top"
+		? `${rule} at its top`
+		: `${rule} in its override ${place.index} (${Arr.join(place.files, ", ")})`
 
 /**
  * The findings of the repository's configurations against `core`: one for each configuration that loads no dev tools
- * plugin, and one for each that holds a core rule at less than error, naming every such rule (coreFaults).
+ * plugin, one for each that holds a core rule at less than error, naming every such rule, and one for each that turns on
+ * a rule where oxlint never runs it, naming every such rule and where (coreFaults).
  */
 export const coreLintFindings = (
 	configurations: ReadonlyArray<JudgedConfiguration>,
@@ -243,86 +236,191 @@ export const coreLintFindings = (
 				? [
 						{
 							...at,
-							message: `this oxlint configuration turns on ${silent.length} rules of built-in plugins it does not load, which oxlint never runs and never reports: ${Arr.join(silent, ", ")}.`,
+							message: `this oxlint configuration turns on ${silent.length} rules of built-in plugins where it does not load them, which oxlint never runs there and never reports, as oxlint resolves it: ${Arr.join(Arr.map(silent, silentText), ", ")}.`,
 							suggestion:
-								"Load each rule's plugin in the configuration's plugins (the preset loads the core part's, jsdoc and promise among them), or name no rule of a plugin the configuration does not load."
+								"Load each rule's plugin in the plugins of the scope that names it, or of the configuration's top (the preset loads the core part's, jsdoc and promise among them), or name no rule of a plugin its scope does not load."
 						}
 					]
 				: [])
 		]
 	})
 
+/** The dev tools' plugin module, by its real path, which a configuration's plugin is compared with; a toolchain whose
+ * plugin module is not there fails the gate. */
+export const devToolsPlugin = Effect.gen(function* () {
+	const fs = yield* FileSystem.FileSystem
+	return yield* fs
+		.realPath(PLUGIN_MODULE)
+		.pipe(
+			Effect.mapError(
+				failureFrom(`the dev tools' plugin module ${PLUGIN_MODULE} is not there to compare with`)
+			)
+		)
+})
+
+/** The file a plugin entry of the configuration `file` names (pluginFileOf), or the failure that names the entry. */
+const pluginEntryFile = (file: string, entry: typeof PluginEntry.Type) =>
+	Effect.try({
+		try: () => pluginFileOf(file, specifierOf(entry)),
+		catch: failureFrom(`${specifierOf(entry)}, a JavaScript plugin ${file} loads, names no file`)
+	})
+
 /**
- * A configuration judged as oxlint resolves it: `oxlint -c <file> --print-config` run at the repository's root, and
- * whether one of the JavaScript plugins it loads, a path absolute or relative to the configuration's directory, is the
- * dev tools' plugin module, by the file both name. A configuration oxlint cannot resolve fails the gate.
+ * The files of the JavaScript plugins a JSON configuration's top loads: its own, each read from its file, and those of
+ * every JSON configuration it extends, each read from that configuration's, as oxlint reads them. Read once oxlint has
+ * resolved the configuration, so the extends it follows hold no cycle, which oxlint refuses.
+ */
+const jsonPluginFiles = (
+	file: string
+): Effect.Effect<ReadonlyArray<string>, DevtoolFailure, FileSystem.FileSystem | Path.Path> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const path = yield* Path.Path
+		const text = yield* fs
+			.readFileString(file)
+			.pipe(Effect.mapError(failureFrom(`${file} could not be read`)))
+		const value = yield* jsoncValueOf(file, text)
+		const stated = yield* Schema.decodeUnknownEffect(JsonPlugins)(value).pipe(
+			Effect.mapError(failureFrom(`${file} is not a JSON configuration the gate reads`))
+		)
+		const own = yield* Effect.forEach(stated.jsPlugins ?? [], (entry) =>
+			pluginEntryFile(file, entry)
+		)
+		const extended = yield* Effect.forEach(stated.extends, (extended) =>
+			jsonPluginFiles(path.resolve(path.dirname(file), extended))
+		)
+		return [...own, ...Arr.flatten(extended)]
+	})
+
+/** A file's URL, as a module imports it: it holds no quote, backslash or line break, each percent-encoded. */
+const urlOf = (file: string) =>
+	Effect.gen(function* () {
+		const path = yield* Path.Path
+		const url = yield* path
+			.toFileUrl(file)
+			.pipe(Effect.mapError(failureFrom(`${file} has no file URL`)))
+		return url.href
+	})
+
+/** A JSON value's text. */
+const JsonText = Schema.fromJsonString(Schema.Unknown)
+
+/**
+ * The text of a stated configuration (core-lint-stated.ts): for a JSON configuration, a JSON one that extends it by its
+ * path; for a module, a module whose default export is statedConfiguration over the module's, read from its file.
+ */
+const statedTextOf = (configuration: LintConfiguration, file: string) =>
+	Effect.gen(function* () {
+		if (configuration.kind === "json") {
+			return yield* Schema.encodeEffect(JsonText)({ extends: [file], ...STATED }).pipe(
+				Effect.mapError(failureFrom(`the stated configuration of ${file} has no JSON text`))
+			)
+		}
+		const module = yield* urlOf(file)
+		const stated = yield* urlOf(STATED_MODULE)
+		return Arr.join(
+			[
+				`import configuration from "${module}"`,
+				`import { statedConfiguration } from "${stated}"`,
+				`export default statedConfiguration(configuration, "${module}")`
+			],
+			"\n"
+		)
+	})
+
+/** A stated configuration (statedTextOf), written in `directory`: its file. */
+const statedFileOf = (configuration: LintConfiguration, file: string, directory: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const path = yield* Path.Path
+		const stated = path.join(
+			directory,
+			configuration.kind === "json" ? "stated.json" : "stated.mjs"
+		)
+		const text = yield* statedTextOf(configuration, file)
+		yield* fs
+			.writeFileString(stated, text)
+			.pipe(
+				Effect.mapError(failureFrom(`the stated configuration of ${file} could not be written`))
+			)
+		return stated
+	})
+
+/** `file`, an oxlint configuration, as oxlint resolves it (`--print-config`, run at the repository's root). */
+const resolutionOf = (root: string, file: string, of: string) =>
+	Effect.gen(function* () {
+		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const printed = yield* spawner
+			.string(
+				ChildProcess.make("oxlint", ["-c", file, "--print-config"], { cwd: root, stderr: "ignore" })
+			)
+			.pipe(Effect.mapError(failureFrom(`oxlint could not resolve ${of}`)))
+		return yield* Schema.decodeEffect(Resolution)(printed).pipe(
+			Effect.mapError(
+				failureFrom(`oxlint's resolution of ${of} is not the configuration the gate reads`)
+			)
+		)
+	})
+
+/**
+ * A configuration judged as oxlint resolves it and as it states itself (JudgedConfiguration): oxlint resolves both, the
+ * configuration and its stated configuration, at once; whether one of the JavaScript plugins its top loads is the dev
+ * tools' plugin (`plugin`, devToolsPlugin) by the file both name, each read as oxlint reads it (pluginFileOf), from the
+ * configuration that names it. A configuration oxlint cannot resolve, a plugin entry that names no file, and two
+ * resolutions that do not list the same overrides each fail the gate.
  */
 export const judgedConfiguration = (
 	root: string,
-	file: string
+	configuration: LintConfiguration,
+	plugin: string
 ): Effect.Effect<
 	JudgedConfiguration,
 	DevtoolFailure,
 	ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > =>
-	Effect.gen(function* () {
-		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-		const fs = yield* FileSystem.FileSystem
-		const path = yield* Path.Path
-		const absolute = path.resolve(root, file)
-		const printed = yield* spawner
-			.string(
-				ChildProcess.make("oxlint", ["-c", absolute, "--print-config"], {
-					cwd: root,
-					stderr: "ignore"
+	Effect.scoped(
+		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
+			const path = yield* Path.Path
+			const file = path.resolve(root, configuration.file)
+			const directory = yield* fs
+				.makeTempDirectoryScoped({ prefix: "core-lint-" })
+				.pipe(Effect.mapError(failureFrom(`no directory could be made to state ${file} in`)))
+			const statedFile = yield* statedFileOf(configuration, file, directory)
+			const [resolved, stated] = yield* Effect.all(
+				[resolutionOf(root, file, file), resolutionOf(root, statedFile, `the stated ${file}`)],
+				{ concurrency: 2 }
+			)
+			if (resolved.overrides.length !== stated.overrides.length) {
+				return yield* DevtoolFailure.make({
+					detail: `oxlint resolves ${file} to ${resolved.overrides.length} overrides and its stated configuration to ${stated.overrides.length}`
 				})
+			}
+			const pluginFiles =
+				configuration.kind === "json"
+					? yield* jsonPluginFiles(file)
+					: yield* Effect.forEach(resolved.jsPlugins ?? [], (entry) => pluginEntryFile(file, entry))
+			const loaded = yield* Effect.forEach(pluginFiles, (pluginFile) =>
+				fs
+					.realPath(pluginFile)
+					.pipe(Effect.mapError(failureFrom(`${pluginFile}, a plugin ${file} loads, is not there`)))
 			)
-			.pipe(Effect.mapError(failureFrom(`oxlint could not resolve ${file}`)))
-		const resolved = yield* Schema.decodeEffect(Resolved)(printed).pipe(
-			Effect.mapError(
-				failureFrom(`oxlint's resolution of ${file} is not the configuration the gate reads`)
-			)
-		)
-		const realOf = (target: string) =>
-			fs.realPath(target).pipe(Effect.option, Effect.map(Option.getOrUndefined))
-		const plugin = yield* realOf(PLUGIN_MODULE)
-		const loaded = yield* Effect.forEach(
-			Arr.map(resolved.jsPlugins ?? [], specifierOf),
-			(specifier) =>
-				path.isAbsolute(specifier) || Str.startsWith(".")(specifier)
-					? realOf(path.resolve(path.dirname(absolute), specifier))
-					: Effect.undefined
-		)
-		const statedText = yield* spawner
-			.string(
-				ChildProcess.make(
-					process.execPath,
-					["--input-type=module", "-e", STATED_PRINTER, absolute],
-					{
-						cwd: root,
-						stderr: "ignore"
-					}
+			return {
+				file,
+				loadsPlugin: Arr.contains(loaded, plugin),
+				top: { resolved: scopeRulesOf(resolved.rules), stated: scopeRulesOf(stated.rules) },
+				overrides: Arr.zipWith(
+					resolved.overrides,
+					stated.overrides,
+					(override, statedOverride) => ({
+						files: override.files,
+						resolved: scopeRulesOf(override.rules),
+						stated: scopeRulesOf(statedOverride.rules)
+					})
 				)
-			)
-			.pipe(Effect.mapError(failureFrom(`node could not read the value of ${file}`)))
-		const stated = yield* Schema.decodeEffect(StatedText)(statedText).pipe(
-			Effect.mapError(failureFrom(`the value of ${file} is not a configuration the gate reads`))
-		)
-		const resolvedRules = [
-			...Record.keys(resolved.rules ?? {}),
-			...Arr.flatMap(resolved.overrides ?? [], (override) => Record.keys(override.rules ?? {}))
-		]
-		const silent = Arr.sort(
-			Arr.dedupe(Arr.filter(statedOn(stated), (rule) => !Arr.contains(resolvedRules, rule))),
-			Order.String
-		)
-		return {
-			file: absolute,
-			loadsPlugin: plugin !== undefined && Arr.contains(loaded, plugin),
-			rules: resolved.rules ?? {},
-			silent
-		}
-	})
+			}
+		})
+	)
 
 /**
  * The repository's oxlint configurations: each tracked file oxlint reads as one (`files`, repository-relative), and each
@@ -343,29 +441,27 @@ const configurationsOf = (
 				Effect.mapBoth({
 					onFailure: failureFrom(`${directory} could not be read`),
 					onSuccess: (names) =>
-						Arr.map(Arr.filter(names, isLintConfiguration), (name) =>
-							path.relative(root, path.join(directory, name))
-						)
+						Arr.map(names, (name) => path.relative(root, path.join(directory, name)))
 				})
 			)
 		)
-		return Arr.dedupe([...Arr.filter(files, isLintConfiguration), ...Arr.flatten(own)])
+		return Arr.getSomes(Arr.map(Arr.dedupe([...files, ...Arr.flatten(own)]), lintConfigurationOf))
 	})
 
-/** The core-lint findings of the repository's configurations (configurationsOf). */
+/** The core-lint findings of the repository's configurations (configurationsOf), each judged against the dev tools'
+ * plugin, resolved once. */
 export const repositoryCoreLintFindings = (
 	root: string,
 	files: ReadonlyArray<string>,
 	packages: ReadonlyArray<string>
 ) =>
 	Effect.gen(function* () {
+		const plugin = yield* devToolsPlugin
 		const configurations = yield* configurationsOf(root, files, packages)
 		const judged = yield* Effect.forEach(
 			configurations,
-			(file) => judgedConfiguration(root, file),
-			{
-				concurrency: "unbounded"
-			}
+			(configuration) => judgedConfiguration(root, configuration, plugin),
+			{ concurrency: "unbounded" }
 		)
 		return coreLintFindings(judged, CORE_RULES)
 	})

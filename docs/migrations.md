@@ -2,6 +2,32 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: core-lint reads what a configuration states as oxlint reads it, scope by scope (2026-12-08)
+
+The workspace gate's core-lint rule found a rule a configuration turns on but never runs by reading the configuration
+itself: a JSON one with `JSON.parse`, so an `.oxlintrc.jsonc` with a comment failed the gate; a module's value in a
+node process of its own, skipping every configuration it extends by a path; the extended rules and the child's unioned,
+so a rule the child turns off still counted as on, and `allow`, oxlint's own off, counted as on too; every scope's
+resolution pooled, so a rule turned on at the top, where its plugin was not loaded, passed because an override loaded
+it; the rule names mapped through a short table of three prefixes; and a plugin loaded by a package's name was taken
+for no plugin. Now oxlint reads both sides: the configuration as it is, and the configuration with every built-in plugin
+loaded and every category off, which holds exactly the rules each scope names, under oxlint's names. The two are
+compared scope by scope (the top, then each override), and a plugin entry is resolved from the configuration that
+names it, as Node resolves a package. The dev tools' plugin module is resolved once and fails the gate when it is not
+there.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Nothing to change for a preset-built configuration**: a configuration the preset's standard builds draws no new
+   finding (grizzle's, metis's and qti-pie's oxlint.config.ts and oxlint.ast.config.ts, judged by the new rule at
+   their current pins, draw none).
+2. **A rule turned on at the top runs at the top**: a configuration of your own that turns on, at its top, a rule
+   whose plugin only an override loads now draws core-lint ("... at its top"). Load the plugin at the top, or name
+   the rule only in the override. A finding now names each silent rule's place: "at its top", or "in its override
+   <n> (<files>)", where n counts oxlint's resolution's overrides from 0, an extended configuration's first.
+3. **Nothing to do for JSON with comments, `allow` or a plugin named by its package**: each is read as oxlint reads
+   it now, and each only removes findings.
+
 ## Consumer migration: every side-effect-free listing names a file of the repository's own (2026-12-09)
 
 side-effect-free checks the claims its options list for a module in that module's file alone, so a listing at a path

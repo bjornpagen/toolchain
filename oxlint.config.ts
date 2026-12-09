@@ -94,6 +94,15 @@ export default defineConfig(
 				})
 			},
 			{
+				files: ["packages/devtools/src/workspace/core-lint-stated.ts"],
+				rules: active({
+					/** The core lint set's one reading of a JavaScript plugin's specifier as oxlint reads it, from the
+					 * configuration that names it, whose path it learns only at run time (neon tc-gate1.3 #5, lane
+					 * N-TC-WORKSPACE, 2026-12-08). */
+					"devtools/no-dynamic-imports": "off"
+				})
+			},
+			{
 				files: ["packages/testing/src/oxlint/rules.test.ts"],
 				rules: active({
 					/** The rule's kills quote the phrases it refuses, to find them in its module. */
