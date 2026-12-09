@@ -11,7 +11,10 @@ import {
 import { ancestorsOf } from "#oxlint/syntax.ts"
 
 /** A parameter's property a proven function calls: a callback, which its callers pass there. */
-const Invoked = Schema.Struct({ parameter: Schema.Int, property: Schema.String })
+const Invoked = Schema.Struct({
+	parameter: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+	property: Schema.String
+})
 
 type Invoked = typeof Invoked.Type
 
@@ -28,11 +31,14 @@ const Proven = Schema.Struct({
 
 type Proven = typeof Proven.Type
 
+/** What a proven function's proof says of it, a marked function of this module's or a listed one's alike. */
+type FunctionProof = Readonly<{ returns: Proven["returns"]; invokes: ReadonlyArray<Invoked> }>
+
 /**
  * A module whose proven functions and constants other modules read: its file from the repository root, the specifiers
  * other files import it by, its proven functions, and its proven constants (module-level consts whose value is a
- * primitive, a frozen literal or a proven call's result). The module's own file checks every claim listed for it, so
- * the list proves nothing its module does not.
+ * primitive, a frozen literal or a proven call's result), each by the name the module exports it as. The module's own
+ * file checks every claim listed for it, so the list proves nothing its module does not.
  */
 const Module = Schema.Struct({
 	file: Schema.String,
@@ -90,15 +96,35 @@ export const MATH_FUNCTIONS: ReadonlyArray<string> = [
 ]
 
 /**
- * The calls of the language's own objects a proven function may make, by object and property: each computes its
- * result from its arguments and calls none of them. Object.freeze changes its argument, so it is proven only on a
- * literal the call itself builds.
+ * What a call of the language's own proves: it computes a primitive from its arguments and calls none of them
+ * (`primitive`), or it freezes its argument, which it changes, so it is proven only on a literal the call itself builds
+ * (`freezeLiteral`).
  */
-export const BUILTIN_CALLS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-	["Object", ["freeze", "is"]],
-	["Number", ["isFinite", "isInteger", "isNaN", "isSafeInteger"]],
-	["Array", ["isArray"]],
-	["Math", MATH_FUNCTIONS]
+type BuiltinRule = "primitive" | "freezeLiteral"
+
+/** The calls of the language's own objects a proven function may make, by object and property, each with its rule. */
+export const BUILTIN_CALLS: ReadonlyMap<string, ReadonlyMap<string, BuiltinRule>> = new Map([
+	[
+		"Object",
+		new Map<string, BuiltinRule>([
+			["freeze", "freezeLiteral"],
+			["is", "primitive"]
+		])
+	],
+	[
+		"Number",
+		new Map<string, BuiltinRule>(
+			Arr.map(
+				["isFinite", "isInteger", "isNaN", "isSafeInteger"],
+				(name) => [name, "primitive"] as const
+			)
+		)
+	],
+	["Array", new Map<string, BuiltinRule>([["isArray", "primitive"]])],
+	[
+		"Math",
+		new Map<string, BuiltinRule>(Arr.map(MATH_FUNCTIONS, (name) => [name, "primitive"] as const))
+	]
 ])
 
 /** The language's conversions a proven function may call by name: each answers a primitive of its argument. */
@@ -133,68 +159,87 @@ export const FORBIDDEN: ReadonlyMap<string, string> = new Map([
 	["WithStatement", "holds a with statement"]
 ])
 
-/** The keys under which a node holds types alone, which run nothing. */
+/** What a forbidden node does: its type's (FORBIDDEN), an asynchronous iteration's, or a disposable binding's. */
+const forbiddenOf = (node: AnyNode): Option.Option<string> => {
+	if (node.type === "ForOfStatement" && node.await) {
+		return Option.some(
+			"iterates with `for await`, which runs whatever its iterator's promises schedule"
+		)
+	}
+	if (
+		node.type === "VariableDeclaration" &&
+		(node.kind === "using" || node.kind === "await using")
+	) {
+		return Option.some("declares a disposable binding, whose disposal runs the value's own code")
+	}
+	return Option.fromUndefinedOr(FORBIDDEN.get(node.type))
+}
+
+/**
+ * The keys under which a node holds types alone, which run nothing: an annotation, type arguments and parameters, a
+ * return type, and a class's implemented interfaces and its superclass's type arguments.
+ */
 const TYPE_KEYS: ReadonlyArray<string> = [
 	"typeAnnotation",
 	"typeArguments",
 	"typeParameters",
-	"returnType"
+	"returnType",
+	"implements",
+	"superTypeArguments"
 ]
 
-/** The TypeScript nodes that hold values, among the TS nodes, every other of which is a type. */
-const VALUE_TS_NODES: ReadonlyArray<string> = [
-	"TSAsExpression",
-	"TSSatisfiesExpression",
-	"TSNonNullExpression",
-	"TSInstantiationExpression",
-	"TSParameterProperty",
-	"TSEnumDeclaration",
-	"TSEnumBody",
-	"TSEnumMember",
-	"TSModuleDeclaration",
-	"TSModuleBlock",
-	"TSExportAssignment"
+/** The declarations that declare types alone, every child of which is a type: they run nothing. */
+const TYPE_DECLARATIONS: ReadonlyArray<string> = [
+	"TSTypeAliasDeclaration",
+	"TSInterfaceDeclaration",
+	"TSDeclareFunction",
+	"TSEmptyBodyFunctionExpression"
 ]
 
 /**
- * A function the rule proves: an arrow, or a function declaration or expression, whose node type is one with the
- * bodiless declarations TypeScript adds, which isFunction leaves out.
+ * A function's syntax as the parser types it: a declaration or expression, its type one with the bodiless declarations
+ * TypeScript adds.
  */
+type FunctionSyntax = Extract<
+	AnyNode,
+	{
+		type:
+			| "FunctionDeclaration"
+			| "FunctionExpression"
+			| "TSDeclareFunction"
+			| "TSEmptyBodyFunctionExpression"
+	}
+>
+
+/** A function this rule proves: an arrow, or a function declaration or expression with a body. */
 type FunctionNode =
 	| NodeOf<"ArrowFunctionExpression">
-	| Extract<
-			AnyNode,
-			{
-				type:
-					| "FunctionDeclaration"
-					| "FunctionExpression"
-					| "TSDeclareFunction"
-					| "TSEmptyBodyFunctionExpression"
-			}
-	  >
+	| (FunctionSyntax &
+			Readonly<{
+				type: "FunctionDeclaration" | "FunctionExpression"
+				body: NonNullable<FunctionSyntax["body"]>
+			}>)
 
 type Scope = ReturnType<Context["sourceCode"]["getScope"]>
 
 type Variable = Scope["variables"][number]
 
-/** A marked function of this file: its node, whether it returns function literals alone, and its binding's name. */
-type Marked = Readonly<{
-	node: FunctionNode
-	returnsFunctions: boolean
-	variable: Option.Option<Variable>
-}>
-
 const isFunction = (node: AnyNode): node is FunctionNode =>
 	node.type === "ArrowFunctionExpression" ||
-	node.type === "FunctionExpression" ||
-	node.type === "FunctionDeclaration"
+	((node.type === "FunctionExpression" || node.type === "FunctionDeclaration") &&
+		node.body !== null)
 
 /** A value as an AST node: an object carrying its type. */
 const isNode = (value: unknown): value is AnyNode =>
 	typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
 
-const isTypeNode = (node: AnyNode): boolean =>
-	Str.startsWith("TS")(node.type) && !Arr.contains(VALUE_TS_NODES, node.type)
+/** Whether `parent` holds `child` as a type: under one of TYPE_KEYS, or as a part of a type's declaration. */
+const isTypeEdge = (parent: AnyNode, child: AnyNode): boolean =>
+	Arr.contains(TYPE_DECLARATIONS, parent.type) ||
+	Arr.some(TYPE_KEYS, (key) => {
+		const value: unknown = Reflect.get(parent, key)
+		return value === child || (Arr.isArray(value) && Arr.contains(value, child))
+	})
 
 /** The nodes `node` holds that run, in source order: every child but the types it holds. */
 const childrenOf = (context: Context, node: AnyNode): ReadonlyArray<AnyNode> => {
@@ -212,8 +257,8 @@ const childrenOf = (context: Context, node: AnyNode): ReadonlyArray<AnyNode> => 
 }
 
 /**
- * Every node under `root` that runs, nested functions' included, stopping at a node `stop` takes: the TS types never,
- * and whatever else the caller stops at.
+ * Every node under `root` that runs, nested functions' included, stopping at a node `stop` takes: a type's
+ * declaration never runs, and whatever else the caller stops at.
  */
 const nodesUnder = (
 	context: Context,
@@ -223,7 +268,7 @@ const nodesUnder = (
 	const found: Array<AnyNode> = []
 	const pending: Array<AnyNode> = [...childrenOf(context, root)]
 	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-		if (!isTypeNode(next) && !stop(next)) {
+		if (!Arr.contains(TYPE_DECLARATIONS, next.type) && !stop(next)) {
 			found.push(next)
 			for (const child of childrenOf(context, next)) {
 				pending.push(child)
@@ -233,14 +278,20 @@ const nodesUnder = (
 	return found
 }
 
-/** Whether an identifier stands in a type within `root`: a type reference or a typeof query. */
-const isTypePosition = (identifier: AnyNode, root: AnyNode): boolean =>
-	Arr.some(
-		Arr.takeWhile(ancestorsOf(identifier), (ancestor) => ancestor !== root),
-		isTypeNode
-	)
+/** Whether an identifier stands in a type within `root`: some edge between it and `root` holds a type. */
+const isTypePosition = (identifier: AnyNode, root: AnyNode): boolean => {
+	for (let node = identifier; node !== root; node = node.parent) {
+		if (node.parent === null) {
+			return false
+		}
+		if (isTypeEdge(node.parent, node)) {
+			return true
+		}
+	}
+	return false
+}
 
-/** Whether `scope` lies within the function `root`: the function's own scope, or one nested in it. */
+/** Whether `scope` lies within the function `root`: the function's own scope, its name's, or one nested in it. */
 const isWithin = (scope: Scope, root: FunctionNode): boolean => {
 	for (let current: Scope | null = scope; current !== null; current = current.upper) {
 		if (current.block === root) {
@@ -253,6 +304,14 @@ const isWithin = (scope: Scope, root: FunctionNode): boolean => {
 /** A global the environment declares, which no file of the program does: the language's and the runtime's own. */
 const isGlobal = (variable: Variable): boolean =>
 	variable.scope.type === "global" && !Arr.isArrayNonEmpty(variable.defs)
+
+/** A binding's writes past its declaration: a function declaration, a parameter or a const's name assigned again. */
+const writesOf = (variable: Variable): ReadonlyArray<Variable["references"][number]> =>
+	Arr.filter(variable.references, (reference) => reference.isWrite() && !reference.init)
+
+/** Whether a binding is ever assigned past its declaration. */
+const isReassigned = (variable: Variable): boolean =>
+	Arr.isReadonlyArrayNonEmpty(writesOf(variable))
 
 /** The variable an identifier names where it stands: the nearest scope's of its name; none for a global. */
 const resolve = (context: Context, identifier: NodeOf<"Identifier">): Option.Option<Variable> => {
@@ -269,12 +328,19 @@ const resolve = (context: Context, identifier: NodeOf<"Identifier">): Option.Opt
 	return Option.none()
 }
 
-/** The one function a declaration declares: a function declaration, or a declaration of one binding to one. */
+/** The one function a declaration declares: a function declaration, or a const declaration of one binding to one. */
 const declaredFunction = (node: AnyNode | null): Option.Option<FunctionNode> => {
-	if (node?.type === "FunctionDeclaration") {
-		return Option.some(node)
+	if (node === null) {
+		return Option.none()
 	}
-	if (node?.type !== "VariableDeclaration" || node.declarations.length !== 1) {
+	if (node.type === "FunctionDeclaration") {
+		return isFunction(node) ? Option.some(node) : Option.none()
+	}
+	if (
+		node.type !== "VariableDeclaration" ||
+		node.kind !== "const" ||
+		node.declarations.length !== 1
+	) {
 		return Option.none()
 	}
 	const init = node.declarations[0]?.init
@@ -293,45 +359,125 @@ const markedFunctionAt = (context: Context, comment: Comment): Option.Option<Fun
 	}
 	const starting = Arr.takeWhile([node, ...ancestorsOf(node)], (each) => each.start === next.start)
 	return Arr.findFirst(starting, (each): Option.Option<FunctionNode> => {
-		if (isFunction(each)) {
-			return Option.some(each)
-		}
-		return declaredFunction(each.type === "ExportNamedDeclaration" ? each.declaration : each)
+		const declared =
+			each.type === "ExportNamedDeclaration" || each.type === "ExportDefaultDeclaration"
+				? each.declaration
+				: each
+		return declared !== null && isFunction(declared)
+			? Option.some(declared)
+			: declaredFunction(declared)
 	})
 }
 
 /** A marked function's binding: a function declaration's own, or the const declarator it initializes. */
-const bindingOf = (context: Context, node: FunctionNode): Option.Option<Variable> => {
+const declaredBindingOf = (context: Context, node: FunctionNode): Option.Option<Variable> => {
 	const named = node.type === "FunctionDeclaration" ? node : node.parent
-	const constant =
+	const id =
 		named.type === "FunctionDeclaration" ||
 		(named.type === "VariableDeclarator" &&
 			named.parent.type === "VariableDeclaration" &&
 			named.parent.kind === "const")
-	return constant ? Arr.head(context.sourceCode.getDeclaredVariables(named)) : Option.none()
+			? named.id
+			: null
+	return id?.type === "Identifier"
+		? Arr.findFirst(context.sourceCode.getDeclaredVariables(named), (variable) =>
+				Arr.some(variable.identifiers, (identifier) => identifier === id)
+			)
+		: Option.none()
 }
 
-/** Whether every value a function returns is a function literal, so calling what it returns calls a proven body. */
+/** An expression its type assertions and parentheses wrap, unwrapped: `x as T`, `<T>x`, `x!`, `f<T>` hold x's value. */
+const unwrapped = (node: AnyNode): AnyNode =>
+	node.type === "TSAsExpression" ||
+	node.type === "TSSatisfiesExpression" ||
+	node.type === "TSNonNullExpression" ||
+	node.type === "TSTypeAssertion" ||
+	node.type === "TSInstantiationExpression" ||
+	node.type === "ParenthesizedExpression"
+		? unwrapped(node.expression)
+		: node
+
+/** The outermost expression that wraps `node` in type assertions and parentheses alone, whose value is node's. */
+const wrapperOf = (node: AnyNode): AnyNode =>
+	node.parent !== null && unwrapped(node.parent) === unwrapped(node) ? wrapperOf(node.parent) : node
+
+/** Whether a returned value is a function literal, through its type assertions. */
+const isReturnedFunction = (node: AnyNode): boolean => isFunction(unwrapped(node))
+
+/** The unlabeled breaks a switch's cases hold, outside its nested loops, switches and functions. */
+const breaksOut = (context: Context, node: NodeOf<"SwitchStatement">): boolean =>
+	Arr.some(
+		nodesUnder(
+			context,
+			node,
+			(each) =>
+				isFunction(each) ||
+				each.type === "SwitchStatement" ||
+				each.type === "ForStatement" ||
+				each.type === "ForInStatement" ||
+				each.type === "ForOfStatement" ||
+				each.type === "WhileStatement" ||
+				each.type === "DoWhileStatement"
+		),
+		(each) => each.type === "BreakStatement" && each.label === null
+	)
+
+/**
+ * Whether a statement returns on every path through it: a return; a block whose last statement does; an `if` both of
+ * whose branches do; a switch with a default case whose every case, but those falling through, ends in one, and no
+ * break out of it. Any other statement may complete.
+ */
+const alwaysReturns = (context: Context, statement: AnyNode): boolean => {
+	if (statement.type === "ReturnStatement") {
+		return true
+	}
+	if (statement.type === "BlockStatement") {
+		return Option.exists(Arr.last(statement.body), (last) => alwaysReturns(context, last))
+	}
+	if (statement.type === "IfStatement") {
+		return (
+			statement.alternate !== null &&
+			alwaysReturns(context, statement.consequent) &&
+			alwaysReturns(context, statement.alternate)
+		)
+	}
+	return (
+		statement.type === "SwitchStatement" &&
+		Arr.some(statement.cases, (each) => each.test === null) &&
+		Option.exists(Arr.last(statement.cases), (last) => Arr.isArrayNonEmpty(last.consequent)) &&
+		Arr.every(
+			statement.cases,
+			(each) =>
+				!Arr.isArrayNonEmpty(each.consequent) ||
+				Option.exists(Arr.last(each.consequent), (last) => alwaysReturns(context, last))
+		) &&
+		!breaksOut(context, statement)
+	)
+}
+
+/**
+ * Whether every value a function returns is a function literal, so calling what it returns calls a proven body: its
+ * expression body is one, or its block returns on every path and every return of it returns one.
+ */
 const returnsFunctions = (context: Context, node: FunctionNode): boolean => {
 	const body = node.body
-	if (body === null) {
-		return false
-	}
 	if (body.type !== "BlockStatement") {
-		return isFunction(body)
+		return isReturnedFunction(body)
 	}
-	const returns = Arr.filter(
-		nodesUnder(context, body, isFunction),
-		(each): each is NodeOf<"ReturnStatement"> => each.type === "ReturnStatement"
-	)
 	return (
-		Arr.isArrayNonEmpty(returns) &&
-		Arr.every(returns, (each) => each.argument !== null && isFunction(each.argument))
+		alwaysReturns(context, body) &&
+		Arr.every(
+			nodesUnder(context, body, isFunction),
+			(each) =>
+				each.type !== "ReturnStatement" ||
+				(each.argument !== null && isReturnedFunction(each.argument))
+		)
 	)
 }
 
 /** The members a pattern assigns: each property or element target, at any depth, of an assignment's left side. */
-const memberTargets = (context: Context, pattern: AnyNode): ReadonlyArray<AnyNode> => {
+const memberTargets = (context: Context, target: AnyNode): ReadonlyArray<AnyNode> => {
+	const pattern = unwrapped(target)
 	if (pattern.type === "MemberExpression") {
 		return [pattern]
 	}
@@ -346,36 +492,252 @@ const memberTargets = (context: Context, pattern: AnyNode): ReadonlyArray<AnyNod
 	return pattern.type === "RestElement" ? memberTargets(context, pattern.argument) : []
 }
 
-/** An expression its type assertions wrap, unwrapped: `x as T`, `x satisfies T` and `x!` hold x's value. */
-const unwrapped = (node: AnyNode): AnyNode =>
-	node.type === "TSAsExpression" ||
-	node.type === "TSSatisfiesExpression" ||
-	node.type === "TSNonNullExpression"
-		? unwrapped(node.expression)
-		: node
+/** A property's name as written: an identifier or a string, never a computed key. */
+const propertyNameOf = (property: NodeOf<"Property">): Option.Option<string> => {
+	if (property.computed) {
+		return Option.none()
+	}
+	if (property.key.type === "Identifier") {
+		return Option.some(property.key.name)
+	}
+	return property.key.type === "Literal" && typeof property.key.value === "string"
+		? Option.some(property.key.value)
+		: Option.none()
+}
 
-/** A conversion of the language's own called by name (CALLABLE_GLOBALS), a global no file declares. */
-const isConversionCall = (context: Context, node: AnyNode): boolean =>
-	node.type === "CallExpression" &&
-	node.callee.type === "Identifier" &&
-	Arr.contains(CALLABLE_GLOBALS, node.callee.name) &&
-	Option.isNone(resolve(context, node.callee))
+/** A name a module exports or imports, as written: an identifier or a string. */
+const exportNameOf = (name: NodeOf<"ExportSpecifier">["exported"]): string =>
+	name.type === "Literal" ? name.value : name.name
 
-/** A call of one of Math's functions (MATH_FUNCTIONS), Math a global no file declares. */
-const isMathCall = (context: Context, node: AnyNode): boolean =>
-	node.type === "CallExpression" &&
-	node.callee.type === "MemberExpression" &&
-	!node.callee.computed &&
-	node.callee.object.type === "Identifier" &&
-	node.callee.object.name === "Math" &&
-	Option.isNone(resolve(context, node.callee.object)) &&
-	node.callee.property.type === "Identifier" &&
-	Arr.contains(MATH_FUNCTIONS, node.callee.property.name)
+/** Why a call site's argument holds no callback this rule can read at its property. */
+type CallbackLookupError =
+	| "notObjectLiteral"
+	| "dynamicOrSpread"
+	| "missing"
+	| "duplicate"
+	| "notInitProperty"
+
+const CALLBACK_LOOKUP_ERRORS: { readonly [E in CallbackLookupError]: string } = {
+	notObjectLiteral: "as no object literal this rule can read",
+	dynamicOrSpread: "in an object literal with a spread or a computed key, which may replace it",
+	missing: "in an object literal that holds no such property",
+	duplicate: "in an object literal that holds the property more than once",
+	notInitProperty: "as a getter, a setter or a method, which is no value the callee calls"
+}
+
+/** What a call site's argument holds where its callee calls a callback: the object literal's one property there. */
+const callbackAt = (
+	argument: AnyNode | undefined,
+	property: string
+): Result.Result<AnyNode, CallbackLookupError> => {
+	const value = argument === undefined ? argument : unwrapped(argument)
+	if (value?.type !== "ObjectExpression") {
+		return Result.fail("notObjectLiteral")
+	}
+	const matches: Array<NodeOf<"Property">> = []
+	for (const entry of value.properties) {
+		if (entry.type === "SpreadElement" || entry.computed) {
+			return Result.fail("dynamicOrSpread")
+		}
+		if (Option.contains(propertyNameOf(entry), property)) {
+			matches.push(entry)
+		}
+	}
+	const [only, ...rest] = matches
+	if (only === undefined) {
+		return Result.fail("missing")
+	}
+	if (Arr.isArrayNonEmpty(rest)) {
+		return Result.fail("duplicate")
+	}
+	return only.kind === "init" && !only.method
+		? Result.succeed(unwrapped(only.value))
+		: Result.fail("notInitProperty")
+}
+
+/** What an import binding names: a module's export by its name (`default` for a default import), or its namespace. */
+type Imported =
+	| Readonly<{ kind: "named"; specifier: string; name: string }>
+	| Readonly<{ kind: "namespace"; specifier: string }>
+
+const importOf = (variable: Variable): Option.Option<Imported> =>
+	Arr.findFirst(variable.defs, (def): Option.Option<Imported> => {
+		if (def.type !== "ImportBinding" || def.parent?.type !== "ImportDeclaration") {
+			return Option.none()
+		}
+		const specifier = def.parent.source.value
+		if (def.node.type === "ImportSpecifier") {
+			return Option.some({ kind: "named", specifier, name: exportNameOf(def.node.imported) })
+		}
+		if (def.node.type === "ImportDefaultSpecifier") {
+			return Option.some({ kind: "named", specifier, name: "default" })
+		}
+		return def.node.type === "ImportNamespaceSpecifier"
+			? Option.some({ kind: "namespace", specifier })
+			: Option.none()
+	})
+
+/** What the options prove of the modules a specifier imports: their functions and constants, by exported name. */
+type Listing = Readonly<{
+	functions: ReadonlyMap<string, FunctionProof>
+	constants: ReadonlySet<string>
+}>
+
+/** A namespace import's member as a read names it: the member expression, its name, and the listing of its module. */
+type NamespaceMember = Readonly<{ member: AnyNode; name: string; listing: Listing }>
+
+/** The options' modules by each specifier that imports them, read once. */
+const listingsOf = (modules: ReadonlyArray<Module>): ReadonlyMap<string, Listing> =>
+	new Map(
+		Arr.map(Arr.dedupe(Arr.flatMap(modules, (module) => module.specifiers)), (specifier) => {
+			const listed = Arr.filter(modules, (module) => Arr.contains(module.specifiers, specifier))
+			return [
+				specifier,
+				{
+					functions: new Map(
+						Arr.flatMap(listed, (module) =>
+							Arr.map(module.functions, (proven) => [proven.name, proven] as const)
+						)
+					),
+					constants: new Set(Arr.flatMap(listed, (module) => module.constants))
+				}
+			] as const
+		})
+	)
+
+/** What a module exports under a name: one of its bindings, or a value its default export writes in place. */
+type ExportTarget =
+	| Readonly<{ kind: "binding"; variable: Variable }>
+	| Readonly<{ kind: "value"; node: AnyNode }>
+
+/** The scope a module's own declarations and imports live in: its module scope, below the global one. */
+const moduleScopeOf = (context: Context, program: NodeOf<"Program">): Scope => {
+	const global = context.sourceCode.getScope(program)
+	return Option.getOrElse(
+		Arr.findFirst(global.childScopes, (scope) => scope.type === "module"),
+		() => global
+	)
+}
+
+/** The name a function or class declaration binds in its module: none for an anonymous one, or another node. */
+const ownNameOf = (node: AnyNode): Option.Option<string> =>
+	(node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id !== null
+		? Option.some(node.id.name)
+		: Option.none()
+
+/** The names a module exports, each with what it exports there: its own declarations, specifiers and default. */
+const exportsOf = (
+	context: Context,
+	program: NodeOf<"Program">
+): ReadonlyMap<string, ExportTarget> => {
+	const scope = moduleScopeOf(context, program)
+	const local = (name: string): ReadonlyArray<ExportTarget> =>
+		Option.match(Option.fromUndefinedOr(scope.set.get(name)), {
+			onNone: () => [],
+			onSome: (variable) => [{ kind: "binding", variable }]
+		})
+	/** The bindings a declaration exports: a const's or a variable's names, a function's or a class's own name. */
+	const declared = (declaration: AnyNode): ReadonlyArray<readonly [string, ExportTarget]> => {
+		if (declaration.type === "VariableDeclaration") {
+			return Arr.map(
+				context.sourceCode.getDeclaredVariables(declaration),
+				(variable) => [variable.name, { kind: "binding", variable }] as const
+			)
+		}
+		return Option.match(ownNameOf(declaration), {
+			onNone: () => [],
+			onSome: (name) => Arr.map(local(name), (target) => [name, target] as const)
+		})
+	}
+	return new Map(
+		Arr.flatMap(program.body, (statement): ReadonlyArray<readonly [string, ExportTarget]> => {
+			if (statement.type === "ExportNamedDeclaration") {
+				if (statement.declaration !== null) {
+					return declared(statement.declaration)
+				}
+				return statement.source === null
+					? Arr.flatMap(statement.specifiers, (specifier) =>
+							Arr.map(
+								local(exportNameOf(specifier.local)),
+								(target) => [exportNameOf(specifier.exported), target] as const
+							)
+						)
+					: []
+			}
+			if (statement.type !== "ExportDefaultDeclaration") {
+				return []
+			}
+			const { declaration } = statement
+			return Option.match(
+				declaration.type === "Identifier" ? Option.some(declaration.name) : ownNameOf(declaration),
+				{
+					onNone: () => [["default", { kind: "value", node: declaration }] as const],
+					onSome: (name) => Arr.map(local(name), (target) => ["default", target] as const)
+				}
+			)
+		})
+	)
+}
+
+/** What a call of the language's own is proven by: a conversion by name, or a global's method. */
+const builtinOf = (
+	context: Context,
+	call: NodeOf<"CallExpression">
+): Option.Option<Readonly<{ name: string; rule: Option.Option<BuiltinRule> }>> => {
+	const callee = unwrapped(call.callee)
+	if (callee.type === "Identifier") {
+		return Option.isNone(resolve(context, callee))
+			? Option.some({
+					name: callee.name,
+					rule: Arr.contains(CALLABLE_GLOBALS, callee.name)
+						? Option.some("primitive")
+						: Option.none()
+				})
+			: Option.none()
+	}
+	if (
+		callee.type !== "MemberExpression" ||
+		callee.computed ||
+		callee.property.type !== "Identifier"
+	) {
+		return Option.none()
+	}
+	const object = unwrapped(callee.object)
+	const property = callee.property.name
+	return object.type === "Identifier" && Option.isNone(resolve(context, object))
+		? Option.some({
+				name: `${object.name}.${property}`,
+				rule: Option.flatMap(Option.fromUndefinedOr(BUILTIN_CALLS.get(object.name)), (rules) =>
+					Option.fromUndefinedOr(rules.get(property))
+				)
+			})
+		: Option.none()
+}
+
+/** Whether a call is one of the language's own that BUILTIN_CALLS proves by `rule`. */
+const isBuiltinBy = (
+	context: Context,
+	call: NodeOf<"CallExpression">,
+	rule: BuiltinRule
+): boolean => Option.exists(builtinOf(context, call), (each) => Option.contains(each.rule, rule))
+
+/** The literal a call of `Object.freeze` builds and freezes: none for another call, or a value it does not build. */
+const frozenLiteralOf = (
+	context: Context,
+	call: NodeOf<"CallExpression">
+): Option.Option<AnyNode> =>
+	isBuiltinBy(context, call, "freezeLiteral")
+		? Option.filter(
+				Option.map(Option.fromUndefinedOr(call.arguments[0]), unwrapped),
+				(literal) => literal.type === "ObjectExpression" || literal.type === "ArrayExpression"
+			)
+		: Option.none()
 
 /**
- * An expression whose value is a primitive by its syntax alone: a literal (not null, not a regular expression), a
- * template literal, a unary operation other than `void` and `delete`, any binary operation, an increment, a
- * conversion's call or a Math function's. Its `toString` is the primitive's own, which calls no code of a value.
+ * An expression whose value is a primitive by its syntax alone: a literal (not null, not a regular expression),
+ * a template literal, a unary operation other than `void` and `delete`, any binary operation, an increment, or a
+ * call of the language's own that computes a primitive. Its `toString` is the primitive's own, which calls no
+ * code of a value.
  */
 const isPrimitiveExpression = (context: Context, node: AnyNode): boolean => {
 	const value = unwrapped(node)
@@ -389,104 +751,129 @@ const isPrimitiveExpression = (context: Context, node: AnyNode): boolean => {
 		value.type === "TemplateLiteral" ||
 		value.type === "BinaryExpression" ||
 		value.type === "UpdateExpression" ||
-		isConversionCall(context, value) ||
-		isMathCall(context, value)
+		(value.type === "CallExpression" && isBuiltinBy(context, value, "primitive"))
 	)
 }
 
-/** Whether a call is `x.toString()` or `x.toString(radix)` on a primitive by its syntax (isPrimitiveExpression). */
-const isPrimitiveToString = (context: Context, call: NodeOf<"CallExpression">): boolean =>
-	call.callee.type === "MemberExpression" &&
-	!call.callee.computed &&
-	call.callee.property.type === "Identifier" &&
-	call.callee.property.name === "toString" &&
-	call.arguments.length <= 1 &&
-	isPrimitiveExpression(context, call.callee.object) &&
-	Arr.every(call.arguments, (argument) => isPrimitiveExpression(context, argument))
+/** Whether a call is `x.toString()` or `x.toString(radix)` on a primitive by its syntax. */
+const isPrimitiveToString = (context: Context, call: NodeOf<"CallExpression">): boolean => {
+	const callee = unwrapped(call.callee)
+	return (
+		callee.type === "MemberExpression" &&
+		!callee.computed &&
+		callee.property.type === "Identifier" &&
+		callee.property.name === "toString" &&
+		call.arguments.length <= 1 &&
+		isPrimitiveExpression(context, callee.object) &&
+		Arr.every(call.arguments, (argument) => isPrimitiveExpression(context, argument))
+	)
+}
 
-/** What a call site's argument holds where its callee calls a callback: the object literal's one property there. */
-const callbackAt = (
-	argument: AnyNode | undefined,
-	property: string
-): Result.Result<AnyNode, string> => {
-	if (argument?.type !== "ObjectExpression") {
-		return Result.fail("as no object literal this rule can read")
+/**
+ * Whether a value holds data alone wherever a read reaches, by its syntax: an object literal's every entry is a
+ * plain property or a method under a name as written, no getter, setter, computed key or spread; an array
+ * literal holds no spread; and every literal it holds, frozen or not, holds data alone too. Any other value
+ * is what its module computed once, at its load.
+ */
+const holdsDataAlone = (context: Context, node: AnyNode): boolean => {
+	const value = unwrapped(node)
+	if (value.type === "ObjectExpression") {
+		return Arr.every(
+			value.properties,
+			(entry) =>
+				entry.type === "Property" &&
+				!entry.computed &&
+				entry.kind === "init" &&
+				holdsDataAlone(context, entry.value)
+		)
 	}
-	const held = Arr.filter(
-		argument.properties,
-		(each) =>
-			each.type === "SpreadElement" ||
-			(!each.computed && each.key.type === "Identifier" && each.key.name === property)
+	if (value.type === "ArrayExpression") {
+		return Arr.every(
+			value.elements,
+			(element) =>
+				element === null || (element.type !== "SpreadElement" && holdsDataAlone(context, element))
+		)
+	}
+	return (
+		value.type !== "CallExpression" ||
+		Arr.every(Option.toArray(frozenLiteralOf(context, value)), (literal) =>
+			holdsDataAlone(context, literal)
+		)
 	)
-	const [only] = held
-	return held.length === 1 && only !== undefined && only.type !== "SpreadElement"
-		? Result.succeed(only.value)
-		: Result.fail("beside a spread, or more than once")
 }
+
+/**
+ * What a call's callee is, as the rule proves it: a function literal called in place or `super` (literal); a global by
+ * name or a global's method, with the rule BUILTIN_CALLS or CALLABLE_GLOBALS give it (builtin); a binding of the
+ * function proven (local); a binding outside it, or a listed function of a namespace import, with its proof and
+ * whether it reads as a proven constant (outer); what a call returns, with whether that call's callee returns function
+ * literals alone (returned); `toString` on a primitive (primitiveToString); the function's own parameter's property, a
+ * callback (parameterCallback); or a method of any other value (method).
+ */
+type CallKind =
+	| Readonly<{ kind: "literal" }>
+	| Readonly<{ kind: "builtin"; name: string; rule: Option.Option<BuiltinRule> }>
+	| Readonly<{ kind: "local"; name: string; variable: Variable }>
+	| Readonly<{
+			kind: "outer"
+			name: string
+			proof: Option.Option<FunctionProof>
+			constant: boolean
+	  }>
+	| Readonly<{ kind: "returned"; factory: boolean }>
+	| Readonly<{ kind: "primitiveToString" }>
+	| Readonly<{ kind: "parameterCallback"; invoked: Invoked }>
+	| Readonly<{ kind: "method" }>
 
 /**
  * Every function marked `@__NO_SIDE_EFFECTS__` is syntactically pure, so a bundler that drops a call whose value is
  * unused drops nothing the call does. Over the function's whole body, nested functions included:
  *
- * - it reads only its own parameters and locals, the marked functions of its module, the proven functions the options
- *   list of other modules, the proven constants (a module-level const whose value is a primitive literal, a template
- *   literal, a frozen literal or a proven call's result, or one the options list of another module), and the
+ * - it reads only its own parameters and locals (its own name among them), the marked functions of its module, the
+ *   proven functions the options list of other modules, the proven constants (a module-level const whose value is a
+ *   primitive literal, a template literal, a frozen literal that holds data alone at any depth, with no getter, setter,
+ *   computed key or spread, or a proven function's result, or one the options list of another module), and the
  *   language's constants, the objects of its proven calls and its conversions (PURE_GLOBALS);
- * - it assigns only its own locals: no property, no outer variable, no `delete`;
- * - it calls only a function literal it declares (a const or a function declaration), a marked or listed proven
- *   function, what one that returns function literals alone returns, a proven call of the language's own
- *   (BUILTIN_CALLS: Math's functions, Object.freeze on a literal alone), a conversion (CALLABLE_GLOBALS), `toString` on
- *   a primitive by its syntax, or, for a marked function, a property of its own parameter, a callback;
- * - it holds no `this`, `super`, `await`, `yield`, `throw`, `new`, class, tagged template or dynamic import
- *   (FORBIDDEN).
+ * - it assigns only its own locals: no property (through any type assertion), no outer variable, no `delete`;
+ * - it calls only a function literal it declares (a const or a function declaration never assigned again), a marked or
+ *   listed proven function (never a proven constant), what one that returns function literals alone on every path
+ *   returns, a proven call of the language's own (BUILTIN_CALLS: Math's functions, Object.freeze on a literal alone), a
+ *   conversion (CALLABLE_GLOBALS), `toString` on a primitive by its syntax, or, for a marked function, a property of
+ *   its own parameter never assigned again, a callback;
+ * - it holds no `this`, `super`, `await`, `for await`, `using`, `yield`, `throw`, `new`, class, tagged template or
+ *   dynamic import (FORBIDDEN).
  *
- * A marked function that calls a callback is proven only with its callers: every call of it, in any file, passes there
- * an object literal whose property is a function literal this rule proves too, calling no callback of its own, or a
- * proven function that calls none. What runs implicitly when it reads a value, a getter, an iterator or a conversion of
- * a parameter's value, is that value's own.
+ * A marked function that calls a callback is proven only with its callers: every use of it, in any file, is a call (in
+ * any type assertion) that passes there an object literal whose one plain property of that name, beside no spread and
+ * no computed key, is a function literal this rule proves too, calling no callback of its own, or a proven function
+ * that calls none; a use that hands the function on as a value is reported, since no call of it is checked. What runs
+ * implicitly when it reads a value, a getter, an iterator or a conversion of a parameter's value, is that value's own.
  *
  * A mark on anything but a function declaration, a const declaration of one function or a function expression is
- * reported, since a mark the rule cannot check is never a pass. The module a listed proof names checks it there: its
- * function is marked, returns function literals alone where the proof says so, and calls no callback the proof omits;
- * its constant is a proven one.
+ * reported, since a mark the rule cannot check is never a pass, as is a marked function's binding assigned again. The
+ * module a listed proof names checks it there, by the name the module exports: its function is marked, returns
+ * function literals alone where the proof says so, and calls no callback the proof omits; its constant is a proven one.
  */
 export const sideEffectFree = configured(Options, (context, options) => {
 	const reportAt = (node: AnyNode | Comment, message: string): void => {
 		context.report({ node, message })
 	}
-	/** The import a variable binds: the specifier and the name it imports, none for any other variable. */
-	const importOf = (
-		variable: Variable
-	): Option.Option<Readonly<{ specifier: string; name: string }>> =>
-		Arr.findFirst(variable.defs, (def) => {
-			if (
-				def.type !== "ImportBinding" ||
-				def.parent?.type !== "ImportDeclaration" ||
-				def.node.type !== "ImportSpecifier"
-			) {
-				return Option.none()
-			}
-			const imported = def.node.imported
-			return Option.some({
-				specifier: def.parent.source.value,
-				name: imported.type === "Identifier" ? imported.name : imported.value
-			})
-		})
-	const listedModulesOf = (specifier: string): ReadonlyArray<Module> =>
-		Arr.filter(options.modules, (module) => Arr.contains(module.specifiers, specifier))
-	const importedProof = (variable: Variable): Option.Option<Proven> =>
-		Option.flatMap(importOf(variable), ({ specifier, name }) =>
-			Arr.findFirst(listedModulesOf(specifier), (module) =>
-				Arr.findFirst(module.functions, (each) => each.name === name)
-			)
-		)
-	const isImportedConstant = (variable: Variable): boolean =>
-		Option.exists(importOf(variable), ({ specifier, name }) =>
-			Arr.some(listedModulesOf(specifier), (module) => Arr.contains(module.constants, name))
-		)
+	const listings = listingsOf(options.modules)
+	const listedHere: ReadonlyArray<Module> = Arr.filter(options.modules, (module) =>
+		isFileAt(context.filename, module.file)
+	)
+	const listingOf = (imported: Imported): Option.Option<Listing> =>
+		Option.fromUndefinedOr(listings.get(imported.specifier))
+	/** The proof the options give a named import, none for a namespace or an unlisted name. */
+	const importedProof = (imported: Imported): Option.Option<FunctionProof> =>
+		imported.kind === "named"
+			? Option.flatMap(listingOf(imported), (listing) =>
+					Option.fromUndefinedOr(listing.functions.get(imported.name))
+				)
+			: Option.none()
 	return {
 		Program: (program) => {
-			const marked: Array<Marked> = []
+			const markedNodes = new Set<FunctionNode>()
 			for (const comment of context.sourceCode.getAllComments()) {
 				if (!Arr.some(MARKS, (mark) => Str.startsWith(mark)(withoutLead(comment.value)))) {
 					continue
@@ -498,57 +885,95 @@ export const sideEffectFree = configured(Options, (context, options) => {
 						"A @__NO_SIDE_EFFECTS__ mark on no function this rule checks: mark a function declaration, a const declaration of one function, or a function expression."
 					)
 				} else {
-					marked.push({
-						node: node.value,
-						returnsFunctions: returnsFunctions(context, node.value),
-						variable: bindingOf(context, node.value)
-					})
+					markedNodes.add(node.value)
 				}
 			}
-			const invoked = new Map<FunctionNode, ReadonlyArray<Invoked>>()
-			const markedOf = (variable: Variable): Option.Option<Marked> =>
-				Arr.findFirst(marked, (each) => Option.exists(each.variable, (own) => own === variable))
-			const isProven = (variable: Variable): boolean =>
-				Option.isSome(markedOf(variable)) || Option.isSome(importedProof(variable))
-			const returnsFunctionsOf = (variable: Variable): boolean =>
-				Option.exists(markedOf(variable), (each) => each.returnsFunctions) ||
-				Option.exists(importedProof(variable), (proven) => proven.returns === "functions")
-			const invokesOf = (variable: Variable): ReadonlyArray<Invoked> =>
-				Option.match(markedOf(variable), {
-					onSome: (each) => invoked.get(each.node) ?? [],
-					onNone: () =>
-						Option.match(importedProof(variable), {
-							onNone: () => [],
-							onSome: (proven) => proven.invokes
-						})
-				})
-			/** A value a proven constant may be initialized with. */
+			const marked: ReadonlyArray<FunctionNode> = [...markedNodes]
+			const markedByVariable = new Map<Variable, FunctionNode>()
+			for (const node of marked) {
+				for (const variable of Option.toArray(declaredBindingOf(context, node))) {
+					for (const write of writesOf(variable)) {
+						reportAt(
+							write.identifier,
+							`Assigns ${variable.name}, a marked function, so a call of it may call another: a marked function's binding is never assigned again.`
+						)
+					}
+					if (!isReassigned(variable)) {
+						markedByVariable.set(variable, node)
+					}
+				}
+			}
+			const insideMarked = (node: AnyNode): boolean =>
+				Arr.some(ancestorsOf(node), (ancestor) => isFunction(ancestor) && markedNodes.has(ancestor))
+			/** The index of the parameter a variable is, when it is `root`'s own, never assigned again. */
+			const parameterIndex = (root: FunctionNode, variable: Variable): Option.Option<number> =>
+				isReassigned(variable)
+					? Option.none()
+					: Arr.findFirstIndex(
+							root.params,
+							(parameter) =>
+								parameter.type === "Identifier" &&
+								Arr.some(variable.identifiers, (identifier) => identifier === parameter)
+						)
+			/** The listed function or constant a namespace import's member names, as `namespace.name` reads it. */
+			const namespaceMemberOf = (node: AnyNode | null): Option.Option<NamespaceMember> => {
+				const member = node === null ? node : unwrapped(node)
+				if (
+					member?.type !== "MemberExpression" ||
+					member.computed ||
+					member.property.type !== "Identifier"
+				) {
+					return Option.none()
+				}
+				const object = unwrapped(member.object)
+				const name = member.property.name
+				const imported =
+					object.type === "Identifier"
+						? Option.flatMap(resolve(context, object), importOf)
+						: Option.none()
+				return Option.flatMap(imported, (each) =>
+					each.kind === "namespace"
+						? Option.map(listingOf(each), (listing) => ({ member, name, listing }))
+						: Option.none()
+				)
+			}
+			/** The proof of a variable: a marked function of this module's, or a listed function it imports by name. */
+			const variableProof = (variable: Variable): Option.Option<FunctionProof> =>
+				Option.orElse(
+					Option.map(Option.fromUndefinedOr(markedByVariable.get(variable)), (node) =>
+						proofOfNode(node)
+					),
+					() => Option.flatMap(importOf(variable), importedProof)
+				)
+			/** The proof of the function an expression names: a proven binding, or a namespace import's listed member. */
+			const proofAt = (expression: AnyNode): Option.Option<FunctionProof> => {
+				const node = unwrapped(expression)
+				if (node.type === "Identifier") {
+					return Option.flatMap(resolve(context, node), variableProof)
+				}
+				return Option.flatMap(namespaceMemberOf(node), ({ name, listing }) =>
+					Option.fromUndefinedOr(listing.functions.get(name))
+				)
+			}
+			/**
+			 * A value a proven constant may be initialized with: a primitive literal, a template literal, a frozen literal
+			 * that holds data alone, or a proven function's result.
+			 */
 			const isProvenInitializer = (init: AnyNode): boolean => {
 				const value = unwrapped(init)
-				if (
-					value.type === "Literal" ||
-					value.type === "TemplateLiteral" ||
-					(value.type === "UnaryExpression" && unwrapped(value.argument).type === "Literal")
-				) {
-					return value.type !== "Literal" || value.value === null || typeof value.value !== "object"
+				if (value.type === "Literal") {
+					return value.value === null || typeof value.value !== "object"
 				}
-				if (value.type !== "CallExpression") {
-					return false
-				}
-				const callee = value.callee
-				if (callee.type === "Identifier") {
-					return Option.exists(resolve(context, callee), isProven)
+				if (value.type === "UnaryExpression") {
+					return unwrapped(value.argument).type === "Literal"
 				}
 				return (
-					callee.type === "MemberExpression" &&
-					!callee.computed &&
-					callee.object.type === "Identifier" &&
-					callee.object.name === "Object" &&
-					Option.isNone(resolve(context, callee.object)) &&
-					callee.property.type === "Identifier" &&
-					callee.property.name === "freeze" &&
-					(value.arguments[0]?.type === "ObjectExpression" ||
-						value.arguments[0]?.type === "ArrayExpression")
+					value.type === "TemplateLiteral" ||
+					(value.type === "CallExpression" &&
+						(Option.exists(frozenLiteralOf(context, value), (literal) =>
+							holdsDataAlone(context, literal)
+						) ||
+							Option.isSome(proofAt(value.callee))))
 				)
 			}
 			/** A module-level const of this file whose value is proven (isProvenInitializer). */
@@ -566,8 +991,18 @@ export const sideEffectFree = configured(Options, (context, options) => {
 						def.node.init !== null &&
 						isProvenInitializer(def.node.init)
 				)
+			/** Whether a variable reads as a proven constant: this module's, or a listed one it imports by name. */
+			const isConstant = (variable: Variable): boolean =>
+				isProvenConstant(variable) ||
+				Option.exists(
+					importOf(variable),
+					(imported) =>
+						imported.kind === "named" &&
+						Option.exists(listingOf(imported), (listing) => listing.constants.has(imported.name))
+				)
 			const isLocalFunction = (root: FunctionNode, variable: Variable): boolean =>
 				isWithin(variable.scope, root) &&
+				!isReassigned(variable) &&
 				Arr.every(
 					variable.defs,
 					(def) =>
@@ -579,107 +1014,181 @@ export const sideEffectFree = configured(Options, (context, options) => {
 							def.node.init !== null &&
 							isFunction(def.node.init))
 				)
-			const parameterIndex = (root: FunctionNode, variable: Variable): Option.Option<number> =>
-				Arr.findFirstIndex(
-					root.params,
-					(parameter) =>
-						parameter.type === "Identifier" &&
-						Arr.some(variable.identifiers, (identifier) => identifier === parameter)
-				)
-			/** The callback a call of `root` names, where `root` is marked and the callee is its own parameter's property. */
-			const proveCall = (
-				root: FunctionNode,
-				call: NodeOf<"CallExpression">,
-				mayInvoke: boolean
-			): Option.Option<Invoked> => {
-				const callee = call.callee
+			/** What a call of `root`'s body calls, as the rule proves it (CallKind). */
+			const callKindOf = (root: FunctionNode, call: NodeOf<"CallExpression">): CallKind => {
+				const callee = unwrapped(call.callee)
 				if (isFunction(callee) || callee.type === "Super") {
-					return Option.none()
+					return { kind: "literal" }
 				}
-				if (callee.type === "Identifier") {
-					const variable = resolve(context, callee)
-					if (Option.isNone(variable)) {
-						if (!Arr.contains(CALLABLE_GLOBALS, callee.name)) {
-							reportAt(callee, `Calls the global ${callee.name}, which no proof covers.`)
-						}
-					} else if (
-						isWithin(variable.value.scope, root) &&
-						!isLocalFunction(root, variable.value)
-					) {
-						reportAt(
-							callee,
-							`Calls ${callee.name}, a value it cannot prove: it calls only a function literal it declares as a const or a function.`
-						)
-					}
-					return Option.none()
+				const builtin = builtinOf(context, call)
+				if (Option.isSome(builtin)) {
+					return { kind: "builtin", ...builtin.value }
 				}
 				if (callee.type === "CallExpression") {
-					const inner = callee.callee
-					const factory =
-						inner.type === "Identifier" &&
-						Option.exists(resolve(context, inner), returnsFunctionsOf)
-					if (!factory) {
-						reportAt(
-							callee,
-							"Calls what a call returns, proven only where the callee is a marked or listed function that returns function literals alone."
-						)
+					return {
+						kind: "returned",
+						factory: Option.exists(proofAt(callee.callee), (proof) => proof.returns === "functions")
 					}
-					return Option.none()
 				}
 				if (isPrimitiveToString(context, call)) {
-					return Option.none()
+					return { kind: "primitiveToString" }
+				}
+				const namespaced = namespaceMemberOf(callee)
+				if (Option.isSome(namespaced)) {
+					const { name, listing } = namespaced.value
+					return {
+						kind: "outer",
+						name,
+						proof: Option.fromUndefinedOr(listing.functions.get(name)),
+						constant: listing.constants.has(name)
+					}
+				}
+				const variable = callee.type === "Identifier" ? resolve(context, callee) : Option.none()
+				if (callee.type === "Identifier" && Option.isSome(variable)) {
+					return isWithin(variable.value.scope, root)
+						? { kind: "local", name: callee.name, variable: variable.value }
+						: {
+								kind: "outer",
+								name: callee.name,
+								proof: variableProof(variable.value),
+								constant: isConstant(variable.value)
+							}
 				}
 				if (
 					callee.type === "MemberExpression" &&
 					!callee.computed &&
-					callee.object.type === "Identifier" &&
 					callee.property.type === "Identifier"
 				) {
-					const object = callee.object
+					const object = unwrapped(callee.object)
 					const property = callee.property.name
-					const variable = resolve(context, object)
-					if (Option.isNone(variable)) {
-						if (!Arr.contains(BUILTIN_CALLS.get(object.name) ?? [], property)) {
-							reportAt(callee, `Calls ${object.name}.${property}, which no proof covers.`)
+					const parameter =
+						object.type === "Identifier"
+							? Option.flatMap(resolve(context, object), (variable) =>
+									parameterIndex(root, variable)
+								)
+							: Option.none()
+					if (Option.isSome(parameter)) {
+						return { kind: "parameterCallback", invoked: { parameter: parameter.value, property } }
+					}
+				}
+				return { kind: "method" }
+			}
+			/** The calls of `root` that run code no other judgment covers, beside the callbacks it calls. */
+			const callsUnder = (root: FunctionNode): ReadonlyArray<NodeOf<"CallExpression">> =>
+				Arr.filter(
+					nodesUnder(context, root, () => false),
+					(node): node is NodeOf<"CallExpression"> => node.type === "CallExpression"
+				)
+			const proofs = new Map<FunctionNode, FunctionProof>()
+			/** A marked function's proof, read off its syntax: what it returns and the callbacks it calls, each once. */
+			const proofOfNode = (node: FunctionNode): FunctionProof => {
+				const known = proofs.get(node)
+				if (known !== undefined) {
+					return known
+				}
+				const proof: FunctionProof = {
+					returns: returnsFunctions(context, node) ? "functions" : "values",
+					invokes: Arr.dedupeWith(
+						Arr.filterMap(callsUnder(node), (call) => {
+							const kind = callKindOf(node, call)
+							return kind.kind === "parameterCallback"
+								? Result.succeed(kind.invoked)
+								: Result.failVoid
+						}),
+						(a, b) => a.parameter === b.parameter && a.property === b.property
+					)
+				}
+				proofs.set(node, proof)
+				return proof
+			}
+			/** Reports a call of `root` no proof covers; a callback is covered only where `root` is marked. */
+			const proveCall = (
+				root: FunctionNode,
+				call: NodeOf<"CallExpression">,
+				marks: boolean
+			): void => {
+				const at = call.callee
+				const kind = callKindOf(root, call)
+				switch (kind.kind) {
+					case "literal":
+					case "primitiveToString":
+						return
+					case "builtin":
+						if (Option.isNone(kind.rule)) {
+							reportAt(at, `Calls the global ${kind.name}, which no proof covers.`)
 						} else if (
-							object.name === "Object" &&
-							property === "freeze" &&
-							call.arguments[0]?.type !== "ObjectExpression" &&
-							call.arguments[0]?.type !== "ArrayExpression"
+							kind.rule.value === "freezeLiteral" &&
+							Option.isNone(frozenLiteralOf(context, call))
 						) {
 							reportAt(
-								callee,
+								at,
 								"Freezes a value it may not own: it freezes only a literal the call builds."
 							)
 						}
-						return Option.none()
-					}
-					const parameter = parameterIndex(root, variable.value)
-					if (mayInvoke && Option.isSome(parameter)) {
-						return Option.some({ parameter: parameter.value, property })
-					}
+						return
+					case "local":
+						if (!isLocalFunction(root, kind.variable)) {
+							reportAt(
+								at,
+								`Calls ${kind.name}, a value it cannot prove: it calls only a function literal it declares as a const or a function, never assigned again.`
+							)
+						}
+						return
+					case "outer":
+						if (Option.isNone(kind.proof) && kind.constant) {
+							reportAt(
+								at,
+								`Calls ${kind.name}, a proven constant and no proven function: it calls only a marked or listed function.`
+							)
+						}
+						return
+					case "returned":
+						if (!kind.factory) {
+							reportAt(
+								at,
+								"Calls what a call returns, proven only where the callee is a marked or listed function that returns function literals alone."
+							)
+						}
+						return
+					case "parameterCallback":
+						if (!marks) {
+							reportAt(at, "Calls a method of a value it cannot prove.")
+						}
+						return
+					case "method":
+						reportAt(at, "Calls a method of a value it cannot prove.")
+						return
 				}
-				reportAt(callee, "Calls a method of a value it cannot prove.")
-				return Option.none()
 			}
-			const prove = (root: FunctionNode, mayInvoke: boolean): ReadonlyArray<Invoked> => {
-				const calls: Array<Invoked> = []
+			/** Whether a reference from `root` reads a value no proof covers. */
+			const isUnprovenRead = (identifier: AnyNode, variable: Variable): boolean =>
+				!isConstant(variable) &&
+				Option.isNone(variableProof(variable)) &&
+				!Option.exists(
+					Option.flatMap(importOf(variable), (imported) =>
+						imported.kind === "namespace"
+							? namespaceMemberOf(wrapperOf(identifier).parent)
+							: Option.none()
+					),
+					({ name, listing }) => listing.functions.has(name) || listing.constants.has(name)
+				)
+			const prove = (root: FunctionNode, marks: boolean): void => {
 				for (const reference of context.sourceCode.getScope(root).through) {
 					const identifier = reference.identifier
+					const variable = reference.resolved
 					if (isTypePosition(identifier, root)) {
+						continue
+					}
+					if (variable !== null && isWithin(variable.scope, root)) {
 						continue
 					}
 					if (reference.isWrite()) {
 						reportAt(identifier, `Assigns ${identifier.name}, which it does not declare.`)
-					} else if (reference.resolved === null || isGlobal(reference.resolved)) {
+					} else if (variable === null || isGlobal(variable)) {
 						if (!Arr.contains(PURE_GLOBALS, identifier.name)) {
 							reportAt(identifier, `Reads the global ${identifier.name}, which no proof covers.`)
 						}
-					} else if (
-						!isProven(reference.resolved) &&
-						!isProvenConstant(reference.resolved) &&
-						!isImportedConstant(reference.resolved)
-					) {
+					} else if (isUnprovenRead(identifier, variable)) {
 						reportAt(
 							identifier,
 							`Reads ${identifier.name}, declared outside it and proven by nothing: it reads only its parameters, its locals, proven functions and proven constants.`
@@ -687,9 +1196,9 @@ export const sideEffectFree = configured(Options, (context, options) => {
 					}
 				}
 				for (const node of nodesUnder(context, root, () => false)) {
-					const forbidden = FORBIDDEN.get(node.type)
-					if (forbidden !== undefined) {
-						reportAt(node, `It ${forbidden}.`)
+					const forbidden = forbiddenOf(node)
+					if (Option.isSome(forbidden)) {
+						reportAt(node, `It ${forbidden.value}.`)
 					} else if (node.type === "AssignmentExpression") {
 						for (const target of memberTargets(context, node.left)) {
 							reportAt(target, "Assigns a property of a value it may not own.")
@@ -703,41 +1212,34 @@ export const sideEffectFree = configured(Options, (context, options) => {
 						}
 					} else if (
 						node.type === "UpdateExpression" &&
-						node.argument.type === "MemberExpression"
+						unwrapped(node.argument).type === "MemberExpression"
 					) {
 						reportAt(node.argument, "Changes a property of a value it may not own.")
 					} else if (node.type === "UnaryExpression" && node.operator === "delete") {
 						reportAt(node, "Deletes a property of a value it may not own.")
 					} else if (node.type === "CallExpression") {
-						const call = proveCall(root, node, mayInvoke)
-						if (Option.isSome(call)) {
-							calls.push(call.value)
-						}
+						proveCall(root, node, marks)
 					}
 				}
-				return calls
 			}
-			for (const each of marked) {
-				invoked.set(each.node, prove(each.node, true))
+			for (const node of marked) {
+				prove(node, true)
 			}
-			const insideMarked = (node: AnyNode): boolean =>
-				Arr.some(ancestorsOf(node), (ancestor) =>
-					Arr.some(marked, (each) => each.node === ancestor)
-				)
-			for (const call of nodesUnder(context, program, () => false)) {
-				if (call.type !== "CallExpression" || call.callee.type !== "Identifier") {
-					continue
-				}
-				const callee = call.callee
-				const invokes = Option.match(resolve(context, callee), {
-					onNone: (): ReadonlyArray<Invoked> => [],
-					onSome: invokesOf
-				})
+			/**
+			 * Holds a call of a function that calls callbacks to pass each a callback this rule proves: a function literal,
+			 * or a proven function that calls none. A proven function that calls callbacks of its own is reported where it
+			 * stands, as a use of it that is no call of it (checkUse).
+			 */
+			const checkCallbacks = (
+				call: NodeOf<"CallExpression">,
+				name: string,
+				invokes: ReadonlyArray<Invoked>
+			): void => {
 				for (const each of invokes) {
-					const where = `${callee.name}'s argument ${each.parameter + 1}'s ${each.property}, a callback it calls`
+					const where = `${name}'s argument ${each.parameter + 1}'s ${each.property}, a callback it calls`
 					const held = callbackAt(call.arguments[each.parameter], each.property)
 					if (Result.isFailure(held)) {
-						reportAt(call, `Passes ${where}, ${held.failure}.`)
+						reportAt(call, `Passes ${where}, ${CALLBACK_LOOKUP_ERRORS[held.failure]}.`)
 						continue
 					}
 					const value = held.success
@@ -745,13 +1247,7 @@ export const sideEffectFree = configured(Options, (context, options) => {
 						if (!insideMarked(call)) {
 							prove(value, false)
 						}
-					} else if (
-						value.type !== "Identifier" ||
-						!Option.exists(
-							resolve(context, value),
-							(variable) => isProven(variable) && !Arr.isReadonlyArrayNonEmpty(invokesOf(variable))
-						)
-					) {
+					} else if (Option.isNone(proofAt(value))) {
 						reportAt(
 							value,
 							`Passes ${where}, as a value no proof covers: a function literal, or a proven function that calls no callback.`
@@ -759,60 +1255,126 @@ export const sideEffectFree = configured(Options, (context, options) => {
 					}
 				}
 			}
-			const listedHere: ReadonlyArray<Proven> = Arr.flatMap(
-				Arr.filter(options.modules, (module: Module) => isFileAt(context.filename, module.file)),
-				(module: Module) => module.functions
-			)
-			const exportedNames = Arr.flatMap(program.body, (statement) =>
-				statement.type === "ExportNamedDeclaration" && statement.declaration === null
-					? Arr.filterMap(statement.specifiers, (specifier) =>
-							specifier.local.type === "Identifier"
-								? Result.succeed(specifier.local.name)
-								: Result.failVoid
-						)
-					: []
-			)
-			for (const each of marked) {
-				const calls = invoked.get(each.node) ?? []
-				const exported =
-					Arr.some(
-						ancestorsOf(each.node),
-						(ancestor) => ancestor.type === "ExportNamedDeclaration"
-					) ||
-					Option.exists(each.variable, (variable) => Arr.contains(exportedNames, variable.name))
-				const listed = Option.exists(each.variable, (variable) =>
-					Arr.some(listedHere, (proven) => proven.name === variable.name)
-				)
-				const [first] = calls
-				if (exported && !listed && first !== undefined) {
+			/** Holds a use of a function that calls callbacks to be a call of it, whose callbacks it checks. */
+			const checkUse = (use: AnyNode, name: string, invokes: ReadonlyArray<Invoked>): void => {
+				const site = wrapperOf(use)
+				const call = site.parent
+				if (call?.type === "CallExpression" && call.callee === site) {
+					checkCallbacks(call, name, invokes)
+				} else {
 					reportAt(
-						each.node,
-						`It calls its argument ${first.parameter + 1}'s ${first.property}, a callback, and is exported: the options list it, so every caller in another module is held to pass a proven callback there.`
+						use,
+						`Hands on ${name}, which calls callbacks, as a value: no call of it there is held to pass a proven callback.`
 					)
 				}
 			}
-			for (const module of options.modules) {
-				if (!isFileAt(context.filename, module.file)) {
-					continue
+			/** The uses of a binding a check reads: every read of it but an export's and a type's. */
+			const usesOf = (variable: Variable): ReadonlyArray<AnyNode> =>
+				Arr.filterMap(variable.references, (reference) =>
+					reference.isWrite() ||
+					reference.identifier.parent.type === "ExportSpecifier" ||
+					reference.identifier.parent.type === "ExportDefaultDeclaration" ||
+					isTypePosition(reference.identifier, program)
+						? Result.failVoid
+						: Result.succeed(reference.identifier)
+				)
+			/** The callbacks a proof says its function calls, none where no proof is. */
+			const invokesOf = (proof: Option.Option<FunctionProof>): ReadonlyArray<Invoked> =>
+				Option.match(proof, { onNone: () => [], onSome: (each) => each.invokes })
+			for (const [variable, node] of markedByVariable) {
+				const { invokes } = proofOfNode(node)
+				if (Arr.isReadonlyArrayNonEmpty(invokes)) {
+					for (const use of usesOf(variable)) {
+						checkUse(use, variable.name, invokes)
+					}
 				}
-				for (const listed of module.functions) {
-					const found = Arr.findFirst(marked, (each) =>
-						Option.exists(each.variable, (variable) => variable.name === listed.name)
+			}
+			/** Holds a use of a namespace import whose module lists functions that call callbacks to call one of them. */
+			const checkNamespaceUse = (namespace: string, listing: Listing, use: AnyNode): void => {
+				const read = namespaceMemberOf(wrapperOf(use).parent)
+				if (Option.isNone(read)) {
+					reportAt(
+						use,
+						`Hands on ${namespace}, a namespace whose functions call callbacks, as a value: no call of them there is held to pass a proven callback.`
 					)
+					return
+				}
+				const { member, name } = read.value
+				const invokes = invokesOf(Option.fromUndefinedOr(listing.functions.get(name)))
+				if (Arr.isReadonlyArrayNonEmpty(invokes)) {
+					checkUse(member, `${namespace}.${name}`, invokes)
+				}
+			}
+			/** Whether a module's listing proves a function that calls a callback. */
+			const callsCallbacks = (listing: Listing): boolean =>
+				Arr.some([...listing.functions.values()], (proof) =>
+					Arr.isReadonlyArrayNonEmpty(proof.invokes)
+				)
+			for (const variable of moduleScopeOf(context, program).variables) {
+				for (const imported of Option.toArray(importOf(variable))) {
+					if (imported.kind === "named") {
+						const invokes = invokesOf(importedProof(imported))
+						for (const use of Arr.isReadonlyArrayNonEmpty(invokes) ? usesOf(variable) : []) {
+							checkUse(use, variable.name, invokes)
+						}
+					} else {
+						for (const listing of Option.toArray(
+							Option.filter(listingOf(imported), callsCallbacks)
+						)) {
+							for (const use of usesOf(variable)) {
+								checkNamespaceUse(variable.name, listing, use)
+							}
+						}
+					}
+				}
+			}
+			const exported = exportsOf(context, program)
+			/** The marked function an export names, through its binding or its default's value. */
+			const markedAt = (target: ExportTarget): Option.Option<FunctionNode> => {
+				switch (target.kind) {
+					case "binding":
+						return Option.fromUndefinedOr(markedByVariable.get(target.variable))
+					case "value":
+						return isFunction(target.node) && markedNodes.has(target.node)
+							? Option.some(target.node)
+							: Option.none()
+				}
+			}
+			const listedNames = new Set(
+				Arr.flatMap(listedHere, (module) => Arr.map(module.functions, (proven) => proven.name))
+			)
+			for (const node of marked) {
+				const [first] = proofOfNode(node).invokes
+				const unlisted = Arr.findFirst([...exported], ([name, target]) =>
+					!listedNames.has(name) && Option.contains(markedAt(target), node)
+						? Option.some(name)
+						: Option.none()
+				)
+				if (first !== undefined && Option.isSome(unlisted)) {
+					reportAt(
+						node,
+						`It calls its argument ${first.parameter + 1}'s ${first.property}, a callback, and is exported as ${unlisted.value}: the options list it, so every caller in another module is held to pass a proven callback there.`
+					)
+				}
+			}
+			for (const module of listedHere) {
+				for (const listed of module.functions) {
+					const found = Option.flatMap(Option.fromUndefinedOr(exported.get(listed.name)), markedAt)
 					if (Option.isNone(found)) {
 						reportAt(
 							program,
-							`The options prove ${listed.name} of this module, which marks no function ${listed.name}.`
+							`The options prove ${listed.name} of this module, which exports no marked function ${listed.name}.`
 						)
 						continue
 					}
-					if (listed.returns === "functions" && !found.value.returnsFunctions) {
+					const proof = proofOfNode(found.value)
+					if (listed.returns === "functions" && proof.returns !== "functions") {
 						reportAt(
-							found.value.node,
-							`The options prove ${listed.name} returns function literals alone, and it returns another value.`
+							found.value,
+							`The options prove ${listed.name} returns function literals alone, and it may return another value.`
 						)
 					}
-					for (const call of invoked.get(found.value.node) ?? []) {
+					for (const call of proof.invokes) {
 						if (
 							!Arr.some(
 								listed.invokes,
@@ -820,22 +1382,26 @@ export const sideEffectFree = configured(Options, (context, options) => {
 							)
 						) {
 							reportAt(
-								found.value.node,
+								found.value,
 								`${listed.name} calls its argument ${call.parameter + 1}'s ${call.property}, which the options omit, so no caller in another module is held to pass a proven callback there.`
 							)
 						}
 					}
 				}
 				for (const name of module.constants) {
-					const scope = context.sourceCode.getScope(program)
-					const declared = Arr.findFirst(
-						[...scope.variables, ...Arr.flatMap(scope.childScopes, (child) => child.variables)],
-						(variable) => variable.name === name
-					)
-					if (!Option.exists(declared, isProvenConstant)) {
+					const target = Option.fromUndefinedOr(exported.get(name))
+					const proven = Option.exists(target, (each) => {
+						switch (each.kind) {
+							case "binding":
+								return isProvenConstant(each.variable)
+							case "value":
+								return isProvenInitializer(each.node)
+						}
+					})
+					if (!proven) {
 						reportAt(
 							program,
-							`The options prove the constant ${name} of this module, which declares no proven constant ${name}: a module-level const of a primitive, a frozen literal or a proven call's result.`
+							`The options prove the constant ${name} of this module, which exports no proven constant ${name}: a module-level const of a primitive, a frozen literal or a proven call's result.`
 						)
 					}
 				}
