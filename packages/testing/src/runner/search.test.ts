@@ -31,6 +31,9 @@
  *   its aims, its search reaches every aim's situation and runs at most one steered case per aim.
  * - Replay fidelity: every failure replays alone from its token as the same case under the same steering, is found at
  *   any width, a witness's on every run seed, and its token kept fails as kept.
+ * - Losses: a case its worker was lost on is named by a token that loses it again, or its finding says why not; one lost
+ *   among a batch's cases, every one of which its unit answers lost, is named by its own place and chooser, as it is
+ *   sent alone.
  *
  * Oracles are stated per property.
  */
@@ -109,7 +112,10 @@ import {
 	witnessLimits,
 	witnessRun,
 	lossSearched,
-	lossShapes
+	lossShapes,
+	batchLossNamed,
+	batchLossShapes,
+	LOSS_WINDOW
 } from "#runner/search.fixtures.ts"
 
 /** A drawn inner search's reach, limits and run: its floor, window, width and run seed. */
@@ -327,10 +333,8 @@ export const batchedWindows = property.explore(batchedShapes, {
 		},
 		{
 			file: "packages/testing/src/runner/search.ts",
-			original:
-				"\t\tconst batches = Arr.chunksOf(\n\t\t\tArr.map(runnable, (replayed) => tokenOrderOf(run, replayed)),\n\t\t\tgroup\n\t\t)",
-			replacement:
-				"\t\tconst batches = Arr.chunksOf(\n\t\t\tArr.map(runnable, (replayed) => tokenOrderOf(run, replayed)),\n\t\t\t1\n\t\t)",
+			original: "\t\t\t\t\t(one) => tokenOrderOf(run, one.replayed),\n\t\t\t\t\tgroup,\n",
+			replacement: "\t\t\t\t\t(one) => tokenOrderOf(run, one.replayed),\n\t\t\t\t\t1,\n",
 			why: "Each kept case is a batch of its own, as before: a type tier's five kept cases are five programs, each paying its compiler's fixed load; this property fails."
 		}
 	]
@@ -1239,6 +1243,55 @@ export const aLostCaseIsNamedByItsChooserOrSaysWhyNot = property.exhaust(finite(
 			original: '\t\tcase "chooser":\n\t\t\treturn chooserSpecOf(replayed.chooser)\n',
 			replacement: '\t\tcase "chooser":\n\t\t\treturn { kind: "simplest" }\n',
 			why: "A chooser token's case is drawn by the simplest chooser, not its own, so its replay runs another case; the property fails on the floor's case."
+		}
+	]
+})
+
+/**
+ * A case lost among a batch's cases is named as it is sent alone: a unit its worker was lost on answers every case of
+ * its batch lost (protocol.ts doneWith), so its search runs each of the batch's cases alone in turn (runner/search.ts
+ * isolated) and names the one that loses its worker again, at its own place and by its own chooser, whichever case of
+ * the batch was read first. The planted search's case dies of a planted defect at half its values, which loses its
+ * unit (search.fixtures.ts batchLossNamed): kept after a passing kept case, or drawn on the floor stream. Oracle: the
+ * specification, the same search with one case to an evaluation, which names its lost case by its chooser.
+ */
+export const aBatchedLossIsNamedAsAlone = property.exhaust(finite(batchLossShapes), {
+	box: "a planted loss kept after a passing kept case or drawn on the floor, a window of 16 checked in one to eight evaluations",
+	needs: {},
+	situations: [],
+	check: () => (shape) =>
+		Effect.gen(function* () {
+			const batched = yield* batchLossNamed(shape, shape.batches)
+			const alone = yield* batchLossNamed(shape, LOSS_WINDOW)
+			assert.deepEqual(
+				{ batched, tokened: Option.exists(alone, (seen) => seen.witness.kind === "token") },
+				{ batched: alone, tokened: true }
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a case lost among its batch's cases is named where it is and by the token it is named by sent alone"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original: "\t\t\t\t\t\tArr.map(sent.batch, (draw) => isolatingOf(run, draw)),\n",
+			replacement:
+				"\t\t\t\t\t\t[isolatingOf(run, { where: origin.where, chooser: sent.chooser, drawn: origin.drawn })],\n",
+			why: "A lost batch isolates only the case read first, as before (neon tc-runner2.3 #1), which passes alone when another case of its batch lost the worker, so the loss goes unnamed; this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original: "\t\t\t\t\t...origin,\n\t\t\t\t\twhere,\n",
+			replacement: "\t\t\t\t\t...origin,\n",
+			why: "A case its isolation meets is named where the case read first is, as before, so a loss of the second kept case is reported at the first's place; this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/search.ts",
+			original: '\tbatch.length === 1\n\t\t? { kind: "alone", chooser: one.chooser }\n',
+			replacement: '\tbatch.length >= 1\n\t\t? { kind: "alone", chooser: one.chooser }\n',
+			why: "Every case of a batch is sent as alone, so a loss among a batch is named by the chooser of the case read first, unisolated, a token that passes when another case lost the worker; this property fails."
 		}
 	]
 })

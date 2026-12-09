@@ -1498,3 +1498,93 @@ export const lossSearched = (shape: LossShape) =>
 			replayed
 		}
 	})
+
+/** A unit as a worker lost on it answers it (protocol.ts doneWith): every case of its batch lost, where one dies of LOSES. */
+const unitLost = (results: ReadonlyArray<CaseResult>): ReadonlyArray<CaseResult> =>
+	Arr.some(results, losing) ? Arr.map(results, () => lostResult(LOSES, lostOtherwise)) : results
+
+/**
+ * Where a planted loss among a batch's cases is searched for: among two kept cases, the passing one kept before the
+ * losing one; or on the floor stream, its windows the batched property's.
+ */
+export type BatchLossAt = "the kept cases" | "the floor"
+
+/** A planted loss among a batch's cases: where, and how many evaluations a window of its property's is checked in. */
+export type BatchLossShape = Readonly<{ at: BatchLossAt; batches: number }>
+
+/** How many cases a window of the planted batched loss holds: the runner's steering window, so one to a batch is 16. */
+export const LOSS_WINDOW = 16
+
+/** Every batched loss: among the kept cases or on the floor, a window of 16 checked in one to eight evaluations. */
+export const batchLossShapes: Gen<BatchLossShape> = (source) => ({
+	at: source.draw(element(["the kept cases", "the floor"] as const)),
+	batches: source.draw(int(1, 8))
+})
+
+/**
+ * An inner batched search over 0..99, a window of LOSS_WINDOW cases checked in `batches` evaluations, noting each
+ * value's residue modulo seven, all required, so its floor runs in windows; a case of 50 and up loses its worker (dies
+ * of LOSES), and each of `kept` is kept.
+ */
+const losingBatched = (batches: number, kept: ReadonlyArray<Kept>): Property =>
+	property.batched(streamSpace, {
+		needs: {},
+		situations: RESIDUES,
+		window: LOSS_WINDOW,
+		batches,
+		checkAll: () => (cases) =>
+			Effect.sync(() =>
+				Arr.map(cases, ([value, c]) => {
+					c.note(residueOf(value))
+					return value >= 50 ? Effect.die(LOSES) : Effect.void
+				})
+			),
+		oracle: planted,
+		kept,
+		kills: []
+	})
+
+/** A kept case of `id` that draws `value`, kept for `reason`. */
+const keptValueOf = (id: string, value: number, reason: string): Kept => ({
+	...keptOf(id, { kind: "tape", drawn: { kind: "unsteered" }, values: [value] }),
+	reason
+})
+
+/**
+ * A planted loss among a batch's cases searched for as `shape` says, a window of it checked in `batches` evaluations,
+ * its witnesses alone, on an evaluator whose unit a case of which dies of LOSES answers every case of it lost: where its
+ * lost finding names its case, and its witness.
+ */
+export const batchLossNamed = (shape: BatchLossShape, batches: number) =>
+	Effect.gen(function* () {
+		const id = `batch losses/${shape.at}`
+		const inner = losingBatched(
+			batches,
+			shape.at === "the kept cases"
+				? [keptValueOf(id, 10, "a passing case"), keptValueOf(id, 70, "a losing case")]
+				: []
+		)
+		const run: InnerRun = { ...fullRun(id, 1), reach: "witnesses" }
+		const evaluator = yield* widthEvaluator(inner, run.width, run.stall)
+		const loser: Evaluator = {
+			...evaluator,
+			evaluate: (orders, stop, ahead) =>
+				Effect.map(
+					evaluator.evaluate(orders, (result) => stop(lostWhereLosing(result)), ahead),
+					Arr.map(unitLost)
+				)
+		}
+		const verdict = yield* inner.search({
+			id: run.id,
+			seed: run.seed,
+			reach: run.reach,
+			limits: run.limits,
+			evaluator: loser,
+			bestSoFar: unwritten
+		})
+		return Option.flatMap(findingOf(verdict), (found) =>
+			found.kind === "lost"
+				? Option.some({ where: found.where, witness: found.witness })
+				: Option.none()
+		)
+	})

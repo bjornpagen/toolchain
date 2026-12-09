@@ -157,8 +157,8 @@ const chooserSpecOf = (chooser: TokenChooser): ChooserSpec => {
 	}
 }
 
-/** One case of a search, as it is drawn: its chooser and its steering. */
-type Draw = Readonly<{ chooser: ChooserSpec; drawn: Drawn }>
+/** One case of a search, as it is drawn: where its search names it, its chooser and its steering. */
+type Draw = Readonly<{ where: string; chooser: ChooserSpec; drawn: Drawn }>
 
 /** How a window's cases are ordered: whether their tapes come back, what they perceive, and how many to a batch. */
 type Ordering = Readonly<{ keep: "nothing" | "tape"; sense: Sense; group: number }>
@@ -170,7 +170,11 @@ const plainly = (keep: "nothing" | "tape"): Ordering => ({ keep, sense: notesOnl
 const notesOnly: Sense = { kind: "notes" }
 
 /** The order of one drawn case of a search's property. */
-const orderOf = (run: SearchRun, draw: Draw, ordering: Ordering): CaseOrder => ({
+const orderOf = (
+	run: SearchRun,
+	draw: Readonly<{ chooser: ChooserSpec; drawn: Drawn }>,
+	ordering: Ordering
+): CaseOrder => ({
 	property: run.id,
 	chooser: draw.chooser,
 	drawn: draw.drawn,
@@ -180,28 +184,59 @@ const orderOf = (run: SearchRun, draw: Draw, ordering: Ordering): CaseOrder => (
 	print: "failing"
 })
 
+/** A case as it was evaluated: the case, its result, and how it was sent. */
+type Evaluated<A extends Draw> = Readonly<{ one: A; result: CaseResult; sent: Sent }>
+
 /**
- * A window's results, in case order, its orders evaluated `ordering.group` to a batch (a batched property's size, one
- * otherwise): one result per order up to the first that did not pass, which ends it. `ahead` is how many dependent
- * rounds the search's plan holds after it (protocol.ts Evaluator).
+ * Cases evaluated `group` to a batch, as one round with `ahead` dependent rounds after it in the search's plan
+ * (protocol.ts Evaluator): each case's result, in case order through the batch of the first that did not pass, with how
+ * it was sent, alone in its unit or among its batch's cases, every one of which a lost unit answers lost
+ * (protocol.ts doneWith).
+ */
+const evaluatedInBatches = <A extends Draw>(
+	run: SearchRun,
+	cases: ReadonlyArray<A>,
+	ordered: (one: A) => CaseOrder,
+	group: number,
+	ahead: number
+): Effect.Effect<ReadonlyArray<Evaluated<A>>> => {
+	const batches = Arr.chunksOf(cases, group)
+	return Effect.map(
+		run.evaluator.evaluate(
+			Arr.map(batches, (batch) => Arr.map(batch, ordered)),
+			stops,
+			ahead
+		),
+		(evaluated) =>
+			Arr.flatten(
+				Arr.zipWith(batches, evaluated, (batch, results) =>
+					Arr.zipWith(batch, results, (one, result) => ({
+						one,
+						result,
+						sent: sentAmong(batch, one)
+					}))
+				)
+			)
+	)
+}
+
+/** How a case of `batch` was sent: alone, when its batch holds it alone; among its batch's cases otherwise. */
+const sentAmong = (batch: Arr.NonEmptyReadonlyArray<Draw>, one: Draw): Sent =>
+	batch.length === 1
+		? { kind: "alone", chooser: one.chooser }
+		: { kind: "batch", chooser: one.chooser, batch }
+
+/**
+ * A window's cases as they were evaluated, `ordering.group` to a batch (a batched property's size, one otherwise),
+ * through the batch of the first that did not pass, which ends it (evaluatedInBatches).
  */
 const windowOf = (
 	run: SearchRun,
 	draws: ReadonlyArray<Draw>,
 	ordering: Ordering,
 	ahead: number
-): Effect.Effect<ReadonlyArray<CaseResult>> =>
-	Effect.map(
-		run.evaluator.evaluate(
-			Arr.chunksOf(
-				Arr.map(draws, (draw) => orderOf(run, draw, ordering)),
-				ordering.group
-			),
-			stops,
-			ahead
-		),
-		Arr.flatten
-	)
+): Effect.Effect<ReadonlyArray<Evaluated<Draw>>> =>
+	evaluatedInBatches(run, draws, (draw) => orderOf(run, draw, ordering), ordering.group, ahead)
 
 /**
  * A search's numbering of the ranges its cases' traces name, in the order it first meets them, so a trace from any
@@ -287,13 +322,14 @@ const candidatesOf =
 		ahead: number
 	): Effect.Effect<ReadonlyArray<Judged<CaseResult, Unopened>>> =>
 		Effect.map(
-			windowOf(
-				run,
-				Arr.map(candidates, (values): Draw => ({ chooser: { kind: "forced", values }, drawn })),
-				plainly("nothing"),
+			run.evaluator.evaluate(
+				Arr.map(candidates, (values) => [
+					orderOf(run, { chooser: { kind: "forced", values }, drawn }, plainly("nothing"))
+				]),
+				stops,
 				ahead
 			),
-			Arr.map(judgedOf)
+			(batches) => Arr.map(Arr.flatten(batches), judgedOf)
 		)
 
 /**
@@ -315,12 +351,13 @@ const shrinkOf = (run: SearchRun, budget: ShrinkBudget): Shrink => {
 
 /**
  * How a case of a search was sent, which names it where its process gives no tape back: drawn by its order's chooser,
- * alone in its unit or among others of a batch evaluated together (`alone`); among a series' cases, which its process
- * drew itself; or no case, a count of a space.
+ * alone in its unit, or among the cases of a batch evaluated together (`batch`, the case's among them); among a series'
+ * cases, which its process drew itself, its case at each place named by `whereAt`; or no case, a count of a space.
  */
 type Sent =
-	| Readonly<{ kind: "drawn"; chooser: ChooserSpec; alone: boolean }>
-	| Readonly<{ kind: "series"; series: SeriesOrder }>
+	| Readonly<{ kind: "alone"; chooser: ChooserSpec }>
+	| Readonly<{ kind: "batch"; chooser: ChooserSpec; batch: Arr.NonEmptyReadonlyArray<Draw> }>
+	| Readonly<{ kind: "series"; series: SeriesOrder; whereAt: (place: number) => string }>
 	| Readonly<{ kind: "count" }>
 
 /** Where a case of a search came from, as a finding names it, how it was sent, and how a failure there is reported. */
@@ -427,9 +464,11 @@ const findingOf = (
 }
 
 /**
- * How a case that gave back no tape is named (protocol.ts Witness): a case drawn alone in its unit, by its order's
- * chooser (chooserTokenOf); a case of a batch evaluated together or of a series, by isolating it (isolated); a count,
- * which runs no case, unnamed. Isolating it may meet another of its cases that fails first, which is the finding.
+ * How a case that gave back no tape is named (protocol.ts Witness): a case drawn alone in its unit, or misused among a
+ * batch's cases (a misuse is its own case's), by its order's chooser (chooserTokenOf); a case lost among a batch's
+ * cases, every one of which its lost unit answers lost, or a case of a series, by isolating them (isolated); a count,
+ * which runs no case, unnamed. Isolating them meets the case that ends so again, or another that fails first, whose
+ * finding, where it is, is the finding.
  */
 const witnessOf = (
 	run: SearchRun,
@@ -437,17 +476,21 @@ const witnessOf = (
 	ended: "misused" | "lost"
 ): Effect.Effect<Witnessed> => {
 	const sent = origin.sent
+	const chosen = (chooser: ChooserSpec): Effect.Effect<Witnessed> =>
+		Effect.succeed({
+			kind: "witness",
+			witness: { kind: "token", token: chooserTokenOf(run.id, origin.drawn, chooser) }
+		})
 	switch (sent.kind) {
-		case "drawn":
-			return sent.alone || ended === "misused"
-				? Effect.succeed({
-						kind: "witness",
-						witness: { kind: "token", token: chooserTokenOf(run.id, origin.drawn, sent.chooser) }
-					})
+		case "alone":
+			return chosen(sent.chooser)
+		case "batch":
+			return ended === "misused"
+				? chosen(sent.chooser)
 				: isolated(
 						run,
 						origin,
-						[{ kind: "drawn", chooser: sent.chooser, drawn: origin.drawn }],
+						Arr.map(sent.batch, (draw) => isolatingOf(run, draw)),
 						ended,
 						"a batch of cases evaluated together"
 					)
@@ -457,7 +500,10 @@ const witnessOf = (
 					? isolated(
 							run,
 							origin,
-							Arr.map(listed.cases, (order) => ({ kind: "listed", order }) as const),
+							Arr.map(listed.cases, (order, place) => ({
+								where: sent.whereAt(place),
+								order: { ...order, keep: "tape" }
+							})),
 							ended,
 							`a series of ${listed.cases.length} ${sent.series.from.kind === "sketches" ? "sketches" : "cases"} its process drew itself`
 						)
@@ -480,21 +526,28 @@ const witnessOf = (
 /** The rounds a series' list has after it at least: its cases' isolation, one of them alone (isolated). */
 const ISOLATION_AFTER_LIST = 1
 
-/** A case's naming (witnessOf): its witness, or the finding of another of its cases that its isolation met first. */
+/** A case's naming (witnessOf): its witness, or the finding of the case its isolation met, where that case is. */
 type Witnessed =
 	| Readonly<{ kind: "witness"; witness: Witness }>
 	| Readonly<{ kind: "found"; finding: Finding }>
 
-/** A case its isolation runs alone: one drawn by a known chooser, or one of a series' as its process listed it. */
-type Isolating =
-	| Readonly<{ kind: "drawn"; chooser: ChooserSpec; drawn: Drawn }>
-	| Readonly<{ kind: "listed"; order: CaseOrder }>
+/**
+ * A case its isolation runs alone, where its search names it: drawn by a known chooser, or one of a series' as its
+ * process listed it, as an order alone, its tape kept, printed only should it fail.
+ */
+type Isolating = Readonly<{ where: string; order: CaseOrder }>
+
+/** A drawn case as its isolation runs it. */
+const isolatingOf = (run: SearchRun, draw: Draw): Isolating => ({
+	where: draw.where,
+	order: orderOf(run, draw, plainly("tape"))
+})
 
 /**
- * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order: named by its
- * chooser. A case that fails otherwise is the finding (findingOf, as run alone); cases that all
- * pass, or end some other way that names nothing, leave the case unnamed, why said: the one way a case of a search goes
- * without a token.
+ * The case among `cases` that ends `ended` again when each runs alone in a unit of its own, in order, or fails
+ * otherwise first: its finding as run alone, where it is (findingOf), one that ends `ended` named by its chooser. Cases
+ * that all pass, or end some other way that names nothing, leave the case unnamed, why said: the one way a case of a
+ * search goes without a token.
  */
 const isolated = (
 	run: SearchRun,
@@ -504,8 +557,7 @@ const isolated = (
 	among: string
 ): Effect.Effect<Witnessed> =>
 	Effect.gen(function* () {
-		for (const [at, one] of cases.entries()) {
-			const order = isolatedOrder(run, one)
+		for (const [at, { where, order }] of cases.entries()) {
 			const result = yield* Effect.map(
 				run.evaluator.evaluate([[order]], stops, cases.length - 1 - at),
 				(batches) => Arr.head(Arr.flatten(batches))
@@ -514,17 +566,12 @@ const isolated = (
 				continue
 			}
 			const outcome = result.value.outcome
-			if (outcome.kind === ended) {
-				return {
-					kind: "witness",
-					witness: { kind: "token", token: chooserTokenOf(run.id, order.drawn, order.chooser) }
-				}
-			}
-			if (outcome.kind === "failed" || outcome.kind === "hung") {
+			if (outcome.kind === ended || outcome.kind === "failed" || outcome.kind === "hung") {
 				const found = yield* findingOf(run, result.value, {
 					...origin,
+					where,
 					drawn: order.drawn,
-					sent: { kind: "drawn", chooser: order.chooser, alone: true }
+					sent: { kind: "alone", chooser: order.chooser }
 				})
 				if (Option.isSome(found)) {
 					return { kind: "found", finding: found.value }
@@ -539,24 +586,6 @@ const isolated = (
 			}
 		}
 	})
-
-/** An isolated case's order: alone, its tape kept, printed only should it fail. */
-const isolatedOrder = (run: SearchRun, one: Isolating): CaseOrder => {
-	switch (one.kind) {
-		case "drawn":
-			return {
-				property: run.id,
-				chooser: one.chooser,
-				drawn: one.drawn,
-				keep: "tape",
-				sense: notesOnly,
-				deadline: run.limits.deadline,
-				print: "failing"
-			}
-		case "listed":
-			return { ...one.order, keep: "tape" }
-	}
-}
 
 /** Whether a case replayed from given values ran exactly them: none ran out or no longer fit, none was left over. */
 const ranExactly = (result: CaseResult, given: number): boolean => {
@@ -668,7 +697,7 @@ const judgedToken = (
 	result: CaseResult,
 	phase: CasePhase,
 	where: string,
-	alone: boolean
+	sent: Sent
 ): Effect.Effect<TokenRan> => {
 	const outcome = result.outcome
 	switch (outcome.kind) {
@@ -708,7 +737,7 @@ const judgedToken = (
 					phase,
 					where,
 					drawn: replayed.drawn,
-					sent: { kind: "drawn", chooser: tokenChooserSpecOf(replayed), alone },
+					sent,
 					shrink: { kind: "unshrunk" }
 				}),
 				(found): TokenRan =>
@@ -738,7 +767,11 @@ const tokenRun = (
 			Effect.flatMap(run.evaluator.evaluate([[tokenOrderOf(run, replayed)]], stops, 0), (batches) =>
 				Option.match(Arr.head(Arr.flatten(batches)), {
 					onNone: () => Effect.die(`${run.id}: ${where} came back with no result`),
-					onSome: (result) => judgedToken(run, replayed, result, phase, where, true)
+					onSome: (result) =>
+						judgedToken(run, replayed, result, phase, where, {
+							kind: "alone",
+							chooser: tokenChooserSpecOf(replayed)
+						})
 				})
 			)
 	})
@@ -748,9 +781,10 @@ const failed = (finding: Finding): Verdict => ({ kind: "failed", finding })
 
 /**
  * The kept tokens' cases, in the order kept, before any stream, all sent at once, `group` to a batch (a batched
- * property's evaluation, one otherwise), as a window's cases are: the first that does not pass as kept is the finding.
- * A batch whose case fails ends the evaluation, and every case before it in kept order was judged, so the cases after
- * it, unrun, are never read. `ahead` is how many dependent rounds the search's plan holds after them.
+ * property's evaluation, one otherwise), as a window's cases are, each named by its reason: the first that does not
+ * pass as kept is the finding. A batch whose case fails ends the evaluation, and every case before it in kept order was
+ * judged, so the cases after it, unrun, are never read. `ahead` is how many dependent rounds the search's plan holds
+ * after them.
  */
 const keptFinding = (
 	run: SearchRun,
@@ -769,34 +803,44 @@ const keptFinding = (
 				}))
 			)
 		)
-		const runnable = Arr.flatMap(read, ({ decoded }) =>
-			Result.isSuccess(decoded) ? [decoded.success] : []
+		const runnable = Arr.flatMap(read, ({ where, decoded }) =>
+			Result.isSuccess(decoded)
+				? [
+						{
+							where,
+							chooser: tokenChooserSpecOf(decoded.success),
+							drawn: decoded.success.drawn,
+							replayed: decoded.success
+						}
+					]
+				: []
 		)
-		const batches = Arr.chunksOf(
-			Arr.map(runnable, (replayed) => tokenOrderOf(run, replayed)),
-			group
-		)
-		const evaluated = Arr.isReadonlyArrayNonEmpty(batches)
-			? yield* run.evaluator.evaluate(batches, stops, ahead)
+		const evaluated = Arr.isReadonlyArrayNonEmpty(runnable)
+			? yield* evaluatedInBatches(
+					run,
+					runnable,
+					(one) => tokenOrderOf(run, one.replayed),
+					group,
+					ahead
+				)
 			: []
-		const results = Arr.flatten(evaluated)
 		let ran = 0
 		for (const { where, token, decoded } of read) {
 			if (Result.isFailure(decoded)) {
 				return Option.some(staleFinding("kept", where, decoded.failure, token))
 			}
-			const result = Arr.get(results, ran)
+			const evaluatedHere = Arr.get(evaluated, ran)
 			ran += 1
-			if (Option.isNone(result)) {
+			if (Option.isNone(evaluatedHere)) {
 				return yield* Effect.die(`${run.id}: ${where} came back with no result`)
 			}
 			const judged = yield* judgedToken(
 				run,
 				decoded.success,
-				result.value,
+				evaluatedHere.value.result,
 				"kept",
 				where,
-				group === 1
+				evaluatedHere.value.sent
 			)
 			if (judged.kind === "found") {
 				return Option.some(judged.finding)
@@ -986,25 +1030,18 @@ const judgedStream = (
 ): Effect.Effect<Readonly<{ passed: number; found: Option.Option<Finding> }>> =>
 	Effect.gen(function* () {
 		let passed = 0
-		for (const [at, summary] of ran.entries()) {
+		for (const [[firsts, order], summary] of Arr.zip(series, ran)) {
 			noted(summary.passed, summary.notes)
 			measures.addAll(summary.measures)
 			passed += summary.passed
 			if (summary.stopped.kind === "none") {
 				continue
 			}
-			const firsts = Option.match(Arr.get(series, at), {
-				onNone: () => 0,
-				onSome: ([first]) => first
-			})
 			const found = yield* findingOf(run, summary.stopped.result, {
 				phase: place.phase,
 				where: place.where(firsts + summary.passed),
 				drawn: place.drawn,
-				sent: Option.match(Arr.get(series, at), {
-					onNone: (): Sent => ({ kind: "count" }),
-					onSome: ([, order]): Sent => ({ kind: "series", series: order })
-				}),
+				sent: { kind: "series", series: order, whereAt: (at) => place.where(firsts + at) },
 				shrink: shrinkOf(run, completeShrink)
 			})
 			if (Option.isSome(found)) {
@@ -1102,22 +1139,22 @@ export const exploreSearch =
 							indices.length
 						)
 						const draws = Arr.map(indices, (index, offset): Draw => ({
+							where: `the floor stream (seed ${hex(floor)}), case ${index}`,
 							chooser: randomOf(floor, index),
 							drawn: { kind: "steered", pending: turnAt(offset) }
 						}))
-						const results = yield* windowOf(
+						const evaluated = yield* windowOf(
 							run,
 							draws,
 							{ keep, sense: notesOnly, group },
 							plan.afterFloorWindow(start / window)
 						)
-						for (const [offset, result] of results.entries()) {
-							const draw = Arr.getUnsafe(draws, offset)
+						for (const { one, result, sent } of evaluated) {
 							const found = yield* findingOf(run, result, {
 								phase: "floor",
-								where: `the floor stream (seed ${hex(floor)}), case ${start + offset}`,
-								drawn: draw.drawn,
-								sent: { kind: "drawn", chooser: draw.chooser, alone: group === 1 },
+								where: one.where,
+								drawn: one.drawn,
+								sent,
 								shrink: shrinkOf(run, completeShrink)
 							})
 							if (Option.isSome(found)) {
@@ -1184,21 +1221,24 @@ export const exploreSearch =
 									}
 								}
 							})
-							return { chooser, drawn: { kind: "steered", pending: turnAt(offset) } }
+							return {
+								where: `the steered phase (seed ${hex(stream)}), case ${index}`,
+								chooser,
+								drawn: { kind: "steered", pending: turnAt(offset) }
+							}
 						})
-						const results = yield* windowOf(
+						const evaluated = yield* windowOf(
 							run,
 							draws,
 							{ keep: "tape", sense: searched.guide, group },
 							plan.afterSteeredWindow(start / window)
 						)
-						for (const [offset, result] of results.entries()) {
-							const draw = Arr.getUnsafe(draws, offset)
+						for (const { one, result, sent } of evaluated) {
 							const found = yield* findingOf(run, result, {
 								phase: "steered",
-								where: `the steered phase (seed ${hex(stream)}), case ${start + offset}`,
-								drawn: draw.drawn,
-								sent: { kind: "drawn", chooser: draw.chooser, alone: group === 1 },
+								where: one.where,
+								drawn: one.drawn,
+								sent,
 								shrink: shrinkOf(run, completeShrink)
 							})
 							if (Option.isSome(found)) {
@@ -1345,19 +1385,19 @@ export const exhaustSearch =
 				deadline: run.limits.deadline
 			}))
 			const ran = yield* run.evaluator.series(orders, 0)
-			for (const [at, summary] of ran.entries()) {
+			for (const [order, summary] of Arr.zip(orders, ran)) {
+				const first = cases
+				const whereAt = (at: number) =>
+					`case ${first + at} of the exhaustive space of ${size} cases`
 				cases += summary.passed
 				tally.addCases(summary.passed, summary.notes)
 				measures.addAll(summary.measures)
 				if (summary.stopped.kind === "stopped") {
 					const found = yield* findingOf(run, summary.stopped.result, {
 						phase: "exhaustive",
-						where: `case ${cases} of the exhaustive space of ${size} cases`,
+						where: whereAt(summary.passed),
 						drawn: { kind: "unsteered" },
-						sent: Option.match(Arr.get(orders, at), {
-							onNone: (): Sent => ({ kind: "count" }),
-							onSome: (order): Sent => ({ kind: "series", series: order })
-						}),
+						sent: { kind: "series", series: order, whereAt },
 						shrink: shrinkOf(run, boundedShrink(size))
 					})
 					if (Option.isSome(found)) {
