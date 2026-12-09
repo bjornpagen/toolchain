@@ -78,10 +78,10 @@ export const shortBackendsAreCounted = property.exhaust(
 
 /**
  * Two runs on one member at once each count their own backends and none of the other's: a consumer's heavy run opens a
- * backend and counts forty million rows on it while its light run, at once on the family's one member, holds a backend
- * of its own open; each run's JSON record's backends hold at least its own backend's CPU, and the light run's hold less
- * than what the heavy backend spent while the light one was open, which a run counting its member's backends whole
- * would hold. Oracle: each backend's own user-mode CPU (what a budget counts, cpu.ts work), read off /proc/<pid>/stat by the cases.
+ * backend and, once its light run at once on the family's one member holds a backend of its own open, counts forty
+ * million rows on it, so the light one is open through the whole count however the runs' starts fall; each run's JSON
+ * record's backends hold at least its own backend's CPU, and the light run's hold less than what the heavy backend
+ * spent while the light one was open, which a run counting its member's backends whole would hold. Oracle: each backend's own user-mode CPU (what a budget counts, cpu.ts work), read off /proc/<pid>/stat by the cases.
  */
 export const runsAtOnceCountTheirOwn = property.exhaust(
 	finite((source) => source.draw(int(1, 1))),
