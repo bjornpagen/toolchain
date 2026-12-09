@@ -2,6 +2,27 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a search's space is held by kind, and no-case-list follows every name (2026-12-08)
+
+`devtools/no-case-list` told where a search holds its space by the shape of an untagged object (`{ argument: 0 }`,
+`{ field: "draw" }`), so a negative index, or an object naming both, decoded; and it followed a list only partway
+(no destructuring, no spread, no default import, no method call, no constant bound), so many case lists passed. Each
+place is now tagged, the options are parsed once (each export named once, in one role), and the rule follows a name
+through every constant, destructuring, object and array literal, spread and import to what holds it.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **Tag each search's space**: `space: { argument: 0 }` becomes `space: { kind: "argument", index: 0 }`, and
+   `space: { field: "draw" }` becomes `space: { kind: "field", name: "draw" }`. `CASE_LISTS` and
+   `PROPERTY_SEARCHES` carry the new shape; spread them as before.
+2. **Name each export once**: options naming one export (its module and name) twice, as two searches or as a search
+   and a generator, no longer decode, nor does a `cases` entry naming no path (`""`, `"/"`).
+3. **Fix what it now reports**: a list of cases reached through a destructuring constant, an object literal's spread,
+   a default import, a method call (`cases.slice(0)`), a spread argument, a file `cases` names imported into a test,
+   or the directory beside it (`"."`); a range whose bounds are equal integers (`int(1_000, 1000)`) or whose bound is a
+   constant holding a list's length; and a choice whose weights are computed. A choice of two or more case lists is
+   reported as a choice, with its own message, where it was reported as one value.
+
 ## Consumer migration: a member is read only through a hold of its family (2026-12-08)
 
 A collection read a member mid-stop: the hold it made of the family began as the last hold before it ended, that

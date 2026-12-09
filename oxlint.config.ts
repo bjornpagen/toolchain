@@ -31,8 +31,8 @@ export default defineConfig(
 				searches: [
 					...CASE_LISTS.searches,
 					...PROPERTY_SEARCHES("#property.ts"),
-					{ module: "#explore.ts", name: "exhaust", space: { field: "generator" } },
-					{ module: "#explore.ts", name: "explore", space: { field: "draw" } }
+					{ module: "#explore.ts", name: "exhaust", space: { kind: "field", name: "generator" } },
+					{ module: "#explore.ts", name: "explore", space: { kind: "field", name: "draw" } }
 				],
 				generators: [
 					...CASE_LISTS.generators,

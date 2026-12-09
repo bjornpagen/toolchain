@@ -77,8 +77,12 @@ export const FIXTURE_RULES: FixtureRules<
 	},
 	"no-case-list": {
 		searches: [
-			{ module: "#fixture/testing.ts", name: "exhaust", space: { field: "generator" } },
-			{ module: "#fixture/testing.ts", name: "explore", space: { field: "draw" } }
+			{
+				module: "#fixture/testing.ts",
+				name: "exhaust",
+				space: { kind: "field", name: "generator" }
+			},
+			{ module: "#fixture/testing.ts", name: "explore", space: { kind: "field", name: "draw" } }
 		],
 		generators: [
 			{ module: "#fixture/testing.ts", names: ["element"], draws: "list" },

@@ -136,7 +136,7 @@ export const MODULE_RULES: DummyRuleMap = atError(MODULE)
 export const PROPERTY_SEARCHES = (module: string) =>
 	Arr.map(
 		["property.explore", "property.exhaust", "property.batched", "property.interleave"] as const,
-		(name) => ({ module, name, space: { argument: 0 } }) as const
+		(name) => ({ module, name, space: { kind: "argument", index: 0 } }) as const
 	)
 
 /**
@@ -147,8 +147,16 @@ export const PROPERTY_SEARCHES = (module: string) =>
 export const CASE_LISTS = {
 	searches: [
 		...PROPERTY_SEARCHES("@bjornpagen/testing/property"),
-		{ module: "@bjornpagen/testing/explore", name: "explore", space: { field: "draw" } },
-		{ module: "@bjornpagen/testing/explore", name: "exhaust", space: { field: "generator" } }
+		{
+			module: "@bjornpagen/testing/explore",
+			name: "explore",
+			space: { kind: "field", name: "draw" }
+		},
+		{
+			module: "@bjornpagen/testing/explore",
+			name: "exhaust",
+			space: { kind: "field", name: "generator" }
+		}
 	],
 	generators: [
 		{ module: "@bjornpagen/testing/gen", names: ["element"], draws: "list" },

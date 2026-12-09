@@ -66,6 +66,13 @@ export const configured = <S extends Schema.ConstraintDecoder<unknown>>(
 	}
 }
 
+/** A rule that reports by message id: its messages beside its meta, by id, each a report's text with its data's
+ * `{{names}}` filled in. */
+export const withMessages = <R extends CreateRule>(
+	rule: R,
+	messages: Readonly<Record<string, string>>
+): R => ({ ...rule, meta: { ...rule.meta, messages } })
+
 /** Paths in a rule's options are repository-relative; a linted file's name is absolute. A path names the file whose
  * name ends with it at a "/" boundary. */
 export const isFileAt = (filename: string, path: string): boolean =>
