@@ -33,7 +33,10 @@ import { Scratch } from "#resources/scratch.ts"
  * The kill gate (mutate/kills.ts), on real worker images: each kill is applied to its file in a checkout and its
  * property's check runs on a process started from the kill's image, the module hook for a property that loads the code
  * in process, a worker tree for one that needs Checkout.dir; a kill whose original stands anywhere but once is stale; a
- * kill of a check that goes red with no mutant is unjudged, whatever its own trial would show; a kill the check catches
+ * kill whose mutant of a module does not parse is unparsed and never tried, though every check that loads it, in its own
+ * process or a child's, would go red, but one of a file that is no module, or of a module whose own text does not
+ * parse, is tried; a kill of a check that goes red with no mutant is unjudged, whatever its own trial would
+ * show; a kill the check catches
  * is killed, whether the check runs the file in its own process or, from a tree, in a child; a kill the check catches
  * only in a child it starts, on workers in process, is outside, even when its own process loads the mutant too (it
  * passed in process and went red written on disk); a kill whose check's case is ended where it sees the bug is
@@ -88,7 +91,7 @@ export const killGate = property.explore(
 			}),
 		oracle: {
 			kind: "specification",
-			name: "stale unless the original stands once; unjudged when the check goes red with no mutant where it runs, or written on disk where its workers run in process, or when its case is ended where it sees the bug; killed when the check catches it where its workers load the file; outside when it catches it only written on disk; survived otherwise"
+			name: "stale unless the original stands once; unparsed when its mutant of a module whose own text parses does not; unjudged when the check goes red with no mutant where it runs, or written on disk where its workers run in process, or when its case is ended where it sees the bug; killed when the check catches it where its workers load the file; outside when it catches it only written on disk; survived otherwise"
 		},
 		kept: [],
 		kills: [
@@ -122,6 +125,24 @@ export const killGate = property.explore(
 				original: '\t\t\t\t\t\t\treturn red.kind === "checked"',
 				replacement: "\t\t\t\t\t\t\treturn true",
 				why: "A kill red on disk by its run, not its checks, has its baseline run on disk, which passes, so a kill whose check's case its pool ended there is called outside; the ended case on workers in process fails."
+			},
+			{
+				file: "packages/testing/src/mutate/kills.ts",
+				original: "Arr.isReadonlyArrayNonEmpty(owned) ? Option.none() : Option.some(errors)",
+				replacement: "Option.none()",
+				why: "A kill whose mutant does not parse is tried, and every check that loads it goes red by its load: a check's own process or a child it starts calls it killed, as N-CLIGEN-EMIT's and N-THEORY's syntax-error kills were; the unparsed case fails."
+			},
+			{
+				file: "packages/testing/src/mutate/kills.ts",
+				original: "Arr.isReadonlyArrayNonEmpty(owned) ? Option.none() : Option.some(errors)",
+				replacement: "Option.some(errors)",
+				why: "A kill whose mutant does not parse is unparsed even where its module's own text does not parse either, so a kill of a module the repository reads as text and loads nowhere is never tried; the unparsed-already case fails."
+			},
+			{
+				file: "packages/testing/src/mutate/kills.ts",
+				original: "Arr.some(MODULE_EXTENSIONS, (extension) => Str.endsWith(extension)(target))",
+				replacement: "true",
+				why: "A kill of a file that is no module (a script, a query, a document) is read as TypeScript, and one whose mutant does not parse as TypeScript is never tried; the no-module case fails."
 			},
 			{
 				file: "packages/testing/src/mutants.ts",

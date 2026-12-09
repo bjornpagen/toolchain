@@ -38,6 +38,7 @@ import { runnerLimits } from "#runner/limits.ts"
 import { type Discovered, statedConfigOf } from "#runner/load.ts"
 import { loadPackage } from "#runner/run.ts"
 import { productOf } from "#scope.ts"
+import type { SyntaxDiagnostic } from "#syntax.ts"
 
 /**
  * The mutator's commands, `toolchain-test kills`, `census` and `mutate` (runner/cli.ts's entries), run from a package
@@ -85,6 +86,14 @@ const SURVIVED =
 const OUTSIDE =
 	"every witness passed with it applied in the property's workers and went red only with it written on disk: the check runs the file in a process its workers start, which their module hook never reaches, so the property needs Checkout.dir"
 
+/** What an unparsed kill's line says of it. */
+const UNPARSED =
+	"its mutant does not parse, so no process loads it and it is no defect anyone could commit: its kill must replace code with code that parses"
+
+/** A syntax error TypeScript reports of a kill's mutant, on one line: its code, its offset in the file, its message. */
+const syntaxErrorText = (error: SyntaxDiagnostic): string =>
+	`TS${String(error.code)} at offset ${String(error.pos)}: ${error.message}`
+
 /** A judged kill on one line: killed, or why it fails the gate. */
 export const judgedLine = (judged: Judged): string => {
 	const { verdict, kill, property } = judged
@@ -97,6 +106,8 @@ export const judgedLine = (judged: Judged): string => {
 			return `${property}: OUTSIDE: ${kill.why} (${kill.file}), ${OUTSIDE} (${redText(verdict.red)})`
 		case "stale":
 			return `${property}: STALE: ${verdict.stale.message}`
+		case "unparsed":
+			return `${property}: UNPARSED: ${kill.why} (${kill.file}), ${UNPARSED} (${syntaxErrorText(Arr.headNonEmpty(verdict.errors))})`
 		case "unjudged":
 			return `${property}: UNJUDGED: ${kill.why}, since ${unjudgedText(verdict.why, redText(verdict.red))}`
 	}
@@ -118,6 +129,12 @@ const failingLine = (judged: Judged): ReadonlyArray<string> => {
 			]
 		case "stale":
 			return [`  STALE ${verdict.stale.message}`]
+		case "unparsed":
+			return [
+				`  UNPARSED ${kill.file}: ${kill.why}`,
+				`    ${UNPARSED}`,
+				...Arr.map(verdict.errors, (error) => `    ${syntaxErrorText(error)}`)
+			]
 		case "unjudged":
 			return [
 				`  UNJUDGED ${kill.file}: ${kill.why}`,
@@ -133,7 +150,7 @@ const failingLine = (judged: Judged): ReadonlyArray<string> => {
  * (mutate/kills.ts), every kill at once over the pool, but a kill the verdict cache answers (runner/affected.ts: it
  * turned its property red under the same closure, kill and file content) is not run again, and each judged kill's
  * verdict is recorded. One line per property with kills, each failing kill under it, each cached kill, and a summary;
- * 1 when any kill survives, is outside, is stale or is unjudged.
+ * 1 when any kill survives, is outside, is stale, is unparsed or is unjudged.
  */
 export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -181,7 +198,7 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 							(one) => `${one.property}: killed (a cached verdict): ${one.kill.why}`
 						),
 						"",
-						`${String(judged.length)} kills of ${String(subjects.length)} properties: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${String(pool.width)} workers; ${String(cached.length)} kills a cached verdict answered`
+						`${String(judged.length)} kills of ${String(subjects.length)} properties: ${String(count("killed"))} killed, ${String(count("survived"))} survived, ${String(count("outside"))} outside, ${String(count("stale"))} stale, ${String(count("unparsed"))} unparsed, ${String(count("unjudged"))} unjudged, in ${String(Math.round(took))} ms on ${String(pool.width)} workers; ${String(cached.length)} kills a cached verdict answered`
 					],
 					"\n"
 				)

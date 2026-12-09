@@ -40,6 +40,7 @@ import type { EditVerdicts, KillVerdicts } from "#runner/affected.ts"
 import { editOf, type VerdictCacheUnusable } from "#runner/cache.ts"
 import type { ModuleSyntax } from "#runner/closure.ts"
 import type { Product } from "#scope.ts"
+import type { SyntaxUnread } from "#syntax.ts"
 
 /**
  * The census: which properties have caught a bug (Bjorn, 2026-11-16: "all tests that have never caught a bug need to be
@@ -201,6 +202,7 @@ export const censusOf = <E, O extends string>(
 	| DumpUnread
 	| MutationSourceRefused
 	| VerdictCacheUnusable
+	| SyntaxUnread
 	| PlatformError.PlatformError,
 	FileSystem.FileSystem | Path.Path | Scope.Scope | Digest.Digest | ModuleSyntax
 > =>

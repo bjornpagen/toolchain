@@ -23,13 +23,22 @@ const TARGET = "src/f.ts"
 
 const TARGET_TEXT = "export const f = (x: number): number => x + 1\n"
 
+/** A file that is no module, whose text parses as TypeScript and whose kill's mutant does not. */
+const NOTES = "notes.txt"
+
+/** A module whose own text does not parse, which no check loads. */
+const UNPARSED = "src/g.ts"
+
 /** The kills a case draws from, by what each is. */
 export const KILL_NAMES = [
 	"a bug",
 	"no bug",
 	"an original standing twice",
 	"an original standing nowhere",
-	"a file not in the checkout"
+	"a file not in the checkout",
+	"a replacement that does not parse",
+	"a replacement that does not parse in a file that is no module",
+	"a replacement in a module that does not parse"
 ] as const
 
 type KillName = (typeof KILL_NAMES)[number]
@@ -50,6 +59,24 @@ export const KILLS: Readonly<Record<KillName, Kill>> = {
 		original: "x + 1",
 		replacement: "x + 2",
 		why: "missing"
+	},
+	"a replacement that does not parse": {
+		file: TARGET,
+		original: "x + 1",
+		replacement: "x +",
+		why: "unparsed"
+	},
+	"a replacement that does not parse in a file that is no module": {
+		file: NOTES,
+		original: "notes",
+		replacement: "notes +",
+		why: "no module"
+	},
+	"a replacement in a module that does not parse": {
+		file: UNPARSED,
+		original: "(",
+		replacement: "((",
+		why: "unparsed already"
 	}
 }
 
@@ -105,6 +132,8 @@ const CHECKOUT: ReadonlyArray<readonly [string, string]> = [
 	[".gitignore", "local.txt\n"],
 	["local.txt", "local\n"],
 	[TARGET, TARGET_TEXT],
+	[NOTES, "notes\n"],
+	[UNPARSED, "export const g = (\n"],
 	["src/run-f.ts", `import { f } from "./f.ts"\nconsole.log(f(1))\n`],
 	["direct.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 2 ? "green" : "red")\n`],
 	["broken.ts", `import { f } from "./src/f.ts"\nconsole.log(f(1) === 3 ? "green" : "red")\n`],
@@ -125,23 +154,34 @@ export const reportOf = (judged: Judged) => {
 			return `${judged.kill.why}: outside`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(judged.verdict.stale.found)}`
+		case "unparsed":
+			return `${judged.kill.why}: unparsed`
 		case "unjudged":
 			return `${judged.kill.why}: unjudged, ${judged.verdict.why}`
 	}
 }
 
 /**
- * What the gate must say of a kill: by the count of its original in its file, whether the check passes with no mutant
- * where it runs, and where it runs the file. A check that reads the ignored file passes in its checkout and fails in a
+ * What the gate must say of a kill: by the count of its original in its file, whether its mutant parses, whether the
+ * check passes with no mutant where it runs, and where it runs the file. A mutant of a module that does not parse is
+ * unparsed under every check and loading, never tried, though every check that loads it would go red; a mutant that
+ * does not parse of a file that is no module, or of a module whose own text does not parse, is tried, and no check
+ * reads either. A check that reads the ignored file passes in its checkout and fails in a
  * tree, so with workers in process its kills pass and go red written on disk, as its baseline does there. A check whose
  * child's red ends its case goes red by its run wherever it sees the bug, in process only written on disk, so its kill
  * is unjudged, never outside.
  */
 export const expectedOf = (gate: Gate, name: KillName) => {
 	const kill = KILLS[name]
-	const found = kill.file === TARGET ? Str.split(kill.original)(TARGET_TEXT).length - 1 : 0
+	const found = Option.match(Option.fromUndefinedOr(new Map(CHECKOUT).get(kill.file)), {
+		onNone: () => 0,
+		onSome: (text) => Str.split(kill.original)(text).length - 1
+	})
 	if (found !== 1) {
 		return `${kill.why}: stale, found ${String(found)}`
+	}
+	if (name === "a replacement that does not parse") {
+		return `${kill.why}: unparsed`
 	}
 	if (gate.check === "broken" || (gate.check === "ignored" && gate.loading === "tree")) {
 		return `${kill.why}: unjudged, red with no mutant`
@@ -279,6 +319,8 @@ export const overranOf = (judged: Judged): string => {
 			return `${judged.kill.why}: outside, ${endedOf(verdict.red)}`
 		case "stale":
 			return `${judged.kill.why}: stale, found ${String(verdict.stale.found)}`
+		case "unparsed":
+			return `${judged.kill.why}: unparsed`
 		case "unjudged":
 			return `${judged.kill.why}: unjudged, ${verdict.why}, ${endedOf(verdict.red)}`
 	}
