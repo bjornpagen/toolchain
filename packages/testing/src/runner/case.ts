@@ -38,7 +38,14 @@ import type { CheckContext, Need, NeedContext, Needs, NeedValue, Resources } fro
 import { fnv1a32 } from "#random.ts"
 import { type Drawn, replayTokenOf } from "#replay.ts"
 import type { RunnerServicesFailed } from "#runner/config.ts"
-import { type Judged, judgedGroup, budgetOf, type Member } from "#runner/opening.ts"
+import {
+	budgetOf,
+	type Judged,
+	judgedGroup,
+	judgedLoad,
+	loadBoundOf,
+	type Member
+} from "#runner/opening.ts"
 import { Perception } from "#runner/perceive.ts"
 import {
 	type CaseOrder,
@@ -119,13 +126,14 @@ const entryOf = <A>(key: string) =>
  * on another process's work is no part of it), each in a scope of its own under the process's and with the process's
  * services, on a fiber of its own, and awaits every one of `needs`; `taker` gives one need's taker, opening it alone
  * (under its own budget) when the process has not; `budget` is what `opened` would judge `needs`' group by now, the
- * budgets of those not yet opened, summed, which a worker tells its pool. Every later ask gets what the first open gave:
- * the need's taker, or the NeedFailed it failed with (its group past its bound among them, and an open that died, its
- * defect's text the failure's message, so a defect opening a need refuses its property on that process, every case
- * unopened, never ending the process with nothing said), which no later ask retries; an open that fails releases what
- * it acquired then. What a need keeps warm stays warm across cases and properties until `release` closes its entry's
- * hold (NeedEntry), which stops its open wherever it is and releases what it holds (clones, sessions, lease permits)
- * before the release returns, and forgets it, so a later ask opens it again.
+ * budgets of those not yet opened, summed, and, while the process's services have not built, a load's bound, which
+ * their build is judged by first (needCacheOf): what a worker tells its pool its opening may spend. Every later ask gets
+ * what the first open gave: the need's taker, or the NeedFailed it failed with (its group past its bound among them, and
+ * an open that died, its defect's text the failure's message, so a defect opening a need refuses its property on that
+ * process, every case unopened, never ending the process with nothing said), which no later ask retries; an open that
+ * fails releases what it acquired then. What a need keeps warm stays warm across cases and properties until `release`
+ * closes its entry's hold (NeedEntry), which stops its open wherever it is and releases what it holds (clones,
+ * sessions, lease permits) before the release returns, and forgets it, so a later ask opens it again.
  */
 export class NeedCache extends Context.Service<
 	NeedCache,
@@ -144,39 +152,69 @@ export class NeedCache extends Context.Service<
 type Owed = Member &
 	Readonly<{ begun: (judging: Effect.Effect<Judged>) => Effect.Effect<Fiber.Fiber<boolean>> }>
 
+/** The key a worker's services' build is judged under (runner/opening.ts judgedLoad), which its failure names. */
+const SERVICES_KEY = "its worker's services"
+
 /**
  * The need cache of a process whose needs open in the context `services` gives: its scope, the platform, its worker
  * index, its run's run need values and the repository's services, which the process builds the first time a need opens,
- * so a process whose cases take no need never builds them. Services that fail to build fail every need that opens with
- * their failure. Each group of needs it opens is judged under `stall` as its stall window (runner/limits.ts
+ * so a process whose cases take no need never builds them. Their build is a load, the repository's config's, which no
+ * need's owner states: it is judged once, as a load (runner/opening.ts judgedLoad, loadBoundOf `stall`), and every
+ * group of needs is judged only once the services it opens in are built, so the first need a worker opens is held to
+ * its own budget and never to the build: at grizzle b24548b2 each of 6 runs on fresh caches of openapi.test.ts's
+ * property whose one need is callCounting (1 ms) failed on its fresh worker, its group's judge counting 3.5 to 5.5 ms
+ * of CPU, the build among it (lane S-RUNNER, 2026-12-09, after lane G-SCOPE's replays at 2ca87f79).
+ * Services that fail to build, or build past a load's bound, fail every need that opens, its failure naming them (`its
+ * worker's services did not build: ...`); a build every open waiting on it gave up on is stopped, and the next open
+ * builds them again. Each group of needs it opens is judged under `stall` as its stall window (runner/limits.ts
  * needStallMillis, or a test's own).
  */
 export const needCacheOf = (
 	services: Effect.Effect<Context.Context<NeedContext>, RunnerServicesFailed>,
 	stall: number
-): Context.Service.Shape<typeof NeedCache> => {
-	let entries: Context.Context<never> = Context.empty()
-	/**
-	 * A need's open, judged as a member of its group, in a scope of its own under the process's: its entry's hold closes
-	 * it, and it closes at once when the open fails or is stopped, or when its judge fails it once it has opened (its
-	 * group's CPU read as it ends, runner/opening.ts judgedGroup), so what a failed open acquired waits for no release.
-	 */
-	const openOf = <A>(
-		need: Need<A>,
-		entry: NeedEntry<A>,
-		judging: Effect.Effect<Judged>
-	): Effect.Effect<Taker<A>, NeedFailed> =>
-		Effect.suspend(() => {
-			let opened: Option.Option<Scope.Closeable> = Option.none()
-			return judging.pipe(
-				Effect.flatMap((judged) =>
-					judged.within(
-						need.key,
-						services.pipe(
-							Effect.mapError((failed) =>
-								NeedFailed.make({ need: need.key, message: failed.message })
-							),
-							Effect.flatMap((context) =>
+): Effect.Effect<Context.Service.Shape<typeof NeedCache>> =>
+	Effect.gen(function* () {
+		let entries: Context.Context<never> = Context.empty()
+		/** Whether the services' build has ended, built or failed: until then an owed group's budget holds a load's. */
+		let settled = false
+		const built = yield* judgedLoad(
+			SERVICES_KEY,
+			Effect.mapError(services, (failed) =>
+				NeedFailed.make({ need: SERVICES_KEY, message: failed.message })
+			),
+			stall
+		).pipe(
+			Effect.onExit((exit) =>
+				Effect.sync(() => {
+					settled ||= Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)
+				})
+			),
+			Effect.cached
+		)
+		/**
+		 * A need's open, judged as a member of its group once the services it opens in are built, in a scope of its own
+		 * under the process's: its entry's hold closes it, and it closes at once when the open fails or is stopped, or when
+		 * its judge fails it once it has opened (its group's CPU read as it ends, runner/opening.ts judgedGroup), so what a
+		 * failed open acquired waits for no release.
+		 */
+		const openOf = <A>(
+			need: Need<A>,
+			entry: NeedEntry<A>,
+			judging: Effect.Effect<Judged>
+		): Effect.Effect<Taker<A>, NeedFailed> =>
+			Effect.suspend(() => {
+				let opened: Option.Option<Scope.Closeable> = Option.none()
+				return built.pipe(
+					Effect.mapError((failed) =>
+						NeedFailed.make({
+							need: need.key,
+							message: `its worker's services did not build: ${failed.message}`
+						})
+					),
+					Effect.flatMap((context) =>
+						Effect.flatMap(judging, (judged) =>
+							judged.within(
+								need.key,
 								Effect.uninterruptibleMask((restore) =>
 									context.pipe(
 										Context.get(Scope.Scope),
@@ -205,123 +243,124 @@ export const needCacheOf = (
 								)
 							)
 						)
-					)
-				),
-				Effect.onError((cause) =>
-					Option.match(opened, {
-						onNone: () => Effect.void,
-						onSome: (scope) => Scope.close(scope, Exit.failCause(cause))
-					})
-				),
-				Effect.catchCauseIf(
-					(cause) => !Cause.hasInterruptsOnly(cause),
-					(cause) =>
-						cause.pipe(
-							Cause.findErrorOption,
-							Option.getOrElse(() =>
-								NeedFailed.make({ need: need.key, message: failureText(cause) })
-							),
-							Effect.fail
-						)
-				)
-			)
-		})
-	/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
-	const askOf = <A>(need: Need<A>): Readonly<{ entry: NeedEntry<A>; owed: Option.Option<Owed> }> =>
-		entries.pipe(
-			Context.getOption(entryOf<A>(need.key)),
-			Option.match({
-				onSome: (entry) => ({ entry, owed: Option.none() }),
-				onNone: () => {
-					const entry: NeedEntry<A> = { slot: Deferred.makeUnsafe(), held: Scope.makeUnsafe() }
-					entries = Context.add(entries, entryOf<A>(need.key), entry)
-					const owed: Owed = {
-						key: need.key,
-						budget: need.budget,
-						begun: (judging) =>
-							openOf(need, entry, judging).pipe(
-								Deferred.into(entry.slot),
-								Effect.forkIn(entry.held)
+					),
+					Effect.onError((cause) =>
+						Option.match(opened, {
+							onNone: () => Effect.void,
+							onSome: (scope) => Scope.close(scope, Exit.failCause(cause))
+						})
+					),
+					Effect.catchCauseIf(
+						(cause) => !Cause.hasInterruptsOnly(cause),
+						(cause) =>
+							cause.pipe(
+								Cause.findErrorOption,
+								Option.getOrElse(() =>
+									NeedFailed.make({ need: need.key, message: failureText(cause) })
+								),
+								Effect.fail
 							)
-					}
-					return { entry, owed: Option.some(owed) }
-				}
-			})
-		)
-	/**
-	 * Begins the owed opens at once, as one group under one judge, which the first of them to run begins: each fills its
-	 * own slot, whatever its open does, and the judge ends once every one of them has.
-	 */
-	const begin = (owed: ReadonlyArray<Owed>): Effect.Effect<void> =>
-		Arr.match(owed, {
-			onEmpty: () => Effect.void,
-			onNonEmpty: (group) =>
-				judgedGroup(group, stall).pipe(
-					Effect.cached,
-					Effect.flatMap((judging) =>
-						Effect.flatMap(
-							Effect.forEach(group, (one) => one.begun(judging)),
-							(opens) =>
-								Fiber.awaitAll(opens).pipe(
-									Effect.ensuring(Effect.flatMap(judging, (judged) => judged.ended)),
-									Effect.forkDetach,
-									Effect.asVoid
-								)
-						)
 					)
 				)
-		})
-	/** `needs`, each key once. */
-	const distinct = (needs: ReadonlyArray<Need<unknown>>): ReadonlyArray<Need<unknown>> =>
-		Arr.dedupeWith(needs, (one, other) => one.key === other.key)
-	return {
-		opened: (needs) =>
-			Effect.suspend(() => {
-				const asked = Arr.map(distinct(needs), askOf)
-				return Effect.as(begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))), asked)
-			}).pipe(
-				Effect.uninterruptible,
-				Effect.flatMap((asked) =>
-					Effect.forEach(asked, ({ entry }) => Deferred.await(entry.slot), {
-						concurrency: "unbounded",
-						discard: true
-					})
-				)
-			),
-		taker: (need) =>
-			Effect.suspend(() => {
-				const { entry, owed } = askOf(need)
-				return owed.pipe(Option.toArray, begin, Effect.as(entry))
-			}).pipe(
-				Effect.uninterruptible,
-				Effect.flatMap((entry) => Deferred.await(entry.slot))
-			),
-		budget: (needs) =>
-			budgetOf(
-				Arr.filter(distinct(needs), (need) =>
+			})
+		/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
+		const askOf = <A>(
+			need: Need<A>
+		): Readonly<{ entry: NeedEntry<A>; owed: Option.Option<Owed> }> =>
+			entries.pipe(
+				Context.getOption(entryOf<A>(need.key)),
+				Option.match({
+					onSome: (entry) => ({ entry, owed: Option.none() }),
+					onNone: () => {
+						const entry: NeedEntry<A> = { slot: Deferred.makeUnsafe(), held: Scope.makeUnsafe() }
+						entries = Context.add(entries, entryOf<A>(need.key), entry)
+						const owed: Owed = {
+							key: need.key,
+							budget: need.budget,
+							begun: (judging) =>
+								openOf(need, entry, judging).pipe(
+									Deferred.into(entry.slot),
+									Effect.forkIn(entry.held)
+								)
+						}
+						return { entry, owed: Option.some(owed) }
+					}
+				})
+			)
+		/**
+		 * Begins the owed opens at once, as one group under one judge, which the first of them to run begins: each fills its
+		 * own slot, whatever its open does, and the judge ends once every one of them has.
+		 */
+		const begin = (owed: ReadonlyArray<Owed>): Effect.Effect<void> =>
+			Arr.match(owed, {
+				onEmpty: () => Effect.void,
+				onNonEmpty: (group) =>
+					judgedGroup(group, stall).pipe(
+						Effect.cached,
+						Effect.flatMap((judging) =>
+							Effect.flatMap(
+								Effect.forEach(group, (one) => one.begun(judging)),
+								(opens) =>
+									Fiber.awaitAll(opens).pipe(
+										Effect.ensuring(Effect.flatMap(judging, (judged) => judged.ended)),
+										Effect.forkDetach,
+										Effect.asVoid
+									)
+							)
+						)
+					)
+			})
+		/** `needs`, each key once. */
+		const distinct = (needs: ReadonlyArray<Need<unknown>>): ReadonlyArray<Need<unknown>> =>
+			Arr.dedupeWith(needs, (one, other) => one.key === other.key)
+		return {
+			opened: (needs) =>
+				Effect.suspend(() => {
+					const asked = Arr.map(distinct(needs), askOf)
+					return Effect.as(begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))), asked)
+				}).pipe(
+					Effect.uninterruptible,
+					Effect.flatMap((asked) =>
+						Effect.forEach(asked, ({ entry }) => Deferred.await(entry.slot), {
+							concurrency: "unbounded",
+							discard: true
+						})
+					)
+				),
+			taker: (need) =>
+				Effect.suspend(() => {
+					const { entry, owed } = askOf(need)
+					return owed.pipe(Option.toArray, begin, Effect.as(entry))
+				}).pipe(
+					Effect.uninterruptible,
+					Effect.flatMap((entry) => Deferred.await(entry.slot))
+				),
+			budget: (needs) => {
+				const owed = Arr.filter(distinct(needs), (need) =>
 					entries.pipe(Context.getOption(entryOf(need.key)), Option.isNone)
 				)
-			),
-		release: (keys) =>
-			Effect.forEach(
-				keys,
-				(key) =>
-					Effect.suspend(() =>
-						entries.pipe(
-							Context.getOption(entryOf(key)),
-							Option.match({
-								onNone: () => Effect.void,
-								onSome: (entry) => {
-									entries = Context.omit(entryOf(key))(entries)
-									return Scope.close(entry.held, Exit.void)
-								}
-							})
-						)
-					),
-				{ discard: true }
-			)
-	}
-}
+				return budgetOf(owed) + (owed.length > 0 && !settled ? loadBoundOf(stall).cpu : 0)
+			},
+			release: (keys) =>
+				Effect.forEach(
+					keys,
+					(key) =>
+						Effect.suspend(() =>
+							entries.pipe(
+								Context.getOption(entryOf(key)),
+								Option.match({
+									onNone: () => Effect.void,
+									onSome: (entry) => {
+										entries = Context.omit(entryOf(key))(entries)
+										return Scope.close(entry.held, Exit.void)
+									}
+								})
+							)
+						),
+					{ discard: true }
+				)
+		}
+	})
 
 /**
  * Which needs a process holds open for which of its properties: a property readied there uses the keys of its needs;

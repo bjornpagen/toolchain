@@ -32,6 +32,7 @@ import { childEnvironmentOf } from "#runner/environment.ts"
 import { workerLaunchOf } from "#runner/intercept.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
 import { type Drained, type Observation, type ReadBy, unwatched, widerOf } from "#runner/observe.ts"
+import { loadBoundOf } from "#runner/opening.ts"
 import {
 	type UnitAnswer,
 	type CountAnswer,
@@ -133,8 +134,9 @@ type Unit = Readonly<{
 /**
  * What a worker is doing with the unit it runs: readying the unit's property, before any case of it and outside every
  * case's deadline, by importing its module (`importing`, from the moment the parent sends the unit, until the worker
- * says it opens its needs) and then opening the needs not yet open on it at once (`opening`, under `budget`, their
- * budgets summed, as the worker states it); or evaluating its cases. The parent watches each phase under its own bound.
+ * says it opens its needs) and then opening the needs not yet open on it at once (`opening`, under `budget`, as the
+ * worker states it: their budgets summed, and a load's bound where its services build first, runner/case.ts NeedCache
+ * budget); or evaluating its cases. The parent watches each phase under its own bound.
  */
 type Phase =
 	| Readonly<{ kind: "importing" }>
@@ -444,23 +446,6 @@ type Watched =
  */
 export const SILENCE_GRACE_MILLIS = 2 * watchdogGraceMillis + Duration.toMillis(HUNG_CLEANUP_GRACE)
 
-/**
- * How much work a load the parent watches may do before its worker is ended, under the stall window `stall`: a
- * worker's start (its runner config's load, its services declared) and the import of a property's module on it, neither
- * of which a need's budget covers. The stall window on both legs (in production, needStallMillis).
- *
- * @limitKind derived
- * @owner the testing library's pool (runner/pool.ts)
- * @unit milliseconds of CPU, and of wall time outside declared waits over which that CPU must move
- * @scope each worker's start, and each import of a property's module on a worker, as the pool watches it
- * @derivation a load is the runner's own machinery, whose work no need's owner states, and a load that spends a whole
- *   stall window of CPU, or none over one, never ends (a module's top-level loop, a mutant's). The open bound that
- *   bounded each load with every need's open before (needOpenMillis, 300 s) was the stall window's record, so a load is
- *   held to what it was
- * @from runner/limits.ts needStallMillis
- */
-const loadBoundOf = (stall: number): Bound => boundOver(stall, stall)
-
 /** A unit's evaluation's bound, as `bounding` bounds it (Bounding). */
 const evaluationBound = (work: Work, bounding: Bounding): Bound => {
 	switch (bounding) {
@@ -472,9 +457,9 @@ const evaluationBound = (work: Work, bounding: Bounding): Bound => {
 }
 
 /**
- * A phase's bound for a unit, under the stall window `stall`: importing, a load's (loadBoundOf); opening, the budgets of
- * the needs the worker opens at once, summed, as it stated them, and the stall window; evaluating, its cases' deadlines,
- * as `bounding` bounds them (evaluationBound).
+ * A phase's bound for a unit, under the stall window `stall`: importing, a load's (loadBoundOf); opening, the budget
+ * the worker stated of the needs it opens at once (their budgets summed, and a load's bound where its services build
+ * first), and the stall window; evaluating, its cases' deadlines, as `bounding` bounds them (evaluationBound).
  */
 const boundOf = (unit: Unit, phase: Phase, stall: number, bounding: Bounding): Bound => {
 	switch (phase.kind) {
@@ -557,7 +542,7 @@ const lostIn = (phase: Phase, stall: number): string => {
 		case "importing":
 			return `the worker readying its property (importing its module, within a load's bound of ${formatted(stall)} of CPU and the stall window of ${formatted(stall)})`
 		case "opening":
-			return `the worker readying its property (opening its needs at once, within their budgets summed, ${formatted(phase.budget)} of CPU, and the stall window of ${formatted(stall)})`
+			return `the worker readying its property (opening its needs at once, within the budget it stated, ${formatted(phase.budget)} of CPU, their budgets summed and a load's bound where its services build first, and the stall window of ${formatted(stall)})`
 		case "evaluating":
 			return "the worker running it"
 	}

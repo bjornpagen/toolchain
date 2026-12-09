@@ -17,8 +17,28 @@ import {
  * The group may spend its members' budgets summed (budgetOf), each its owner's measured choice, and its CPU must move
  * over every stall window of wall time outside declared waits on work; a member still opening when the group is over
  * its bound fails, unopened, its open's end among the moments it is read at. A member that opens alone is judged by its
- * own budget, the sum of one.
+ * own budget, the sum of one. What its opens wait for first, the build of the services its worker gives them, is a load,
+ * judged apart from every group (judgedLoad), so no need's budget covers it.
  */
+
+/**
+ * How much work a load may do, under the stall window `stall`: a worker's start (its runner config's load, its services
+ * declared), the import of a property's module on it, both as the pool watches them (runner/pool.ts), and the build of
+ * its runner config's services, the first time a need opens on it, as the process judges it (judgedLoad, runner/case.ts
+ * needCacheOf), none of which a need's budget covers. The stall window on both legs (in production, needStallMillis).
+ *
+ * @limitKind derived
+ * @owner the testing library's runner (runner/pool.ts, runner/case.ts needCacheOf)
+ * @unit milliseconds of CPU, and of wall time outside declared waits over which that CPU must move
+ * @scope each worker's start and each import of a property's module on a worker, as the pool watches it; each build of
+ *   a worker's services, as the worker judges it
+ * @derivation a load is the runner's own machinery or the repository's config, whose work no need's owner states, and a
+ *   load that spends a whole stall window of CPU, or none over one, never ends (a module's top-level loop, a mutant's).
+ *   The open bound that bounded each load with every need's open before (needOpenMillis, 300 s) was the stall window's
+ *   record, so a load is held to what it was
+ * @from runner/limits.ts needStallMillis
+ */
+export const loadBoundOf = (stall: number): Bound => boundOver(stall, stall)
 
 /** What a member of a group states for its judging: its key, which a failure names, and its budget (ms of CPU). */
 export type Member = Readonly<{ key: string; budget: number }>
@@ -107,3 +127,19 @@ export const judgedGroup = (
 			ended: Fiber.interrupt(judge)
 		}
 	})
+
+/**
+ * `load`, the work a process does once before the opens that wait for it (a worker's services' build, runner/case.ts
+ * needCacheOf), judged as a group of one of key `key` whose budget is a load's bound (loadBoundOf `stall`), apart from
+ * every group of needs, so no need's budget counts it: past the bound it fails as that member's open would
+ * (judgedGroup), its failure naming the bound and what the guard measured, and what it leaves running is its process's
+ * needs' helpers.
+ */
+export const judgedLoad = <A, R>(
+	key: string,
+	load: Effect.Effect<A, NeedFailed, R>,
+	stall: number
+): Effect.Effect<A, NeedFailed, R> =>
+	Effect.flatMap(judgedGroup([{ key, budget: loadBoundOf(stall).cpu }], stall), (judged) =>
+		Effect.ensuring(judged.within(key, load), judged.ended)
+	)

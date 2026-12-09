@@ -13,8 +13,11 @@ import { assert } from "#assert.ts"
 import { boolean, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import {
+	builds,
+	builtOf,
 	cacheOf,
 	endingOf,
+	expectedBuiltOf,
 	groupOf,
 	groups,
 	loadedNeed,
@@ -164,6 +167,95 @@ export const aReadyingsVerdictIsTheSameAtEveryLoad = property.exhaust(loadeds, {
 			original: "\twork: stat.childrenUser,\n",
 			replacement: "\twork: reapedOf(stat),\n",
 			why: "A reaped child's work counts what the kernel ran for it, as it did: a child started synchronously whose kernel work is the machine's spends the readying's budget; the property fails."
+		}
+	]
+})
+
+/**
+ * A need's budget covers its own open, never the build of the services its worker gives it, a load judged once as one
+ * before any group of needs (runner/opening.ts judgedLoad, runner/case.ts needCacheOf): a need whose open spends nothing
+ * opens though its services' build spent twice its budget, and a build past a load's bound, as it ends or by a stall,
+ * fails the need, its failure naming the services; while they are unbuilt, the budget its worker tells its pool of the
+ * opening holds a load's bound beside the need's, and nothing for no need; once they have built, or failed to, the
+ * need's alone, and once a build every open waiting on it gave up on was stopped, a load's bound again. At grizzle
+ * b24548b2 each of 6 runs on fresh caches of
+ * openapi.test.ts#aLoginsOpenAPIDocumentBuildsOneWitnessSchemaPerRoleAndOneSetOfSlotSchemasPerMember failed, its one
+ * need callCounting (1 ms) the first its fresh worker opened, its group's judge counting 3.5 to 5.5 ms of CPU,
+ * grizzle's services' build among it (lane S-RUNNER, 2026-12-09, after lane G-SCOPE's replays at 2ca87f79). Oracle:
+ * the specification.
+ */
+export const aNeedsBudgetCoversNoServicesBuild = property.exhaust(finite(builds), {
+	box: "a worker's services that build spending twice the budget of the one need waiting on them, whose open spends nothing, or twice a load's bound on a main thread they hold, or that stall, or that wait until that need is released",
+	needs: {},
+	situations: [],
+	check: () => (build) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const built = yield* builtOf(build)
+				assert.deepEqual(built, expectedBuiltOf(build))
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a need's open is judged by its own budget once its worker's services have built, their build judged as a load that fails the need naming them past its bound, and the opening a worker tells its pool holds a load's bound until they built or failed"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "\t\t\t\treturn built.pipe(\n",
+			replacement: "\t\t\t\treturn Effect.andThen(judging, built).pipe(\n",
+			why: "A need's group is judged from before its worker's services build, as at grizzle 2ca87f79: the build's CPU is counted against the need's budget, and a need whose open spends nothing fails over its budget behind a build of twice it; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/opening.ts",
+			original:
+				"\tEffect.flatMap(judgedGroup([{ key, budget: loadBoundOf(stall).cpu }], stall), (judged) =>\n",
+			replacement:
+				"\tEffect.flatMap(judgedGroup([{ key, budget: 3 * loadBoundOf(stall).cpu }], stall), (judged) =>\n",
+			why: "A worker's services' build is judged by a budget past a load's bound: a build that spends twice that bound on a main thread it holds builds, and the need waiting on it opens; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/opening.ts",
+			original: "\t\tEffect.ensuring(judged.within(key, load), judged.ended)\n",
+			replacement: "\t\tEffect.ensuring(load, judged.ended)\n",
+			why: "A worker's services' build runs beside its judge, never raced by it nor read as it ends: a build past a load's bound builds, and the need waiting on it opens; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: `message: \`its worker's services did not build: \${failed.message}\``,
+			replacement: "message: failed.message",
+			why: "A need its worker's services failed fails as though its own open had, naming nothing of the build its open never began; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "owed.length > 0 && !settled ? loadBoundOf(stall).cpu : 0",
+			replacement: "owed.length > 0 && settled ? loadBoundOf(stall).cpu : 0",
+			why: "The opening a worker tells its pool holds a load's bound once its services have built and none while they have not, the pool's bound on an opening that builds them its needs' budgets alone, as it was; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "owed.length > 0 && !settled ? loadBoundOf(stall).cpu : 0",
+			replacement: "!settled ? loadBoundOf(stall).cpu : 0",
+			why: "An opening of no need tells its pool a load's bound while the worker's services have not built, though it builds nothing; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "settled ||= Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)",
+			replacement: "settled ||= Exit.isSuccess(exit)",
+			why: "A build that failed is owed again in what a worker tells its pool, a load's bound though no open will build its services again; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "settled ||= Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)",
+			replacement: "settled ||= !Exit.isSuccess(exit) && !Cause.hasInterruptsOnly(exit.cause)",
+			why: "A build that built is owed again in what a worker tells its pool, a load's bound beside every later opening; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "settled ||= Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)",
+			replacement: "settled ||= Exit.isSuccess(exit) || Exit.isFailure(exit)",
+			why: "A build every open waiting on it gave up on, which is stopped and builds again at the next open, counts as ended, so the opening that builds the services again tells its pool its needs' budgets alone; the property fails."
 		}
 	]
 })

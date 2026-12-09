@@ -2,14 +2,16 @@ import type { NodeServices } from "@effect/platform-node/NodeServices"
 import {
 	Array as Arr,
 	Context,
+	Deferred,
 	Duration,
 	Effect,
+	Fiber,
 	Option,
 	Result,
 	Scope,
 	String as Str
 } from "effect"
-import { boolean, element, finite, int } from "#gen.ts"
+import { boolean, element, finite, type Gen, int } from "#gen.ts"
 import { liveSleep, waitingOn } from "#live.ts"
 import type { Need } from "#property.ts"
 import { needCacheOf } from "#runner/case.ts"
@@ -320,22 +322,137 @@ export const loadedNeed = (loaded: Loaded): Need<void> => ({
 })
 
 /**
- * A need cache of this process, as a worker keeps one, its groups judged under `stall`, its needs opening in the
- * caller's scope with the platform, worker 0 of 1, this package's module closures and no run need values.
+ * The context a worker's needs open in, as a worker of one gives it: the caller's scope with the platform, worker 0 of
+ * 1, this package's module closures and no run need values.
  */
+const needContext = Effect.gen(function* () {
+	const scope = yield* Scope.Scope
+	const platform = yield* Effect.context<NodeServices>()
+	const closures = yield* moduleClosureAt(process.cwd(), Option.none())
+	return platform.pipe(
+		Context.add(WorkerIndex, { index: 0, workers: 1 }),
+		Context.add(ModuleClosure, closures),
+		Context.add(RunValues, runValuesOf([])),
+		Context.add(Scope.Scope, scope)
+	)
+})
+
+/** A need cache of this process, as a worker keeps one, its groups judged under `stall`, its needs opening in needContext. */
 export const cacheOf = (stall: number) =>
+	Effect.flatMap(needContext, (context) => needCacheOf(Effect.succeed(context), stall))
+
+/**
+ * How a planted worker's services build, waited on by one need whose open spends nothing: spending twice that need's
+ * budget, on this process's main thread in bursts; spending twice a load's bound under WAIT_STALL on its main thread,
+ * which it holds, so only the reading as it ends sees it; stalling, waiting on nothing that comes; or waiting on nothing
+ * that comes until the one open waiting on it is released, which abandons it.
+ */
+const BUILDS = [
+	"spending twice its need's budget",
+	"spending twice a load's bound, its main thread held",
+	"stalling",
+	"abandoned, its one open released"
+] as const
+
+type Build = (typeof BUILDS)[number]
+
+/** Every planted build (Build). */
+export const builds: Gen<Build> = element(BUILDS)
+
+/** The budget (ms of CPU) of the need a planted build is waited on by, whose open spends nothing. */
+const BUILT_BUDGET = 50
+
+/** A need of key `key` and BUILT_BUDGET whose open spends nothing. */
+const idleNeed = (key: string): Need<void> => ({
+	key,
+	budget: BUILT_BUDGET,
+	runNeeds: [],
+	open: Effect.succeed(Effect.void)
+})
+
+/** A planted build of `context`, as `build` says (Build), `begun` filled as it begins. */
+const buildOf = <A>(build: Build, context: A, begun: Deferred.Deferred<void>): Effect.Effect<A> => {
+	const built = (): Effect.Effect<A> => {
+		switch (build) {
+			case "spending twice its need's budget":
+				return Effect.as(spending(2 * BUILT_BUDGET), context)
+			case "spending twice a load's bound, its main thread held":
+				return Effect.as(threadSpending(0, 2 * WAIT_STALL), context)
+			case "stalling":
+			case "abandoned, its one open released":
+				return Effect.never
+		}
+	}
+	return begun.pipe(Deferred.succeed<void>(undefined), Effect.andThen(Effect.suspend(built)))
+}
+
+/**
+ * What a planted build gave the one need that waits on it, its services built from needContext as `build` says under
+ * WAIT_STALL: the budget its worker would tell its pool of the opening before the build (NeedCache budget), and of an
+ * opening of no need then; how the need's open ended (as endingOf says, a failure its services' build gave it named as
+ * theirs), or, abandoned, its ask given up as a refused property's is once the build began and the need released; and
+ * the budget it would tell of another need once the build has ended or was stopped.
+ */
+export const builtOf = (build: Build) =>
 	Effect.gen(function* () {
-		const scope = yield* Scope.Scope
-		const platform = yield* Effect.context<NodeServices>()
-		const closures = yield* moduleClosureAt(process.cwd(), Option.none())
-		const context = platform.pipe(
-			Context.add(WorkerIndex, { index: 0, workers: 1 }),
-			Context.add(ModuleClosure, closures),
-			Context.add(RunValues, runValuesOf([])),
-			Context.add(Scope.Scope, scope)
-		)
-		return needCacheOf(Effect.succeed(context), stall)
+		const context = yield* needContext
+		const begun = yield* Deferred.make<void>()
+		const cache = yield* needCacheOf(buildOf(build, context, begun), WAIT_STALL)
+		const need = idleNeed("opening.fixtures.ts waits on its services")
+		const told = cache.budget([need])
+		const none = cache.budget([])
+		if (build === "abandoned, its one open released") {
+			const asking = yield* cache.opened([need]).pipe(Effect.exit, Effect.forkChild)
+			yield* Deferred.await(begun)
+			yield* Fiber.interrupt(asking)
+			yield* cache.release([need.key])
+			return {
+				told,
+				none,
+				ended: "released",
+				after: cache.budget([idleNeed("opening.fixtures.ts after its services")])
+			}
+		}
+		const opened = yield* Effect.result(cache.opened([need]))
+		const ended = endingOf(opened)
+		return {
+			told,
+			none,
+			ended:
+				Result.isFailure(opened) &&
+				Str.startsWith("its worker's services did not build: ")(opened.failure.message)
+					? `its services: ${ended}`
+					: ended,
+			after: cache.budget([idleNeed("opening.fixtures.ts after its services")])
+		}
 	})
+
+/**
+ * What a planted build gives by the specification (builtOf): a told budget of the need's and a load's bound, the stall
+ * window on each leg, and none for no need; the need opened, or failed by its services' build, over its bound or
+ * stalled, or released; and the need's budget alone once the build ended, or the need's and a load's bound again once
+ * it was stopped, since the next open builds the services again.
+ */
+export const expectedBuiltOf = (build: Build) => {
+	const endedOf = (): string => {
+		switch (build) {
+			case "spending twice its need's budget":
+				return "opened"
+			case "spending twice a load's bound, its main thread held":
+				return "its services: over its budget"
+			case "stalling":
+				return "its services: stalled"
+			case "abandoned, its one open released":
+				return "released"
+		}
+	}
+	return {
+		told: BUILT_BUDGET + WAIT_STALL,
+		none: 0,
+		ended: endedOf(),
+		after: build === "abandoned, its one open released" ? BUILT_BUDGET + WAIT_STALL : BUILT_BUDGET
+	}
+}
 
 /** Every planted group: one to three needs, spending under or over their budgets summed, evenly or by one alone. */
 export const groups = finite((source): Group => ({

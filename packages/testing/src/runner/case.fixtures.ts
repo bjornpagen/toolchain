@@ -609,7 +609,7 @@ const processNeedContext = Effect.gen(function* () {
 })
 
 /** A need cache of this process, its needs opening in its context (processNeedContext). */
-const processNeedCache = Effect.map(processNeedContext, (context) =>
+const processNeedCache = Effect.flatMap(processNeedContext, (context) =>
 	needCacheOf(Effect.succeed(context), needStallMillis)
 )
 
@@ -696,7 +696,7 @@ export const openEndedEarly = (end: OpenEnd) =>
 			Deferred.succeed<void>(undefined),
 			Effect.andThen(Deferred.await(gate))
 		)
-		const cache = needCacheOf(
+		const cache = yield* needCacheOf(
 			end === "released while its services build"
 				? Effect.as(waited, context)
 				: Effect.succeed(context),

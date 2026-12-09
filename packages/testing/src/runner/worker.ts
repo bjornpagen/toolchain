@@ -212,14 +212,13 @@ const main = Effect.gen(function* () {
 		Context.merge(platform),
 		Context.add(Scope.Scope, scope)
 	)
-	const services = yield* config.services.pipe(
+	const services = config.services.pipe(
 		Effect.provideContext(runner),
 		Scope.provide(scope),
 		asInfrastructure,
-		Effect.map((built) => runner.pipe(Context.merge(built), Context.add(RunValues, runValues))),
-		Effect.cached
+		Effect.map((built) => runner.pipe(Context.merge(built), Context.add(RunValues, runValues)))
 	)
-	const cache = needCacheOf(services, needStallMillis)
+	const cache = yield* needCacheOf(services, needStallMillis)
 	const stopped = stoppedOf()
 	const perception = yield* perceptionOf
 	const pending: Array<Next> = []

@@ -70,7 +70,7 @@ export const inlineEvaluator = (
 			})
 		)
 		const perception = yield* perceptionOf
-		const cache = needCacheOf(Effect.succeed(context), stall)
+		const cache = yield* needCacheOf(Effect.succeed(context), stall)
 		const lateUses = new Map<CaseOrder, Printed>()
 		const stopped = stoppedOf()
 		const turn = yield* Semaphore.make(1)
