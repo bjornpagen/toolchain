@@ -1,19 +1,28 @@
 /**
- * The verdict cache's reads of a repository through git (runner/affected.ts): the files it tracks, listed NUL-ended
- * (`-z`), are read with each path as git wrote it, over every set of a plain name and names beginning or ending with
- * white space. Oracles are stated per property.
+ * The verdict cache's reads of a repository (runner/affected.ts): the files it tracks, listed NUL-ended by git (`-z`),
+ * are read with each path as git wrote it, over every set of a plain name and names beginning or ending with white
+ * space; and a runner's entry is placed against the repository as its path resolves (runnerRootsIn), a file of it, an
+ * installed runner, or refused as lying outside it or being its root. Oracles are stated per property.
  */
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
+import { assert } from "#assert.ts"
 import { assertThat, setOf } from "#matcher.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
+	becauseOf,
+	ENTRY_SITUATIONS,
+	entrySituationOf,
+	type Placed,
+	PLACED,
+	REPOSITORY,
 	repositoryTracking,
+	runnerEntries,
 	TRACKED_SITUATIONS,
 	trackedNames,
 	trackedSituationOf
 } from "#runner/affected.fixtures.ts"
-import { trackedIn } from "#runner/affected.ts"
+import { runnerRootsIn, trackedIn } from "#runner/affected.ts"
 
 export const aTrackedPathIsReadAsGitWritesIt = property.exhaust(trackedNames, {
 	box: "every non-empty set of a plain name, a name beginning with a space, one beginning with a tab and one ending with a space, tracked by a repository of its own",
@@ -40,6 +49,42 @@ export const aTrackedPathIsReadAsGitWritesIt = property.exhaust(trackedNames, {
 			original: "\t\trequired(cwd, args, why),\n\t\t(text): ReadonlySet<string> =>",
 			replacement: "\t\tgitLine(cwd, args, why),\n\t\t(text): ReadonlySet<string> =>",
 			why: "A list of paths is read as a one-line answer, trimmed, so a first path that begins with white space is read without it, a file the repository does not track; the property fails."
+		}
+	]
+})
+
+export const aRunnerEntryIsPlacedAsItsPathResolves = property.exhaust(runnerEntries, {
+	box: "a runner's one entry: a file of the repository written plainly, through `..` that stays in it, through `..` that leaves it and comes back, through a doubled slash, under its node_modules, through `..` that leaves it, elsewhere, and its root",
+	needs: {},
+	situations: ENTRY_SITUATIONS,
+	check: (_resources, c) => (entry) =>
+		Effect.sync(() => {
+			c.note(entrySituationOf(entry))
+			const placed = Result.match(runnerRootsIn(REPOSITORY, [entry]), {
+				onSuccess: (roots): Placed => ({ kind: "roots", roots }),
+				onFailure: (refused): Placed => ({ kind: "refused", because: becauseOf(refused.message) })
+			})
+			assert.deepEqual(placed, PLACED[entry])
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a runner entry is a file of the repository, an installed runner or refused exactly as its path resolves, its `.`, `..` and empty segments resolved"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: "\treturn repoPathOf(Str.slice(1)(path)).pipe(\n",
+			replacement: "\treturn Option.some(Str.slice(1)(path)).pipe(\n",
+			why: "A path is placed by its text, not as it resolves, so an entry that leaves the repository by `..` and comes back, or leaves it for another, is refused as the root; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original:
+				'\t\t\tResult.fromOption(repoPathOf(Str.slice(root.length + 1)(resolved)), (): Misplaced => "root")\n',
+			replacement:
+				'\t\t\tResult.fromOption(repoPathOf(Str.slice(root.length + 1)(resolved)), (): Misplaced => "outside")\n',
+			why: "The repository's root is said to lie outside it, so a path naming the root is refused as one outside the repository; the property fails."
 		}
 	]
 })

@@ -65,14 +65,16 @@ export const aCachedRedAnswersOnlyWhatItWasJudgedOn = property.exhaust(keyCases,
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original:
-				"\t\tEffect.map(jointClosureOf([own, ...shared]), (joint) => [module, joint] as const)\n",
-			replacement: "\t\tEffect.map(jointClosureOf([own]), (joint) => [module, joint] as const)\n",
+				"\t\t\tEffect.map(jointClosureOf([own, ...shared]), (joint): readonly [RepoPath, Closure] => [\n",
+			replacement:
+				"\t\t\tEffect.map(jointClosureOf([own]), (joint): readonly [RepoPath, Closure] => [\n",
 			why: "A module's joint closure leaves out the runner and its config, so a red judged by one runner answers for another."
 		},
 		{
 			file: "packages/testing/src/runner/affected.ts",
-			original: "\tconst relative = Option.all(within)\n",
-			replacement: "\tconst relative = Option.some(Arr.getSomes(within))\n",
+			original: "\tResult.all(Arr.map(entries, (real) => placedIn(repository, real))).pipe(\n",
+			replacement:
+				"\tResult.succeed(Arr.getSomes(Arr.map(entries, (real) => Result.getSuccess(placedIn(repository, real))))).pipe(\n",
 			why: "Another checkout's runner is taken as installed, so its verdicts are keyed by no runner at all and one runner's red answers for the next."
 		},
 		{

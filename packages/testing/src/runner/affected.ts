@@ -183,16 +183,39 @@ const gitPaths = (cwd: string, args: ReadonlyArray<string>, why: string) =>
 		(text): ReadonlySet<string> => new Set(Arr.filter(Str.split("\0")(text), Str.isNonEmpty))
 	)
 
-/** A path under the repository as a RepoPath, or the refusal that it lies outside. */
+/** How a path misses a file of the repository (placedIn): it lies outside the repository, or it is its root. */
+type Misplaced = "outside" | "root"
+
+/** Each way a path misses a file of the repository (Misplaced), as a refusal says it before the repository's path. */
+const MISPLACED: Readonly<Record<Misplaced, string>> = {
+	outside: "lies outside",
+	root: "is the root of"
+}
+
+/**
+ * Where the absolute path `path` lies against the repository at `repository`, a real path: read as the path resolves,
+ * its `.`, `..` and empty segments resolved from the file system's root (closure.ts repoPathOf), a file of the
+ * repository at its RepoPath, or how it misses one (Misplaced). So a path that leaves the repository by `..` lies
+ * outside it, and one that leaves it and comes back, or doubles a slash, names its file.
+ */
+const placedIn = (repository: string, path: string): Result.Result<RepoPath, Misplaced> => {
+	const root = Str.slice(1)(repository)
+	return repoPathOf(Str.slice(1)(path)).pipe(
+		Option.filter((resolved) => resolved === root || Str.startsWith(`${root}/`)(resolved)),
+		Result.fromOption((): Misplaced => "outside"),
+		Result.flatMap((resolved) =>
+			Result.fromOption(repoPathOf(Str.slice(root.length + 1)(resolved)), (): Misplaced => "root")
+		)
+	)
+}
+
+/** A path under the repository as a RepoPath (placedIn), or the refusal saying how it misses a file of it. */
 const underRepository = (repository: string, path: string) =>
-	(Str.startsWith(`${repository}/`)(path)
-		? repoPathOf(Str.slice(repository.length + 1)(path))
-		: Option.none()
-	).pipe(
-		Effect.fromOption,
-		Effect.mapError(() =>
+	placedIn(repository, path).pipe(
+		Effect.fromResult,
+		Effect.mapError((misplaced) =>
 			AffectedRefused.make({
-				message: `${path} lies outside the repository ${repository}, so its closure cannot be hashed`
+				message: `${path} ${MISPLACED[misplaced]} the repository ${repository}, so its closure cannot be hashed`
 			})
 		)
 	)
@@ -366,34 +389,19 @@ type Weighing = Readonly<{
 export const runnerRootsIn = (
 	repository: string,
 	entries: ReadonlyArray<string>
-): Result.Result<ReadonlyArray<RepoPath>, AffectedRefused> => {
-	const within = Arr.map(entries, (real) =>
-		Str.startsWith(`${repository}/`)(real)
-			? Option.some(Str.slice(repository.length + 1)(real))
-			: Option.none()
-	)
-	const relative = Option.all(within)
-	if (Option.isNone(relative)) {
-		return Result.fail(
+): Result.Result<ReadonlyArray<RepoPath>, AffectedRefused> =>
+	Result.all(Arr.map(entries, (real) => placedIn(repository, real))).pipe(
+		Result.map((paths): ReadonlyArray<RepoPath> => (Arr.some(paths, isInstalled) ? [] : paths)),
+		Result.mapError((misplaced) =>
 			AffectedRefused.make({
-				message: `the runner at ${Arr.join(entries, ", ")} lies outside ${repository}: another checkout's runner keys no verdict of this repository`
+				message: `the runner at ${Arr.join(entries, ", ")} ${MISPLACED[misplaced]} ${repository}: only a runner that is a file of the repository keys its verdicts`
 			})
 		)
-	}
-	if (
-		Arr.some(
-			relative.value,
-			(path) => Str.startsWith("node_modules/")(path) || Str.includes("/node_modules/")(path)
-		)
-	) {
-		return Result.succeed([])
-	}
-	return Result.fromOption(Option.all(Arr.map(relative.value, repoPathOf)), () =>
-		AffectedRefused.make({
-			message: `the runner at ${Arr.join(entries, ", ")} names no file of ${repository}`
-		})
 	)
-}
+
+/** Whether a file of the repository lies in a node_modules directory: a package installed in it. */
+const isInstalled = (path: RepoPath): boolean =>
+	Str.startsWith("node_modules/")(path) || Str.includes("/node_modules/")(path)
 
 /** The roots of every verdict key of `repository` that the runner running this process gives (runnerRootsIn). */
 const runnerRootsOf = (repository: string) =>
@@ -447,6 +455,16 @@ type Closures = Readonly<{
 	editedOf: (file: RepoPath) => Option.Option<Closure>
 }>
 
+/**
+ * The closure of `root` among `closures`, those of a walk whose roots held it (closure.ts closuresOf, which fails for a
+ * root no file holds), or the refusal that it was not hashed.
+ */
+const closureAt = (closures: ReadonlyMap<RepoPath, Closure>, root: RepoPath) =>
+	Option.fromUndefinedOr(closures.get(root)).pipe(
+		Effect.fromOption,
+		Effect.mapError(() => AffectedRefused.make({ message: `${root} was not hashed` }))
+	)
+
 /** A package's closures (Closures), walked once for every root, under the input's conditions and runtime. */
 export const closuresWeighedOf = Effect.fn("closuresWeighedOf")(function* (input: ClosuresInput) {
 	const closures = yield* closuresOf({
@@ -455,20 +473,19 @@ export const closuresWeighedOf = Effect.fn("closuresWeighedOf")(function* (input
 		runtime: input.runtime,
 		roots: [...input.runner, ...input.modules, ...input.edited]
 	})
-	const closureOf = (path: RepoPath) => Option.fromUndefinedOr(closures.get(path))
-	const shared = Arr.getSomes(Arr.map(input.runner, closureOf))
-	const owned = Arr.getSomes(
-		Arr.map(input.modules, (module) =>
-			Option.map(closureOf(module), (own) => [module, own] as const)
+	const shared = yield* Effect.forEach(input.runner, (path) => closureAt(closures, path))
+	const joined = yield* Effect.forEach(input.modules, (module) =>
+		Effect.flatMap(closureAt(closures, module), (own) =>
+			Effect.map(jointClosureOf([own, ...shared]), (joint): readonly [RepoPath, Closure] => [
+				module,
+				joint
+			])
 		)
-	)
-	const joined = yield* Effect.forEach(owned, ([module, own]) =>
-		Effect.map(jointClosureOf([own, ...shared]), (joint) => [module, joint] as const)
 	)
 	const joints = new Map(joined)
 	return {
 		jointOf: (module) => Option.fromUndefinedOr(joints.get(module)),
-		editedOf: closureOf
+		editedOf: (path) => Option.fromUndefinedOr(closures.get(path))
 	} satisfies Closures
 })
 
@@ -1367,14 +1384,12 @@ export const importClosuresAt = (root: string, modules: ReadonlyArray<string>) =
 				runtime: process.version,
 				roots: Arr.map(paths, ([, path]) => path)
 			}).pipe(Effect.provide(hashing))
-			return new Map(
-				Arr.map(paths, ([module, path]): readonly [string, ReadonlyArray<string>] => [
-					module,
-					Option.match(Option.fromUndefinedOr(closures.get(path)), {
-						onNone: () => [],
-						onSome: (closure) => closure.files
-					})
-				])
+			const files = yield* Effect.forEach(paths, ([module, path]) =>
+				Effect.map(
+					closureAt(closures, path),
+					(closure): readonly [string, ReadonlyArray<string>] => [module, closure.files]
+				)
 			)
+			return new Map(files)
 		})
 	)
