@@ -51,7 +51,7 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 		},
 		{
 			file: "packages/testing/src/resources/isolate-thread.ts",
-			original: '\t\tguardWindow({ kind: "open", unit: 0 })\n',
+			original: '\t\tguardWindow({ kind: "open", property: "isolate" })\n',
 			replacement: "",
 			why: "The thread's guard never opens a window, so nothing its entries do is seen; the file's bytes and status cases fail."
 		},

@@ -382,7 +382,7 @@ const guardProgramOf = (
 			"let traced = 0",
 			"guardChildren({ outcome: (record) => { records.push(record.lines.map((line) => line.map((field) => field + '\\u0000').join('')).join('')); traced += record.traces.length; return childReader.outcome(record) } })",
 			'const child = await import("node:child_process")',
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			ran,
 			"const reads = guardDrain().reads.map((read) => [read.kind, read.path, read.outcome])",
 			"guardWindow({ kind: 'closed' })",

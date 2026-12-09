@@ -65,8 +65,8 @@ import { CHILD_PREFIX, traceBoundText } from "#runner/trace-reading.ts"
  * keys; and none when it reads the process's own data: a path under a directory the process (or a child it traced)
  * made or a file it wrote, whatever made it; nor when it reads the substrate's state, a path one of the run's own
  * servers holds (guardServers: a member's socket directory, its password file, its CA), which the database it is
- * accounts for. In a property's window (a unit of it, from its readying to its last case:
- * guardWindow) an act is that unit's; outside any window (the worker's start, its runner config's modules evaluated, a
+ * accounts for. In a property's window (a unit of it, from its readying to its last case and its stopped cases'
+ * cleanups, or its first evaluation run again at its retire: guardWindow) an act is that property's; outside any window (the worker's start, its runner config's modules evaluated, a
  * property's work that outlives its window) a keyable read joins the process's reads all the same, which every later
  * trace of the worker takes, and an observation is the next window's first, so its property and every later one of the
  * worker are unclean. The guard is installed as a worker's first act once its resolutions are (runner/worker-entry.ts),
@@ -142,8 +142,11 @@ export const unwatched = Object.freeze({
 	Worker: process.getBuiltinModule("node:worker_threads").Worker
 })
 
-/** The window a process is in: a unit's of a property, by its id, or none. */
-type Window = Readonly<{ kind: "open"; unit: number }> | Readonly<{ kind: "closed" }>
+/**
+ * The window a process is in: a property's, by its identity (a unit of it, or its first evaluation run again at its
+ * retire, runner/worker.ts), or none.
+ */
+type Window = Readonly<{ kind: "open"; property: string }> | Readonly<{ kind: "closed" }>
 
 /**
  * The tracer of this process, as /proc/self/status states it: 0 for none. A process already traced (a child of a traced
@@ -241,7 +244,7 @@ const guard: {
 	live: Map<number, () => void>
 	reader: ChildReader | undefined
 	readerStarted: () => void
-	observed: (observation: Observation, unit: number) => void
+	observed: (observation: Observation, property: string) => void
 	servers: Set<string>
 	held: Set<string>
 	runnersOwn: () => boolean
@@ -302,7 +305,7 @@ export const guardSockets = (): OwnSockets => {
 }
 
 /**
- * Opens a unit's window (its id) or closes the window (none): each window's first observation is told, an observation
+ * Opens a property's window (its identity) or closes the window (none): each window's first observation is told, an observation
  * made outside any window since the last being the first of the window that opens next.
  */
 export const guardWindow = (window: Window): void => {
@@ -312,7 +315,7 @@ export const guardWindow = (window: Window): void => {
 		return
 	}
 	guard.seen = true
-	guard.observed(guard.pending, window.unit)
+	guard.observed(guard.pending, window.property)
 	guard.pending = undefined
 }
 
@@ -436,13 +439,13 @@ export const guardDrain = (): Drained => {
  * Installs this process's guard (the module's doc): wraps node:fs's reading and making calls, node:fs/promises',
  * node:child_process's, node:net's and node:tls's connections, fetch and worker_threads' Worker, and brackets Node's
  * module loader so its reads are no observation; `observed` is told each window's first observation past every key and
- * the unit whose window it is. A file's bytes read, a directory listed or a path probed in a window is a keyable read
+ * the property whose window it is. A file's bytes read, a directory listed or a path probed in a window is a keyable read
  * (KeyedRead), drained by guardDrain; a child a window starts is watched when the guard has its reader (a Node child
  * under its own recorder, runner/recorder.ts, any other under strace, runner/strace.ts), its reads keyable as the
  * process's own, and is an observation otherwise. Called once, as a worker's first act (runner/worker-entry.ts).
  */
 export const guardInstalled = (
-	observed: (observation: Observation, unit: number) => void
+	observed: (observation: Observation, property: string) => void
 ): void => {
 	guard.observed = observed
 	const ownDirectories = new Set<string>()
@@ -515,10 +518,10 @@ export const guardInstalled = (
 	/** Whether an act now is a property's: outside Node's module loader, a composite call's inside and the runner's own work. */
 	const acting = (): boolean =>
 		guard.loading === 0 && within.getStore() !== true && !guard.runnersOwn()
-	/** Whether an act now is a unit's: a property's (acting) in a unit's window. */
+	/** Whether an act now is a property's (acting), in its window. */
 	const watching = (): boolean => guard.window.kind === "open" && acting()
 	/**
-	 * A property's act past every key: the window's first is told with its unit; one outside any window (a worker's
+	 * A property's act past every key: the window's first is told with its property; one outside any window (a worker's
 	 * start, a property's work that outlives its window) is told as the next window's first.
 	 */
 	const saw = (observation: Observation): void => {
@@ -541,7 +544,7 @@ export const guardInstalled = (
 		}
 		if (!guard.seen) {
 			guard.seen = true
-			observed(observation, guard.window.unit)
+			observed(observation, guard.window.property)
 		}
 	}
 	const made = (file: string | undefined, directory: boolean): void => {

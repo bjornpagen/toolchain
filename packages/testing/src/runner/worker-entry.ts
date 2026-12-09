@@ -1,5 +1,6 @@
 import "#runner/coverage-entry.ts"
 import { handedFrom, resolveKnown } from "#runner/resolutions.ts"
+import { toParent } from "#runner/to-parent.ts"
 
 /**
  * The worker (runner/worker.ts), which a pool's worker's entry runs (runner/pool.ts forks this module) once it holds
@@ -19,7 +20,7 @@ const worker = (): Promise<unknown> => import("#runner/worker.ts")
 handedFrom(0)
 resolveKnown()
 const { guardInstalled } = await import("#runner/observe.ts")
-guardInstalled((observation, unit) => {
-	process.send?.({ kind: "observed", unit, observation })
+guardInstalled((observation, property) => {
+	toParent({ kind: "observed", property, observation })
 })
 await worker()

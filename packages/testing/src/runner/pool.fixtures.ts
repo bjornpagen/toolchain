@@ -7,7 +7,7 @@ import { Scratch } from "#resources/scratch.ts"
 import { UNRUN_BUDGET } from "#runner/budgets.fixtures.ts"
 import { asInfrastructure } from "#runner/infrastructure.ts"
 import { unwatched } from "#runner/observe.ts"
-import type { Batch, Evaluator } from "#runner/protocol.ts"
+import type { Batch, Evaluator, SeriesOrder } from "#runner/protocol.ts"
 import { WorkerIndex } from "#runner/services.ts"
 import { helpersMark, helpersSince, helpersStated, ownCpu } from "#runner/work.ts"
 import { syntaxOf } from "#syntax.ts"
@@ -1138,3 +1138,111 @@ export const helperCaseOf = (home: HelperHome): Batch => [
 		print: "failing"
 	}
 ]
+
+/** The identity of the planted property that passes at once. */
+export const PASSES = "src/runner/pool.fixtures.ts#passesAtOnce"
+
+/**
+ * A message its parent could send a worker that the worker's protocol does not read (runner/protocol.ts ToWorker): an
+ * order of no kind it reads.
+ */
+const UNREAD_ORDER = { kind: "an order of no kind a worker reads" } as const
+
+/**
+ * What a worker that was sent a message its protocol does not read says as it fails (runner/worker.ts UnreadOrder),
+ * which the report of the unit lost with it quotes among what it last wrote.
+ */
+export const UNREAD_ORDER_SAID = "the worker was sent a message its protocol does not read"
+
+/** A need whose release never ends: once a worker opened it, the worker's scope never closes. */
+const neverReleased: Need<void> = {
+	key: "pool.fixtures.ts never released",
+	budget: plantedBudget,
+	runNeeds: [],
+	open: Effect.addFinalizer(() => Effect.never).pipe(Effect.as(Effect.void))
+}
+
+/** A case that hands its own worker a message its protocol does not read, as though its parent sent it, then waits. */
+const hearsAnUnreadOrder = Effect.andThen(
+	Effect.sync(() => process.emit("message", UNREAD_ORDER, undefined)),
+	Effect.never
+)
+
+/** A property planted to hand its worker a message its protocol does not read, its needs none. */
+export const hearsAnUnreadOrderReleased = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: {},
+	situations: [],
+	check: () => () => hearsAnUnreadOrder,
+	oracle: {
+		kind: "specification",
+		name: "a property planted to hand its worker a message its protocol does not read"
+	},
+	kept: [],
+	kills: []
+})
+
+/** A property planted to hand its worker a message its protocol does not read, holding a need never released. */
+export const hearsAnUnreadOrderHeld = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: { held: neverReleased },
+	situations: [],
+	check:
+		({ held }) =>
+		() =>
+			Effect.andThen(held, hearsAnUnreadOrder),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to hand its worker a message its protocol does not read, holding a need never released"
+	},
+	kept: [],
+	kills: []
+})
+
+/**
+ * The planted property that hands its worker a message its protocol does not read, by whether it holds a need whose
+ * release never ends, so the worker's scope never closes after it fails.
+ */
+export const unreadOrderOf = (held: boolean): string =>
+	held
+		? "src/runner/pool.fixtures.ts#hearsAnUnreadOrderHeld"
+		: "src/runner/pool.fixtures.ts#hearsAnUnreadOrderReleased"
+
+/**
+ * A run need's value its worker cannot read as the protocol says (runner/protocol.ts RunsOrder): a number JSON holds
+ * none of, so the first message a pool sends each worker it forks does not decode there.
+ */
+export const UNREAD_RUNS = [
+	{ kind: "opened", key: "pool.fixtures.ts unread", value: Number.NaN }
+] as const
+
+/** The identity of the planted property whose case hangs and whose cleanup, once it is stopped, never ends. */
+export const CLEANUP_NEVER_ENDS = "src/runner/pool.fixtures.ts#cleanupNeverEnds"
+
+/** The case deadline the planted property whose cleanup never ends runs under, in milliseconds: short. */
+export const CLEANUP_NEVER_ENDS_DEADLINE = 500
+
+/** A property planted to hang, its cleanup, once the case is stopped, never ending, so its worker holds it stopped. */
+export const cleanupNeverEnds = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: {},
+	situations: [],
+	check: () => () => Effect.never.pipe(Effect.onInterrupt(() => Effect.never)),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to hang, its cleanup never ending once it is stopped"
+	},
+	kept: [],
+	kills: []
+})
+
+/**
+ * A series of the run's sample (runner/protocol.ts sampledSeries) of the planted property that passes at once: one case
+ * of its rotating stream, unsteered, which a pool whose sample is cut answers unsampled.
+ */
+export const sampledPass = (deadline: number): SeriesOrder => ({
+	property: PASSES,
+	from: { kind: "stream", seeds: Float64Array.of(1), drawn: { kind: "unsteered" } },
+	group: 1,
+	deadline
+})

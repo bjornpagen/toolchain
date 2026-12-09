@@ -80,8 +80,8 @@ export const aSearchCutBeforeItStartsRunsNoSample = property.exhaust(finite(cutB
 	kills: [
 		{
 			file: "packages/testing/src/runner/worker.ts",
-			original: "\t\t\tif (cut && sampledWork(unit.work)) {\n",
-			replacement: "\t\t\tif (false) {\n",
+			original: "\t\tcut && sampledWork(unit.work)\n",
+			replacement: "\t\tfalse\n",
 			why: "A cut worker readies the property of a series of its run's sample, which then stops before its first case: the rotating stream alone's property is imported once where a cut readies it for none; this property fails."
 		},
 		{

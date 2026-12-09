@@ -860,8 +860,20 @@ const RunValue = Schema.Union([
 export type RunValue = typeof RunValue.Type
 
 /**
- * A message from the parent to a worker: its run's run need values and the helpers those needs left running in the
- * parent (runner/work.ts helpersKnown), the first message a worker is sent once it is ready, before any unit; evaluate these units, each a batch under its id; give back these unstarted units; the
+ * The first message the parent sends a worker, as it forks it: its run's run need values and the helpers those needs
+ * left running in the parent (runner/work.ts helpersKnown), which the worker holds before it says it is ready, so a
+ * worker that cannot read them fails before it is ready and is not forked again.
+ */
+export const RunsOrder = Schema.Struct({
+	kind: Schema.Literal("runs"),
+	values: Schema.Array(RunValue),
+	helpers: Schema.Array(Helper)
+})
+
+export type RunsOrder = typeof RunsOrder.Type
+
+/**
+ * Every later message from the parent to a worker: evaluate these units, each a batch under its id; give back these unstarted units; the
  * closure hash of a module it asked for (runner/closure-requests.ts); or a property retired, its search ended, so no
  * unit of it comes after the ones already sent, which a worker that ran a case of it answers (FromWorker `retired`)
  * once it ran the first evaluation it ran of it again, warm, before any unit sent after; or the run's sample cut (Pool
@@ -869,11 +881,6 @@ export type RunValue = typeof RunValue.Type
  * giving back its summary through the cases it ran and every one it has not started none (`unsampled`).
  */
 export const ToWorker = Schema.Union([
-	Schema.Struct({
-		kind: Schema.Literal("runs"),
-		values: Schema.Array(RunValue),
-		helpers: Schema.Array(Helper)
-	}),
 	Schema.Struct({
 		kind: Schema.Literal("evaluate"),
 		units: Schema.NonEmptyArray(Schema.Struct({ unit: Schema.Finite, work: Work }))
@@ -940,6 +947,38 @@ const Rerun = Schema.Struct({
 export type Rerun = typeof Rerun.Type
 
 /**
+ * Whether a unit a worker answered was its property's first evaluation there that ran a case of it, which its retire
+ * runs again (runner/worker.ts retire): noted, with that evaluation (firstEvaluationOf), so the parent waits on the
+ * retire's answer (FromWorker `retired`) exactly where the worker gives one; or not.
+ */
+const FirstNoted = Schema.Union([
+	Schema.Struct({ kind: Schema.Literal("noted"), again: Work }),
+	Schema.Struct({ kind: Schema.Literal("unnoted") })
+])
+
+export type FirstNoted = typeof FirstNoted.Type
+
+/**
+ * How a worker answered a unit: unsampled, a series of its run's sample come after the sample's cut, answered with no
+ * case of it started, its property not readied for it and nothing measured (protocol.ts unsampled); or ran, with what
+ * it gave back, whether it was its property's first evaluation there (FirstNoted), its children's CPU while it ran,
+ * its session backends' since the worker's last count, and the reads it made (runner/observe.ts Drained).
+ */
+const UnitAnswer = Schema.Union([
+	Schema.Struct({ kind: Schema.Literal("unsampled") }),
+	Schema.Struct({
+		kind: Schema.Literal("ran"),
+		done: Done,
+		first: FirstNoted,
+		children: ChildrenCpu,
+		backends: Schema.Finite,
+		drained: DrainedWire
+	})
+])
+
+export type UnitAnswer = typeof UnitAnswer.Type
+
+/**
  * A message from a worker to the parent: it is ready, and how many milliseconds it took to start, and of CPU; it is readying
  * a unit's property, the first unit of it the worker took (importing its module, then opening its needs); it imported
  * the module and opens the needs not yet open on it, at once, within `budget`, their budgets summed (ms of CPU); it
@@ -947,14 +986,15 @@ export type Rerun = typeof Rerun.Type
  * what scheduling measures readying by, and how many of CPU, of which how many of its own importing the module
  * (`importedCpu`, printed), and how many modules that import loads (`importedModules`, what a run's import budget
  * bounds), its children's beside and its session backends' since its
- * last count (runner/work.ts sessionsSpent); it started a unit's cases; it finished one, with each order's result, the
- * worker's CPU so far, its children's CPU while it ran and its session backends' since its last count; it gave back
+ * last count (runner/work.ts sessionsSpent); it started a unit's cases; it answered one, with the worker's CPU so far
+ * and how (UnitAnswer); it gave back
  * these units, of those the parent revoked, none of which it had started; a case (a unit's `at`-th order) was used
  * after it ended, printed as it ran; it failed, and why (before it was ready, it cannot start; after, it ends, and the
  * unit it ran is lost with this as the last it wrote); it asks for a module's closure hash, which the parent
  * computes once for the whole pool; or it began waiting on work other processes do (`waiting`: its first declared
  * wait on work opened, runner/work.ts Waits) or stopped (`waited`: its last one closed), whose wall time the parent's
- * watch of it counts as no stall; or it retired a property it ran a case of (Rerun).
+ * watch of it counts as no stall; a property's window made its first observation past every key (runner/observe.ts
+ * guardWindow); or it retired a property it ran a case of (Rerun), once nothing of it runs there any more.
  */
 export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("ready"), cpu: Schema.Finite, millis: Schema.Finite }),
@@ -976,11 +1016,8 @@ export const FromWorker = Schema.Union([
 	Schema.Struct({
 		kind: Schema.Literal("done"),
 		unit: Schema.Finite,
-		done: Done,
 		cpu: Schema.Finite,
-		children: ChildrenCpu,
-		backends: Schema.Finite,
-		drained: DrainedWire
+		answer: UnitAnswer
 	}),
 	Schema.Struct({ kind: Schema.Literal("revoked"), units: Schema.Array(Schema.Finite) }),
 	Schema.Struct({
@@ -993,7 +1030,7 @@ export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("closure"), module: Schema.String }),
 	Schema.Struct({
 		kind: Schema.Literal("observed"),
-		unit: Schema.Finite,
+		property: Schema.String,
 		observation: ObservationWire
 	}),
 	Schema.Struct({ kind: Schema.Literal("waiting") }),

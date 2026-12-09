@@ -51,7 +51,7 @@ const threadRun = (): Promise<void> => {
 	/** A step begins: its window opens afresh, so its first observation is told again. */
 	const begun = (): void => {
 		step.observed = undefined
-		guardWindow({ kind: "open", unit: 0 })
+		guardWindow({ kind: "open", property: "isolate" })
 	}
 	/** What the step did: its keyable reads, drained, and its first observation. */
 	const acts = () => ({ reads: guardDrain().reads, observed: step.observed })

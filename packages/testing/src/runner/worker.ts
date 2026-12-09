@@ -5,6 +5,7 @@ import {
 	Context,
 	Duration,
 	Effect,
+	Inspectable,
 	Latch,
 	Option,
 	Queue,
@@ -43,16 +44,18 @@ import {
 import { Perception, perceptionOf } from "#runner/perceive.ts"
 import {
 	type Done,
-	FromWorker,
+	type FirstNoted,
+	type FromWorker,
 	firstCaseCpuOf,
 	firstEvaluationOf,
 	lostOtherwise,
 	lostResult,
 	type Printed,
+	ranOf,
 	type Rerun,
+	RunsOrder,
 	sampledWork,
 	ToWorker,
-	unsampled,
 	type Work,
 	workOf
 } from "#runner/protocol.ts"
@@ -61,6 +64,7 @@ import { runValuesOf } from "#runner/runs.ts"
 import { uncut } from "#runner/series.ts"
 import { providedOf, RunValues } from "#runner/services.ts"
 import { runOfLabel } from "#runner/stack.ts"
+import { toParent } from "#runner/to-parent.ts"
 import { childrenCpuNow, childrenSince } from "#runner/usage.ts"
 import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
 
@@ -74,10 +78,14 @@ import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
  * until the parent disconnects), before any case of it starts and outside every case's deadline. Its needs read its
  * run's run need values from the parent's first message (runs), which the runner opened once before it forked any
  * worker. A property that could not be readied (its module did not load, a
- * need did not open) gives every case of it here that one outcome. When the parent retires a property (its search
- * ended), after the units of it sent before, the worker runs the first evaluation it ran of it again, warm, and tells
- * the parent what its first case spent cold beyond what it spends warm (protocol.ts Rerun), then releases the needs no
- * other property readied here uses. Its coverage started in the mode it was forked for, before it loaded any module
+ * need did not open) gives every case of it here that one outcome. A unit's evaluation ends with its stopped cases'
+ * cleanups drained (case.ts Stopped), before its answer, so between units the worker holds nothing: every unit it has
+ * not started is one it can give back. When the parent retires a property (its search ended), after the units of it
+ * sent before, the worker runs the first evaluation of it here that ran a case again, warm, drains its stopped cases,
+ * tells the parent what that first case spent cold beyond what it spends warm (protocol.ts Rerun), and then releases
+ * the needs no other property readied here uses. Its first message from the parent is its run's run need values
+ * (protocol.ts RunsOrder), which it holds before it says it is ready; a message that does not decode as the protocol
+ * says fails the worker, saying so, as only the channel's end ends it cleanly. Its coverage started in the mode it was forked for, before it loaded any module
  * (runner/coverage-entry.ts), and every check it runs counts calls under its counter (calls.ts CallCounter).
  *
  *   node runner/worker-entry.ts <package root> <index> <workers> <none | calls | blocks>
@@ -87,10 +95,44 @@ import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
 type Unit = Readonly<{ unit: number; work: Work }>
 
 /**
- * A property's first evaluation here, as its retire runs it again (protocol.ts firstEvaluationOf): the unit it was of,
- * its work, the property as readied here, and the CPU its first case spent then, cold (protocol.ts firstCaseCpuOf).
+ * A property's first evaluation here that ran a case of it, as its retire runs it again (protocol.ts firstEvaluationOf):
+ * its work, and the CPU its first case spent then, cold (protocol.ts firstCaseCpuOf).
  */
-type First = Readonly<{ unit: number; work: Work; readied: Readied; cold: number }>
+type First = Readonly<{ work: Work; cold: number }>
+
+/**
+ * A property as this worker readied it, until it retires: refused, every case of it here given that one result; or
+ * ready, with its first evaluation here that ran a case, none until one has. A refused property has no first, so its
+ * retire runs nothing again.
+ */
+type Here =
+	| Extract<Readied, { kind: "refused" }>
+	| (Extract<Readied, { kind: "ready" }> & Readonly<{ first: Option.Option<First> }>)
+
+/** A property just readied here, as Here holds it: no first evaluation of it yet. */
+const hereOf = (readied: Readied): Here => {
+	switch (readied.kind) {
+		case "refused":
+			return readied
+		case "ready":
+			return { ...readied, first: Option.none() }
+	}
+}
+
+/**
+ * What reaches the worker over the channel it was forked with: a message from its parent, to decode as the protocol
+ * says, or the channel's end, its parent gone.
+ */
+type Inbound = Readonly<{ kind: "message"; payload: unknown }> | Readonly<{ kind: "disconnect" }>
+
+/**
+ * A message from its parent the worker's protocol does not read (protocol.ts ToWorker, RunsOrder first): the worker
+ * fails with it, sending the parent why, where it once read it as its parent gone and ended clean, saying nothing.
+ */
+class UnreadOrder extends Schema.TaggedError<UnreadOrder, { readonly brand: unique symbol }>()(
+	"UnreadOrder",
+	{ message: Schema.String }
+) {}
 
 /**
  * What the worker does next, in the order the parent sent it: evaluate a unit, or retire a property whose search ended
@@ -106,13 +148,8 @@ const Arguments = Schema.Tuple([
 	Schema.Literals(["none", "calls", "blocks"])
 ])
 
-/** Sends a message to the parent over the IPC channel the worker was forked with, now. */
-const sendNow = (message: FromWorker): void => {
-	process.send?.(message)
-}
-
-/** Sends a message to the parent over the IPC channel the worker was forked with. */
-const send = (message: FromWorker): Effect.Effect<void> => Effect.sync(() => sendNow(message))
+/** Sends a message to the parent over the IPC channel the worker was forked with (runner/to-parent.ts). */
+const send = (message: FromWorker): Effect.Effect<void> => Effect.sync(() => toParent(message))
 
 /** Milliseconds in a second. */
 const millisPerSecond = 1000
@@ -127,19 +164,54 @@ const main = Effect.gen(function* () {
 	guardChildren(childReader)
 	guardRunnerOwn(inInfrastructure)
 	guardCollecting(collectingNow)
+	const inbox = yield* Queue.unbounded<Inbound>()
+	process.on("message", (payload: unknown) => {
+		Queue.offerUnsafe(inbox, { kind: "message", payload })
+	})
+	process.on("disconnect", () => {
+		Queue.offerUnsafe(inbox, { kind: "disconnect" })
+	})
+	/** A message from the parent decoded as `schema` says, or the worker's failure to read it (UnreadOrder). */
+	const orderOf = <S extends Schema.Codec<unknown>>(
+		schema: S,
+		payload: unknown
+	): Effect.Effect<Option.Option<S["Type"]>, UnreadOrder> =>
+		Schema.decodeUnknownEffect(schema)(payload).pipe(
+			Effect.mapBoth({
+				onSuccess: Option.some,
+				onFailure: (wrong) =>
+					UnreadOrder.make({
+						message: `the worker was sent a message its protocol does not read, ${Inspectable.toStringUnknown(payload, 0)}: ${wrong.message}`
+					})
+			})
+		)
+	/** The next message from the parent, decoded as `schema` says, or none once the channel has ended. */
+	const nextOrder = <S extends Schema.Codec<unknown>>(
+		schema: S
+	): Effect.Effect<Option.Option<S["Type"]>, UnreadOrder> =>
+		Effect.flatMap(Queue.take(inbox), (inbound) => {
+			switch (inbound.kind) {
+				case "disconnect":
+					return Effect.succeedNone
+				case "message":
+					return orderOf(schema, inbound.payload)
+			}
+		})
 	const config = yield* configOf(root)
 	const scope = yield* Scope.Scope
 	const platform = yield* Effect.context<NodeServices.NodeServices>()
 	const closures = askedClosuresOf(root, (module) => send({ kind: "closure", module }))
-	reportTo(sendNow)
+	reportTo(toParent)
+	const told = yield* nextOrder(RunsOrder)
+	if (Option.isNone(told)) {
+		return
+	}
+	helpersStated(told.value.helpers)
+	const runValues = runValuesOf(told.value.values)
 	const runner = providedOf({ index, workers }, closures.service).pipe(
 		Context.merge(platform),
 		Context.add(Scope.Scope, scope)
 	)
-	let runs = runValuesOf([])
-	const runValues: Context.Service.Shape<typeof RunValues> = {
-		encoded: (key) => Effect.suspend(() => runs.encoded(key))
-	}
 	const services = yield* config.services.pipe(
 		Effect.provideContext(runner),
 		Scope.provide(scope),
@@ -154,28 +226,15 @@ const main = Effect.gen(function* () {
 	let cut = false
 	const holdings = holdingsOf()
 	const work = Latch.makeUnsafe(false)
-	const inbox = yield* Queue.unbounded<unknown>()
-	process.on("message", (message: unknown) => {
-		Queue.offerUnsafe(inbox, message)
-	})
-	process.on("disconnect", () => {
-		Queue.offerUnsafe(inbox, { kind: "disconnect" })
-	})
-	const decode = Schema.decodeUnknownOption(ToWorker)
 
 	const receive = Effect.gen(function* () {
 		for (;;) {
-			const message = yield* Queue.take(inbox)
-			const decoded = decode(message)
-			if (Option.isNone(decoded)) {
+			const received = yield* nextOrder(ToWorker)
+			if (Option.isNone(received)) {
 				return
 			}
-			const order = decoded.value
+			const order = received.value
 			switch (order.kind) {
-				case "runs":
-					runs = runValuesOf(order.values)
-					helpersStated(order.helpers)
-					break
 				case "evaluate":
 					for (const unit of order.units) {
 						pending.push({ kind: "unit", unit })
@@ -216,8 +275,7 @@ const main = Effect.gen(function* () {
 		}
 	})
 
-	const readied = new Map<string, Readied>()
-	const firsts = new Map<string, First>()
+	const here = new Map<string, Here>()
 
 	/**
 	 * A property readied here for `unit`, its module imported (the modules that import loads, `importedModules`, what the
@@ -292,73 +350,97 @@ const main = Effect.gen(function* () {
 		)
 
 	/**
-	 * A property's first evaluation here run again, warm, inside its unit's window (so what it observes is the
-	 * property's): what its first case spent cold beyond what it spends now, and the run again's own cost. Its verdict
-	 * is no one's (the first run's was its search's), so a late use of its cases goes unreported, and it runs whole
-	 * whether or not its run's sample was cut, since what it measures is its case.
+	 * `effect` inside `property`'s window (runner/observe.ts Guard): whatever the property does in it, past the runner's
+	 * own work, is watched as the property's.
 	 */
-	const rerunOf = (first: First): Effect.Effect<Rerun> =>
+	const windowed = <A, E, R>(property: string, effect: Effect.Effect<A, E, R>) =>
 		Effect.acquireUseRelease(
-			Effect.sync(() => guardWindow({ kind: "open", unit: first.unit })),
-			() =>
-				Effect.gen(function* () {
-					const cpu = process.cpuUsage()
-					const children = childrenCpuNow()
-					const [took, done] = yield* Effect.timed(
-						doneFor(first.readied, first.work, uncut, () => undefined)
-					)
-					return {
-						warmUp: first.cold - firstCaseCpuOf(done),
-						millis: Duration.toMillis(took),
-						cpu: millisOf(process.cpuUsage(cpu)),
-						children: childrenSince(children),
-						backends: sessionsSpent(),
-						drained: guardDrain()
-					}
-				}),
+			Effect.sync(() => guardWindow({ kind: "open", property })),
+			() => effect,
 			() => Effect.sync(() => guardWindow({ kind: "closed" }))
 		)
 
 	/**
-	 * Retires a property: no unit of it comes again, so its first evaluation here, where it ran a case of it, is run again
-	 * warm and the parent told what it found (protocol.ts Rerun), and the needs only it held here are released.
+	 * A property's first evaluation here run again, warm, inside its window (so what it observes is the property's),
+	 * its stopped cases drained in it: what its first case spent cold beyond what it spends now, and the run again's own
+	 * cost. Its verdict is no one's (the first run's was its search's), so a late use of its cases goes unreported, and
+	 * it runs whole whether or not its run's sample was cut, since what it measures is its case.
+	 */
+	const rerunOf = (property: string, readied: Readied, first: First): Effect.Effect<Rerun> =>
+		windowed(
+			property,
+			Effect.gen(function* () {
+				const cpu = process.cpuUsage()
+				const children = childrenCpuNow()
+				const [took, done] = yield* Effect.timed(
+					doneFor(readied, first.work, uncut, () => undefined)
+				)
+				yield* stopped.drained
+				return {
+					warmUp: first.cold - firstCaseCpuOf(done),
+					millis: Duration.toMillis(took),
+					cpu: millisOf(process.cpuUsage(cpu)),
+					children: childrenSince(children),
+					backends: sessionsSpent(),
+					drained: guardDrain()
+				}
+			})
+		)
+
+	/**
+	 * Retires a property: no unit of it comes again, so its first evaluation here that ran a case, where one did, is run
+	 * again warm, its stopped cases drained within it, the parent told what the run again found (protocol.ts Rerun) once
+	 * nothing of the property runs here, and then the needs only it held here released, which is the worker's own work,
+	 * watched by the pool as the next unit it sends (a release that never ends loses that unit, saying the worker's last
+	 * message was this retire's answer: pool.test.ts lostNamesItsLeg).
 	 */
 	const retire = (label: string) =>
 		Effect.gen(function* () {
-			yield* Option.match(Option.fromUndefinedOr(firsts.get(label)), {
+			const retiring = Option.fromUndefinedOr(here.get(label))
+			here.delete(label)
+			const rerun = yield* retiring.pipe(
+				Option.flatMap((readied) =>
+					readied.kind === "ready"
+						? Option.map(readied.first, (first) => rerunOf(label, readied, first))
+						: Option.none()
+				),
+				Effect.transposeOption
+			)
+			yield* Option.match(rerun, {
 				onNone: () => Effect.void,
-				onSome: (first) =>
-					Effect.flatMap(rerunOf(first), (rerun) =>
-						send({ kind: "retired", property: label, rerun })
-					)
+				onSome: (ran) => send({ kind: "retired", property: label, rerun: ran })
 			})
-			readied.delete(label)
-			firsts.delete(label)
 			yield* cache.release(holdings.retired(label))
 		})
 
-	/** Notes a unit's work as its property's first evaluation here, when it is the first that ran a case of it. */
-	const noteFirst = (unit: Unit, made: Readied, done: Done) => {
-		const property = workOf(unit.work).property
-		if (!firsts.has(property)) {
-			Option.map(firstEvaluationOf(unit.work), (again) =>
-				firsts.set(property, {
-					unit: unit.unit,
-					work: again,
-					readied: made,
-					cold: firstCaseCpuOf(done)
-				})
-			)
+	/**
+	 * A unit's work noted as its property's first evaluation here when its property is ready here, none before it ran a
+	 * case of it, and this one did: what the parent is told with its answer (FirstNoted), so the parent waits on a
+	 * retire's answer exactly where the worker runs one.
+	 */
+	const noted = (property: string, made: Here, evaluation: Work, done: Done): FirstNoted => {
+		if (made.kind === "refused" || Option.isSome(made.first) || ranOf(done).cases === 0) {
+			return { kind: "unnoted" }
 		}
+		return Option.match(firstEvaluationOf(evaluation), {
+			onNone: (): FirstNoted => ({ kind: "unnoted" }),
+			onSome: (again): FirstNoted => {
+				here.set(property, {
+					...made,
+					first: Option.some({ work: again, cold: firstCaseCpuOf(done) })
+				})
+				return { kind: "noted", again }
+			}
+		})
 	}
 
 	/**
 	 * The unit's property as this worker readied it, readying it first when it is new here: the parent is told when
 	 * the readying starts, and how long it took.
 	 */
-	const readiedFor = (unit: Unit): Effect.Effect<Readied> => {
+	const readiedFor = (unit: Unit): Effect.Effect<Here> => {
 		const first = workOf(unit.work)
-		return Option.match(Option.fromUndefinedOr(readied.get(first.property)), {
+		return Option.match(Option.fromUndefinedOr(here.get(first.property)), {
 			onSome: Effect.succeed,
 			onNone: () =>
 				Effect.gen(function* () {
@@ -366,7 +448,8 @@ const main = Effect.gen(function* () {
 					const cpu = process.cpuUsage()
 					const children = childrenCpuNow()
 					const [took, made] = yield* Effect.timed(ready(first.property, unit.unit))
-					readied.set(first.property, made.readied)
+					const readied = hereOf(made.readied)
+					here.set(first.property, readied)
 					yield* send({
 						kind: "readied",
 						unit: unit.unit,
@@ -379,40 +462,34 @@ const main = Effect.gen(function* () {
 						backends: sessionsSpent(),
 						drained: guardDrain()
 					})
-					return made.readied
+					return readied
 				})
 		})
 	}
 
 	/**
-	 * Evaluates a unit inside its property's window (runner/observe.ts Guard), its readying among it: whatever the
-	 * property does past the runner's own work, from its module's import to its last case here, is watched.
+	 * A unit's work done here and given back: a series of its run's sample (protocol.ts sampledWork) that comes after
+	 * the sample's cut is answered unsampled, outside any window, its property not readied for it and nothing measured
+	 * for it; every other unit is evaluated in its property's window (evaluated).
 	 */
 	const evaluate = (unit: Unit) =>
-		Effect.acquireUseRelease(
-			Effect.sync(() => guardWindow({ kind: "open", unit: unit.unit })),
-			() => evaluated(unit),
-			() => Effect.sync(() => guardWindow({ kind: "closed" }))
-		)
+		cut && sampledWork(unit.work)
+			? send({
+					kind: "done",
+					unit: unit.unit,
+					cpu: millisOf(process.cpuUsage()),
+					answer: { kind: "unsampled" }
+				})
+			: windowed(workOf(unit.work).property, evaluated(unit))
 
 	/**
-	 * A unit's work done here and given back: a series of its run's sample (protocol.ts sampledWork) that comes after
-	 * the sample's cut is answered unstarted (protocol.ts unsampled), its property not readied for it, and one cut while
-	 * it runs stops before its next case; every other unit runs as its work says.
+	 * A unit evaluated, inside its property's window, its readying among it: whatever the property does past the
+	 * runner's own work, from its module's import to its last case here and its stopped cases' cleanups, which end the
+	 * unit before its answer, is watched as the property's; one cut while it runs stops before its next case.
 	 */
 	const evaluated = (unit: Unit) =>
 		Effect.gen(function* () {
-			if (cut && sampledWork(unit.work)) {
-				return yield* send({
-					kind: "done",
-					unit: unit.unit,
-					done: unsampled,
-					cpu: millisOf(process.cpuUsage()),
-					children: childrenSince(childrenCpuNow()),
-					backends: sessionsSpent(),
-					drained: guardDrain()
-				})
-			}
+			const property = workOf(unit.work).property
 			const made = yield* readiedFor(unit)
 			yield* send({ kind: "started", unit: unit.unit })
 			const children = childrenCpuNow()
@@ -420,17 +497,22 @@ const main = Effect.gen(function* () {
 				made,
 				unit.work,
 				() => !cut,
-				(at, printed) => sendNow({ kind: "misused", unit: unit.unit, at, printed })
+				(at, printed) => toParent({ kind: "misused", unit: unit.unit, at, printed })
 			)
-			noteFirst(unit, made, done)
+			yield* stopped.drained
+			const first = noted(property, made, unit.work, done)
 			yield* send({
 				kind: "done",
 				unit: unit.unit,
-				done,
 				cpu: millisOf(process.cpuUsage()),
-				children: childrenSince(children),
-				backends: sessionsSpent(),
-				drained: guardDrain()
+				answer: {
+					kind: "ran",
+					done,
+					first,
+					children: childrenSince(children),
+					backends: sessionsSpent(),
+					drained: guardDrain()
+				}
 			})
 		})
 
@@ -442,7 +524,6 @@ const main = Effect.gen(function* () {
 				yield* work.await
 				continue
 			}
-			yield* stopped.drained
 			switch (next.kind) {
 				case "unit":
 					yield* evaluate(next.unit)
@@ -462,10 +543,14 @@ const main = Effect.gen(function* () {
 	yield* Effect.raceFirst(receive, evaluating)
 })
 
-NodeRuntime.runMain(
-	Effect.scoped(main).pipe(
-		Effect.catchCause((cause) => send({ kind: "failed", message: String(cause) })),
-		Effect.ensuring(Effect.sync(() => process.disconnect?.())),
-		Effect.provide(NodeServices.layer)
-	)
+/**
+ * The worker run, its failure told to the parent inside its scope, before any finalizer of it runs (its services
+ * released, its needs closed, its helpers ended), so a finalizer that hangs or fails never holds or hides why it failed.
+ */
+const run = main.pipe(
+	Effect.tapCause((cause) => send({ kind: "failed", message: String(cause) })),
+	Effect.scoped,
+	Effect.ensuring(Effect.sync(() => process.disconnect?.()))
 )
+
+NodeRuntime.runMain(run.pipe(Effect.provide(NodeServices.layer)))

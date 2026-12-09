@@ -133,7 +133,7 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 			"const servers = [await listening(ownSocket), await listening(otherSocket)]",
 			"guardServers({ addresses: [ownSocket], holds: [] })",
 			"const connected = (path) => new Promise((resolve) => { const socket = net.connect(path, () => { socket.destroy(); resolve() }) })",
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			actText(act),
 			"const reads = guardDrain().reads.filter((read) => read.kind === 'postgres' || read.path.startsWith(here)).map((read) => read.kind + ' ' + read.path.replace(here, '<here>'))",
 			"guardWindow({ kind: 'closed' })",

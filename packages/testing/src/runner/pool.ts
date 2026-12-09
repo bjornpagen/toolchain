@@ -33,6 +33,7 @@ import { workerLaunchOf } from "#runner/intercept.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
 import { type Drained, type Observation, type ReadBy, unwatched, widerOf } from "#runner/observe.ts"
 import {
+	type UnitAnswer,
 	type CountAnswer,
 	countAnswerOf,
 	type Listed,
@@ -42,7 +43,6 @@ import {
 	doneWith,
 	type Evaluator,
 	FromWorker,
-	firstEvaluationOf,
 	longestDeadlineOf,
 	type LostBy,
 	lostOtherwise,
@@ -51,9 +51,11 @@ import {
 	type Printed,
 	ranOf,
 	resultsOf,
+	type RunsOrder,
 	type RunValue,
 	seriesRanOf,
 	type ToWorker,
+	unsampled,
 	type Work,
 	workOf
 } from "#runner/protocol.ts"
@@ -940,8 +942,34 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			counts[worker.index] = (counts[worker.index] ?? 0) + ran.cases
 			scheduler.finished(unit.property, ran.cases, ran.millis)
 			spent(unit.property, { cases: ran.cases, casesCpu: ran.cpu })
-			if (!worker.ran.has(unit.property)) {
-				Option.map(firstEvaluationOf(unit.work), (again) => worker.ran.set(unit.property, again))
+		}
+
+		/**
+		 * What a worker's answer of `unit` gives back (protocol.ts UnitAnswer), and what its running cost the unit's property:
+		 * an unsampled series, none of its cases started and nothing measured; or what it ran, its reads, its children's
+		 * and its backends' CPU, and its first evaluation there, as the worker noted it (FirstNoted), which the worker's
+		 * retire of the property then runs again.
+		 */
+		const givenBy = (worker: Worker, unit: Unit, answer: UnitAnswer): Done => {
+			switch (answer.kind) {
+				case "unsampled":
+					return unsampled
+				case "ran":
+					answeredOn(worker, unit.property, answer.drained)
+					spent(unit.property, {
+						childrenCpu: childrenMillis(answer.children),
+						casesChildrenCpu: childrenMillis(answer.children),
+						backends: answer.backends,
+						casesBackends: answer.backends
+					})
+					switch (answer.first.kind) {
+						case "noted":
+							worker.ran.set(unit.property, answer.first.again)
+							break
+						case "unnoted":
+							break
+					}
+					return answer.done
 			}
 		}
 
@@ -975,6 +1003,10 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			})
 			child.stdin?.on("error", () => undefined)
 			child.stdin?.end(resolutions)
+			child.send(
+				{ kind: "runs", values: spec.runs, helpers: helpersKnown() } satisfies RunsOrder,
+				() => undefined
+			)
 			const worker: Worker = {
 				index,
 				child,
@@ -1218,7 +1250,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								starts.millis += received.millis
 								worker.ready = true
 								yield* startJudged(worker)
-								send(worker, { kind: "runs", values: spec.runs, helpers: helpersKnown() })
 								if (!sampling) {
 									send(worker, { kind: "cut" })
 								}
@@ -1272,25 +1303,14 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 									yield* settle(worker)
 									spans.set(unit.value.id, Math.max(0, now - worker.occupiedSince))
 									const held = heldBy(worker)
-									scheduler.occupied(
-										worker.index,
-										unit.value.property,
-										ranOf(received.done).cases,
-										held
-									)
-									answeredOn(worker, unit.value.property, received.drained)
-									spent(unit.value.property, {
-										childrenCpu: childrenMillis(received.children),
-										casesChildrenCpu: childrenMillis(received.children),
-										casesWall: held,
-										backends: received.backends,
-										casesBackends: received.backends
-									})
-									finish(worker, unit.value, received.done)
+									const done = givenBy(worker, unit.value, received.answer)
+									scheduler.occupied(worker.index, unit.value.property, ranOf(done).cases, held)
+									spent(unit.value.property, { casesWall: held })
+									finish(worker, unit.value, done)
 									scheduler.ran(worker.index, unit.value, view)
 									afterFinished(scheduler, view, apply, worker.index, unit.value.module)
 									grow()
-									answer(unit.value, received.done)
+									answer(unit.value, done)
 								}
 								return
 							}
@@ -1301,14 +1321,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								return
 							}
 							case "observed":
-								Option.map(
-									Arr.findFirst(worker.sent, (sent) => sent.id === received.unit),
-									(unit) => {
-										if (!ownBy.has(unit.property)) {
-											ownBy.set(unit.property, received.observation)
-										}
-									}
-								)
+								if (!ownBy.has(received.property)) {
+									ownBy.set(received.property, received.observation)
+								}
 								worker.observed = Option.orElse(worker.observed, () =>
 									Option.some(received.observation)
 								)
@@ -1332,7 +1347,14 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 									readyingWall: rerun.millis,
 									backends: rerun.backends
 								})
-								yield* unwatchRerun(worker, Option.none())
+								if (
+									Option.exists(
+										worker.rerunning,
+										(rerunning) => rerunning.retiring.property === received.property
+									)
+								) {
+									yield* unwatchRerun(worker, Option.none())
+								}
 								feedAll()
 								return
 							}
@@ -1584,6 +1606,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 											return Option.none<Deferred.Deferred<Option.Option<string>>>()
 										}),
 									onSome: (again) => {
+										worker.ran.delete(property)
 										const retired = Deferred.makeUnsafe<Option.Option<string>>()
 										worker.retiring = [...worker.retiring, { property, again, retired }]
 										return Effect.as(

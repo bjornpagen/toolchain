@@ -130,7 +130,7 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 			"guardInstalled((observation) => { observed = observed ?? observation.kind })",
 			"const here = process.argv[2]",
 			`const { driven } = await import("${fixtures}")`,
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			`const outcomes = await driven(\`${act}\`, here)`,
 			"const reads = guardDrain().reads.filter((read) => read.path.startsWith(here)).map((read) => read.kind + ' ' + read.path.replace(here, '<here>'))",
 			"guardWindow({ kind: 'closed' })",

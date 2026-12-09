@@ -197,7 +197,7 @@ const volumeProgramOf = (checkout: CheckoutDir, probe: string): string =>
 		[
 			...preambleOf(checkout),
 			`const probe = "${probe}"`,
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			"const kid = child.spawn('perl', ['-e', 'my $p = shift; while (1) { chmod 0644, \"/nonexistent-x\"; utime undef, undef, \"/nonexistent-x\"; -e $p }', probe], { cwd: '/', stdio: 'ignore' })",
 			"const isExited = () => kid.exitCode !== null || kid.signalCode !== null",
 			"let dir = undefined",
@@ -246,7 +246,7 @@ const junkProgramOf = (checkout: CheckoutDir, writer: Writer): string =>
 	Arr.join(
 		[
 			...preambleOf(checkout),
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			writer === "the child, into its trace"
 				? `const kid = child.spawn('perl', ['-e', '${INTO_ITS_TRACE}'], { cwd: '/', stdio: 'ignore' })`
 				: `const kid = child.spawn('bash', ['-c', 'd=$(dirname "$(tr "\\\\0" "\\\\n" < /proc/$PPID/cmdline | grep -m1 /strace-)"); ${writer === "the child" ? JUNK_LOOP : `(${JUNK_LOOP}) & wait`}'], { cwd: '/', stdio: 'ignore' })`,
@@ -300,7 +300,7 @@ const stormProgramOf = (checkout: CheckoutDir, tracees: Storm): string =>
 	Arr.join(
 		[
 			...preambleOf(checkout),
-			"guardWindow({ kind: 'open', unit: 1 })",
+			"guardWindow({ kind: 'open', property: 'planted' })",
 			tracees === "a process a turn"
 				? "const kid = child.spawn('bash', ['-c', 'while :; do /usr/bin/stat -c %s /etc/hostname; done'], { cwd: '/', stdio: 'ignore' })"
 				: `const kid = child.spawn('perl', ['-e', 'for (2 .. ${tracees === "one process" ? "1" : "4"}) { last unless fork } while (1) { -e "/nonexistent-storm" }'], { cwd: '/', stdio: 'ignore' })`,

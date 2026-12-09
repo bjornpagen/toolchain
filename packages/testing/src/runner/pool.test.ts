@@ -43,6 +43,8 @@ import {
 	COUNTED,
 	countsEvery,
 	CHILD_FILE,
+	CLEANUP_NEVER_ENDS,
+	CLEANUP_NEVER_ENDS_DEADLINE,
 	countedValues,
 	placedCase,
 	RELEASED,
@@ -59,6 +61,7 @@ import {
 	leavings,
 	loopingProperty,
 	passesAtOnce,
+	PASSES,
 	pastZeroOf,
 	plantedCase,
 	RUNAWAY,
@@ -67,6 +70,7 @@ import {
 	SLOW_WORKER_DEADLINE,
 	endOfRunAgain,
 	runAgainOf,
+	sampledPass,
 	shortCase,
 	declaredWaitDeadlines,
 	legSaid,
@@ -75,6 +79,9 @@ import {
 	silencing,
 	speakerOf,
 	UNREAD_DEADLINE,
+	UNREAD_ORDER_SAID,
+	UNREAD_RUNS,
+	unreadOrderOf,
 	WAITS_DECLARED,
 	slowlyWorkingProperty,
 	slowStartRoot,
@@ -860,9 +867,9 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original:
-				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, received.done)\n",
+				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n",
 			replacement:
-				"\t\t\t\t\t\t\t\t\tanswer(unit.value, received.done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
+				"\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
 			why: "The pool answers a finished unit's search before it settles what the unit changed, as it did before: the search reads its shrink's last round and ends within the answer, and the keep the pool records after it, on the one worker, outlives the search; the next search's units wait; the property fails."
 		}
 	]
@@ -1503,13 +1510,13 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 	kills: [
 		{
 			file: "packages/testing/src/runner/pool.ts",
-			original: 'send(worker, { kind: "runs", values: spec.runs, helpers: helpersKnown() })',
-			replacement: 'send(worker, { kind: "runs", values: spec.runs, helpers: [] })',
+			original: '{ kind: "runs", values: spec.runs, helpers: helpersKnown() } satisfies RunsOrder',
+			replacement: '{ kind: "runs", values: spec.runs, helpers: [] } satisfies RunsOrder',
 			why: "A worker told none of its run's helpers reads none of their work, so a case blocked on a server a run need left running is judged stalled; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/worker.ts",
-			original: "\t\t\t\t\thelpersStated(order.helpers)\n",
+			original: "\thelpersStated(told.value.helpers)\n",
 			replacement: "",
 			why: "A worker that drops the helpers its runner sent reads none of their work, so a case blocked on its run's server is judged stalled; the property fails."
 		},
@@ -1524,6 +1531,288 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 			original: "\t\t\treturn effortOf(main, [theirs, served, helped])\n",
 			replacement: "\t\t\treturn effortOf(main, [theirs, served])\n",
 			why: "A case's guard reads none of its needs' helpers' work, so a case blocked on a stage's server working for it is judged stalled; the property fails."
+		}
+	]
+})
+
+/**
+ * A worker sent a message its protocol does not read fails, saying so, where it once read the message as its parent
+ * gone and ended clean ("exit 0"), saying nothing: the planted case hands its own worker such a message, as though its
+ * parent sent it, then waits for nothing, and the unit is lost with a report whose worker's last words name the
+ * message. The worker tells why it failed inside its scope, before any finalizer of it runs, so a need of the planted
+ * property whose release never ends neither holds nor hides it: the pool's watch ends that worker, and its report
+ * names the message all the same. Oracle: the specification, over the unit's outcome and report.
+ */
+export const anUnreadOrderFailsItsWorkerSayingWhy = property.exhaust(finite(boolean), {
+	box: "a worker handed a message its protocol does not read, its property's needs released at once or never",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(held) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const outcomes = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							coverage: "none",
+							runs: [],
+							stall: 1000,
+							bounding: "summed"
+						})
+						const evaluated = yield* pool.evaluator.evaluate(
+							[shortCase(unreadOrderOf(held), UNREAD_DEADLINE)],
+							() => true,
+							0
+						)
+						return Arr.flatten(evaluated)
+					})
+				)
+				assert.deepEqual(
+					Arr.map(outcomes, (result) =>
+						result.outcome.kind === "lost"
+							? Str.includes(UNREAD_ORDER_SAID)(result.outcome.report)
+							: result.outcome.kind
+					),
+					[true]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a worker sent a message its protocol does not read fails saying so, before its scope's finalizers, and its unit is lost with that said"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\t\t\t\t\treturn orderOf(schema, inbound.payload)\n",
+			replacement:
+				"\t\t\t\t\treturn Effect.orElseSucceed(orderOf(schema, inbound.payload), () => Option.none())\n",
+			why: "A message the worker cannot read is read as its parent gone, as worker.ts's decodeUnknownOption did: the worker ends clean, exit 0, saying nothing, and the unit is lost with no cause; both cases fail."
+		},
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original:
+				'\tEffect.tapCause((cause) => send({ kind: "failed", message: String(cause) })),\n\tEffect.scoped,\n',
+			replacement:
+				'\tEffect.scoped,\n\tEffect.tapCause((cause) => send({ kind: "failed", message: String(cause) })),\n',
+			why: "The worker tells why it failed only once its scope's finalizers have run, as its catchCause outside the scope did: a need whose release never ends holds the word for good, and the pool's watch ends the worker with nothing said; the held case fails."
+		}
+	]
+})
+
+/**
+ * A worker holds its run's run need values (runner/protocol.ts RunsOrder, the first message its pool sends as it
+ * forks it) before it says it is ready, so one that cannot read them fails before it is ready and is not forked again:
+ * the pool answers every unit lost with the worker's own word for why, where a worker that read them only once ready
+ * ended clean for each and was forked again without bound. Values it can read run the unit. Oracle: the specification,
+ * over the unit's outcome and whether a worker's end answered it.
+ */
+export const aWorkerThatCannotReadItsRunsIsNotForkedAgain = property.exhaust(finite(boolean), {
+	box: "a pool whose run need values a worker cannot read, and one whose it can",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(unread) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const outcomes = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							coverage: "none",
+							runs: unread ? UNREAD_RUNS : [],
+							stall: 1000,
+							bounding: "summed"
+						})
+						const evaluated = yield* pool.evaluator.evaluate(
+							[shortCase(PASSES, runnerLimits.deadline)],
+							() => true,
+							0
+						)
+						return Arr.flatten(evaluated)
+					})
+				)
+				assert.deepEqual(
+					Arr.map(outcomes, (result) =>
+						result.outcome.kind === "lost"
+							? {
+									said: Str.includes(UNREAD_ORDER_SAID)(result.outcome.report),
+									ended: Str.includes("ended (")(result.outcome.report)
+								}
+							: result.outcome.kind
+					),
+					[unread ? { said: true, ended: false } : "passed"]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a worker that cannot read its run need values fails before it is ready, so the pool answers its units lost with why and forks it no more"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\tconst told = yield* nextOrder(RunsOrder)\n",
+			replacement:
+				'\tyield* send({ kind: "ready", cpu: 0, millis: 0 })\n\tconst told = yield* nextOrder(RunsOrder)\n',
+			why: "The worker says it is ready before it holds its run need values, as it did when the pool sent them at its ready: one that cannot read them ends after it is ready, its unit lost with its end, and is forked again for good; the unread case fails."
+		}
+	]
+})
+
+/**
+ * A worker's retire of a property is waited on exactly where the worker runs its first evaluation there again: the
+ * pool records a property's first evaluation on a worker from the worker's own answer (runner/protocol.ts FirstNoted),
+ * never from the unit's work, so a series of the run's sample answered unsampled once the sample was cut, which ran no
+ * case, is no first evaluation, and its property's retire is answered at once, where the pool once waited on an
+ * answer the worker never sends until its watch ended that healthy worker and reported the retire lost. A series run
+ * whole is one, and its retire runs it again and answers. Either way the next unit runs on the same worker. Oracle: the
+ * specification, over the retire's reports, the next unit's outcome and the workers the pool forked.
+ */
+export const aRetireIsWaitedOnOnlyWhereItsWorkerRunsItAgain = property.exhaust(finite(boolean), {
+	box: "a series of the run's sample answered unsampled after a cut, and one run whole, each then retired",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(cut) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const seen = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							coverage: "none",
+							runs: [],
+							stall: 1000,
+							bounding: "summed"
+						})
+						if (cut) {
+							yield* pool.cut
+						}
+						const ran = yield* pool.evaluator.series([sampledPass(runnerLimits.deadline)], 0)
+						const reports = yield* pool.retire(PASSES)
+						const next = yield* pool.evaluator.evaluate(
+							[shortCase(PASSES, runnerLimits.deadline)],
+							() => true,
+							0
+						)
+						const usage = yield* pool.usage
+						return {
+							ran: Arr.map(ran, (series) => series.ran),
+							reports,
+							next: Arr.map(Arr.flatten(next), (result) => result.outcome.kind),
+							workers: usage.workers.length
+						}
+					})
+				)
+				assert.deepEqual(seen, {
+					ran: [cut ? 0 : 1],
+					reports: [],
+					next: ["passed"],
+					workers: 1
+				})
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a retire is waited on only where its worker ran a case of the property, so a cut series' retire is answered at once and its worker kept"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: '\t\t\t\tcase "unsampled":\n\t\t\t\t\treturn unsampled\n',
+			replacement:
+				'\t\t\t\tcase "unsampled":\n\t\t\t\t\tworker.ran.set(unit.property, unit.work)\n\t\t\t\t\treturn unsampled\n',
+			why: "The pool takes an unsampled series for its property's first evaluation on its worker, as finish's firstEvaluationOf of the unit's work did: its retire waits on an answer the worker never sends, until the watch ends that healthy worker and the retire is reported lost; the cut case fails."
+		}
+	]
+})
+
+/**
+ * A unit's stopped cases (runner/case.ts Stopped) are part of it: a worker drains their cleanups as the unit's last
+ * step, inside its window and under the pool's watch of its evaluation, before it answers. So a stopped case whose
+ * cleanup never ends holds its unit, whose worker the watch ends, the unit lost, and the next unit runs on the worker
+ * that replaced it, where the worker once answered the unit and then drained before its next, holding that next unit
+ * neither started nor given back under no watch of its evaluation. A case that passes holds nothing. Oracle: the
+ * specification, over the two units' outcomes.
+ */
+export const aStoppedCaseIsDrainedWithinItsUnit = property.exhaust(finite(boolean), {
+	box: "a case that hangs, its cleanup never ending, and one that passes, each before a unit that passes",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(stuck) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const outcomes = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							execArgv: process.execArgv,
+							served: Option.none(),
+							coverage: "none",
+							runs: [],
+							stall: 1000,
+							bounding: "summed"
+						})
+						const evaluated = yield* pool.evaluator.evaluate(
+							[
+								shortCase(stuck ? CLEANUP_NEVER_ENDS : PASSES, CLEANUP_NEVER_ENDS_DEADLINE),
+								shortCase(PASSES, runnerLimits.deadline)
+							],
+							() => false,
+							0
+						)
+						return Arr.flatten(evaluated)
+					})
+				)
+				assert.deepEqual(
+					Arr.map(outcomes, (result) => result.outcome.kind),
+					[stuck ? "lost" : "passed", "passed"]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a unit's stopped cases are drained within it, under its watch, so a cleanup that never ends loses that unit and the next runs on a fresh worker"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\t\t\tyield* stopped.drained\n\t\t\tconst first = noted(",
+			replacement: "\t\t\tconst first = noted(",
+			why: "A unit's stopped cases are not drained within it: its answer comes before its cleanup ends, as when the worker drained them only before its next unit, so the stuck unit is answered hung while its cleanup runs on; the stuck case fails."
 		}
 	]
 })
