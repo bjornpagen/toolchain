@@ -21,10 +21,13 @@ import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 
 /** The tasks a run executes at once under `concurrency`, or the failure that turbo's concurrency is no count. */
 const tasksAtOnce = (concurrency: string) =>
-	Effect.mapError(Effect.fromOption(tasksAtOnceOf(concurrency, processors)), () =>
-		DevtoolFailure.make({
-			detail: `turbo's concurrency ${concurrency} is no count of tasks: a whole number of at least 1 or a share of the processors, N%`
-		})
+	tasksAtOnceOf(concurrency, processors).pipe(
+		Effect.fromOption,
+		Effect.mapError(() =>
+			DevtoolFailure.make({
+				detail: `turbo's concurrency ${concurrency} is no count of tasks: a whole number of at least 1 or a share of the processors, N%`
+			})
+		)
 	)
 
 /** The concurrency turbo's configuration resolves to in this directory (testing's configuredConcurrency). */
@@ -189,8 +192,8 @@ export const toolOutput = (tool: Tool, args: ReadonlyArray<string>, threads: Wid
 			const handle = yield* spawner.spawn(toolCommand(tool, args, Option.none(), threads, "pipe"))
 			const [stdout, stderr, status] = yield* Effect.all(
 				[
-					Stream.mkString(Stream.decodeText(handle.stdout)),
-					Stream.mkString(Stream.decodeText(handle.stderr)),
+					handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+					handle.stderr.pipe(Stream.decodeText, Stream.mkString),
 					handle.exitCode
 				],
 				{ concurrency: "unbounded" }

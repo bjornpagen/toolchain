@@ -510,12 +510,12 @@ export const sheetRolesOf = (
 			)
 		}),
 		...Arr.filterMap(input.libraries, (theme): Result.Result<SheetRole, void> =>
-			Option.match(
-				Option.filter(theme.route, (route) => route.sheet === input.file),
-				{
+			theme.route.pipe(
+				Option.filter((route) => route.sheet === input.file),
+				Option.match({
 					onNone: () => Result.failVoid,
 					onSome: (route) => Result.succeed({ kind: "library-route", theme, route })
-				}
+				})
 			)
 		)
 	]

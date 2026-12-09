@@ -7,15 +7,13 @@ import { QUARANTINE, type Snapshot } from "#workspace/quarantine.ts"
 const gitIn = (directory: string, args: ReadonlyArray<string>) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-		return yield* Effect.scoped(
-			Effect.flatMap(
-				spawner.spawn(ChildProcess.make("git", [...args], { cwd: directory })),
-				(handle) =>
-					Effect.all([Stream.mkString(Stream.decodeText(handle.stdout)), handle.exitCode], {
-						concurrency: "unbounded"
-					})
-			)
-		).pipe(
+		return yield* spawner.spawn(ChildProcess.make("git", [...args], { cwd: directory })).pipe(
+			Effect.flatMap((handle) =>
+				Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
+					concurrency: "unbounded"
+				})
+			),
+			Effect.scoped,
 			Effect.mapError((cause) =>
 				DevtoolFailure.make({
 					detail: `git ${Arr.join(args, " ")} could not run in ${directory}`,

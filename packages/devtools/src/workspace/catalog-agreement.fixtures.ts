@@ -629,8 +629,8 @@ export const outcomeOf = (repository: Repository) =>
 						)
 					}),
 				onSuccess: (findings) =>
-					Effect.map(
-						Option.match(manifests.root, {
+					manifests.root.pipe(
+						Option.match({
 							onNone: () => Effect.succeed<ReadonlyArray<Disagreement>>([]),
 							onSome: (root) =>
 								Effect.map(
@@ -641,13 +641,13 @@ export const outcomeOf = (repository: Repository) =>
 									([resolved, vendored]) => disagreementsOf(resolved, vendored)
 								)
 						}),
-						(disagreements): Outcome => ({
+						Effect.map((disagreements): Outcome => ({
 							kind: "judged",
 							disagreements: sorted(disagreements),
 							placed: placesOf(
 								Arr.filter(findings, (finding) => finding.rule === CATALOG_AGREEMENT_RULE)
 							)
-						})
+						}))
 					)
 			})
 		)

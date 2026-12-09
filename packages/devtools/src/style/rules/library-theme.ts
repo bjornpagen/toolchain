@@ -48,12 +48,13 @@ const isImport = (node: CssNode): node is AtRule =>
 const importedModuleOf = (params: string): Option.Option<string> => {
 	const inUrl = Str.startsWith("url(")(params)
 	const operand = Str.trimStart(inUrl ? Str.slice("url(".length)(params) : params)
-	const quoted = Option.flatMap(
-		Option.filter(Str.charAt(0)(operand), (character) => character === '"' || character === "'"),
-		(quote) =>
+	const quoted = Str.charAt(0)(operand).pipe(
+		Option.filter((character) => character === '"' || character === "'"),
+		Option.flatMap((quote) =>
 			Option.map(Str.indexOf(quote)(Str.slice(1)(operand)), (close) =>
 				Str.slice(1, close + 1)(operand)
 			)
+		)
 	)
 	return inUrl
 		? Option.orElse(quoted, () =>
@@ -73,9 +74,9 @@ const doorsOf = (theme: LibraryTheme): ReadonlyArray<string> => [
 const importsTheme =
 	(file: string, theme: LibraryTheme) =>
 	(node: AtRule): boolean =>
-		Option.exists(
-			Option.flatMap(importedModuleOf(node.params), (module) => importedFile({ file, module })),
-			(imported) => Arr.contains(doorsOf(theme), imported)
+		importedModuleOf(node.params).pipe(
+			Option.flatMap((module) => importedFile({ file, module })),
+			Option.exists((imported) => Arr.contains(doorsOf(theme), imported))
 		)
 
 /** The layered import of a file into a library theme's layer, beside the importing file. */

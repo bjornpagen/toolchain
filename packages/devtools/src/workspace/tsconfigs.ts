@@ -35,14 +35,10 @@ const Tsconfig = Schema.fromJsonString(
 		extends: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
 		compilerOptions: Schema.optionalKey(
 			Schema.Struct({
-				plugins: Schema.optionalKey(
-					Schema.Array(
-						Schema.Struct({
-							name: Schema.String,
-							diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
-						})
-					)
-				)
+				plugins: Schema.Struct({
+					name: Schema.String,
+					diagnosticSeverity: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+				}).pipe(Schema.Array, Schema.optionalKey)
 			})
 		)
 	})

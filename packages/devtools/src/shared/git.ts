@@ -43,13 +43,15 @@ const listedUnder = Effect.fn("listedUnder")(function* (
 		["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...pathspecs],
 		{ cwd: directory }
 	)
-	const [output, exitCode] = yield* Effect.scoped(
-		Effect.flatMap(spawner.spawn(command), (handle) =>
-			Effect.all([Stream.mkString(Stream.decodeText(handle.stdout)), handle.exitCode], {
+	const [output, exitCode] = yield* spawner.spawn(command).pipe(
+		Effect.flatMap((handle) =>
+			Effect.all([handle.stdout.pipe(Stream.decodeText, Stream.mkString), handle.exitCode], {
 				concurrency: "unbounded"
 			})
-		)
-	).pipe(Effect.mapError(inspectionFailure(`The git file list of ${directory}`)))
+		),
+		Effect.scoped,
+		Effect.mapError(inspectionFailure(`The git file list of ${directory}`))
+	)
 	if (exitCode !== 0) {
 		return yield* DevtoolFailure.make({
 			detail: `git ls-files exited with ${exitCode} in ${directory}`

@@ -145,8 +145,9 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 			(source): Stated => ({
 				kind: "glob",
 				glob: source.draw(
-					element(
-						Option.getOrThrow(Option.liftPredicate(STANDARD_GLOBS, Arr.isReadonlyArrayNonEmpty))
+					Option.liftPredicate(STANDARD_GLOBS, Arr.isReadonlyArrayNonEmpty).pipe(
+						Option.getOrThrow,
+						element
 					)
 				),
 				findings: 0,

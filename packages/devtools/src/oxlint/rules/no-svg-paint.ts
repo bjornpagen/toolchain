@@ -76,12 +76,12 @@ const paintsOf = (
 	if (node.type !== "Identifier") {
 		return []
 	}
-	return Option.match(
-		Option.filter(definitionOf(context, node), (definition) => !seen.has(definition)),
-		{
+	return definitionOf(context, node).pipe(
+		Option.filter((definition) => !seen.has(definition)),
+		Option.match({
 			onNone: () => [],
 			onSome: (definition) => paintsOf(context, definition, new Set([...seen, definition]))
-		}
+		})
 	)
 }
 

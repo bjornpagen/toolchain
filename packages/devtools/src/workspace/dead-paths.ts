@@ -15,20 +15,20 @@ const UNREAD = ["[", "]", "!"] as const
 
 /** A glob's alternatives: its first `{a,b}` group expanded, then the rest of each, left to right. */
 const expanded = (glob: string): ReadonlyArray<string> =>
-	Option.match(
-		Option.flatMap(Str.indexOf("{")(glob), (open) =>
+	Str.indexOf("{")(glob).pipe(
+		Option.flatMap((open) =>
 			Option.map(
 				Str.indexOf("}")(Str.slice(open)(glob)),
 				(length) => [open, open + length] as const
 			)
 		),
-		{
+		Option.match({
 			onNone: () => [glob],
 			onSome: ([open, close]) =>
 				Arr.flatMap(Str.split(",")(Str.slice(open + 1, close)(glob)), (choice) =>
 					expanded(`${Str.slice(0, open)(glob)}${choice}${Str.slice(close + 1)(glob)}`)
 				)
-		}
+		})
 	)
 
 /** The counts a wildcard may consume of `available` items: none up to all of them. */

@@ -754,9 +754,9 @@ export const noCaseList = withMessages(
 						}
 						return isDegenerate(first, second)
 							? Option.some({ kind: "single" })
-							: Option.map(
-									Option.orElse(lengthOriginOf(second), () => lengthOriginOf(first)),
-									(origin): CaseList => ({ kind: "indices", origin })
+							: lengthOriginOf(second).pipe(
+									Option.orElse(() => lengthOriginOf(first)),
+									Option.map((origin): CaseList => ({ kind: "indices", origin }))
 								)
 					case "each":
 						return Arr.findFirst(call.arguments, caseListOf)
@@ -786,17 +786,26 @@ export const noCaseList = withMessages(
 						space
 					}))
 				case "field":
-					return Option.flatMap(
-						Option.flatMap(Arr.head(call.arguments), targetOf),
-						(spec): Option.Option<Readonly<{ at: AnyNode; space: AnyNode }>> => {
-							if (spec.kind !== "expression") {
-								return Option.none()
+					return Arr.head(call.arguments).pipe(
+						Option.flatMap(targetOf),
+						Option.flatMap(
+							(
+								spec
+							): Option.Option<
+								Readonly<{
+									at: AnyNode
+									space: AnyNode
+								}>
+							> => {
+								if (spec.kind !== "expression") {
+									return Option.none()
+								}
+								const found = lookupOf(holds.name)(spec.node)
+								return found.kind === "found"
+									? Option.some({ at: found.property, space: found.property.value })
+									: Option.none()
 							}
-							const found = lookupOf(holds.name)(spec.node)
-							return found.kind === "found"
-								? Option.some({ at: found.property, space: found.property.value })
-								: Option.none()
-						}
+						)
 					)
 			}
 		}
@@ -822,11 +831,11 @@ export const noCaseList = withMessages(
 		}
 		return {
 			CallExpression: (node) => {
-				const found = Option.flatMap(
-					Option.flatMap(roleOf(node.callee), (role) =>
+				const found = roleOf(node.callee).pipe(
+					Option.flatMap((role) =>
 						role.kind === "search" ? spaceOf(node, role.space) : Option.none()
 					),
-					({ at, space }) => Option.map(caseListOf(space), (list) => ({ at, list }))
+					Option.flatMap(({ at, space }) => Option.map(caseListOf(space), (list) => ({ at, list })))
 				)
 				if (Option.isSome(found)) {
 					context.report({

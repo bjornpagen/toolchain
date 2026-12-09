@@ -29,7 +29,7 @@ const ConfigModule = Schema.Struct({ default: ToolchainSchema })
 /** An oxlint override block, as far as the workspace gate reads it: the globs it names and the rules it sets. */
 const Override = Schema.Struct({
 	files: Schema.Array(Schema.String),
-	excludeFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+	excludeFiles: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 	rules: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
 })
 
@@ -37,7 +37,7 @@ export type Override = typeof Override.Type
 
 /** An oxlint configuration, as far as the workspace gate reads it: its override blocks. */
 const LintConfigModule = Schema.Struct({
-	default: Schema.Struct({ overrides: Schema.optionalKey(Schema.Array(Override)) })
+	default: Schema.Struct({ overrides: Override.pipe(Schema.Array, Schema.optionalKey) })
 })
 
 /**

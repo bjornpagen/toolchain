@@ -76,7 +76,8 @@
 		"pg": "toolchain-pg",
 		"codemod": "node scripts/codemod/main.ts",
 		"codemod:aimed": "node scripts/codemod/aimed.ts",
-		"codemod:budgets": "node scripts/codemod/budgets.ts"
+		"codemod:budgets": "node scripts/codemod/budgets.ts",
+		"codemod:pipe-style": "node scripts/codemod/pipe-style.ts"
 	},
 	"dependencies": {
 		"@effect/platform-node": "catalog:",

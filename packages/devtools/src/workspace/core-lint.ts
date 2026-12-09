@@ -69,8 +69,9 @@ const specifierOf = (entry: typeof PluginEntry.Type): string =>
 const Rules = Schema.Record(Schema.String, Schema.Unknown)
 
 /** A configuration's overrides, each with its rules, where it states any. */
-const Overrides = Schema.optionalKey(
-	Schema.Array(Schema.Struct({ rules: Schema.optionalKey(Rules) }))
+const Overrides = Schema.Struct({ rules: Schema.optionalKey(Rules) }).pipe(
+	Schema.Array,
+	Schema.optionalKey
 )
 
 /**
@@ -79,7 +80,7 @@ const Overrides = Schema.optionalKey(
  */
 const Resolved = Schema.fromJsonString(
 	Schema.Struct({
-		jsPlugins: Schema.optionalKey(Schema.NullOr(Schema.Array(PluginEntry))),
+		jsPlugins: PluginEntry.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey),
 		rules: Schema.optionalKey(Rules),
 		overrides: Overrides
 	})
@@ -99,11 +100,10 @@ interface Stated {
 const StatedConfiguration: Schema.Codec<Stated> = Schema.Struct({
 	rules: Schema.optionalKey(Rules),
 	overrides: Overrides,
-	extends: Schema.optionalKey(
-		Schema.Array(
-			Schema.Union([Schema.String, Schema.suspend((): Schema.Codec<Stated> => StatedConfiguration)])
-		)
-	)
+	extends: Schema.Union([
+		Schema.String,
+		Schema.suspend((): Schema.Codec<Stated> => StatedConfiguration)
+	]).pipe(Schema.Array, Schema.optionalKey)
 })
 
 /** A configuration's value as STATED_PRINTER prints it. */
@@ -201,7 +201,7 @@ export const coreFaults = (
 	noPlugin: !configuration.loadsPlugin,
 	missing: Arr.filter(
 		core,
-		(rule) => !atError(Option.getOrUndefined(Record.get(configuration.rules, rule)))
+		(rule) => !Record.get(configuration.rules, rule).pipe(Option.getOrUndefined, atError)
 	),
 	silent: configuration.silent
 })

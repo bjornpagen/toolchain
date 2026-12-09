@@ -12,9 +12,9 @@ import { TOOLS, toolRun } from "#shared/threads.ts"
  * 7.1.0-beta; tsgolint 7.0.2007 vendors typescript-go 7.0.2, whose checker took 1,451 s to lint edullm's qti-database,
  * where tsrs takes 8 to 11 s and finds the same diagnostics. It answers oxlint's exit status.
  */
-const main = Effect.flatMap(
-	Effect.flatMap(Stdio.Stdio, (stdio) => stdio.args),
-	(args) => toolRun(TOOLS.oxlint, args, Option.none())
+const main = Stdio.Stdio.pipe(
+	Effect.flatMap((stdio) => stdio.args),
+	Effect.flatMap((args) => toolRun(TOOLS.oxlint, args, Option.none()))
 )
 
 runDevtool(main)

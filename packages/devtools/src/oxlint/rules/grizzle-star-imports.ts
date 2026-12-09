@@ -253,11 +253,12 @@ type EntryImports = Readonly<{ entry: Entry; declarations: Arr.NonEmptyReadonlyA
 const entryImportsOf = (program: NodeOf<"Program">): ReadonlyArray<EntryImports> => {
 	const imports = Arr.flatMap(program.body, (statement) =>
 		statement.type === "ImportDeclaration"
-			? Option.toArray(
-					Option.map(entryOf(statement.source.value), (entry) => ({
+			? entryOf(statement.source.value).pipe(
+					Option.map((entry) => ({
 						entry,
 						declaration: statement
-					}))
+					})),
+					Option.toArray
 				)
 			: []
 	)

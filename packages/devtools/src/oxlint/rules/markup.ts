@@ -316,14 +316,16 @@ const isMeasuredProperty = (file: MarkupFile, property: AnyNode): boolean => {
 		return false
 	}
 	const value = property.value
-	return Option.exists(
-		Option.flatMap(propertyNameOf(property), (name) => Record.get(file.measured, name)),
-		(operands) =>
-			Arr.some(
-				operands,
-				(operand) =>
-					isExpressionOperand(file, value, operand) || isExportOperand(file, value, operand)
-			) || isPercentOperand(file, value, operands)
+	return propertyNameOf(property).pipe(
+		Option.flatMap((name) => Record.get(file.measured, name)),
+		Option.exists(
+			(operands) =>
+				Arr.some(
+					operands,
+					(operand) =>
+						isExpressionOperand(file, value, operand) || isExportOperand(file, value, operand)
+				) || isPercentOperand(file, value, operands)
+		)
 	)
 }
 

@@ -37,10 +37,13 @@ const Catalog = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema
 
 /** What the agreement reads of a pnpm-workspace.yaml. */
 const Workspace = Schema.Struct({
-	catalog: Schema.optionalKey(Schema.NullOr(Catalog)),
-	catalogs: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.NullOr(Catalog)))),
-	overrides: Schema.optionalKey(Schema.NullOr(Catalog)),
-	minimumReleaseAgeExclude: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+	catalog: Catalog.pipe(Schema.NullOr, Schema.optionalKey),
+	catalogs: Schema.Record(Schema.String, Schema.NullOr(Catalog)).pipe(
+		Schema.NullOr,
+		Schema.optionalKey
+	),
+	overrides: Catalog.pipe(Schema.NullOr, Schema.optionalKey),
+	minimumReleaseAgeExclude: Schema.String.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey)
 })
 
 /** A workspace manifest: its file (absolute) and its text. */
@@ -139,11 +142,9 @@ const overriddenOf = (
 			return Effect.succeed(override.version)
 		case "catalog": {
 			const target = targetOf(selector)
-			return Option.match(
-				Option.flatMap(Option.fromUndefinedOr(catalogs.get(override.catalog)), (catalog) =>
-					Record.get(catalog.entries, target)
-				),
-				{
+			return Option.fromUndefinedOr(catalogs.get(override.catalog)).pipe(
+				Option.flatMap((catalog) => Record.get(catalog.entries, target)),
+				Option.match({
 					onNone: () =>
 						Effect.fail(
 							DevtoolFailure.make({
@@ -151,7 +152,7 @@ const overriddenOf = (
 							})
 						),
 					onSome: (version) => Effect.succeed(String(version))
-				}
+				})
 			)
 		}
 	}
@@ -159,9 +160,9 @@ const overriddenOf = (
 
 /** An exclusion as written, parsed; a version list with an empty version (`name@`, `name@1 ||`) fails. */
 const exclusionOf = (file: string, raw: string): Effect.Effect<Exclusion, DevtoolFailure> =>
-	Option.match(
-		Option.filter(Str.lastIndexOf("@")(raw), (index) => index > 0),
-		{
+	Str.lastIndexOf("@")(raw).pipe(
+		Option.filter((index) => index > 0),
+		Option.match({
 			onNone: () => Effect.succeed({ raw, pattern: raw, kind: "unversioned" }),
 			onSome: (index) => {
 				const versions = Arr.map(Str.split("||")(Str.slice(index + 1)(raw)), Str.trim)
@@ -178,7 +179,7 @@ const exclusionOf = (file: string, raw: string): Effect.Effect<Exclusion, Devtoo
 							})
 						)
 			}
-		}
+		})
 	)
 
 /** An entry stated by its sources. */

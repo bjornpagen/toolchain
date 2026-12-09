@@ -157,9 +157,9 @@ export const noDrizzleWriteWithoutWhere = configured(Options, (context, options)
 	const wheresOf = (step: Step, chain: ReadonlyArray<Step>): ReadonlyArray<Step> => {
 		const chained = Arr.filter(chain, (next) => next.method === "where")
 		const end = Option.getOrElse(Arr.last(chain), () => step).call
-		const bound = Option.match(
-			Option.flatMap(boundTo(end), (id) => variableOf(context, id)),
-			{
+		const bound = boundTo(end).pipe(
+			Option.flatMap((id) => variableOf(context, id)),
+			Option.match({
 				onNone: (): ReadonlyArray<Step> => [],
 				onSome: (variable) =>
 					Arr.flatMap(variable.references, (reference): ReadonlyArray<Step> => {
@@ -173,7 +173,7 @@ export const noDrizzleWriteWithoutWhere = configured(Options, (context, options)
 								next.call.callee === access && next.method === "where" ? [next] : []
 						})
 					})
-			}
+			})
 		)
 		return [...chained, ...bound]
 	}

@@ -326,19 +326,19 @@ const GIT_ENV: Readonly<Record<string, string>> = Object.freeze({
 /** Runs git in a directory, failing the case where it fails. */
 const git = Effect.fn("git")(function* (cwd: string, args: ReadonlyArray<string>) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const status = yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make("git", ["-c", "protocol.file.allow=always", ...args], {
-					cwd,
-					stdin: "ignore",
-					extendEnv: true,
-					env: GIT_ENV
-				})
-			),
-			(handle) => handle.exitCode
+	const status = yield* spawner
+		.spawn(
+			ChildProcess.make("git", ["-c", "protocol.file.allow=always", ...args], {
+				cwd,
+				stdin: "ignore",
+				extendEnv: true,
+				env: GIT_ENV
+			})
 		)
-	)
+		.pipe(
+			Effect.flatMap((handle) => handle.exitCode),
+			Effect.scoped
+		)
 	if (status !== 0) {
 		return yield* DevtoolFailure.make({
 			detail: `git ${Arr.join(args, " ")} exited ${String(status)} in ${cwd}`

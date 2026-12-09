@@ -84,17 +84,17 @@ export const workspaceLockfile: Need<string> = {
 				{ discard: true }
 			)
 			const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-			const status = yield* Effect.scoped(
-				Effect.flatMap(
-					spawner.spawn(
-						ChildProcess.make("pnpm", ["install", "--lockfile-only", "--reporter=silent"], {
-							cwd: directory,
-							stdin: "ignore"
-						})
-					),
-					(handle) => handle.exitCode
+			const status = yield* spawner
+				.spawn(
+					ChildProcess.make("pnpm", ["install", "--lockfile-only", "--reporter=silent"], {
+						cwd: directory,
+						stdin: "ignore"
+					})
 				)
-			)
+				.pipe(
+					Effect.flatMap((handle) => handle.exitCode),
+					Effect.scoped
+				)
 			if (status !== 0) {
 				return yield* NeedFailed.make({
 					need: "workspaceLockfile",
@@ -124,27 +124,28 @@ const ranWith = Effect.fn("ranWith")(function* (
 	env: Readonly<Record<string, string>>
 ) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	const [stdout, stderr, status] = yield* Effect.scoped(
-		Effect.flatMap(
-			spawner.spawn(
-				ChildProcess.make(Arr.headNonEmpty(command), Arr.drop(command, 1), {
-					cwd,
-					stdin: "ignore",
-					extendEnv: true,
-					env: { ...IDENTITY, XDG_CACHE_HOME: sandbox.cache, ...env }
-				})
-			),
-			(handle) =>
+	const [stdout, stderr, status] = yield* spawner
+		.spawn(
+			ChildProcess.make(Arr.headNonEmpty(command), Arr.drop(command, 1), {
+				cwd,
+				stdin: "ignore",
+				extendEnv: true,
+				env: { ...IDENTITY, XDG_CACHE_HOME: sandbox.cache, ...env }
+			})
+		)
+		.pipe(
+			Effect.flatMap((handle) =>
 				Effect.all(
 					[
-						Stream.mkString(Stream.decodeText(handle.stdout)),
-						Stream.mkString(Stream.decodeText(handle.stderr)),
+						handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+						handle.stderr.pipe(Stream.decodeText, Stream.mkString),
 						handle.exitCode
 					],
 					{ concurrency: "unbounded" }
 				)
+			),
+			Effect.scoped
 		)
-	)
 	const done: Ran = { status, stdout, stderr }
 	return done
 })
@@ -237,20 +238,25 @@ const startedWith = Effect.fn("startedWith")(function* (
 		Effect.map(Deferred.make<string>(), (line) => [prefix, line] as const)
 	)
 	const said = yield* Ref.make("")
-	const stderr = yield* Effect.forkScoped(
-		Stream.runForEach(Stream.splitLines(Stream.decodeText(handle.stderr)), (line) =>
-			Effect.andThen(
-				Ref.update(said, (text) => `${text}${line}\n`),
-				Effect.forEach(
-					lines,
-					([prefix, deferred]) =>
-						Str.startsWith(prefix)(line) ? Deferred.succeed(deferred, line) : Effect.void,
-					{ discard: true }
+	const stderr = yield* handle.stderr.pipe(
+		Stream.decodeText,
+		Stream.splitLines,
+		Stream.runForEach((line) =>
+			said.pipe(
+				Ref.update((text) => `${text}${line}\n`),
+				Effect.andThen(
+					Effect.forEach(
+						lines,
+						([prefix, deferred]) =>
+							Str.startsWith(prefix)(line) ? Deferred.succeed(deferred, line) : Effect.void,
+						{ discard: true }
+					)
 				)
 			)
-		)
+		),
+		Effect.forkScoped
 	)
-	const stdout = yield* Effect.forkScoped(Stream.mkString(Stream.decodeText(handle.stdout)))
+	const stdout = yield* handle.stdout.pipe(Stream.decodeText, Stream.mkString, Effect.forkScoped)
 	const status = yield* Effect.forkScoped(handle.exitCode)
 	const ended = Effect.gen(function* () {
 		const code = yield* Fiber.join(status)

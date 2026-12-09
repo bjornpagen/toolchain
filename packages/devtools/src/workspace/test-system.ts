@@ -244,12 +244,12 @@ const RULES = {
 			...Arr.flatMap(
 				Arr.filter(tree.files, (path) => baseNameOf(path) === "package.json"),
 				(path: string): ReadonlyArray<Finding> =>
-					Arr.filterMap(
-						Option.match(tree.textOf(path), {
+					tree.textOf(path).pipe(
+						Option.match({
 							onNone: (): ReadonlyArray<Script> => [],
 							onSome: scriptsOf
 						}),
-						([name, , line]): Result.Result<Finding, void> =>
+						Arr.filterMap(([name, , line]): Result.Result<Finding, void> =>
 							isPlantScript(name)
 								? Result.succeed(
 										findingAt(
@@ -261,6 +261,7 @@ const RULES = {
 										)
 									)
 								: Result.failVoid
+						)
 					)
 			)
 		]
@@ -291,12 +292,12 @@ const RULES = {
 					(path) => readsText(path) && Option.isNone(stemIn(baseNameOf(path), VITE_STEMS))
 				),
 				(path: string): ReadonlyArray<Finding> =>
-					Arr.filterMap(
-						Option.match(tree.textOf(path), {
+					tree.textOf(path).pipe(
+						Option.match({
 							onNone: (): ReadonlyArray<Command> => [],
 							onSome: (text) => commandsOf(path, text)
 						}),
-						([line, command]): Result.Result<Finding, void> =>
+						Arr.filterMap(([line, command]): Result.Result<Finding, void> =>
 							Option.match(Arr.findFirst(wordsOf(command), isWorkerFlag), {
 								onNone: () => Result.failVoid,
 								onSome: (flag) =>
@@ -310,6 +311,7 @@ const RULES = {
 										)
 									)
 							})
+						)
 					)
 			)
 	}

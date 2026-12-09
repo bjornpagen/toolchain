@@ -50,7 +50,7 @@ const PASSED: ReadonlyArray<Passed> = [
 
 /** What the gate reads of turbo.json: the variables it passes through to every task. */
 const Turbo = Schema.fromJsonString(
-	Schema.Struct({ globalPassThroughEnv: Schema.optionalKey(Schema.Array(Schema.String)) })
+	Schema.Struct({ globalPassThroughEnv: Schema.String.pipe(Schema.Array, Schema.optionalKey) })
 )
 
 /** The 1-based line of turbo.json that holds the pass-through key, else the first. */

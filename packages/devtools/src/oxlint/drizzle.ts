@@ -195,9 +195,9 @@ const refersToModuleType = (
 	if (type.type !== "TSTypeReference") {
 		return false
 	}
-	return Option.exists(
-		Option.flatMap(typeNameRoot(type.typeName), (root) => importedIdentifier(context, root)),
-		(imported) => isModule(imported.specifier)
+	return typeNameRoot(type.typeName).pipe(
+		Option.flatMap((root) => importedIdentifier(context, root)),
+		Option.exists((imported) => isModule(imported.specifier))
 	)
 }
 

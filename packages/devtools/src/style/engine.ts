@@ -108,8 +108,8 @@ const libraryThemesOf = (
 				run.known,
 				(file) => isStylesheetPath(file) && Str.startsWith(directory)(file) && file !== entry
 			)
-			const route = yield* Effect.transposeOption(
-				Option.map(routeOf(option), (named) =>
+			const route = yield* routeOf(option).pipe(
+				Option.map((named) =>
 					Effect.gen(function* () {
 						const sheet = yield* themeFileOf(run, named.sheet.path, "a library theme's route sheet")
 						const tokens = `${directory}${named.sheet.tokens}`
@@ -119,7 +119,8 @@ const libraryThemesOf = (
 									detail: `The style options name ${named.tokens} as the tokens part of library theme ${option.directory}, which is none of its parts`
 								})
 					})
-				)
+				),
+				Effect.transposeOption
 			)
 			return { option, entry, parts, route } satisfies LibraryTheme
 		})

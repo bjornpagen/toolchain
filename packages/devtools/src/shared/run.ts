@@ -14,13 +14,17 @@ const causeText = (cause: unknown): string =>
 
 /** A dev tool failure prints its detail and cause; any other cause prints in full. */
 const failureText = <E>(cause: Cause.Cause<E>): string =>
-	Option.match(Option.filter(Cause.findErrorOption(cause), isDevtoolFailure), {
-		onNone: () => Cause.pretty(cause),
-		onSome: (failure) =>
-			failure.cause === undefined
-				? failure.detail
-				: `${failure.detail}\n${causeText(failure.cause)}`
-	})
+	cause.pipe(
+		Cause.findErrorOption,
+		Option.filter(isDevtoolFailure),
+		Option.match({
+			onNone: () => Cause.pretty(cause),
+			onSome: (failure) =>
+				failure.cause === undefined
+					? failure.detail
+					: `${failure.detail}\n${causeText(failure.cause)}`
+		})
+	)
 
 /** Every service a dev tool runs on: Effect's Node platform, and the repository derived from it. */
 const DEVTOOL_LAYER = Layer.provideMerge(RepositoryLive, NodeServices.layer)
@@ -42,7 +46,7 @@ export const runDevtool = <E>(
 	main: Effect.Effect<number, E, NodeServices.NodeServices | Repository>
 ): void => {
 	const program = main.pipe(
-		Effect.catchCause((cause) => Effect.as(Console.error(failureText(cause)), 2)),
+		Effect.catchCause((cause) => cause.pipe(failureText, Console.error, Effect.as(2))),
 		Effect.onInterrupt(() => Console.error(INTERRUPTED)),
 		Effect.flatMap((status) =>
 			Effect.sync(() => {

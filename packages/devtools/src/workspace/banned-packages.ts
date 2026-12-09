@@ -56,8 +56,11 @@ const Catalog = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema
 
 /** What the law reads of pnpm-workspace.yaml: its catalog and named catalogs. */
 const Workspace = Schema.Struct({
-	catalog: Schema.optionalKey(Schema.NullOr(Catalog)),
-	catalogs: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.NullOr(Catalog))))
+	catalog: Catalog.pipe(Schema.NullOr, Schema.optionalKey),
+	catalogs: Schema.Record(Schema.String, Schema.NullOr(Catalog)).pipe(
+		Schema.NullOr,
+		Schema.optionalKey
+	)
 })
 
 /** The lockfile's sections the law judges, each a map of entries whose edge fields it reads: the importers alone, the

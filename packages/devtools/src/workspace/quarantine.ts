@@ -110,9 +110,9 @@ const allowedOf = (
 					(file) => directoryOf(path) === "" || Str.startsWith(`${directoryOf(path)}/`)(file)
 				),
 			onSome: (text) =>
-				Arr.map(
-					Result.getOrElse(includedOf(text), (): ReadonlyArray<string> => []),
-					(entry) => beneath(directoryOf(path), entry)
+				includedOf(text).pipe(
+					Result.getOrElse((): ReadonlyArray<string> => []),
+					Arr.map((entry) => beneath(directoryOf(path), entry))
 				)
 		})
 	)
@@ -148,7 +148,10 @@ export const quarantineFindings = (
 						`${QUARANTINE} lies at no package's root: it sits beside the package.json whose tests it keeps.`
 					)
 				]
-		const listed = includedOf(Option.getOrElse(current.textOf(path), () => ""))
+		const listed = current.textOf(path).pipe(
+			Option.getOrElse(() => ""),
+			includedOf
+		)
 		if (Result.isFailure(listed)) {
 			return {
 				findings: [

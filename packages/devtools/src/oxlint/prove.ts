@@ -230,16 +230,15 @@ export const proveFixtures = (input: PluginFixtures) =>
 		/** Each rule's fixture files, relative to the fixtures' directory: the files of its own directory and of every
 		 * directory beneath it, none when it has no directory. */
 		const filesOf = yield* Effect.forEach(rules, (rule) =>
-			Effect.map(
-				Effect.option(fs.readDirectory(`${input.fixtures}/${rule}`, { recursive: true })),
-				(entries) =>
-					Arr.map(
-						Arr.filter(
-							Option.getOrElse(entries, () => []),
-							Str.endsWith(EXTENSION)
-						),
-						(entry) => path.join(rule, entry)
+			fs.readDirectory(`${input.fixtures}/${rule}`, { recursive: true }).pipe(
+				Effect.option,
+				Effect.map((entries) =>
+					entries.pipe(
+						Option.getOrElse((): ReadonlyArray<string> => []),
+						Arr.filter(Str.endsWith(EXTENSION)),
+						Arr.map((entry) => path.join(rule, entry))
 					)
+				)
 			)
 		)
 		const files = Arr.flatten(filesOf)
@@ -267,7 +266,10 @@ export const proveFixtures = (input: PluginFixtures) =>
 		const texts = yield* Effect.forEach(sets, (set) =>
 			Effect.forEach(["violating", "clean"], (role) => {
 				const file = `${input.fixtures}/${set}/${role}${EXTENSION}`
-				return Effect.map(Effect.option(fs.readFileString(file)), (text) => [file, text] as const)
+				return fs.readFileString(file).pipe(
+					Effect.option,
+					Effect.map((text) => [file, text] as const)
+				)
 			})
 		)
 		const textOf = new Map(Arr.flatten(texts))
@@ -276,14 +278,17 @@ export const proveFixtures = (input: PluginFixtures) =>
 			extensionOf: () => EXTENSION,
 			rules: sets,
 			runOf: ({ rule: set, file }) =>
-				Option.map(Option.flatten(Option.fromUndefinedOr(textOf.get(file))), (text) => ({
-					text,
-					reported: Arr.filterMap(reported, (diagnostic) =>
-						diagnostic.file === file && isReportOf(diagnostic, ruleOf(set))
-							? Result.fromOption(diagnostic.line, () => undefined)
-							: Result.failVoid
-					)
-				}))
+				Option.fromUndefinedOr(textOf.get(file)).pipe(
+					Option.flatten,
+					Option.map((text) => ({
+						text,
+						reported: Arr.filterMap(reported, (diagnostic) =>
+							diagnostic.file === file && isReportOf(diagnostic, ruleOf(set))
+								? Result.fromOption(diagnostic.line, () => undefined)
+								: Result.failVoid
+						)
+					}))
+				)
 		})
 		const cases = yield* testerRuns(input.tester)
 		yield* Console.log(
