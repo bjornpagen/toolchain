@@ -171,10 +171,13 @@ const LIMIT_TAGS = [
  * repository. The web part holds React code to the React Compiler as `next build` does at panicThreshold all_errors:
  * the correctness category holds the compiler's correctness rules, and react/todo, react/unsupported-syntax,
  * react/syntax and react/invariant refuse a component or hook the compiler cannot compile, which it would otherwise
- * leave unmemoized. */
+ * leave unmemoized. A rule that reads no type and guesses at what the checker proves is none of them:
+ * eslint/array-callback-return, unicorn/no-array-sort, unicorn/no-array-reverse and oxc/no-this-in-exported-function
+ * took Effect.forEach, Effect.flatMap, a data-last Arr.sort and a class's own reverse for Array's and a declared `this`
+ * for an unbound one, where the checker types every callback's return, every path's (noImplicitReturns) and every
+ * `this` (noImplicitThis), and typescript/require-array-sort-compare reads Array's sort by its type. */
 export const GENERIC_RULES = {
 	core: {
-		"eslint/array-callback-return": ["error", { checkForEach: true }],
 		"eslint/block-scoped-var": "error",
 		"eslint/curly": ["error", "all"],
 		"eslint/default-case-last": "error",
@@ -219,13 +222,19 @@ export const GENERIC_RULES = {
 		"eslint/prefer-template": "error",
 		"eslint/radix": "error",
 		"import/extensions": ["error", "always", { ignorePackages: true, checkTypeImports: true }],
+		/**
+		 * The import plugin's correctness rules run but this one, which reads a namespace's members from oxlint's own
+		 * resolution of the module, no type read, and refuses a computed member it cannot evaluate (`Shapes[name]`,
+		 * `name` a literal): the checker proves every member access, a computed one by its key's type, from the module
+		 * the typecheck resolves.
+		 */
+		"import/namespace": "off",
 		"jsdoc/check-tag-names": ["error", { definedTags: [...LIMIT_TAGS, ...KEPT_TAGS] }],
 		"node/no-exports-assign": "error",
 		"oxc/approx-constant": "error",
 		"oxc/misrefactored-assign-op": "error",
 		"oxc/no-accumulating-spread": "error",
 		"oxc/no-barrel-file": ["error", { threshold: 0 }],
-		"oxc/no-this-in-exported-function": "error",
 		/**
 		 * The promise plugin's correctness rules run but this one, which reads every call of a member named `catch` as
 		 * Promise.catch's: Effect's own `Effect.catch(self, f)`, two arguments, is no promise. prefer-await-to-then runs
@@ -284,8 +293,6 @@ export const GENERIC_RULES = {
 		"unicorn/new-for-builtins": "error",
 		"unicorn/no-accessor-recursion": "error",
 		"unicorn/no-array-fill-with-reference-type": "error",
-		"unicorn/no-array-reverse": "error",
-		"unicorn/no-array-sort": "error",
 		"unicorn/no-confusing-array-with": "error",
 		"unicorn/no-document-cookie": "error",
 		"unicorn/no-instanceof-builtins": ["error", { useErrorIsError: true }],

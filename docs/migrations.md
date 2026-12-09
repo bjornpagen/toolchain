@@ -2,6 +2,24 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: the preset drops five rules that guessed at what the checker proves (2026-12-09)
+
+The preset no longer turns on eslint/array-callback-return, unicorn/no-array-sort, unicorn/no-array-reverse or
+oxc/no-this-in-exported-function, and turns import/namespace, a correctness rule, off. Each reads no type and took a
+typed shape for another: array-callback-return read a data-last `Effect.forEach` as Array.prototype.forEach, its
+returned value "ignored", and `Effect.flatMap` or `Effect.map` over an exhaustive `switch` as an Array callback that
+may fall through; no-array-sort read a data-last `Arr.sort(order)` as Array#sort; no-array-reverse read any method
+named `reverse` called with no argument, a class's own, as Array#reverse; no-this-in-exported-function refused a
+function that declares its `this`; import/namespace refused a computed member of a namespace import (`Shapes[name]`,
+`name` a literal). The checker proves each: every callback's return type, every path's return (noImplicitReturns),
+every `this` (noImplicitThis) and every member access, a computed one by its key's type, and the type-aware
+typescript/require-array-sort-compare reads Array's sort by its type. import/default stays: under the shared base's
+ESNext module and Bundler resolution it reported no default import the checker accepts.
+
+Before you move `vendor/toolchain` past this section: nothing to do. Code written around these rules (a `default` or a
+trailing return after an exhaustive `switch`, a data-first call or a `toSorted` for a data-last `Arr.sort`, a static
+member for a computed one, a `this` passed as a parameter) may go back to its plain shape.
+
 ## Consumer migration: @effect/tsgo 0.76.2, tsrs held at 7.1.0-rc.2 (2026-12-09)
 
 @effect/tsgo 0.76.2 ships tsrs 7.1.0-beta.tsrs4, 7.1.0-beta.tsrs7 and 7.1.0-rc.2 alone, not 7.1.0-beta.tsrs9, which the
