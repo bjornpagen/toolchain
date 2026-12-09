@@ -99,8 +99,34 @@ const copied = (
 		}
 	})
 
-/** The consumer's own importer in its lockfile: the library as its layout holds it, and effect. */
-const importerOf = (layout: Layout): string =>
+/** The lines a lockfile nests under `header`, its first line so written: those after it indented by `indent` or more. */
+const nestedUnder = (
+	lines: ReadonlyArray<string>,
+	header: string,
+	indent: string
+): Option.Option<ReadonlyArray<string>> =>
+	Option.map(
+		Arr.findFirstIndex(lines, (line) => line === header),
+		(at) => Arr.takeWhile(Arr.drop(lines, at + 1), Str.startsWith(indent))
+	)
+
+/**
+ * The effect a checkout's workspace catalog locks: the `version` its lockfile's record of pnpm-workspace.yaml's default
+ * catalog (`catalogs: default:`) states for `effect`, whichever specifier, a hold or a range, the catalog states.
+ */
+const catalogEffectOf = (text: string): Option.Option<string> =>
+	nestedUnder(Str.split("\n")(text), "catalogs:", "  ").pipe(
+		Option.flatMap((catalogs) => nestedUnder(catalogs, "  default:", "    ")),
+		Option.flatMap((catalog) => nestedUnder(catalog, "    effect:", "      ")),
+		Option.flatMap(Arr.findFirst(Str.startsWith("      version: "))),
+		Option.map(Str.slice("      version: ".length))
+	)
+
+/**
+ * The consumer's own importer in its lockfile: the library as its layout holds it, and effect at `effect`, the version
+ * the checkout's catalog locks (catalogEffectOf), which its manifest's `*` resolves to.
+ */
+const importerOf = (layout: Layout, effect: string): string =>
 	Arr.join(
 		[
 			"  .:",
@@ -109,8 +135,8 @@ const importerOf = (layout: Layout): string =>
 			`        specifier: ${layout.library === "link" ? "link:vendor/testing" : "file:testing.tgz"}`,
 			`        version: ${layout.library === "link" ? "link:vendor/testing" : "file:testing.tgz"}`,
 			"      effect:",
-			"        specifier: 4.1.4",
-			"        version: 4.1.4",
+			"        specifier: '*'",
+			`        version: ${effect}`,
 			""
 		],
 		"\n"
@@ -118,10 +144,10 @@ const importerOf = (layout: Layout): string =>
 
 /**
  * The consumer's lockfile, from this checkout's: the library's importers renamed to where a workspace link keeps them
- * (vendor/<package>), the root's importer the consumer's, and for an installed library its package entry by its
- * tarball.
+ * (vendor/<package>), the root's importer the consumer's, its effect at `effect`, and for an installed library its
+ * package entry by its tarball.
  */
-const lockfileOf = (text: string, layout: Layout): string => {
+const lockfileOf = (text: string, layout: Layout, effect: string): string => {
 	const [first, ...rest] = Str.split("\n---\n")(text)
 	const lines = Str.split("\n")(Arr.join(rest, "\n---\n"))
 	const importers = Arr.findFirstIndex(lines, (line) => line === "importers:")
@@ -144,7 +170,7 @@ const lockfileOf = (text: string, layout: Layout): string => {
 		onNone: () => lines,
 		onSome: ([start, end]) => [
 			...Arr.take(lines, start),
-			...Str.split("\n")(importerOf(layout)),
+			...Str.split("\n")(importerOf(layout, effect)),
 			...Arr.drop(lines, end)
 		]
 	})
@@ -178,9 +204,12 @@ const lockfileOf = (text: string, layout: Layout): string => {
 /** A consumer's own files, each its path from the consumer's root and its text. */
 export type ConsumerFiles = ReadonlyArray<readonly [path: string, text: string]>
 
-/** A consumer's manifest: the library as its layout holds it, and effect. */
+/**
+ * A consumer's manifest: the library as its layout holds it, and effect at `*`, its lockfile's importer stating the
+ * version (importerOf).
+ */
 export const manifestOf = (layout: Layout): string =>
-	`{ "name": "consumer", "version": "0.0.0", "private": true, "type": "module", "dependencies": { "@bjornpagen/testing": "${layout.library === "link" ? "link:vendor/testing" : "file:testing.tgz"}", "effect": "4.1.4" } }\n`
+	`{ "name": "consumer", "version": "0.0.0", "private": true, "type": "module", "dependencies": { "@bjornpagen/testing": "${layout.library === "link" ? "link:vendor/testing" : "file:testing.tgz"}", "effect": "*" } }\n`
 
 /**
  * The CPU a run of the consumer (runnerConfigOf) may spend beyond its workers' starts and readyings (runner/config.ts
@@ -345,7 +374,8 @@ const libraryResolved = (checkout: string) =>
  * the library's packages (their manifests, sources and scripts: a member's settle runs toolchain-pg.sh), linked from
  * vendor/ or installed as files under node_modules/@bjornpagen; each package they depend on or name as a peer linked
  * into its node_modules from where Node finds it for them (libraryResolved), as a consumer's install brings them,
- * TypeScript only when it has TypeScript; its lockfile when it has one; and a git repository when it lies in one.
+ * TypeScript only when it has TypeScript; its lockfile when it has one, its effect the one the checkout's workspace
+ * catalog locks (catalogEffectOf); and a git repository when it lies in one.
  */
 export const consumerIn = Effect.fn("consumerIn")(function* (
 	directory: string,
@@ -386,7 +416,12 @@ export const consumerIn = Effect.fn("consumerIn")(function* (
 	}
 	if (layout.lockfile) {
 		const text = yield* fs.readFileString(`${checkout}/pnpm-lock.yaml`)
-		yield* fs.writeFileString(`${directory}/pnpm-lock.yaml`, lockfileOf(text, layout))
+		const effect = yield* Option.match(catalogEffectOf(text), {
+			onNone: () =>
+				Effect.die(`${checkout}/pnpm-lock.yaml records no effect in its default catalog`),
+			onSome: Effect.succeed
+		})
+		yield* fs.writeFileString(`${directory}/pnpm-lock.yaml`, lockfileOf(text, layout, effect))
 	}
 	if (layout.git) {
 		yield* ran(directory, "git", ["init", "-q"], {})
