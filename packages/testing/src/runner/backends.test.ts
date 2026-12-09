@@ -1,8 +1,9 @@
 /**
  * How a process tree's backends are found (runner/backends.ts), over a /proc made to stand for the machine's
- * (backends.fixtures.ts procOf): a backend's parallel workers are the case's work, another backend's are not; and the
+ * (backends.fixtures.ts procOf): a backend's parallel workers are the case's work, another backend's are not; the
  * kernel's socket tables are read only at a reading that meets a socket the tree opened since its last, each socket
- * classified once for its life. The Unix socket table's readings (TableReader) are shared by every guard waiting on
+ * classified once for its life; and a client of no backend costs no later reading a read. The Unix socket table's
+ * readings (TableReader) are shared by every guard waiting on
  * them, one out at once, and hold the process open only while a guard waits: a process whose guards were cut short
  * while their reading was out ends with its own work (backends.fixtures.ts cutShortAsProgram).
  *
@@ -24,8 +25,10 @@ import {
 	cutShortProgram,
 	eachItsCarrier,
 	FOREIGN,
+	firstMachineOf,
 	firstReadings,
 	firstTablesOf,
+	foreignCaseMachine,
 	guardsGen,
 	LEADER,
 	lockedServer,
@@ -35,14 +38,19 @@ import {
 	procOf,
 	programEnded,
 	readingsGen,
+	readsOfScan,
 	registrationsGen,
 	SIBLING,
 	SIBLING_BACKEND,
 	scriptsGen,
+	sinceTheFirstReading,
+	staleClientsGen,
+	staleMachineOf,
 	tablesOf,
 	treesGen,
 	twoClientsMachine,
 	twoClientsTables,
+	untilTheNextReading,
 	workerPid,
 	workersGen
 } from "#runner/backends.fixtures.ts"
@@ -237,24 +245,26 @@ type Asked = {
 
 /**
  * A socket a reading cannot tell yet is told by a later one: a case's session whose connect a reading met before the
- * postmaster accepted it, its peer's inode stated as 0, or met by a reading its helper could not make, is classified at
- * the next reading that holds its peer, and its backend is the case's from then on.
+ * postmaster accepted it, its peer's inode stated as 0, or met by a reading its helper could not make, or whose peer
+ * the postmaster itself held, between its accept and its fork, is classified at the next reading that holds its peer
+ * and its backend, and its backend is the case's from then on.
  */
 export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(firstReadings), {
-	box: "a case holding one server's socket, read first by no reading (its helper gone), by one in which its peer is not accepted yet, or by one whose dumps met it before and after its accept, then by a reading of the whole table",
+	box: "a case holding one server's socket, read first by no reading (its helper gone), by one in which its peer is not accepted yet, by one whose dumps met it before and after its accept, or by one in which its postmaster holds its peer, its backend not forked yet, then by a reading of the whole table",
 	needs: {},
 	situations: [],
 	check: () => (first) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				const root = yield* procOf(machineOf([]))
+				const root = yield* procOf(firstMachineOf(first))
 				const ledger = ledgerAt(root)
 				yield* scanned(ledger, [CASE], Effect.succeed(firstTablesOf(first)))
 				assert.deepEqual(
 					backendPids(ledger, [CASE]),
 					[],
-					"no backend found before its peer is told"
+					"no backend found before its peer and its backend are"
 				)
+				untilTheNextReading(root, first)
 				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
 				assert.deepEqual(
 					backendPids(ledger, [CASE]),
@@ -287,9 +297,86 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 			replacement:
 				"\t\t\t\tOption.map(Option.some(Option.getOrElse(reading, () => ({ unix: unixTableOf([], false), tcp: [] }))), (read) => {\n",
 			why: "A reading the helper could not make is a table of no socket, as its ended helper's empty answer was: every socket it was asked for is foreign for its life, so a case's sessions met then are never its tree's; the property fails on no reading, no backend found."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original:
+				'\treturn servers.holds(told.peer) ? Option.none() : Option.some({ kind: "foreign" })\n',
+			replacement: '\treturn Option.some({ kind: "foreign" })\n',
+			why: "A client whose peer the postmaster itself holds, between its accept and its fork, is foreign for its life: a session a reading met before its backend was forked is never its tree's, its backend's work no case's; the property fails on that first reading, no backend found."
 		}
 	]
 })
+
+/**
+ * A client of no backend costs no later reading a read: a case holding a server's socket whose backend ended after the
+ * reading that found it, or whose peer no backend holds (another user's server, a listener of another kind at a
+ * PostgreSQL socket's path), reads at each of one to three readings after the one that finds so as many files as a
+ * case holding a socket to no server, and no backend is its. Every reading of such a client read the servers' children
+ * again and, its peer no backend's, every process of the machine, so a worker one of whose earlier properties left one
+ * open read hundreds of files at each yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16
+ * cases in case.test.ts aCaseReadsNoneOfItsDescriptors). Oracle: the specification, over the process's count of the
+ * guards' reads (runner/backends.ts guardReads), each scan's counted run to its end at once (backends.fixtures.ts
+ * readsOfScan).
+ */
+export const aClientOfNoBackendCostsALaterReadingNoRead = property.exhaust(
+	finite(staleClientsGen),
+	{
+		box: "a case holding one server's socket whose backend ended after the reading that found it, or whose peer no backend holds, read one to three times after the reading that finds so, beside a case holding a socket to no server",
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			({ stale, later }) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const root = yield* procOf(staleMachineOf(stale))
+						const ledger = ledgerAt(root)
+						const foreignRoot = yield* procOf(foreignCaseMachine())
+						const foreign = ledgerAt(foreignRoot)
+						const tables = tablesOf(FOREIGN)
+						yield* scanned(ledger, [CASE], Effect.succeedSome(tables))
+						yield* scanned(foreign, [CASE], Effect.succeedSome(tables))
+						sinceTheFirstReading(root, stale)
+						yield* scanned(ledger, [CASE], Effect.succeedSome(tables))
+						yield* scanned(foreign, [CASE], Effect.succeedSome(tables))
+						const reads = Array.from({ length: later }, () => ({
+							client: readsOfScan(ledger, [CASE], tables),
+							foreign: readsOfScan(foreign, [CASE], tables)
+						}))
+						assert.deepEqual(
+							{
+								reads: Arr.map(reads, (read) => read.client),
+								backends: backendPids(ledger, [CASE])
+							},
+							{ reads: Arr.map(reads, (read) => read.foreign), backends: [] },
+							`a client whose ${stale === "its backend ended" ? "backend ended" : "peer no backend holds"}: each later reading reads as many files as one of a socket to no server, and no backend is the case's`
+						)
+					})
+				),
+		oracle: {
+			kind: "specification",
+			name: "a client of no backend is foreign once a reading finds so: no later reading reads the servers' children or the machine's processes for it"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					'\t\t\t\t\tif (client.kind === "served" && !ledger.known.has(backendKey(client.backend))) {\n',
+				replacement: "\t\t\t\t\tif (false) {\n",
+				why: "A client whose backend has ended stays its backend's: every later reading reads the servers' children again for it, as every reading read them and the machine's processes for a client of no backend; the property fails once its backend ended, each later reading reading more than one of a socket to no server."
+			},
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					'\treturn servers.holds(told.peer) ? Option.none() : Option.some({ kind: "foreign" })\n',
+				replacement: "\treturn Option.none()\n",
+				why: "A client whose peer no backend holds is never told: every later reading reads the tables, the servers' children and the machine's processes for it again; the property fails where no backend holds its peer."
+			}
+		]
+	}
+)
 
 /**
  * A socket whose peer has closed is foreign once two readings in a row meet it so, and no reading reads the tables for

@@ -10,7 +10,7 @@ import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
  * (a consumer's own pool, a copy made by CREATE DATABASE, a migration's connection) is found like any other.
  *
  * Each socket the tree holds is classified once for its life, by its inode, which sockfs never gives another socket while
- * one holds it (BackendLedger `clients`): a client of a server, by the peer socket the server holds, or foreign. A
+ * one holds it (BackendLedger `clients`): a client of a backend, by the peer socket the backend holds, or foreign. A
  * reading lists the tree's sockets (its fd links) and reads the kernel's socket tables only when the tree holds a socket
  * not classified yet, so a case whose connections a pool opened before it reads no table at all (edullm's HANGFREE,
  * 2026-11-26: `ss -x` 14 ms and /proc/net/tcp 16 ms at load 400, ~11 min of CPU over a 40,960-case search if read at
@@ -24,14 +24,21 @@ import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
  *   process has accepted yet states its peer's inode as 0 (sock_diag reads a peer with no file yet, the connect's own
  *   socket waiting in the listener's queue, as none), so it is classified at a later reading, as a TCP peer not
  *   accepted yet is: classified then as foreign for its life, a session whose connect a reading met before the
- *   postmaster's accept had its backend read as no work of its tree's at all. A reading the helper could not make (the
+ *   postmaster's accept had its backend read as no work of its tree's at all. A peer the postmaster itself holds,
+ *   between its accept and its fork, is classified at a later reading too. A reading the helper could not make (the
  *   helper gone) classifies nothing, since a table it never read holds no socket.
  * - A TCP socket is a server's client where its remote port is one a postmaster listens on, and its peer is the socket
  *   of this process's network whose ends are its own swapped (/proc/self/net/tcp, tcp6). A peer not accepted yet (inode
  *   0), or held by a postmaster itself between its accept and its fork, or a connect not established yet, is classified
  *   at a later reading; every socket to another port, or to a remote host, is foreign.
  * - A peer socket's owner is a child of a postmaster (a process named postgres whose parent is not), its fds read once
- *   for each backend and kept while it lives.
+ *   for each backend and kept while it lives, and found once, at the reading that tells the socket (servedFound): a
+ *   client whose peer no backend this process can read holds (another user's server, a listener of another kind at a
+ *   PostgreSQL socket's path), or whose backend has ended since, is foreign from then on, so no later reading reads the
+ *   machine's processes for it. Each reading of a tree holding one read the servers' children again and, its peer no
+ *   backend's, every process of the machine, so a worker one of whose earlier properties left such a client open read
+ *   hundreds of files at each yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16 cases in
+ *   runner/case.test.ts aCaseReadsNoneOfItsDescriptors, the count following the machine).
  * - A backend's parallel workers are the postmaster's children titled `parallel worker for PID <leader>`, the title
  *   init_ps_display sets at a worker's start whatever update_process_title says, read once for each child: their work
  *   is the leader's, so the tree's, from their start. A worker that starts and ends between two readings goes unseen; its
@@ -233,7 +240,7 @@ type UnixSocket = Readonly<{ connected: boolean; address: string; peer: string }
  * The Unix sockets of the kernel's table a reading answers: each by inode, none for an inode it does not hold; and
  * whether some PostgreSQL socket listening in it holds a connection no postmaster accepted yet (`accepting`, its Recv-Q,
  * the length of its accept queue, past none), the one way a connected socket's peer is stated as none and is still to
- * come (clientOf).
+ * come (toldOf).
  */
 type UnixLookup = Readonly<{
 	get: (inode: string) => UnixSocket | undefined
@@ -318,10 +325,18 @@ const unixLookupOf = (table: string): UnixLookup => ({
 })
 
 /**
- * What a socket the tree holds is, for its life: a client of a server, whose `peer` socket a backend holds once the
- * postmaster forks it, or foreign, no server's.
+ * What the tables tell of a socket the tree holds (toldOf): a client of a server, whose `peer` socket a backend holds
+ * once the postmaster forks it, or foreign, no server's.
  */
-type Client = Readonly<{ kind: "server"; peer: string }> | Readonly<{ kind: "foreign" }>
+type Told = Readonly<{ kind: "server"; peer: string }> | Readonly<{ kind: "foreign" }>
+
+/**
+ * What a socket the tree holds is, for its life (clientOf): a client of `backend`, the postmaster's child that holds
+ * its peer; or foreign, no backend's this process can read: no server's, a server's whose peer no backend it can read
+ * holds (another user's server, a listener of another kind at a PostgreSQL socket's path), or one whose backend has
+ * ended (scanned).
+ */
+type Client = Readonly<{ kind: "served"; backend: Backend }> | Readonly<{ kind: "foreign" }>
 
 /** The kernel's socket tables as one reading read them. */
 export type SocketTables = Readonly<{
@@ -353,19 +368,23 @@ const peerClosedIn = (inode: string, tables: SocketTables): boolean =>
 	) && !tables.unix.accepting
 
 /**
- * What the socket `inode` is (Client), by the tables and the servers: none where it cannot be told yet (a connect to a
- * server's port not established, a server's peer no process accepted yet, a Unix or TCP one, or one a postmaster holds
- * between its accept and its fork, or a connected Unix one whose peer is stated as none), so a later reading classifies
- * it; a Unix one whose peer has closed is stated so too, and is foreign once two readings in a row state it so with no
- * PostgreSQL accept queue holding a connection (peerClosedIn, scanned): a worker's standard input, whose pool wrote it
- * its resolutions and closed it, read again at every reading of every guard of the worker's life, the machine's whole
- * table each time (work.test.ts aGuardsReadingsAreNoneOfItsWork, about 2.5 ms
- * of a case's CPU a reading at toolchain 24abe284, TOOLCHAIN2's bisection, 2026-11-30). A TCP socket to no server's port is foreign whatever holds its
- * peer, so a connection to another kind of server (a test's own HTTP server, a cache) is classified once and never
- * reads the tables again.
+ * What the tables tell of the socket `inode` (Told), by the ports a postmaster listens on (Servers `ports`): none where
+ * it cannot be told yet (a connect to a server's port not established, a server's peer no process accepted yet, a Unix
+ * or TCP one, or a connected Unix one whose peer is stated as none), so a later reading tells it; a Unix one whose peer
+ * has closed is stated so too, and is foreign once two readings in a row state it so with no PostgreSQL accept queue
+ * holding a connection (peerClosedIn, scanned): a worker's standard input, whose pool wrote it its resolutions and
+ * closed it, read again at every reading of every guard of the worker's life, the machine's whole table each time
+ * (work.test.ts aGuardsReadingsAreNoneOfItsWork, about 2.5 ms of a case's CPU a reading at toolchain 24abe284,
+ * TOOLCHAIN2's bisection, 2026-11-30). A TCP socket to no server's port is foreign whatever holds its peer, so a
+ * connection to another kind of server (a test's own HTTP server, a cache) is classified once and never reads the
+ * tables again.
  */
-const clientOf = (inode: string, tables: SocketTables, servers: Servers): Option.Option<Client> => {
-	const foreign: Option.Option<Client> = Option.some({ kind: "foreign" })
+const toldOf = (
+	inode: string,
+	tables: SocketTables,
+	ports: ReadonlySet<string>
+): Option.Option<Told> => {
+	const foreign: Option.Option<Told> = Option.some({ kind: "foreign" })
 	const unix = tables.unix.get(inode)
 	if (unix !== undefined) {
 		if (unix.connected && unix.peer === FORMAT.noPeer) {
@@ -377,7 +396,7 @@ const clientOf = (inode: string, tables: SocketTables, servers: Servers): Option
 			: foreign
 	}
 	const tcp = Arr.findFirst(tables.tcp, (socket) => socket.inode === inode)
-	if (Option.isNone(tcp) || !servers.ports.has(portOf(tcp.value.remote))) {
+	if (Option.isNone(tcp) || !ports.has(portOf(tcp.value.remote))) {
 		return foreign
 	}
 	const own = tcp.value
@@ -397,12 +416,29 @@ const clientOf = (inode: string, tables: SocketTables, servers: Servers): Option
 		),
 		{
 			onNone: () => foreign,
-			onSome: (peer): Option.Option<Client> =>
-				peer.inode === FORMAT.unaccepted || servers.holds(peer.inode)
+			onSome: (peer): Option.Option<Told> =>
+				peer.inode === FORMAT.unaccepted
 					? Option.none()
 					: Option.some({ kind: "server", peer: peer.inode })
 		}
 	)
+}
+
+/**
+ * What a socket the tables told (Told) is (Client), by the backends `ledger` has found (servedFound) and the servers:
+ * a server's client whose peer a backend holds is that backend's; one whose peer a postmaster itself holds, between its
+ * accept and its fork, is told again at a later reading (none); every other is foreign, so no later reading reads the
+ * machine's processes for it.
+ */
+const clientOf = (told: Told, ledger: BackendLedger, servers: Servers): Option.Option<Client> => {
+	if (told.kind === "foreign") {
+		return Option.some(told)
+	}
+	const backend = ledger.served.get(told.peer)
+	if (backend !== undefined) {
+		return Option.some({ kind: "served", backend })
+	}
+	return servers.holds(told.peer) ? Option.none() : Option.some({ kind: "foreign" })
 }
 
 /** The servers as `ledger`'s postmasters and `tables` show them (Servers). */
@@ -446,9 +482,11 @@ export type Carriers = (
 
 /**
  * A process's view of the backends around it, kept between readings: the /proc it reads, the helper that reads the Unix
- * socket table, the postmasters found, each socket the tree held classified (Client, by inode), each backend's socket
- * by inode, each parallel worker by its leader, the servers' children read, the servers it may ask (by postmaster pid,
- * each one's registrations stacked), and the carriers each backend's server last named, by the tree whose refresh asked it.
+ * socket table, the postmasters found, each socket the tree held classified (Client, by inode: a backend's client by
+ * the backend found as the reading that told it read, every other foreign), each backend's socket by inode, each
+ * parallel worker by its leader, the servers' children read (by backendKey), the servers it may ask (by postmaster
+ * pid, each one's registrations stacked), and the carriers each backend's server last named, by the tree whose refresh
+ * asked it.
  */
 export type BackendLedger = {
 	readonly root: string
@@ -569,6 +607,9 @@ const postmastersAt = (root: string): ReadonlyArray<string> =>
 			)
 	)
 
+/** A backend's key among the servers' children read (BackendLedger `known`): its pid and its start. */
+const backendKey = (backend: Backend): string => `${backend.pid}@${backend.started}`
+
 /**
  * Each postmaster's children not read yet, each read once: its sockets into the ledger's backends, its title into its
  * parallel workers; children gone are let go.
@@ -578,13 +619,13 @@ const readServed = (ledger: BackendLedger): void => {
 	for (const postmaster of ledger.postmasters) {
 		for (const child of childrenAt(ledger.root, postmaster)) {
 			Option.map(commandAt(ledger.root, child), (process) => {
-				const key = `${child}@${process.started}`
+				const backend = { pid: child, started: process.started, postmaster }
+				const key = backendKey(backend)
 				live.add(key)
 				if (ledger.known.has(key)) {
 					return
 				}
 				ledger.known.add(key)
-				const backend = { pid: child, started: process.started, postmaster }
 				for (const inode of socketsAt(ledger.root, child)) {
 					ledger.served.set(inode, backend)
 				}
@@ -601,10 +642,36 @@ const readServed = (ledger: BackendLedger): void => {
 		}
 	}
 	for (const [inode, backend] of ledger.served) {
-		if (!live.has(`${backend.pid}@${backend.started}`)) {
+		if (!live.has(backendKey(backend))) {
 			ledger.served.delete(inode)
 		}
 	}
+}
+
+/**
+ * The backends holding `peers` found, where the ledger holds none for some: the servers' children read again
+ * (readServed), and the machine's postmasters too where a peer is still no backend's, so a backend forked since and a
+ * server started since are found. Read for the sockets a reading tells, once each, never for a socket classified.
+ * Gives the servers as `tables` show them once the postmasters stand so (Servers): `servers`, or, where the postmasters
+ * were read again, those the postmasters read show, so a peer a server started since holds is held.
+ */
+const servedFound = (
+	ledger: BackendLedger,
+	tables: SocketTables,
+	servers: Servers,
+	peers: ReadonlyArray<string>
+): Servers => {
+	const unserved = () => Arr.some(peers, (peer) => !ledger.served.has(peer))
+	if (!unserved()) {
+		return servers
+	}
+	readServed(ledger)
+	if (!unserved()) {
+		return servers
+	}
+	ledger.postmasters = postmastersAt(ledger.root)
+	readServed(ledger)
+	return serversOf(ledger, tables)
 }
 
 /**
@@ -625,10 +692,10 @@ const heldBy = (ledger: BackendLedger, pids: ReadonlyArray<string>): ReadonlySet
 
 /**
  * The ledger brought up to the sockets `pids` hold: a socket no longer held let go; the socket tables read, by `tables`,
- * only where a held socket is not classified yet, each such socket classified (clientOf), none where the tables could
- * not be read; and where a held socket is a
- * server's client, the servers' children read again (readServed), the machine's postmasters too where its peer is no
- * backend's yet, so a backend forked since and a parallel worker started since are found.
+ * only where a held socket is not classified yet, each such socket told (toldOf) and classified (clientOf), the backends
+ * holding the peers they tell found once (servedFound), none where the tables could not be read; and where a held
+ * socket is a backend's client, the servers' children read again (readServed), so a parallel worker started since is
+ * found, and a client whose backend has ended since is foreign from then on.
  */
 export const scanned = (
 	ledger: BackendLedger,
@@ -662,11 +729,24 @@ export const scanned = (
 						ledger.postmasters = postmastersAt(ledger.root)
 					}
 					const servers = serversOf(ledger, read)
-					for (const inode of unclassified) {
-						Option.match(clientOf(inode, read, servers), {
-							onSome: (client) => {
-								ledger.clients.set(inode, client)
+					const told = Arr.map(
+						unclassified,
+						(inode) => [inode, toldOf(inode, read, servers.ports)] as const
+					)
+					const peers = Arr.flatMap(told, ([, tells]) =>
+						Option.match(tells, {
+							onNone: () => [],
+							onSome: (one) => (one.kind === "server" ? [one.peer] : [])
+						})
+					)
+					const standing = servedFound(ledger, read, servers, peers)
+					for (const [inode, tells] of told) {
+						Option.match(tells, {
+							onSome: (one) => {
 								ledger.peerless.delete(inode)
+								Option.map(clientOf(one, ledger, standing), (client) =>
+									ledger.clients.set(inode, client)
+								)
 							},
 							onNone: () => {
 								if (!peerClosedIn(inode, read)) {
@@ -684,14 +764,14 @@ export const scanned = (
 			)
 		}
 		observed(ledger, () => {
-			const peers = Arr.flatMap(Arr.fromIterable(ledger.clients.values()), (client) =>
-				client.kind === "server" ? [client.peer] : []
-			)
-			if (Arr.isReadonlyArrayNonEmpty(peers)) {
+			if (
+				Arr.some(Arr.fromIterable(ledger.clients.values()), (client) => client.kind === "served")
+			) {
 				readServed(ledger)
-				if (Arr.some(peers, (peer) => !ledger.served.has(peer))) {
-					ledger.postmasters = postmastersAt(ledger.root)
-					readServed(ledger)
+				for (const [inode, client] of ledger.clients) {
+					if (client.kind === "served" && !ledger.known.has(backendKey(client.backend))) {
+						ledger.clients.set(inode, { kind: "foreign" })
+					}
 				}
 			}
 		})
@@ -702,7 +782,8 @@ const leaderKey = (postmaster: string, pid: string): string => `${postmaster}:${
 
 /**
  * The backends `pids` are clients of, as the ledger last classified their sockets and read the servers' children: each
- * backend holding the peer of a socket a process of the tree holds, and each parallel worker such a backend leads.
+ * backend a socket a process of the tree holds is a client of (Client `served`), and each parallel worker such a
+ * backend leads.
  */
 export const backendsIn = (
 	ledger: BackendLedger,
@@ -711,9 +792,7 @@ export const backendsIn = (
 	const leaders = Arr.dedupeWith(
 		Arr.flatMap(Arr.fromIterable(heldBy(ledger, pids)), (inode): ReadonlyArray<Backend> => {
 			const client = ledger.clients.get(inode)
-			return client?.kind === "server"
-				? Option.toArray(Option.fromUndefinedOr(ledger.served.get(client.peer)))
-				: []
+			return client?.kind === "served" ? [client.backend] : []
 		}),
 		(one: Backend, other: Backend) => one.pid === other.pid && one.started === other.started
 	)

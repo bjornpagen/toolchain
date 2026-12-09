@@ -30,7 +30,8 @@
  * - A choice's member (resources/database.ts Database.oneOf) opens on a process only when a case there takes it, and
  *   once however often its cases take it: a member no case takes never opens.
  * - A case's guard reads no file for a case that runs to its end synchronously, as many for every case that yields,
- *   and none of its process's descriptors, however many the process holds.
+ *   and none of its process's descriptors, however many the process holds, and as many beside a client of no backend
+ *   it holds as beside nothing.
  *
  * Oracles are stated per property.
  */
@@ -839,8 +840,8 @@ export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 					const [none, more] = yield* readsOver(
 						dir,
 						"after a yield",
-						{ cases: 16, held: 0 },
-						{ cases: 16, held }
+						{ cases: 16, holding: { kind: "nothing more" } },
+						{ cases: 16, holding: { kind: "descriptors", count: held } }
 					)
 					assert.equal(
 						more,
@@ -886,8 +887,8 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 				const [sixteen, twentyFour] = yield* readsOver(
 					dir,
 					end,
-					{ cases: 16, held: 0 },
-					{ cases: 24, held: 0 }
+					{ cases: 16, holding: { kind: "nothing more" } },
+					{ cases: 24, holding: { kind: "nothing more" } }
 				)
 				assert.deepEqual(
 					end === "synchronously"
@@ -921,3 +922,57 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 		}
 	]
 })
+
+/**
+ * A case reads alike beside a client of no backend: a socket the process holds whose peer is bound to a PostgreSQL
+ * socket's path while no postmaster's child holds it (a client of another user's server, of a listener of another kind
+ * there, of a server stopped since) is foreign once a reading has told it, its backend looked for once
+ * (runner/backends.ts clientOf), so no later case's refresh reads the servers' children or the machine's processes for
+ * it. Inline searches of 16 or 24 yielding cases read as many files holding such a client as holding nothing more, in a
+ * process of their own (case.fixtures.ts readsOver), the client told before them by a guard's reading awaited to its
+ * end, as a guard makes one whose case outlives the socket table's reading. Such a client was told a server's, its
+ * backend looked for at every reading after: each yielding case's refresh read the servers' children again for it
+ * and, its peer no backend's, every process of the machine (at toolchain ae162102, 64,450 files over 16 cases beside
+ * one, 432 beside nothing), so a worker one of whose earlier properties left such a client open read hundreds of
+ * files at each yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16 cases in
+ * aCaseReadsNoneOfItsDescriptors), the count following the machine. A count, never a clock.
+ */
+export const aCaseReadsAlikeBesideAClientOfNoBackend = property.exhaust(
+	finite((source) => source.draw(element([16, 24] as const))),
+	{
+		box: "searches of 16 or 24 planted cases that each yield once, in a process of their own, holding nothing more and holding a client of no backend a guard's reading awaited to its end has told, after two searches of 8 that name the runtime's threads and read what a process reads once",
+		needs: { checkout: Checkout.dir },
+		situations: [],
+		check:
+			({ checkout }) =>
+			(cases) =>
+				Effect.gen(function* () {
+					const dir = yield* checkout
+					const [nothing, client] = yield* readsOver(
+						dir,
+						"after a yield",
+						{ cases, holding: { kind: "nothing more" } },
+						{ cases, holding: { kind: "a client of no backend" } }
+					)
+					assert.equal(
+						client,
+						nothing,
+						`${String(cases)} yielding cases read ${String(nothing)} files holding nothing more, ${String(client)} holding a client of no backend`
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "the bound: a client whose peer no backend holds is foreign once a reading has told it, so it changes no later case's reads"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/backends.ts",
+				original:
+					'\treturn servers.holds(told.peer) ? Option.none() : Option.some({ kind: "foreign" })\n',
+				replacement: "\treturn Option.none()\n",
+				why: "A client whose peer no backend holds is told at no reading: every yielding case's refresh asks the socket table for it again and waits on it past its case's end, its tree's second walk unread; the cases holding it read fewer files, and the property fails."
+			}
+		]
+	}
+)

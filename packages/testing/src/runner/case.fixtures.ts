@@ -28,7 +28,7 @@ import {
 } from "#property.ts"
 import { Database } from "#resources/database.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
-import { guardReads } from "#runner/backends.ts"
+import { guardReads, refreshBackends } from "#runner/backends.ts"
 import { needCacheOf } from "#runner/case.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
 import { needStallMillis } from "#runner/limits.ts"
@@ -42,7 +42,8 @@ import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
  * after it ended, that run synchronously, whose cases hold a resource with a cleanup of a drawn length, and whose needs
  * take a drawn time to open and end as drawn; and the reads of planted cases' guards, measured in a process of their
- * own, which this module is when run (readsOver).
+ * own, which this module is when run (readsOver), holding nothing more, descriptors more or a client of no backend
+ * (Holding).
  */
 
 /** The oracle of an inner search: a property planted to exercise a case's evaluation. */
@@ -1006,38 +1007,132 @@ const workReadsOver = (end: CaseEnd, cases: number) =>
 		return guardReads() - before
 	})
 
-/**
- * What `effect` gives with `held` more descriptors open in this process while it runs: this module's own file opened
- * `held` times, closed after, so a guard that walked the process's descriptors for its sockets would read `held` links
- * more at each yielding case's first refresh.
- */
-const withDescriptors = <A, E, R>(
-	held: number,
-	effect: Effect.Effect<A, E, R>
-): Effect.Effect<A, E, R> =>
-	Effect.acquireUseRelease(
-		Effect.sync(() =>
-			Array.from({ length: held }, () =>
-				process.getBuiltinModule("node:fs").openSync(import.meta.filename, "r")
-			)
-		),
-		() => effect,
-		(descriptors) =>
-			Effect.sync(() => {
-				for (const descriptor of descriptors) {
-					process.getBuiltinModule("node:fs").closeSync(descriptor)
-				}
-			})
-	)
-
 /** A count of the program's (readsOver): a whole number. */
 const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 /**
- * A measure of the guards' reads (readsOver): an inline search of `cases` planted cases, with `held` descriptors more
- * open in the process while it runs (withDescriptors).
+ * What the program holds open while it measures (heldWhile): nothing more; `count` descriptors more, this module's own
+ * file opened `count` times, so a guard that walked the process's descriptors for its sockets would read `count` links
+ * more at each yielding case's first refresh; or a client of no backend, a socket connected to a listener of the
+ * program's own at a PostgreSQL socket's path, whose peer no postmaster's child holds, as a client of another user's
+ * server's, or of a server stopped since, is, told before the search by a guard's reading awaited to its end.
  */
-const Measure = Schema.Struct({ cases: Whole, held: Whole })
+const Holding = Schema.Union([
+	Schema.Struct({ kind: Schema.Literal("nothing more") }),
+	Schema.Struct({
+		kind: Schema.Literal("descriptors"),
+		count: Schema.Int.check(Schema.isGreaterThan(0))
+	}),
+	Schema.Struct({ kind: Schema.Literal("a client of no backend") })
+])
+
+/** What the program holds open while it measures (Holding). */
+type Holding = typeof Holding.Type
+
+/**
+ * `count` descriptors more open in this process (Holding `descriptors`): this module's own file opened `count` times,
+ * closed with the scope.
+ */
+const descriptorsHeld = (count: number): Effect.Effect<void, never, Scope.Scope> =>
+	Effect.asVoid(
+		Effect.acquireRelease(
+			Effect.sync(() =>
+				Array.from({ length: count }, () =>
+					process.getBuiltinModule("node:fs").openSync(import.meta.filename, "r")
+				)
+			),
+			(descriptors) =>
+				Effect.sync(() => {
+					for (const descriptor of descriptors) {
+						process.getBuiltinModule("node:fs").closeSync(descriptor)
+					}
+				})
+		)
+	)
+
+/** Node's sockets, as the process holds them. */
+const net = process.getBuiltinModule("node:net")
+
+/** A socket of this process's, as node:net makes it. */
+type NetSocket = InstanceType<typeof net.Socket>
+
+/**
+ * A client of no backend as the program holds it (clientOfNoBackendHeld): the directory it made, the listener at its
+ * PostgreSQL socket's path (`socket`), the client connected to it and the listener's end of that connection.
+ */
+type NoBackendClient = Readonly<{
+	directory: string
+	socket: string
+	server: ReturnType<typeof net.createServer>
+	client: NetSocket
+	accepted: NetSocket
+}>
+
+/**
+ * A client of no backend held open in this process (Holding `a client of no backend`), closed with the scope: a
+ * listener of its own at `.s.PGSQL.5432` in a directory it made, and a socket connected to it, held once the listener
+ * has accepted it, so the kernel's table states its peer, bound to a PostgreSQL socket's path and held by this process
+ * alone; then told by a guard's reading awaited to its end (runner/backends.ts refreshBackends), as a guard makes one
+ * whose case outlives the socket table's reading, where a yielding case's refresh is cut short at its case's end.
+ *
+ * @formatConstant PostgreSQL's Unix socket `<dir>/.s.PGSQL.<port>`, here at its default port, 5432
+ */
+const clientOfNoBackendHeld: Effect.Effect<void, never, Scope.Scope> = Effect.andThen(
+	Effect.acquireRelease(
+		Effect.callback<NoBackendClient>((resume) => {
+			const directory = process
+				.getBuiltinModule("node:fs")
+				.mkdtempSync(`${process.getBuiltinModule("node:os").tmpdir()}/pg-`)
+			const socket = `${directory}/.s.PGSQL.5432`
+			const server = net.createServer()
+			const client = new net.Socket()
+			let connected = false
+			let accepted: NetSocket | undefined
+			const ready = () => {
+				if (connected && accepted !== undefined) {
+					resume(Effect.succeed({ directory, socket, server, client, accepted }))
+				}
+			}
+			server.once("connection", (peer) => {
+				accepted = peer
+				ready()
+			})
+			server.listen(socket, () => {
+				client.connect(socket, () => {
+					connected = true
+					ready()
+				})
+			})
+		}),
+		(held) =>
+			Effect.sync(() => {
+				held.client.destroy()
+				held.accepted.destroy()
+				held.server.close()
+				process.getBuiltinModule("node:fs").rmSync(held.socket, { force: true })
+				process.getBuiltinModule("node:fs").rmdirSync(held.directory)
+			})
+	),
+	refreshBackends("self", () => ["self"])
+)
+
+/** What the program holds open while it measures (Holding), held with the scope. */
+const heldWhile = (holding: Holding): Effect.Effect<void, never, Scope.Scope> => {
+	switch (holding.kind) {
+		case "nothing more":
+			return Effect.void
+		case "descriptors":
+			return descriptorsHeld(holding.count)
+		case "a client of no backend":
+			return clientOfNoBackendHeld
+	}
+}
+
+/**
+ * A measure of the guards' reads (readsOver): an inline search of `cases` planted cases, with what `holding` names held
+ * open in the process while it runs (heldWhile).
+ */
+const Measure = Schema.Struct({ cases: Whole, holding: Holding })
 
 /** A measure of the guards' reads (Measure). */
 type Measure = typeof Measure.Type
@@ -1100,17 +1195,21 @@ export const readsOver = (
 		)
 	}).pipe(Effect.orDie)
 
+/** The reads of `measure`'s search over planted cases that end as `end` says (Measure), what it holds held through it. */
+const measured = (end: CaseEnd, measure: Measure) =>
+	heldWhile(measure.holding).pipe(Effect.andThen(workReadsOver(end, measure.cases)), Effect.scoped)
+
 /**
  * The program (readsOver): its argument decoded (Measures), two searches of 8 planted cases that end as it says, then
- * its two measures, one after the other, their reads printed (Reads).
+ * its two measures, one after the other (measured), their reads printed (Reads).
  */
 const measuredAsProgram = (given: unknown) =>
 	Effect.gen(function* () {
 		const { end, first, second } = yield* Schema.decodeUnknownEffect(Measures)(given)
 		yield* workReadsOver(end, 8)
 		yield* workReadsOver(end, 8)
-		const firstReads = yield* withDescriptors(first.held, workReadsOver(end, first.cases))
-		const secondReads = yield* withDescriptors(second.held, workReadsOver(end, second.cases))
+		const firstReads = yield* measured(end, first)
+		const secondReads = yield* measured(end, second)
 		const printed = yield* Schema.encodeEffect(Reads)([firstReads, secondReads])
 		yield* Console.log(printed)
 	})

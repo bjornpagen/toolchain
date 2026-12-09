@@ -1,8 +1,9 @@
 /**
  * What backends.test.ts reads: a /proc made to stand for the machine's (a temporary directory a ledger reads as its
  * root, runner/backends.ts ledgerAt), holding a postmaster, its children (a backend, its parallel workers, another
- * leader's worker) and the case's own process, each with its stat, its title and the sockets it holds; and the kernel's
- * Unix socket table those sockets stand in. Beside them, the scripts a socket table's readings are driven by (ReadingStep), and
+ * leader's worker) and the case's own process, each with its stat, its title and the sockets it holds, the case's
+ * backend forked or ended between two readings (forks, ends); and the kernel's Unix socket table those sockets stand
+ * in. Beside them, the scripts a socket table's readings are driven by (ReadingStep), and
  * a program of its own, run as a child, whose guards are cut short while their reading is out (cutShortAsProgram).
  */
 import { Array as Arr, Effect, Fiber, Option, Order, type Scope } from "effect"
@@ -13,7 +14,9 @@ import {
 	type BackendLedger,
 	backendsIn,
 	type Carriers,
+	guardReads,
 	type SocketTables,
+	scanned,
 	unixTableOf
 } from "#runner/backends.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
@@ -44,6 +47,17 @@ const BETWEEN_PARENT_AND_START = Arr.join(
 	" "
 )
 
+/** The children of the process `pid` under `root` written as its one thread's children file holds them. */
+const childrenWritten = (root: string, pid: string, children: ReadonlyArray<string>): void => {
+	fs.writeFileSync(
+		path.join(root, pid, "task", pid, "children"),
+		Arr.join(
+			Arr.map(children, (c) => `${c} `),
+			""
+		)
+	)
+}
+
 /** `p` written under `root` as /proc holds a process: its stat, its title, its one thread's children, its fds. */
 const writeProcess = (root: string, p: SyntheticProcess): void => {
 	const at = path.join(root, p.pid)
@@ -54,13 +68,7 @@ const writeProcess = (root: string, p: SyntheticProcess): void => {
 		`${p.pid} (${p.command}) S ${p.parent} ${BETWEEN_PARENT_AND_START} ${p.started} 0\n`
 	)
 	fs.writeFileSync(path.join(at, "cmdline"), `${p.title}\0`)
-	fs.writeFileSync(
-		path.join(at, "task", p.pid, "children"),
-		Arr.join(
-			Arr.map(p.children, (c) => `${c} `),
-			""
-		)
-	)
+	childrenWritten(root, p.pid, p.children)
 	Arr.forEach(p.sockets, (inode, fd) => {
 		fs.symlinkSync(`socket:[${inode}]`, path.join(at, "fd", String(fd)))
 	})
@@ -115,6 +123,19 @@ const OTHER_LEADER = "777"
 /** The case's socket to its backend, and the backend's end of it. */
 const CLIENT = { socket: "100", peer: "200" } as const
 
+/** The case's backend, serving the case's socket. */
+const LEADER_PROCESS: SyntheticProcess = {
+	...plain(LEADER, "postgres", POSTMASTER),
+	title: "postgres: bench bench [local] SELECT",
+	sockets: [CLIENT.peer]
+}
+
+/** The postmaster's children but the case's backend, the parallel workers `workers` among them. */
+const othersOf = (workers: ReadonlyArray<SyntheticProcess>): ReadonlyArray<string> => [
+	OTHER_LEADER,
+	...Arr.map(workers, (w) => w.pid)
+]
+
 /**
  * A drawn machine's parallel workers, none to two, each working for the case's backend (`true`) or for another backend
  * (`false`), so a case meets a worker of its own, another's, both or neither.
@@ -133,15 +154,8 @@ export const machineOf = (workers: ReadonlyArray<boolean>): ReadonlyArray<Synthe
 	}))
 	return [
 		plain("1", "systemd", "0"),
-		{
-			...plain(POSTMASTER, "postgres", "1"),
-			children: [LEADER, OTHER_LEADER, ...Arr.map(drawn, (w) => w.pid)]
-		},
-		{
-			...plain(LEADER, "postgres", POSTMASTER),
-			title: "postgres: bench bench [local] SELECT",
-			sockets: [CLIENT.peer]
-		},
+		{ ...plain(POSTMASTER, "postgres", "1"), children: [LEADER, ...othersOf(drawn)] },
+		LEADER_PROCESS,
 		{
 			...plain(OTHER_LEADER, "postgres", POSTMASTER),
 			title: "postgres: bench bench [local] SELECT"
@@ -185,26 +199,35 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
 })
 
 /**
- * What a reading of the synthetic machine's tables gives before the one that classifies the case's socket: no reading
- * at all, its helper gone; or a table in which the case's socket is connected and its peer is not accepted yet, which
- * sock_diag states as a peer of inode 0 (runner/backends.ts FORMAT), its server's accept queue holding it; or one whose
- * connected dump met it before its accept and whose listening dump after, no accept queue holding it.
+ * What a reading of the synthetic machine gives before the one that classifies the case's socket: no reading at all,
+ * its helper gone; or a table in which the case's socket is connected and its peer is not accepted yet, which sock_diag
+ * states as a peer of inode 0 (runner/backends.ts FORMAT), its server's accept queue holding it; or one whose connected
+ * dump met it before its accept and whose listening dump after, no accept queue holding it; or the whole table, its
+ * peer accepted and held by the postmaster itself, which has not forked its backend yet (beforeTheFork).
  */
 type FirstReading =
 	| "no reading"
 	| "its peer not accepted yet"
 	| "its peer accepted between the table's two dumps"
+	| "its peer held by its postmaster, its backend not forked yet"
 
 /** Each first reading (FirstReading). */
 export const firstReadings: Gen<FirstReading> = element([
 	"no reading",
 	"its peer not accepted yet",
-	"its peer accepted between the table's two dumps"
+	"its peer accepted between the table's two dumps",
+	"its peer held by its postmaster, its backend not forked yet"
 ] as const)
 
-/** The tables a first reading gives (FirstReading): none, or the case's socket connected to a peer not accepted yet. */
-export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> =>
-	first === "no reading"
+/**
+ * The tables a first reading gives (FirstReading): none; the case's socket connected to a peer not accepted yet; or the
+ * whole table.
+ */
+export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> => {
+	if (first === "its peer held by its postmaster, its backend not forked yet") {
+		return Option.some(tablesOf(FOREIGN))
+	}
+	return first === "no reading"
 		? Option.none()
 		: Option.some({
 				unix: unixTableOf(
@@ -213,6 +236,39 @@ export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> 
 				),
 				tcp: []
 			})
+}
+
+/**
+ * The synthetic machine between the postmaster's accept of the case's session and its fork of the session's backend:
+ * the postmaster holding the case's peer, and no backend of the case's.
+ */
+const beforeTheFork = (): ReadonlyArray<SyntheticProcess> =>
+	Arr.map(
+		Arr.filter(machineOf([]), (p) => p.pid !== LEADER),
+		(p) => (p.pid === POSTMASTER ? { ...p, sockets: [CLIENT.peer], children: othersOf([]) } : p)
+	)
+
+/** The synthetic machine a first reading meets (FirstReading): machineOf's, or the one before its backend's fork. */
+export const firstMachineOf = (first: FirstReading): ReadonlyArray<SyntheticProcess> =>
+	first === "its peer held by its postmaster, its backend not forked yet"
+		? beforeTheFork()
+		: machineOf([])
+
+/** The case's backend forked in the synthetic /proc at `root`: written holding the case's peer, its postmaster's child. */
+const forks = (root: string): void => {
+	writeProcess(root, LEADER_PROCESS)
+	childrenWritten(root, POSTMASTER, [LEADER, ...othersOf([])])
+}
+
+/**
+ * What the synthetic machine at `root` does between a first reading and the next (FirstReading): the case's backend
+ * forks where the first met it not forked yet; nothing otherwise.
+ */
+export const untilTheNextReading = (root: string, first: FirstReading): void => {
+	if (first === "its peer held by its postmaster, its backend not forked yet") {
+		forks(root)
+	}
+}
 
 /** A socket the case holds whose peer has closed. */
 export const CLOSED = { socket: "103" } as const
@@ -238,6 +294,60 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 
 /** A socket the case opens later to no server, and its peer. */
 export const FOREIGN = { socket: "101", peer: "300" } as const
+
+/**
+ * How the case's client comes to be of no backend: its backend ended after the reading that found it, or no backend
+ * holds its peer at all (another user's server, whose backends' fds this process cannot read, or a listener of
+ * another kind at a PostgreSQL socket's path).
+ */
+type Stale = "its backend ended" | "its peer held by no backend"
+
+/** Each way the case's client comes to be of no backend (Stale), and one to three readings after the one that finds so. */
+export const staleClientsGen: Gen<Readonly<{ stale: Stale; later: number }>> = (source) => ({
+	stale: source.draw(element(["its backend ended", "its peer held by no backend"] as const)),
+	later: source.draw(int(1, 3))
+})
+
+/** The synthetic machine of a stale client (Stale): machineOf's, its backend holding no socket where none holds its peer. */
+export const staleMachineOf = (stale: Stale): ReadonlyArray<SyntheticProcess> =>
+	Arr.map(machineOf([]), (p) =>
+		stale === "its peer held by no backend" && p.pid === LEADER ? { ...p, sockets: [] } : p
+	)
+
+/** The case's backend ended in the synthetic /proc at `root`: gone from it and from its postmaster's children. */
+const ends = (root: string): void => {
+	childrenWritten(root, POSTMASTER, othersOf([]))
+	fs.rmSync(path.join(root, LEADER), { recursive: true, force: true })
+}
+
+/**
+ * What the synthetic machine at `root` does once the first reading of a stale client has (Stale): its backend ends
+ * where it does; nothing otherwise.
+ */
+export const sinceTheFirstReading = (root: string, stale: Stale): void => {
+	if (stale === "its backend ended") {
+		ends(root)
+	}
+}
+
+/** The synthetic machine (machineOf, no parallel worker) of a case holding FOREIGN in place of its socket to its backend. */
+export const foreignCaseMachine = (): ReadonlyArray<SyntheticProcess> =>
+	Arr.map(machineOf([]), (p) => (p.pid === CASE ? { ...p, sockets: [FOREIGN.socket] } : p))
+
+/**
+ * The files, directories and links one scan of `ledger` over `pids` reads (runner/backends.ts guardReads), its tables
+ * `tables`: run to its end at once (Effect.runSync), so no other guard of this process reads between its count's two
+ * ends.
+ */
+export const readsOfScan = (
+	ledger: BackendLedger,
+	pids: ReadonlyArray<string>,
+	tables: SocketTables
+): number => {
+	const before = guardReads()
+	Effect.runSync(scanned(ledger, pids, Effect.succeedSome(tables)))
+	return guardReads() - before
+}
 
 /** Another tree one ledger watches beside the case's: a sibling worker of a pool, holding a socket to no server. */
 export const SIBLING = "901"

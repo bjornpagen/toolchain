@@ -1803,9 +1803,9 @@ export const siblingWorkIsNoCases = property.exhaust(finite(backendShapes), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/backends.ts",
-			original:
-				"\t\t\t\t? Option.toArray(Option.fromUndefinedOr(ledger.served.get(client.peer)))\n",
-			replacement: "\t\t\t\t? Arr.fromIterable(ledger.served.values())\n",
+			original: '\t\t\treturn client?.kind === "served" ? [client.backend] : []\n',
+			replacement:
+				'\t\t\treturn client?.kind === "served" ? Arr.fromIterable(ledger.served.values()) : []\n',
 			why: "Every backend a server serves is counted, as a database's name would count them: a sibling case's work on the shared server moves a hung case, so it is never judged (QP-GATE, 2026-11-25: vitest's sibling files share the lease databases); the property fails, never judged."
 		}
 	]
