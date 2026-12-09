@@ -949,8 +949,8 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/run.ts",
-			original: "}).pipe(Effect.scoped, collectedAround(config, request.root, templates))",
-			replacement: "}).pipe(collectedAround(config, request.root, templates))",
+			original: "}).pipe(Effect.scoped, collectedAround(config, request.root, declares))",
+			replacement: "}).pipe(collectedAround(config, request.root, declares))",
 			why: "A run's pool stays open in its caller's scope past its properties, as before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
 		}
 	]

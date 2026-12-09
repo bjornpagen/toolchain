@@ -517,7 +517,7 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 						)
 					})
 				)
-				const ran = yield* collectedAround(config, root, [template])(run)
+				const ran = yield* collectedAround(config, root, true)(run)
 				const after = yield* ownCluster(prefix).pipe(
 					Layer.build,
 					Effect.flatMap((cluster) =>
@@ -566,9 +566,11 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 					yield* removedAtEnd(cluster)
 					const family = yield* familyIn(cluster, testWorkers)
 					const run = settledWhole(family).pipe(Effect.scoped, Effect.andThen(membersHeld(family)))
-					const heldPastItsWorker = yield* collectedAround(caseRunner(cluster), root, [
-						marksTemplate
-					])(run).pipe(Effect.provideService(ConfigProvider.ConfigProvider, reaching(family)))
+					const heldPastItsWorker = yield* collectedAround(
+						caseRunner(cluster),
+						root,
+						true
+					)(run).pipe(Effect.provideService(ConfigProvider.ConfigProvider, reaching(family)))
 					const left = yield* leftOnceUnheld(family, scratch)
 					assert.deepEqual(
 						{ heldPastItsWorker, left },

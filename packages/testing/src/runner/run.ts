@@ -22,9 +22,8 @@ import { failureText } from "#failure.ts"
 import { stopwatch } from "#live.ts"
 import { type Property, type PropertyId, type PropertyKind, runNeedsOf } from "#property.ts"
 import { PgCluster, type PgClusterShape } from "#resources/cluster.ts"
-import { collect, templatesOf } from "#resources/collect.ts"
+import { collect, declaresTemplate } from "#resources/collect.ts"
 import { Resources } from "#resources/layer.ts"
-import type { DatabaseTemplate } from "#resources/template.ts"
 import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { type RunnerConfig, SMALL_STACK } from "#runner/config.ts"
@@ -343,29 +342,25 @@ const collectorOf = (
 
 /**
  * One collection of `cluster` `when` the run (`before` it or `after` it): every clone of an ended worker and every
- * template none of the run's properties declares is dropped (resources/collect.ts), so what killed runs and stale
- * declarations left on the cluster is gone before the run clones again, and a clone whose drop the server refused when
+ * template no existing checkout claims is dropped (resources/collect.ts collect), so what killed runs and removed
+ * checkouts left on the cluster is gone before the run clones again, and a clone whose drop the server refused when
  * its case ended (a session still in it past the drop's wait, an autovacuum worker's under load) goes with the run that
- * made it, never left to the next. A repository that provides no cluster has nothing to collect. A collection that
- * fails says so on stderr and the run goes on: its properties' needs open, or fail, as they would.
+ * made it, never left to the next. A collection that fails says so on stderr and the run goes on: its properties'
+ * needs open, or fail, as they would.
  */
 const collectedBy = (
-	cluster: Option.Option<PgClusterShape>,
+	cluster: PgClusterShape,
 	when: "before" | "after"
 ): Effect.Effect<void, never, NodeServices> =>
-	Option.match(cluster, {
-		onNone: () => Effect.void,
-		onSome: (shape) =>
-			collect.pipe(
-				Effect.provideService(PgCluster, shape),
-				Effect.asVoid,
-				Effect.catchCause((cause) =>
-					Console.error(
-						`toolchain-test: the cluster was not collected ${when} the run (its stale clones and templates stay): ${failureText(cause)}`
-					)
-				)
+	collect.pipe(
+		Effect.provideService(PgCluster, cluster),
+		Effect.asVoid,
+		Effect.catchCause((cause) =>
+			Console.error(
+				`toolchain-test: the cluster was not collected ${when} the run (its stale clones and templates stay): ${failureText(cause)}`
 			)
-	})
+		)
+	)
 
 /**
  * `effect`, a run whose properties declare database templates, between two collections of the cluster (collectedBy):
@@ -373,24 +368,30 @@ const collectedBy = (
  * cluster (collectorOf), whose hold of the family, taken by the first, lasts until the second has ended, so the end of
  * the run's last worker, whose hold was the last other, stops no member under the collection after it (21 gate runs
  * of grizzle's, 2026-12: "the cluster was not collected", its member 0 gone mid-read, "server closed the connection
- * unexpectedly"). A run that declares no template builds no service and collects nothing.
+ * unexpectedly"). A run that declares no template (`declares` false: resources/collect.ts declaresTemplate) builds no
+ * service and collects nothing, nor does one whose repository provides no cluster.
  */
 export const collectedAround =
-	(config: RunnerConfig, root: string, templates: ReadonlyArray<DatabaseTemplate>) =>
+	(config: RunnerConfig, root: string, declares: boolean) =>
 	<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R | NodeServices> =>
-		Arr.isReadonlyArrayNonEmpty(templates)
+		declares
 			? Effect.scopedWith((scope) =>
 					collectorOf(config, root).pipe(
 						Scope.provide(scope),
-						Effect.flatMap((cluster) =>
-							Effect.andThen(
-								collectedBy(cluster, "before"),
-								Effect.ensuring(effect, collectedBy(cluster, "after"))
-							)
+						Effect.flatMap(
+							Option.match({
+								onNone: () => effect,
+								onSome: (cluster) =>
+									Effect.andThen(
+										collectedBy(cluster, "before"),
+										Effect.ensuring(effect, collectedBy(cluster, "after"))
+									)
+							})
 						)
 					)
 				)
 			: effect
+
 /** A 32-bit run seed as a person writes it: decimal, or hexadecimal after `0x`. */
 const SeedText = Schema.String.check(Schema.isPattern(regex("^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$")))
 
@@ -429,7 +430,7 @@ export const runPackage = (
 	Effect.gen(function* () {
 		const runTimed = yield* stopwatch
 		const { config, discovered, stackOf } = yield* loadPackage(request.root, request.selected)
-		const templates = Arr.flatMap(discovered, (found) => templatesOf(found.property.needs))
+		const declares = Arr.some(discovered, (found) => declaresTemplate(found.property.needs))
 		return yield* Effect.gen(function* () {
 			const opening = yield* Effect.sync(() => process.cpuUsage())
 			const values = yield* openedRuns(
@@ -571,7 +572,7 @@ export const runPackage = (
 						: ("unstated" as const)
 				}
 			}
-		}).pipe(Effect.scoped, collectedAround(config, request.root, templates))
+		}).pipe(Effect.scoped, collectedAround(config, request.root, declares))
 	})
 
 /**

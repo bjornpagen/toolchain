@@ -25,12 +25,14 @@ import { type Named, namedOf } from "#resources/names.ts"
 import { DatabaseTemplate } from "#resources/template.ts"
 import type { NeedFailed } from "#runner/services.ts"
 
-/** The database templates a property's needs declare: each need over one (database.ts DatabaseNeed). */
-export const templatesOf = (needs: Needs): ReadonlyArray<DatabaseTemplate> =>
-	Arr.flatMap(Rec.values(needs), (need) =>
-		Predicate.hasProperty(need, "template") && need.template instanceof DatabaseTemplate
-			? [need.template]
-			: []
+/**
+ * Whether a property's needs declare a database template: some need over one (database.ts DatabaseNeed), so a run of
+ * it clones on the cluster, which collection (collect) clears around it.
+ */
+export const declaresTemplate = (needs: Needs): boolean =>
+	Arr.some(
+		Rec.values(needs),
+		(need) => Predicate.hasProperty(need, "template") && need.template instanceof DatabaseTemplate
 	)
 
 /** What collection dropped on one member, by name. */
@@ -231,7 +233,7 @@ export const collectMemberBy =
  * Collection, on every member of the cluster that runs (PgCluster running; a member stopped holds nothing, its data in
  * memory gone with its stop): the clones of workers that have ended (a crashed worker's included) and the templates no
  * existing checkout claims (templatesCollected), which `toolchain-test` runs before and after a run whose properties
- * declare a template (runner/run.ts collected). It brings up no member.
+ * declare a template (runner/run.ts collectedAround, declaresTemplate). It brings up no member.
  */
 export const collect: Effect.Effect<
 	ReadonlyArray<Collected>,
