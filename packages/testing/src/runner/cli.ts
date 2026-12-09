@@ -101,8 +101,8 @@ const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding)
 /**
  * One runner's run, the runner at `at` (the package's own, or a nested one, runnersAt): every property `selected`
  * names, each answered from the verdict cache where its key holds a pass (affected.ts runKeyingAt: its joint closure,
- * the toolchain, its workers' environment, its PostgreSQL where it declares a database template, and its seeds, each
- * its key's unless TEST_SEED names one for all), every other's search run (runPackage) and its verdict kept under its
+ * the toolchain, its workers' environment and its seeds, each its key's unless TEST_SEED names one for all, and a trace
+ * of the pass that reads alike now: every file and PostgreSQL its workers read at run time), every other's search run (runPackage) and its verdict kept under its
  * key, a pass only where no worker that ran it had observed past its key (runner/observe.ts); then the run's JSON
  * record, every failure and the run's usage, and each property said cached or run; 1 when any search failed, or when
  * the run went past either part of its test.config.ts's budget (RunBudget), a line for each part it went past saying

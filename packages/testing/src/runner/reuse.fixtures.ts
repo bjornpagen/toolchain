@@ -432,15 +432,17 @@ const filesOf = (property: ConsumerProperty) =>
 	}))
 
 /**
- * How a run went, as the check compares it: whether it passed, how many properties it answered cached and ran, and
- * what the case's cluster left in the account's states home (pg/settle.fixtures.ts accountStatesOf) once both runs
- * ended: none, since every settle of a family keeps its state in the family's own states home, the case's.
+ * How a run went, as the check compares it: whether it passed, how many properties it answered cached and ran, what
+ * the case's cluster left in the account's states home (pg/settle.fixtures.ts accountStatesOf) once both runs ended
+ * (none, since every settle of a family keeps its state in the family's own states home, the case's), and the exit code
+ * of `toolchain-test verified` against the empty tree just before it ran (verifiedIn).
  */
 export type Reused = Readonly<{
 	passed: boolean
 	cached: number
 	ran: number
 	left: ReadonlyArray<string>
+	verified: number
 }>
 
 /** The summary line a run ends on: `<n> properties: <c> cached, <r> run (...)`. */
@@ -499,10 +501,25 @@ const runIn = (directory: string, env: Readonly<Record<string, string>>) =>
 		}))
 	)
 
+/** The empty tree, which every git repository names: a landing weighed against it changed every file it holds. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+/**
+ * `toolchain-test verified` against the empty tree in the consumer at `directory` (unitIn), so the landing touches its
+ * one property, whatever changed: its exit code, 0 exactly when a pass stands for the property at what lands, the pass a
+ * run would answer it with.
+ */
+const verifiedIn = (directory: string, env: Readonly<Record<string, string>>) =>
+	Effect.map(
+		unitIn(directory, env, "runner/cli-entry.ts", ["verified", EMPTY_TREE]),
+		([exitCode]) => exitCode
+	)
+
 /**
  * Writes the consumer for `change` into `directory` from the checkout whose testing package is at `library`
- * (Checkout.dir, so a kill's mutant is in it), runs `toolchain-test run` there, makes the change, and runs it again;
- * gives how the second run went.
+ * (Checkout.dir, so a kill's mutant is in it), runs `toolchain-test run` there, makes the change, asks
+ * `toolchain-test verified` whether the property lands verified (verifiedIn), and runs it again; gives how the second
+ * run went.
  */
 export const reusedOf = (directory: string, library: string, change: Change) =>
 	Effect.scoped(
@@ -522,9 +539,10 @@ export const reusedOf = (directory: string, library: string, change: Change) =>
 			yield* runIn(first, { ...homes, ...FIRST })
 			const second = made.checkout === "same" ? first : yield* checkoutAt(`${directory}/another`)
 			yield* Effect.forEach(made.between, (write) => written(second, write), { discard: true })
+			const verified = yield* verifiedIn(second, { ...homes, ...made.second })
 			const outcome = yield* runIn(second, { ...homes, ...made.second })
 			const leftThere = yield* left
-			return Option.map(outcome, (run): Reused => ({ ...run, left: leftThere }))
+			return Option.map(outcome, (run): Reused => ({ ...run, left: leftThere, verified }))
 		})
 	)
 
@@ -556,11 +574,22 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 	"nothing, its child reads its member's socket directory": true
 }
 
-/** How the second run must go: it passes, and answers its property from the cache or runs it (ANSWERED). */
+/**
+ * Whether `toolchain-test verified` lets the property land before the second run, by the specification: exactly when
+ * the pass the second run would answer it with stands (ANSWERED), its trace read with its record, under the seed its
+ * key derives, since the gate weighs a landing's own stream and never TEST_SEED's.
+ */
+const VERIFIED: Readonly<Record<Change, boolean>> = { ...ANSWERED, TEST_SEED: true }
+
+/**
+ * How the second run must go: it passes, and answers its property from the cache or runs it (ANSWERED); and the gate
+ * before it lets the property land or refuses it (VERIFIED).
+ */
 export const expectedOf = (change: Change): Option.Option<Reused> =>
 	Option.some({
 		passed: true,
 		cached: ANSWERED[change] ? 1 : 0,
 		ran: ANSWERED[change] ? 0 : 1,
-		left: []
+		left: [],
+		verified: VERIFIED[change] ? 0 : 1
 	})

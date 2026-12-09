@@ -10,7 +10,10 @@
  * cluster of the consumer's own, whose build reads a file, is answered cached while the file stands and runs again once
  * it changed, its connections to its own member keyed by the PostgreSQL serving it, and its family's state kept in the
  * case's own states home, none of it in the account's; and one that does so and starts a Node child that reads its
- * member's socket directory, which the member holds (the substrate's state, no key's), is answered cached. Each case
+ * member's socket directory, which the member holds (the substrate's state, no key's), is answered cached. Before
+ * each second run, `toolchain-test verified` lets the property land exactly when that run would answer it from the
+ * cache (under its key's own seed, never TEST_SEED's): the gate reads a pass with its trace, so a pass whose fixture,
+ * child's read, link or template's build file changed lands nothing. Each case
  * writes the consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it) and runs the runner's
  * own entry in a child process, on one worker. Oracle: the specification, stated per case (reuse.fixtures.ts
  * expectedOf).
@@ -37,10 +40,16 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a run answers a property from the cache exactly when nothing its key or its trace holds changed and it observed nothing past both; a variable no worker is given never reaches one"
+		name: "a run answers a property from the cache exactly when nothing its key or its trace holds changed and it observed nothing past both, and the gate lets it land exactly then; a variable no worker is given never reaches one"
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: "\tstands: standsAt(weighing, lookup, one)\n",
+			replacement: "\tstands: weighing.cache.passed(one.key)\n",
+			why: "The gate reads a pass's record without its trace, so a property whose fixture, child's read, link or template's build file changed since its pass lands with no verdict at what lands, as grizzle's database properties would through a PostgreSQL upgrade; the property fails."
+		},
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original: "\t\t\t\t\t\t([worker, upTo]): WorkerReads => ({ reads: worker.traces, upTo })\n",

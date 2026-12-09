@@ -69,9 +69,12 @@ import type { Standing } from "#traces.ts"
  *
  * A property's key (cache.ts VerdictKey) is its identity; the joint closure (closure.ts) of its module, the package's
  * test.config.ts, its pg.config.ts where it has one, and the runner's own entry modules (the CLI and the worker), each
- * hashed under the config's conditions and this Node's version; the run's grounds (grounds.ts: the toolchain's digest,
- * its workers' environment's, and the PostgreSQL's for a property that declares a database template); and its seeds, a
- * search's rotating stream seeded by the rest of its key unless TEST_SEED names a seed (Seeding). The runner that runs
+ * hashed under the config's conditions and this Node's version; the run's grounds (grounds.ts KeyGrounds: the
+ * toolchain's digest and its workers' environment's); and its seeds, a search's rotating stream seeded by the rest of
+ * its key unless TEST_SEED names a seed (Seeding). What a property reads at run time that nothing imports (a fixture, a
+ * prelude, a catalog, a child's reads, and the PostgreSQL that serves it, its installation and its cluster's
+ * configuration) lies in no key but in its pass's trace (runner/traces.ts), which every reader of a pass weighs with its
+ * record (standsAt): a pass whose trace no longer reads alike answers for nothing. The runner that runs
  * must be the repository's own or installed in it (runnerRootsIn): another checkout's runner keys nothing. A verdict
  * under an edit joins the closure of the edited file (editKeyOf), and an edit that loads a module its file does not
  * keys nothing (cache.ts editOf). Verdicts live in `${XDG_CACHE_HOME:-~/.cache}/toolchain-test/<repository
@@ -93,8 +96,9 @@ export type Seeding = Readonly<{ kind: "given"; seed: number }> | Readonly<{ kin
 
 /**
  * The seed a key's rest derives: the first 32 bits of the SHA-256 of its record with its seeds unnamed, so a property
- * whose closure, toolchain, environment or PostgreSQL moved draws a new rotating stream, and one whose key stands draws
- * the same.
+ * whose closure, toolchain or environment moved draws a new rotating stream, and one whose key stands draws the same.
+ * What lies only in a pass's trace (a fixture, the PostgreSQL that serves it) moves no seed: a pass whose trace no
+ * longer reads alike runs again at the same stream.
  */
 const derivedSeedOf = (unseeded: VerdictKey) =>
 	Effect.gen(function* () {
@@ -231,33 +235,47 @@ type Weighed = Readonly<{
 }>
 
 /**
- * A property as a landing touches it: the files of its closure, whether its closure holds an installed package (whose
- * lockfile entry it reads), and whether its verdict key holds a pass.
+ * A property as a landing may touch it: the files of its closure, and whether its closure holds an installed package
+ * (whose lockfile entry it reads).
  */
-export type Touched = Readonly<{
+export type Footprint = Readonly<{
 	id: PropertyId
 	files: ReadonlyArray<string>
 	packages: boolean
-	passed: boolean
 }>
 
 /**
  * Whether a landing whose changed files are `changed` touches a property: a file of its closure is among them (or
  * below a changed submodule's gitlink), or the lockfile is, where its closure holds a package.
  */
-export const touchedBy = (changed: ReadonlySet<string>, one: Touched): boolean =>
+export const touchedBy = (changed: ReadonlySet<string>, one: Footprint): boolean =>
 	Arr.some(one.files, (file) => isChanged(changed, file)) ||
 	(one.packages && changed.has("pnpm-lock.yaml"))
 
+/** What a landing does to a package's properties: those it touches, and of those, those it carries unverified. */
+export type Landing<A extends Footprint> = Readonly<{
+	touched: ReadonlyArray<A>
+	unverified: ReadonlyArray<A>
+}>
+
 /**
- * The properties a landing touched that carry no green verdict at the closure it lands (`verified`'s refusals): each
- * one `touchedBy` the landing whose key holds no pass.
+ * What a landing whose changed files are `changed` does to `properties` (Landing): the ones it touches (touchedBy), and
+ * of those the ones it carries with no green verdict at what it lands (`verified`'s refusals), each one no pass stands
+ * for (`stands`, standsAt: its key holds none, or the trace of the one it holds no longer reads alike). Only a touched
+ * property is asked, so no record or trace of one the landing leaves is read.
  */
-export const unverifiedOf = (
+export const landingOf = <A extends Footprint, E, R>(
 	changed: ReadonlySet<string>,
-	properties: ReadonlyArray<Touched>
-): ReadonlyArray<PropertyId> =>
-	Arr.flatMap(properties, (one) => (touchedBy(changed, one) && !one.passed ? [one.id] : []))
+	properties: ReadonlyArray<A>,
+	stands: (one: A) => Effect.Effect<boolean, E, R>
+): Effect.Effect<Landing<A>, E, R> =>
+	Effect.gen(function* () {
+		const touched = Arr.filter(properties, (one) => touchedBy(changed, one))
+		const unverified = yield* Effect.filter(touched, (one) =>
+			Effect.map(stands(one), (passed) => !passed)
+		)
+		return { touched, unverified }
+	})
 
 /** Where a package stands: its root, and the repository it lies in, none when it lies in no git repository. */
 type Grounds = Readonly<{ packageRoot: string; repository: Option.Option<string> }>
@@ -575,6 +593,35 @@ const weighingOf = (
 		} satisfies Weighing
 	})
 
+/** A lookup of the cache's traces (runner/traces.ts), which weighs each read it is asked of once. */
+type TraceLookup = ReturnType<typeof traceLookupOf>
+
+/**
+ * Whether a pass stands for `one` at its key in `weighing`'s cache: the key holds a pass, and a trace of that pass reads
+ * alike now (runner/traces.ts traceStands, weighed through `lookup`, so a read many traces hold is weighed once a
+ * command). The one reading of a pass every reader of one makes, so none reads a pass without its trace: PostgreSQL's
+ * installation, a fixture, a prelude, a catalog and a child's reads lie in no key (grounds.ts KeyGrounds) but only in
+ * the trace. A record the cache refuses as corrupt is said, and no pass stands for it.
+ */
+const standsAt = (weighing: Weighing, lookup: TraceLookup, one: Weighed) =>
+	weighing.cache.passed(one.key).pipe(
+		Effect.flatMap((passed) =>
+			passed
+				? Effect.flatMap(verdictFileOf(weighing.verdicts, one.key), (placed) =>
+						traceStands(lookup, placed.file)
+					).pipe(Effect.provideService(Digest.Digest, weighing.digest))
+				: Effect.succeed(false)
+		),
+		Effect.catchTag("VerdictCorrupt", (corrupt) =>
+			Effect.as(
+				Console.error(
+					`${corrupt.path} is no record of its key; no pass stands for ${one.found.id}`
+				),
+				false
+			)
+		)
+	)
+
 /**
  * How `toolchain-test load` keys the test modules `modules` of the package at `root` (runner/loads.ts): each module's
  * load key, its joint closure (modulesWeighedOf), in the repository's load cache (`<repository key>/loads`); or, where
@@ -789,12 +836,15 @@ export const verdictsAt = (
 		return { kills: killVerdictsOf(weighing), edits: editVerdictsOf(weighing) }
 	})
 
-/** A weighed property as a landing touches it, its key holding a pass or not. */
-const touchedOf = (one: Weighed, passed: boolean): Touched => ({
-	id: one.found.id,
+/**
+ * A weighed property as a landing may touch it (Footprint), named `id`, and whether a pass stands for it at its key
+ * (standsAt, through `lookup`), asked only of one the landing touches (landingOf).
+ */
+const footprintOf = (weighing: Weighing, lookup: TraceLookup, one: Weighed, id: PropertyId) => ({
+	id,
 	files: one.closure.files,
 	packages: Arr.isReadonlyArrayNonEmpty(one.closure.packages),
-	passed
+	stands: standsAt(weighing, lookup, one)
 })
 
 /**
@@ -1056,22 +1106,7 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 		const began = yield* runBegan(weighed.verdicts)
 		const lookup = traceLookupOf(weighed.repository, weighed.verdicts)
 		const answered = yield* Effect.forEach(weighed.weighed, (one) =>
-			weighed.cache.passed(one.key).pipe(
-				Effect.flatMap((passed) =>
-					passed
-						? Effect.flatMap(verdictFileOf(weighed.verdicts, one.key), (placed) =>
-								traceStands(lookup, placed.file)
-							).pipe(Effect.provideService(Digest.Digest, weighed.digest))
-						: Effect.succeed(false)
-				),
-				Effect.map((passed) => ({ one, passed })),
-				Effect.catchTag("VerdictCorrupt", (corrupt) =>
-					Effect.as(
-						Console.error(`${corrupt.path} is no record of its key; ${one.found.id} runs`),
-						{ one, passed: false }
-					)
-				)
-			)
+			Effect.map(standsAt(weighed, lookup, one), (passed) => ({ one, passed }))
 		)
 		const due = Arr.filterMap(answered, ({ one, passed }) =>
 			passed ? Result.failVoid : Result.succeed(one)
@@ -1104,11 +1139,13 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
  * `verified <ref>` in the package at `root`, the push gate of a repository whose gate runs no property itself (grizzle's,
  * whose database properties run only in the machine's one database job): every property of the package's runner and of
  * every runner nested in it (load.ts runnersAt, a nested one's named from the package's root) the landing touched since
- * `<ref>` (touchedBy: a file of its closure, or the lockfile its closure reads) must carry a
- * green verdict at the closure it lands, a pass its verdict key holds, which `toolchain-test run` records
- * wherever the repository's clones run it (the cache is the repository's, cache.ts). It runs nothing: 1, naming each, when
- * a touched property carries none, so a landing never carries a property that did not run at its closure, as
- * grizzle's write/instants did from c79ffa503 on, its clock query a syntax error no run had read.
+ * `<ref>` (touchedBy: a file of its closure, or the lockfile its closure reads) must carry a green verdict at what it
+ * lands: a pass its verdict key holds whose trace reads alike now (standsAt: every file, directory, link and PostgreSQL
+ * its workers read at run time, which no key holds), the pass `toolchain-test run` would answer it with, which a run
+ * records wherever the repository's clones run it (the cache is the repository's, cache.ts). Only a touched property's
+ * pass is read, through one trace lookup for every runner. It runs nothing: 1, naming each touched property no pass
+ * stands for, so a landing never carries a property that did not run at what it lands, as grizzle's write/instants did
+ * from c79ffa503 on, its clock query a syntax error no run had read.
  */
 export const verified = (root: string, args: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -1130,41 +1167,37 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 				`${ref} names no commit or tree`
 			)
 			const changed = yield* changedSince(repository, base)
-			const nested = yield* runnersAt(grounds.packageRoot)
-			const properties = yield* Effect.forEach(["", ...nested], (runner) =>
-				Effect.gen(function* () {
-					const runnerRoot =
-						runner === "" ? grounds.packageRoot : `${grounds.packageRoot}/${runner}`
-					const { config, discovered } = yield* loadPackage(runnerRoot, [])
-					const weighing = yield* weighingOf(runnerRoot, repository, config, discovered, [], {
-						kind: "derived"
-					})
-					return yield* Effect.forEach(weighing.weighed, (one) =>
-						Effect.map(
-							weighing.cache
-								.passed(one.key)
-								.pipe(Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false))),
-							(passed) => {
-								const touched = touchedOf(one, passed)
-								return runner === ""
-									? touched
-									: { ...touched, id: PropertyId(`${runner}/${touched.id}`) }
-							}
-						)
+			const weighingAt = (runnerRoot: string) =>
+				Effect.flatMap(loadPackage(runnerRoot, []), ({ config, discovered }) =>
+					weighingOf(runnerRoot, repository, config, discovered, [], { kind: "derived" })
+				)
+			const own = yield* weighingAt(grounds.packageRoot)
+			const runners = yield* runnersAt(grounds.packageRoot)
+			const nested = yield* Effect.forEach(runners, (runner) =>
+				Effect.map(weighingAt(`${grounds.packageRoot}/${runner}`), (weighing) => ({
+					runner,
+					weighing
+				}))
+			)
+			const lookup = traceLookupOf(repository, own.verdicts)
+			const properties = [
+				...Arr.map(own.weighed, (one) => footprintOf(own, lookup, one, one.found.id)),
+				...Arr.flatMap(nested, ({ runner, weighing }) =>
+					Arr.map(weighing.weighed, (one) =>
+						footprintOf(weighing, lookup, one, PropertyId(`${runner}/${one.found.id}`))
 					)
-				})
-			).pipe(Effect.map(Arr.flatten))
-			const touched = Arr.filter(properties, (one) => touchedBy(changed, one))
-			const unverified = unverifiedOf(changed, properties)
+				)
+			]
+			const { touched, unverified } = yield* landingOf(changed, properties, (one) => one.stands)
 			yield* Console.log(
 				Arr.join(
 					[
 						...Arr.map(
 							unverified,
-							(id) =>
-								`${id}: UNVERIFIED: the landing touches it and no green verdict stands at its closure`
+							(one) =>
+								`${one.id}: UNVERIFIED: the landing touches it and no pass stands for it at what it lands (none at its key, or one whose trace no longer reads alike)`
 						),
-						`${String(touched.length)} of ${String(properties.length)} properties touched since ${ref}: ${String(touched.length - unverified.length)} carry a green verdict at the closure they land, ${String(unverified.length)} do not${Arr.isReadonlyArrayNonEmpty(unverified) ? `; run them first: toolchain-test run, a database property in the machine's database job` : ""}`
+						`${String(touched.length)} of ${String(properties.length)} properties touched since ${ref}: ${String(touched.length - unverified.length)} carry a green verdict at what they land, ${String(unverified.length)} do not${Arr.isReadonlyArrayNonEmpty(unverified) ? `; run them first: toolchain-test run, a database property in the machine's database job` : ""}`
 					],
 					"\n"
 				)
