@@ -5,9 +5,10 @@ import {
 	type Width,
 	widthOf
 } from "@bjornpagen/testing/workers"
-import { Array as Arr, Config, Effect, Option, Schema, Stream } from "effect"
+import { Array as Arr, Config, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
+import { Repository } from "#shared/repository.ts"
 
 /**
  * How many threads each tool of the gate takes (GATETHREADS, 2026-11-20): its task's share of the machine, testing's
@@ -51,16 +52,22 @@ const DryRun = Schema.fromJsonString(
 )
 
 /**
- * The tasks `turbo <args>` runs, as its dry run plans them (`--dry=json` among the arguments before any `--`, which the
- * tasks are passed; a task whose package has no such script runs nothing and is none of them).
+ * A `turbo run` as toolchain-turbo is given it, parsed once (turbo.ts): `run` and turbo's own arguments, at least one
+ * task or flag beside it, none of them a flag that states what the wrapper decides (its width, its directory); and
+ * the arguments turbo passes its tasks, `--` and what follows it, none where it is given none.
  */
-const tasksOfRun = (args: ReadonlyArray<string>) =>
+export type TurboRun = Readonly<{
+	own: readonly ["run", string, ...Array<string>]
+	passed: ReadonlyArray<string>
+}>
+
+/** The tasks a run runs, as its dry run plans them (a task whose package has no such script runs nothing and is none
+ * of them). */
+const tasksOfRun = (run: TurboRun) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-		const passed = Arr.findFirstIndex(args, (arg) => arg === "--")
-		const own = Option.match(passed, { onNone: () => args, onSome: (at) => Arr.take(args, at) })
 		const planned = yield* spawner
-			.string(ChildProcess.make("turbo", [...own, "--dry=json"], { stderr: "ignore" }))
+			.string(ChildProcess.make("turbo", [...run.own, "--dry=json"], { stderr: "ignore" }))
 			.pipe(Effect.mapError(failureFrom("turbo's dry run could not be run")))
 		const plan = yield* Schema.decodeEffect(DryRun)(planned).pipe(
 			Effect.mapError(failureFrom("turbo's dry run reported no tasks this reads"))
@@ -69,34 +76,74 @@ const tasksOfRun = (args: ReadonlyArray<string>) =>
 	})
 
 /**
- * The tasks `turbo <args>` executes at once (toolchain-turbo): the fewer of its width (the TURBO_CONCURRENCY it is
- * started under, else turbo's configured concurrency in this directory) and the tasks the run has, one at least, so a
- * run of a few tasks at a wide concurrency hands each tool a share of the machine its tasks can use, and a run of many
- * never holds more than the machine.
+ * The tasks a run executes at once (toolchain-turbo): the fewer of its width (the TURBO_CONCURRENCY it is started
+ * under, else turbo's configured concurrency in this directory) and the tasks the run has, one at least, so a run of a
+ * few tasks at a wide concurrency hands each tool a share of the machine its tasks can use, and a run of many never
+ * holds more than the machine.
  */
-export const runWidth = (args: ReadonlyArray<string>) =>
+export const runWidth = (run: TurboRun) =>
 	Effect.gen(function* () {
 		const told = yield* Config.option(Config.String("TURBO_CONCURRENCY"))
 		const width = yield* Option.match(told, {
 			onSome: tasksAtOnce,
 			onNone: () => Effect.flatMap(turboConcurrency, tasksAtOnce)
 		})
-		const tasks = yield* tasksOfRun(args)
+		const tasks = yield* tasksOfRun(run)
 		return widthOf(Math.min(width, tasks))
 	})
 
+/** The variables a tool is started with beside its threads, read once before it starts. */
+type Environment = Effect.Effect<
+	Readonly<Record<string, string>>,
+	DevtoolFailure,
+	FileSystem.FileSystem | Repository
+>
+
 /**
- * A tool of the gate as its wrapper runs it: the program and the arguments that name the tool, and the arguments that
- * hand it a count of threads, which go before the caller's, none for a tool whose pool reads no flag; every tool is
- * handed the count as RAYON_NUM_THREADS too, the variable each one's thread pool reads when no flag sizes it (tsrs's,
- * which reads no flag; oxlint's `tsrs-lint`, the child its type-aware rules run in; the pools of fallow's that its flag
- * leaves to Rayon).
+ * A tool of the gate as its wrapper runs it: the program and the arguments that name the tool, the arguments that
+ * hand it a count of threads, which go before the caller's, none for a tool whose pool reads no flag, and the
+ * variables it is started with; every tool is handed the count as RAYON_NUM_THREADS too, the variable each one's
+ * thread pool reads when no flag sizes it (tsrs's, which reads no flag; oxlint's `tsrs-lint`, the child its type-aware
+ * rules run in; the pools of fallow's that its flag leaves to Rayon).
  */
 export type Tool = Readonly<{
 	program: string
 	leading: ReadonlyArray<string>
+	environment: Environment
 	threadArguments: (threads: number) => ReadonlyArray<string>
 }>
+
+/** The variables of a tool started with none but its threads. */
+const NO_VARIABLES: Environment = Effect.succeed({})
+
+/**
+ * The variable oxlint takes its type-aware linter from, ahead of any search: a file, or a directory holding one
+ * (oxlint 1.94.0, crates/oxc_linter/src/tsgolint.rs). Without it oxlint takes the nearest node_modules/.bin above its
+ * working directory that holds `tsrs-lint` or `tsgolint`, then the PATH's, so a package of its own listing
+ * oxlint-tsgolint, a `tsgolint` on the PATH, or the variable left in a caller's environment chose the linter, and the
+ * checker it reads, for every file it lints.
+ */
+const LINTER_VARIABLE = "OXLINT_TSGOLINT_PATH"
+
+/**
+ * oxlint's type-aware linter, named to it (LINTER_VARIABLE): the `tsrs-lint` of the tsrs package the repository's root
+ * lists, tsrs's port of the TypeScript the typecheck reads, whatever directory oxlint runs in and whatever its
+ * caller's environment names; a repository whose root holds none fails before oxlint starts.
+ */
+const typeAwareLinter: Environment = Effect.gen(function* () {
+	const fs = yield* FileSystem.FileSystem
+	const { root } = yield* Repository
+	const linter = `${root}/node_modules/.bin/tsrs-lint`
+	const present = yield* fs
+		.exists(linter)
+		.pipe(Effect.mapError(failureFrom(`${linter} could not be read`)))
+	if (!present) {
+		return yield* DevtoolFailure.make({
+			detail: `${linter} is missing: oxlint's type-aware rules run in the tsrs-lint of the tsrs package the repository's root lists. List tsrs in the root's package.json and install.`
+		})
+	}
+	return { [LINTER_VARIABLE]: linter }
+})
 
 /**
  * The one type checker tsrs checks a program with (`--checkers 1`, TypeScript's own option): a checker is no thread
@@ -117,23 +164,31 @@ const ONE_CHECKER = ["--checkers", "1"] as const
  * The gate's tools, each as its wrapper runs it: toolchain-oxlint's oxlint (`--threads`), toolchain-oxfmt's oxfmt
  * (`--threads`), toolchain-fallow's fallow (`--threads`, its parser's), and toolchain-typecheck's tsrs, Effect-patched
  * by @effect/tsgo (`effect-tsgo tsrs`), whose Rayon pool RAYON_NUM_THREADS sizes and which checks its program with one
- * type checker (ONE_CHECKER).
+ * type checker (ONE_CHECKER); oxlint is started naming its type-aware linter (typeAwareLinter).
  */
 export const TOOLS = {
 	oxlint: {
 		program: "oxlint",
 		leading: [],
+		environment: typeAwareLinter,
 		threadArguments: (threads) => [`--threads=${threads}`]
 	},
-	oxfmt: { program: "oxfmt", leading: [], threadArguments: (threads) => [`--threads=${threads}`] },
+	oxfmt: {
+		program: "oxfmt",
+		leading: [],
+		environment: NO_VARIABLES,
+		threadArguments: (threads) => [`--threads=${threads}`]
+	},
 	fallow: {
 		program: "fallow",
 		leading: [],
+		environment: NO_VARIABLES,
 		threadArguments: (threads) => ["--threads", `${threads}`]
 	},
 	tsrs: {
 		program: "effect-tsgo",
 		leading: ["tsrs", ...ONE_CHECKER],
+		environment: NO_VARIABLES,
 		threadArguments: () => []
 	}
 } as const satisfies Readonly<Record<string, Tool>>
@@ -143,13 +198,14 @@ type Output = "inherit" | "pipe"
 
 /**
  * The command that runs `tool` with `args` in `cwd` (this process's own working directory when none), handed
- * `threads`, by its flag and as RAYON_NUM_THREADS, its output `output`.
+ * `threads`, by its flag and as RAYON_NUM_THREADS, and its `variables` (its environment's, read), its output `output`.
  */
 const toolCommand = (
 	tool: Tool,
 	args: ReadonlyArray<string>,
 	cwd: Option.Option<string>,
 	threads: Width,
+	variables: Readonly<Record<string, string>>,
 	output: Output
 ) =>
 	ChildProcess.make(tool.program, [...tool.leading, ...tool.threadArguments(threads), ...args], {
@@ -157,7 +213,7 @@ const toolCommand = (
 			onNone: () => ({}),
 			onSome: (directory) => ({ cwd: directory })
 		}),
-		env: { RAYON_NUM_THREADS: `${threads}` },
+		env: { ...variables, RAYON_NUM_THREADS: `${threads}` },
 		extendEnv: true,
 		stdin: output === "inherit" ? "inherit" : "ignore",
 		stdout: output,
@@ -165,15 +221,16 @@ const toolCommand = (
 	})
 
 /**
- * `tool` run with `args` in `cwd` (this process's own working directory when none) and handed the threads of this task,
- * its share of its run's CPU allowance (testing's processors: the allowance over the tasks its turbo run executes at
- * once), its output this process's, its exit status the answer.
+ * `tool` run with `args` in `cwd` (this process's own working directory when none), started with its variables, and
+ * handed the threads of this task, its share of its run's CPU allowance (testing's processors: the allowance over the
+ * tasks its turbo run executes at once), its output this process's, its exit status the answer.
  */
 export const toolRun = (tool: Tool, args: ReadonlyArray<string>, cwd: Option.Option<string>) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const variables = yield* tool.environment
 		return yield* spawner
-			.exitCode(toolCommand(tool, args, cwd, processors, "inherit"))
+			.exitCode(toolCommand(tool, args, cwd, processors, variables, "inherit"))
 			.pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
 	})
 
@@ -181,15 +238,18 @@ export const toolRun = (tool: Tool, args: ReadonlyArray<string>, cwd: Option.Opt
 type ToolOutput = Readonly<{ status: number; stdout: string; stderr: string }>
 
 /**
- * `tool` run with `args` in this process's working directory beside others of one task, handed `threads`, its part of
- * the task's share, its output kept for its caller to print whole, so the outputs of runs side by side never
- * interleave.
+ * `tool` run with `args` in this process's working directory beside others of one task, started with its variables,
+ * handed `threads`, its part of the task's share, its output kept for its caller to print whole, so the outputs of runs
+ * side by side never interleave.
  */
 export const toolOutput = (tool: Tool, args: ReadonlyArray<string>, threads: Width) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-			const handle = yield* spawner.spawn(toolCommand(tool, args, Option.none(), threads, "pipe"))
+			const variables = yield* tool.environment
+			const handle = yield* spawner.spawn(
+				toolCommand(tool, args, Option.none(), threads, variables, "pipe")
+			)
 			const [stdout, stderr, status] = yield* Effect.all(
 				[
 					handle.stdout.pipe(Stream.decodeText, Stream.mkString),

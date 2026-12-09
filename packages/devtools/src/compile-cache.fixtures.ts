@@ -1,5 +1,7 @@
-import { Array as Arr, Effect, FileSystem } from "effect"
+import { element, finite } from "@bjornpagen/testing/gen"
+import { Array as Arr, Effect, FileSystem, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { repositoryAt } from "#turbo.fixtures.ts"
 
 /**
  * What the compile-cache property (compile-cache.test.ts) runs: toolchain-turbo from the checkout, turbo a stub on the
@@ -27,32 +29,64 @@ const stubTurbo = Arr.join(
 	"\n"
 )
 
+/** The directories a run starts in: its repository's root, or a package's directory under it. */
+const STARTS = ["root", "package"] as const
+
 /**
- * Runs `toolchain-turbo run task` from the dev tools' directory in the checkout, `packageRoot` (Checkout.dir, so a
- * mutant of the dev tools is what the case runs), with only PATH (turbo the stub, in `directory`), HOME, TMPDIR and
- * XDG_CACHE_HOME in its environment, the last two under `directory`, and, when `inherited`, a NODE_COMPILE_CACHE under
- * that TMPDIR, as a caller's own may name; and reads the directory the task's compile cache took, beside the two it may
- * lie under.
+ * A case: whether the run's caller names a compile cache of its own (a NODE_COMPILE_CACHE under its TMPDIR), and the
+ * directory of the repository the run starts in.
  */
-export const compileCacheOf = (packageRoot: string, directory: string, inherited: boolean) =>
+export type Cached = Readonly<{ inherited: boolean; start: (typeof STARTS)[number] }>
+
+/** Every case: a caller naming a compile cache and one naming none, each from the root and from a package. */
+export const cachings = finite((source): Cached => ({
+	inherited: source.draw(element([false, true] as const)),
+	start: source.draw(element(STARTS))
+}))
+
+/**
+ * The directory of `root`'s compile cache in toolchain-test's store under `cacheHome`, as testing's
+ * runner/compile-cache.ts states it (compileCacheIn): `<store>/<d0d1>/<d2d3>/<d>`, `d` the SHA-256 of the root's path
+ * in hex, the store `toolchain-test/compile-v2` in the cache home.
+ */
+export const rootsCacheIn = (cacheHome: string, root: string): string => {
+	const digest = process
+		.getBuiltinModule("node:crypto")
+		.createHash("sha256")
+		.update(root)
+		.digest("hex")
+	return `${cacheHome}/toolchain-test/compile-v2/${Str.slice(0, 2)(digest)}/${Str.slice(2, 4)(digest)}/${digest}`
+}
+
+/**
+ * Runs `toolchain-turbo run task` of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev
+ * tools is what the case runs), in a repository of one package under `directory` (turbo.fixtures.ts repositoryAt),
+ * from its root or from its package as the case starts, with only PATH (turbo the stub, in `directory`),
+ * HOME, TMPDIR and XDG_CACHE_HOME in its environment, the last two under `directory`, and, when the case's caller names
+ * one, a NODE_COMPILE_CACHE under that TMPDIR; and reads the directory the task's compile cache took, beside the
+ * repository's root and the two directories it may lie under.
+ */
+export const compileCacheOf = (packageRoot: string, directory: string, cached: Cached) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 		const tmp = `${directory}/tmp`
 		const cache = `${directory}/cache`
 		yield* fs.makeDirectory(tmp, { recursive: true })
+		const root = yield* repositoryAt(`${directory}/repo`)
 		yield* fs.writeFileString(`${directory}/turbo`, stubTurbo)
 		yield* fs.chmod(`${directory}/turbo`, 0o755)
 		const seen = `${directory}/seen.txt`
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, "run", "task"], {
+				cwd: cached.start === "root" ? root : `${root}/packages/a`,
 				env: {
 					PATH: `${directory}:/usr/bin:/bin`,
 					HOME: directory,
 					TMPDIR: tmp,
 					XDG_CACHE_HOME: cache,
 					[SEEN]: seen,
-					...(inherited ? { NODE_COMPILE_CACHE: `${tmp}/node-compile-cache` } : {})
+					...(cached.inherited ? { NODE_COMPILE_CACHE: `${tmp}/node-compile-cache` } : {})
 				},
 				extendEnv: false,
 				stdin: "ignore",
@@ -60,5 +94,5 @@ export const compileCacheOf = (packageRoot: string, directory: string, inherited
 				stderr: "inherit"
 			})
 		)
-		return { status: Number(status), took: yield* fs.readFileString(seen), tmp, cache }
+		return { status: Number(status), took: yield* fs.readFileString(seen), root, tmp, cache }
 	})

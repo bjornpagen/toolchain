@@ -50,6 +50,8 @@ export default defineRunner({
 		"src/land.test.ts",
 		"src/threads.test.ts",
 		"src/compile-cache.test.ts",
+		"src/turbo.test.ts",
+		"src/tool-oxlint.test.ts",
 		"src/typecheck.test.ts",
 		"src/preset.test.ts",
 		"src/preset-types.test.ts",

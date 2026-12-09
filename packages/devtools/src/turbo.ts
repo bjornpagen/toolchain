@@ -2,14 +2,15 @@
 
 import { compileCacheOf } from "@bjornpagen/testing/compile-cache"
 import { processors, runAllowanceVariable } from "@bjornpagen/testing/workers"
-import { Effect, Schema, Stdio } from "effect"
+import { Array as Arr, Effect, Option, Record, Schema, Stdio, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { failureFrom } from "#shared/devtool.ts"
+import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
+import { Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
-import { runWidth } from "#shared/threads.ts"
+import { runWidth, type TurboRun } from "#shared/threads.ts"
 
 /**
- * toolchain-turbo: `turbo run` with every argument it is given, at the width it executes at (shared/threads.ts
+ * toolchain-turbo: `turbo run` with the arguments it is given, at the width it executes at (shared/threads.ts
  * runWidth: the fewer of turbo's concurrency and the tasks its dry run plans), which it sets as TURBO_CONCURRENCY, and
  * its own CPU allowance, which it sets as TURBO_TOOLCHAIN_CPU_ALLOWANCE (testing's runAllowanceVariable): turbo runs at
  * the width and passes both to every task, which takes the allowance over the width as its share (testing's processors),
@@ -22,26 +23,75 @@ import { runWidth } from "#shared/threads.ts"
  * that enables Node's compile cache naming no directory (vite's, rolldown's, jiti's and alchemy's commands) keeps it
  * there, where Node would keep it under os.tmpdir(), a tmpfs of bounded inodes on a machine like cassowary (main,
  * 2026-11-20: /tmp at 1,048,460 of its 1,048,576 inodes, 435,000 of them node-compile-cache entries, every lane's shell
- * failing with ENOSPC). A repository's scripts run their turbo through it. It answers turbo's exit status.
+ * failing with ENOSPC); the root is the repository's (shared/repository.ts), from whichever of its directories the run
+ * starts in, so a run from a package's directory and one from the root keep one cache, where a run keyed the cache to
+ * its working directory, one per directory it started in. A repository's scripts run their turbo through it. Its
+ * arguments are parsed once, before anything runs (turboRunOf): the width and the directory are the wrapper's, so a
+ * `--concurrency` (which turbo would run at, over the TURBO_CONCURRENCY its every task divides the machine by) or a
+ * `--cwd` (another directory than the one whose repository keys the cache) among turbo's own arguments is refused; a
+ * run's width is its environment's TURBO_CONCURRENCY, or turbo's configured concurrency. It answers turbo's exit
+ * status.
  */
 
-/** Its arguments: `run` and turbo run's. */
-const Arguments = Schema.TupleWithRest(Schema.Tuple([Schema.Literal("run")]), [Schema.String])
+/** turbo's own arguments, before any `--`: `run`, and at least one task or flag. */
+const OwnArguments = Schema.TupleWithRest(Schema.Tuple([Schema.Literal("run"), Schema.String]), [
+	Schema.String
+])
+
+/**
+ * The flags of turbo run's that state what the wrapper decides, each spelled `--flag value` or `--flag=value`, with
+ * what it decides: the width (runWidth's, handed to turbo and to every task as TURBO_CONCURRENCY) and the directory
+ * (the working directory, whose repository's root keys the compile cache).
+ */
+const OWNED_FLAGS = {
+	"--concurrency":
+		"its width: its environment's TURBO_CONCURRENCY, else turbo's configured concurrency, which it hands turbo and every task alike. Set TURBO_CONCURRENCY instead",
+	"--cwd":
+		"its directory: the one it starts in, whose repository's root keys the compile cache. Start it in that directory instead"
+} as const satisfies Readonly<Record<string, string>>
+
+/** The run toolchain-turbo is given (TurboRun), or the failure that it is no run the wrapper runs. */
+const turboRunOf = (given: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const [own, passed] = Option.match(
+			Arr.findFirstIndex(given, (arg) => arg === "--"),
+			{ onNone: () => [given, []] as const, onSome: (at) => Arr.splitAt(given, at) }
+		)
+		const run = yield* Schema.decodeUnknownEffect(OwnArguments)(own).pipe(
+			Effect.mapError(
+				failureFrom(
+					"usage: toolchain-turbo run <turbo run's tasks and flags> [-- <the tasks' arguments>]"
+				)
+			)
+		)
+		const owned = Arr.findFirst(run, (arg) =>
+			Arr.findFirst(
+				Record.toEntries(OWNED_FLAGS),
+				([flag]) => arg === flag || Str.startsWith(`${flag}=`)(arg)
+			)
+		)
+		if (Option.isSome(owned)) {
+			const [flag, decided] = owned.value
+			return yield* DevtoolFailure.make({
+				detail: `toolchain-turbo is given ${flag}, which it decides itself, ${decided}.`
+			})
+		}
+		return { own: run, passed } satisfies TurboRun
+	})
 
 const main = Effect.gen(function* () {
 	const stdio = yield* Stdio.Stdio
 	const given = yield* stdio.args
-	const args = yield* Schema.decodeUnknownEffect(Arguments)(given).pipe(
-		Effect.mapError(failureFrom("usage: toolchain-turbo run <turbo run's arguments>"))
-	)
-	const width = yield* runWidth(args)
-	const compiled = yield* compileCacheOf(process.cwd()).pipe(
+	const run = yield* turboRunOf(given)
+	const width = yield* runWidth(run)
+	const { root } = yield* Repository
+	const compiled = yield* compileCacheOf(root).pipe(
 		Effect.mapError(failureFrom("the compile cache's directory could not be read"))
 	)
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 	return yield* spawner
 		.exitCode(
-			ChildProcess.make("turbo", args, {
+			ChildProcess.make("turbo", [...run.own, ...run.passed], {
 				env: {
 					TURBO_CONCURRENCY: `${width}`,
 					[runAllowanceVariable]: `${processors}`,

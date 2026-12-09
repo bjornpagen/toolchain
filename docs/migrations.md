@@ -2,6 +2,38 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: toolchain-turbo decides its width and directory, and oxlint's linter is the root's (2026-12-08)
+
+toolchain-turbo handed turbo every argument it was given unread: a script's `--concurrency=1` ran turbo one task at a
+time while every task divided the machine by the wider TURBO_CONCURRENCY the wrapper had set (metis's `watch` and
+`scripts/gate-tests.sh`), a `--cwd` ran turbo elsewhere, and a bare `run` reached turbo. It keyed NODE_COMPILE_CACHE to
+the directory it started in, so a run from a package's directory kept a cache of its own beside the root's. And
+toolchain-oxlint left oxlint to find its type-aware linter, the nearest `node_modules/.bin` holding a `tsrs-lint` or a
+`tsgolint` above the directory oxlint ran in, then the PATH's, so a package listing oxlint-tsgolint, a `tsgolint` on the
+PATH or an `OXLINT_TSGOLINT_PATH` left in the environment chose the TypeScript the lint read. Now toolchain-turbo
+parses its arguments before anything runs and refuses a run that names no task or flag, and turbo run's `--concurrency`
+and `--cwd` among turbo's own arguments (before any `--`), in either spelling, exit 2; it keys the compile cache to the
+repository's root from whichever of its directories it starts; and toolchain-oxlint and toolchain-oxlint-root name
+oxlint the root's `node_modules/.bin/tsrs-lint` by its path (`OXLINT_TSGOLINT_PATH`), failing, exit 2, before oxlint
+starts when the root holds none.
+
+Before you move `vendor/toolchain` past this section, in the same commit:
+
+1. **A width is TURBO_CONCURRENCY**: a script that hands toolchain-turbo `--concurrency=N` or `--concurrency N` sets it
+   in the environment instead, `TURBO_CONCURRENCY=1 toolchain-turbo run test --filter=./packages/* --continue` where it
+   ran `toolchain-turbo run test --filter=./packages/* --concurrency=1 --continue` (metis: package.json's `watch`,
+   scripts/gate-tests.sh). toolchain-turbo hands turbo and every task that one width. The tasks' arguments, after `--`,
+   are passed on untouched, these flags among them.
+2. **A directory is where the run starts**: a script that hands toolchain-turbo `--cwd=<dir>` runs
+   `cd <dir> && toolchain-turbo run ...` instead (no script of grizzle's, metis's or the toolchain's does).
+3. **The root holds tsrs-lint**: the root's package.json lists tsrs, as the typecheck already needs, so
+   `<root>/node_modules/.bin/tsrs-lint` is installed. A package's own oxlint-tsgolint, a `tsgolint` on the PATH and an
+   `OXLINT_TSGOLINT_PATH` in the environment no longer change the linter: drop any kept to steer it.
+
+Nothing else changes for a caller: `toolchain-turbo run <tasks and flags> [-- <the tasks' arguments>]` is as it was, and
+a run from a package's directory now keeps the root's compile cache, so the caches earlier runs keyed to a package's
+directory, under `toolchain-test/compile-v2` in the cache home, are never read again.
+
 ## Consumer migration: every tsconfig of the repository's own is gated, read as TypeScript reads it (2026-12-08)
 
 The workspace gate held only each package's `tsconfig.json` to the one plugin block, so a `tsconfig.<name>.json` beside

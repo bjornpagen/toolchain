@@ -114,8 +114,8 @@ export const threadsShared = property.exhaust(threadings, {
 		},
 		{
 			file: "packages/devtools/src/shared/threads.ts",
-			original: `\t\tenv: { RAYON_NUM_THREADS: \`\${threads}\` },\n`,
-			replacement: "\t\tenv: {},\n",
+			original: `\t\tenv: { ...variables, RAYON_NUM_THREADS: \`\${threads}\` },\n`,
+			replacement: "\t\tenv: variables,\n",
 			why: "No tool is handed RAYON_NUM_THREADS, so tsrs, which reads no thread flag, and oxlint's tsrs-lint child size their pools to the whole machine; the property fails."
 		},
 		{
