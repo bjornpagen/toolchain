@@ -7,12 +7,15 @@
  * beside the tree's, a directory beneath none, a name no file ends in; a listing beneath a directory no file is under,
  * at a file's directory or at a file's path from other than the root, at the top, in an override or in both), beside a
  * glob the gate cannot read (a character class, a negation) and the preset's own globs (test modules, test scope),
- * which it leaves alone. Every glob, path and listing carries the findings the contract gives it, one for a dead or
+ * which it leaves alone; and globs a package's own configuration states, read from its directory as oxlint reads them
+ * (live: built from a file beneath it; dead: that file's path from the root), where the gate read the root's
+ * configuration alone (neon-r2 gate-model#2). Every glob, path and listing carries the findings the contract gives it, one for a dead or
  * unreadable one, however many scopes list it, and none else, and the gate's findings over the repository must be
  * exactly that many.
  *
  * Oracle: the specification, the gate's JSDoc: every path a repository states about its files names one. Features: a
- * live glob, a dead glob, an unreadable glob, a standard glob, a live listing, a
+ * live glob, a dead glob, a live glob in a package's configuration, a root path in a package's configuration, an
+ * unreadable glob, a standard glob, a live listing, a
  * dead listing, one in an override, one twice, and side-effect-free's entries with options beside its first, which it
  * does not read; and, for the glob forms alone, each way a live glob is built from its file.
  */
@@ -34,6 +37,8 @@ export const deadPathsFound = property.explore(repositories, {
 	situations: [
 		"a live glob",
 		"a dead glob",
+		"a live glob in a package's configuration",
+		"a root path in a package's configuration",
 		"an unreadable glob",
 		"a standard glob",
 		"a live listing",
@@ -53,6 +58,12 @@ export const deadPathsFound = property.explore(repositories, {
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/devtools/src/workspace/dead-paths.ts",
+			original: "\t\tconst files = filesFrom(stated.files, lint.path)\n",
+			replacement: "\t\tconst files = stated.files\n",
+			why: "A package's configuration's globs are read from the root, where oxlint reads them from the configuration's directory: a glob of the package's own files is dead and one naming the package from the root is live (neon-r2 gate-model#2)."
+		},
 		{
 			file: "packages/devtools/src/workspace/dead-paths.ts",
 			original: "\treturn [...deadGlobs, ...deadListings]\n",
@@ -75,10 +86,9 @@ export const deadPathsFound = property.explore(repositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/dead-paths.ts",
-			original:
-				"\t\tArr.filter(stated.lint.listed, (path) => !Arr.contains(stated.files, path)),\n",
+			original: "\t\t\tArr.filter(lint.listed, (path) => !Arr.contains(stated.files, path)),\n",
 			replacement:
-				'\t\tArr.filter(\n\t\t\tstated.lint.listed,\n\t\t\t(path) => !Arr.some(stated.files, (file) => file === path || Str.startsWith(path + "/")(file))\n\t\t),\n',
+				'\t\t\tArr.filter(\n\t\t\t\tlint.listed,\n\t\t\t\t(path) => !Arr.some(stated.files, (file) => file === path || Str.startsWith(path + "/")(file))\n\t\t\t),\n',
 			why: "A listing at a directory counts as held when a file lies beneath it, though the rule checks a listing in one file at its path and never in a directory; the property fails at a listing at a file's directory."
 		},
 		{

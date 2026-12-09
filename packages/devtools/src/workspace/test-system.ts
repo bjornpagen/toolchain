@@ -15,7 +15,6 @@ import {
 import * as ts from "typescript/ast"
 import type { API } from "typescript/sync"
 import type { PackName } from "#config.ts"
-import type { LintConfig } from "#shared/config.ts"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { jsonTreeOf, memberOf } from "#shared/jsonc.ts"
 import { nativeSession, syntaxOf } from "#shared/native-api.ts"
@@ -23,8 +22,8 @@ import { TEST_SYSTEM_RULES, type TestSystemRule, type WorkspaceFinding } from "#
 
 /**
  * The workspace gate's checks of the test system, over the repository's file list, the files they read, each read once
- * by what its name makes it (ReadFile), the Vitest runs its package scripts start, and its oxlint configuration's
- * overrides: the toolchain's runner is the one test runner and the case is its unit of parallelism, so no file of the
+ * by what its name makes it (ReadFile), the Vitest runs its package scripts start, and the overrides of every oxlint
+ * configuration of its own: the toolchain's runner is the one test runner and the case is its unit of parallelism, so no file of the
  * repository configures another runner, splits a test module into numbered shards, asks a runner for fewer workers,
  * keeps a plant, or is a test module no runner runs, and no override holds a test module to less than its shape. The
  * rules of the properties pack (another runner's configuration, a shard) hold a repository once its tests are
@@ -73,17 +72,26 @@ type ReadKind = ReadFile["kind"]
  */
 type VitestRun = Readonly<{ root: string; reach: Reach; filters: ReadonlyArray<string> }>
 
+/** An oxlint configuration of the repository's own as the gates read it, as oxlint resolves it (core-lint.ts
+ * JudgedConfiguration, the gate's one reading of every configuration): its file, absolute, and each of its overrides,
+ * with the files it holds and its rules, each by the name oxlint gives it. */
+type LintOverrides = Readonly<{
+	file: string
+	overrides: ReadonlyArray<
+		Readonly<{ files: ReadonlyArray<string>; resolved: Readonly<Record<string, unknown>> }>
+	>
+}>
+
 /**
  * A repository as the checks read it: its root, every file git shows by its path from the root, the files a check
- * reads and the Vitest runs its package scripts start (readFilesOf), and the overrides of its oxlint configuration,
- * with the configuration's path.
+ * reads and the Vitest runs its package scripts start (readFilesOf), and its oxlint configurations (LintOverrides).
  */
 type Tree = Readonly<{
 	root: string
 	files: ReadonlyArray<string>
 	read: ReadonlyArray<ReadFile>
 	runs: ReadonlyArray<VitestRun>
-	lint: Readonly<{ path: string; overrides: LintConfig["overrides"] }>
+	lint: ReadonlyArray<LintOverrides>
 }>
 
 const baseNameOf = (path: string): string => Arr.lastNonEmpty(Str.split("/")(path))
@@ -1084,10 +1092,10 @@ const commandsOf = (file: ReadFile): ReadonlyArray<Command> => {
 	}
 }
 
-/** A rule's level at error, as oxlint spells it. */
-const AtError = Schema.Literals(["error", "deny", 2])
+/** A rule's level at error, as oxlint's resolution prints it. */
+const AtError = Schema.Literal("deny")
 
-/** Whether a rule's entry holds it at error: its level alone, or first of `[level, ...options]`. */
+/** Whether a rule's resolved entry holds it at error: its level alone, or first of `[level, ...options]`. */
 const isAtError = Schema.is(
 	Schema.Union([AtError, Schema.TupleWithRest(Schema.Tuple([AtError]), [Schema.Unknown])])
 )
@@ -1266,21 +1274,21 @@ const RULES = {
 							})
 						: Result.failVoid
 			),
-			...Arr.flatMap(tree.lint.overrides, (override) =>
-				Arr.filterMap(
-					MODULE_RULE_NAMES,
-					(rule): Result.Result<WorkspaceFinding<"no-vitest-config">, void> =>
-						Record.has(override.rules, rule) && !isAtError(override.rules[rule])
-							? Result.succeed(
-									findingAt(
-										tree,
-										tree.lint.path,
-										1,
-										"no-vitest-config",
-										`The override for ${Arr.join(override.files, ", ")} holds ${rule} at less than error, which the preset holds every test module to: a test module keeps its shape, and none waits on another runner. Delete the statement.`
-									)
-								)
-							: Result.failVoid
+			...Arr.flatMap(tree.lint, (configuration) =>
+				Arr.flatMap(configuration.overrides, (override) =>
+					Arr.filterMap(
+						MODULE_RULE_NAMES,
+						(rule): Result.Result<WorkspaceFinding<"no-vitest-config">, void> =>
+							Record.has(override.resolved, rule) && !isAtError(override.resolved[rule])
+								? Result.succeed({
+										file: configuration.file,
+										line: 1,
+										column: 1,
+										rule: "no-vitest-config",
+										message: `The override for ${Arr.join(override.files, ", ")} holds ${rule} at less than error, which the preset holds every test module to: a test module keeps its shape, and none waits on another runner. Delete the statement.`
+									})
+								: Result.failVoid
+					)
 				)
 			)
 		]

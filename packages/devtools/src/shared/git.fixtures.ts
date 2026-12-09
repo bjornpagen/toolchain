@@ -2,7 +2,7 @@ import { boolean, element, finite, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, FileSystem, Order, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
-import { filesNamedUnder, ownPackagesUnder, submoduleInputsUnder } from "#shared/git.ts"
+import { filesNamed, ownPackagesUnder, submoduleInputsUnder, treeFilesUnder } from "#shared/git.ts"
 import { VENDORED_MANIFEST } from "#shared/vendored.ts"
 
 /**
@@ -454,7 +454,7 @@ export const submoduleAdded = (directory: string, source: string, path: string) 
 		git(directory, ["commit", "-qm", `vendor ${path}`])
 	)
 
-/** The tree written under a fresh directory, and what filesNamedUnder finds of the workspace manifests there. */
+/** The tree written under a fresh directory, and what filesNamed finds of the workspace manifests there. */
 export const manifestsFoundIn = (tree: Tree) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
@@ -491,6 +491,7 @@ export const manifestsFoundIn = (tree: Tree) =>
 				yield* git(`${root}/packages/qti-pie`, ["submodule", "update", "--init", "-q"])
 			}
 		}
-		const found = yield* filesNamedUnder(root, MANIFEST)
+		const files = yield* treeFilesUnder(root)
+		const found = filesNamed(files, MANIFEST)
 		return { root, found }
 	})

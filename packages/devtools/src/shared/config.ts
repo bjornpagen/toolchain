@@ -7,9 +7,6 @@ import { BannedPackages, EffectFree, Exceptions } from "#workspace/rules.ts"
 /** The file every repository holds its toolchain in, at its root. */
 export const CONFIG_FILE = "toolchain.config.ts"
 
-/** The file every repository holds its oxlint configuration in, at its root. */
-export const LINT_CONFIG_FILE = "oxlint.config.ts"
-
 /** Reasons by name: a rejected rule or diagnostic, and why it is off. */
 const Reasons = Schema.Record(Schema.String, Schema.NonEmptyString)
 
@@ -25,31 +22,6 @@ const ToolchainSchema = Schema.Struct({
 
 /** The module a toolchain.config.ts is, as far as the loader reads it: its default export. */
 const ConfigModule = Schema.Struct({ default: ToolchainSchema })
-
-/** A scope's rules by name, none where the configuration sets none. */
-const Rules = Schema.Record(Schema.String, Schema.Unknown).pipe(
-	Schema.withDecodingDefaultKey(Effect.succeed({}))
-)
-
-/** An oxlint override block, as far as the workspace gate reads it: the globs it names and leaves out (none where it
- * leaves none out) and the rules it sets. */
-const Override = Schema.Struct({
-	files: Schema.Array(Schema.String),
-	excludeFiles: Schema.String.pipe(Schema.Array, Schema.withDecodingDefaultKey(Effect.succeed([]))),
-	rules: Rules
-})
-
-/** An oxlint configuration, as far as the workspace gate reads it: the rules of its top and its override blocks, none
- * where it has none. */
-const LintConfig = Schema.Struct({
-	rules: Rules,
-	overrides: Override.pipe(Schema.Array, Schema.withDecodingDefaultKey(Effect.succeed([])))
-})
-
-export type LintConfig = typeof LintConfig.Type
-
-/** The module an oxlint.config.ts is, as far as the workspace gate reads it: its default export. */
-const LintConfigModule = Schema.Struct({ default: LintConfig })
 
 /**
  * A root module of the repository a tool reads: its file, what it holds and what its export must be, as its refusals
@@ -103,17 +75,4 @@ export const repositoryToolchain: Effect.Effect<
 	holds: "toolchain",
 	exports: "a toolchain this version of the dev tools reads",
 	decode: Schema.decodeUnknownEffect(ConfigModule)
-})
-
-/** The repository's oxlint configuration, its top's rules and its override blocks: its root oxlint.config.ts's default
- * export, loaded and decoded. */
-export const repositoryLint: Effect.Effect<
-	LintConfig,
-	DevtoolFailure,
-	FileSystem.FileSystem | Path.Path | Repository
-> = rootModule({
-	file: LINT_CONFIG_FILE,
-	holds: "oxlint configuration",
-	exports: "an oxlint configuration",
-	decode: Schema.decodeUnknownEffect(LintConfigModule)
 })

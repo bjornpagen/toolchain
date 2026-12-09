@@ -1,7 +1,6 @@
 import { array, boolean, element, finite, type Gen, oneOf, weighted } from "@bjornpagen/testing/gen"
 import { MODULE_RULES } from "@bjornpagen/testing/oxlint"
 import { Array as Arr, Effect, Option, Order, Record, Result, String as Str } from "effect"
-import type { LintConfig } from "#shared/config.ts"
 import type { TestSystemRule } from "#workspace/rules.ts"
 import {
 	PLANT_SCRIPT,
@@ -39,6 +38,7 @@ type Feature =
 	| "a malformed manifest"
 	| "an override below error"
 	| "an override at error"
+	| "an override in a package's configuration"
 	| "a file the gates leave alone"
 	| PackFeature
 
@@ -442,29 +442,47 @@ const files: Gen<File> = weighted([
 	[3, alone]
 ])
 
-/** An oxlint override: the rules it states. */
-type Override = LintConfig["overrides"][number]
+/** An oxlint override as oxlint resolves it: the files it holds and its rules, each at the level oxlint prints. */
+type Override = Readonly<{
+	files: ReadonlyArray<string>
+	resolved: Readonly<Record<string, unknown>>
+}>
+
+/** The oxlint configurations an override may stand in, by their paths from the root: the root's, and a package's own
+ * beside it, which the gate reads as it reads the root's. */
+const LINT_CONFIGS = ["oxlint.config.ts", "packages/a/oxlint.config.ts"] as const
+
+type LintConfigPath = (typeof LINT_CONFIGS)[number]
 
 /** The rules the preset holds every test module to. */
 const MODULE_RULE = Arr.headNonEmpty(nonEmpty(Record.keys({ ...MODULE_RULES })))
 
-/** An override as a configuration may state it, and whether it holds a test module's shape below error: the preset's
- * own at error, one restating it at error in another spelling, one weakening it, one of another rule. */
+/** An override as oxlint's resolution prints it, and whether it holds a test module's shape below error: the preset's
+ * own at error, alone and before options, one weakening it, alone and before options, one at warn, one of another
+ * rule. */
 const OVERRIDES = [
-	[{ files: ["**/*.test.ts"], excludeFiles: [], rules: { [MODULE_RULE]: "error" } }, false],
-	[{ files: ["**/*.test.ts"], excludeFiles: [], rules: { [MODULE_RULE]: 2 } }, false],
-	[{ files: ["**/*.test.ts"], excludeFiles: [], rules: { [MODULE_RULE]: ["deny"] } }, false],
-	[{ files: ["src/legacy/**"], excludeFiles: [], rules: { [MODULE_RULE]: "off" } }, true],
-	[{ files: ["src/legacy/**"], excludeFiles: [], rules: { [MODULE_RULE]: 0 } }, true],
-	[{ files: ["src/legacy/**"], excludeFiles: [], rules: { [MODULE_RULE]: "warn" } }, true],
-	[{ files: ["src/legacy/**"], excludeFiles: [], rules: { [MODULE_RULE]: ["allow", {}] } }, true],
-	[{ files: ["src/**"], excludeFiles: [], rules: { "eslint/no-console": "off" } }, false]
+	[{ files: ["**/*.test.ts"], resolved: { [MODULE_RULE]: "deny" } }, false],
+	[{ files: ["**/*.test.ts"], resolved: { [MODULE_RULE]: ["deny", {}] } }, false],
+	[{ files: ["src/legacy/**"], resolved: { [MODULE_RULE]: "allow" } }, true],
+	[{ files: ["src/legacy/**"], resolved: { [MODULE_RULE]: ["allow", {}] } }, true],
+	[{ files: ["src/legacy/**"], resolved: { [MODULE_RULE]: "warn" } }, true],
+	[{ files: ["src/**"], resolved: { "eslint/no-console": "allow" } }, false]
 ] as const satisfies ReadonlyArray<readonly [Override, boolean]>
+
+/** An override of a repository's: the configuration it stands in, the override, and whether it holds a test module's
+ * shape below error. */
+type StatedOverride = readonly [config: LintConfigPath, override: Override, below: boolean]
+
+/** An override drawn into one of the configurations. */
+const statedOverrides: Gen<StatedOverride> = (source) => {
+	const [override, below] = source.draw(element(OVERRIDES))
+	return [source.draw(element(LINT_CONFIGS)), override, below]
+}
 
 /** A repository: its files, its oxlint overrides, and whether it runs the properties pack. */
 type Repository<F extends string = Feature> = Readonly<{
 	files: ReadonlyArray<File<F>>
-	overrides: ReadonlyArray<readonly [override: Override, below: boolean]>
+	overrides: ReadonlyArray<StatedOverride>
 	properties: boolean
 }>
 
@@ -474,7 +492,7 @@ const numbered = (drawn: ReadonlyArray<File>): ReadonlyArray<File> =>
 
 export const repositories: Gen<Repository> = (source) => ({
 	files: numbered(source.draw(array(files, { min: 1, max: 6 }))),
-	overrides: source.draw(array(element(OVERRIDES), { min: 0, max: 2 })),
+	overrides: source.draw(array(statedOverrides, { min: 0, max: 2 })),
 	properties: source.draw(boolean)
 })
 
@@ -516,7 +534,7 @@ const loneFiles: Gen<File> = oneOf([
 export const loneRepositories = finite(
 	oneOf<Repository>([
 		(source) => ({ files: numbered([source.draw(loneFiles)]), overrides: [], properties: true }),
-		(source) => ({ files: [], overrides: [source.draw(element(OVERRIDES))], properties: true })
+		(source) => ({ files: [], overrides: [source.draw(statedOverrides)], properties: true })
 	])
 )
 
@@ -1497,9 +1515,6 @@ export const loneVitestRepositories = finite<Repository<VitestFeature>>((source)
 /** The repository's root, a directory that exists, where the gate's compiler session starts. */
 const ROOT = import.meta.dirname
 
-/** The oxlint configuration the overrides are stated in. */
-const LINT_CONFIG = "oxlint.config.ts"
-
 /** What the gate makes of a repository: the findings, each its path, line and rule, in order; or the file it fails on. */
 type Outcome = Result.Result<ReadonlyArray<string>, string>
 
@@ -1535,10 +1550,12 @@ export const outcomeOf = <F extends string>(repository: Repository<F>): Effect.E
 										files: paths,
 										read,
 										runs,
-										lint: {
-											path: LINT_CONFIG,
-											overrides: Arr.map(repository.overrides, ([override]) => override)
-										}
+										lint: Arr.map(LINT_CONFIGS, (config) => ({
+											file: `${ROOT}/${config}`,
+											overrides: Arr.filterMap(repository.overrides, ([at, override]) =>
+												at === config ? Result.succeed(override) : Result.failVoid
+											)
+										}))
 									},
 									repository.properties ? ["properties"] : []
 								),
@@ -1570,9 +1587,9 @@ export const expectedOf = <F extends string>(repository: Repository<F>): Outcome
 								),
 								...Arr.filterMap(
 									repository.overrides,
-									([, below]): Result.Result<readonly [string, Expected], void> =>
+									([config, , below]): Result.Result<readonly [string, Expected], void> =>
 										below
-											? Result.succeed([LINT_CONFIG, { line: 1, rule: "no-vitest-config" }])
+											? Result.succeed([config, { line: 1, rule: "no-vitest-config" }])
 											: Result.failVoid
 								)
 							],
@@ -1594,9 +1611,10 @@ const packOf = <F extends string>(repository: Repository<F>): PackFeature =>
 /** The situations a repository reaches: each file's, its overrides', and whether it runs the properties pack. */
 export const featuresOf = (repository: Repository): ReadonlyArray<Feature> => [
 	...Arr.flatMap(repository.files, (file) => file.features),
-	...Arr.map(repository.overrides, ([, below]): Feature =>
-		below ? "an override below error" : "an override at error"
-	),
+	...Arr.flatMap(repository.overrides, ([config, , below]): ReadonlyArray<Feature> => [
+		below ? "an override below error" : "an override at error",
+		...(config === "oxlint.config.ts" ? [] : ["an override in a package's configuration" as const])
+	]),
 	packOf(repository)
 ]
 

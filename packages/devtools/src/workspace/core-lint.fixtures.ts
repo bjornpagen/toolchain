@@ -2,9 +2,10 @@
  * What core-lint.test.ts reads: the configurations of src/workspace/fixtures/core-lint, each with how oxlint reads it
  * and what it lacks of the core set by the rule's contract.
  */
-import { element, finite } from "@bjornpagen/testing/gen"
+import { boolean, element, finite } from "@bjornpagen/testing/gen"
 import { Array as Arr } from "effect"
 import { CORE_RULES } from "#preset.ts"
+import type { ForeignTree } from "#shared/git.ts"
 import type { CoreFaults, LintConfiguration, SilentRule } from "#workspace/core-lint.ts"
 
 /** A configuration of the box: one on another preset; one that loads the plugin and holds two core rules; one that loads
@@ -148,3 +149,84 @@ export const expectedOf = (configuration: CoreConfiguration): CoreFaults => ({
 	missing: Arr.filter(CORE_RULES, (rule) => !Arr.contains(heldOf(configuration), rule)),
 	silent: silentOf(configuration)
 })
+
+/**
+ * A repository that vendors a package, as the configurations property draws it (core-lint.test.ts): the package at its
+ * tree's root (as edullm vendors qti-pie) or beneath it (a package of a vendored workspace), its configuration at the
+ * package's root or nested beneath it, and whether the package's tree holds another tree in turn beneath the package,
+ * which holds a configuration of its own; beside the repository's own configurations, one at its root and one nested in
+ * a package of its own.
+ */
+type VendoredLayout = Readonly<{
+	packageAt: "the tree's root" | "beneath the tree's root"
+	configuration: "at the package's root" | "nested beneath it"
+	inner: boolean
+}>
+
+export const vendoredLayouts = finite((source): VendoredLayout => ({
+	packageAt: source.draw(element(["the tree's root", "beneath the tree's root"] as const)),
+	configuration: source.draw(element(["at the package's root", "nested beneath it"] as const)),
+	inner: source.draw(boolean)
+}))
+
+/** The repository's root, as the layouts place it. */
+const LAYOUT_ROOT = "/repository"
+
+/** A layout's files: the repository's own, by their paths from its root, its foreign trees, each with its own files,
+ * absolute, and the vendored package's directory. */
+export const layoutFilesOf = (
+	layout: VendoredLayout
+): Readonly<{
+	root: string
+	files: ReadonlyArray<string>
+	foreign: ReadonlyArray<ForeignTree>
+	vendored: ReadonlyArray<string>
+}> => {
+	const tree = `${LAYOUT_ROOT}/packages/qti-pie`
+	const directory = layout.packageAt === "the tree's root" ? tree : `${tree}/packages/plate`
+	const configuration =
+		layout.configuration === "at the package's root"
+			? `${directory}/oxlint.config.ts`
+			: `${directory}/src/deep/.oxlintrc.json`
+	const inner = `${directory}/vendor/grizzle`
+	return {
+		root: LAYOUT_ROOT,
+		files: ["oxlint.config.ts", "packages/own/src/.oxlintrc.json", "packages/own/src/a.ts"],
+		foreign: [
+			{
+				root: tree,
+				files: [
+					`${tree}/README.md`,
+					...(layout.packageAt === "the tree's root" ? [] : [`${tree}/oxlint.ast.config.ts`]),
+					configuration,
+					`${directory}/src/a.ts`
+				]
+			},
+			...(layout.inner ? [{ root: inner, files: [`${inner}/oxlint.config.ts`] }] : [])
+		],
+		vendored: [directory]
+	}
+}
+
+/** The configurations the contract finds in a layout: the repository's own at any depth, and the vendored package's
+ * at any depth beneath it in its own tree, never its tree's beside it or a tree it holds in turn. */
+export const layoutConfigurationsOf = (
+	layout: VendoredLayout
+): Readonly<{
+	own: ReadonlyArray<LintConfiguration>
+	vendored: ReadonlyArray<LintConfiguration>
+}> => {
+	const directory =
+		layout.packageAt === "the tree's root" ? "packages/qti-pie" : "packages/qti-pie/packages/plate"
+	return {
+		own: [
+			{ kind: "module", file: "oxlint.config.ts" },
+			{ kind: "json", file: "packages/own/src/.oxlintrc.json" }
+		],
+		vendored: [
+			layout.configuration === "at the package's root"
+				? { kind: "module", file: `${directory}/oxlint.config.ts` }
+				: { kind: "json", file: `${directory}/src/deep/.oxlintrc.json` }
+		]
+	}
+}

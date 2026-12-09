@@ -11,9 +11,11 @@ import {
 	String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { CORE_RULES, PLUGIN_MODULE } from "#preset.ts"
+import { PLUGIN_MODULE } from "#preset.ts"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
+import type { ForeignTree } from "#shared/git.ts"
 import { jsoncValueOf } from "#shared/jsonc.ts"
+import { relativeTo } from "#shared/repository.ts"
 import { pluginFileOf, STATED, STATED_MODULE } from "#workspace/core-lint-stated.ts"
 import type { WorkspaceFinding } from "#workspace/rules.ts"
 
@@ -96,16 +98,20 @@ const Rules = Schema.Record(Schema.String, Entry)
 /**
  * A configuration as oxlint resolves it (`--print-config`), as far as the gate reads it: the JavaScript plugins its top
  * loads, its top's rules, and each of its overrides, every configuration it extends merged in, with the files it holds
- * and its rules.
+ * and the files it leaves out, and its rules.
  */
 const Resolution = Schema.fromJsonString(
 	Schema.Struct({
 		jsPlugins: PluginEntries,
 		rules: Rules,
-		overrides: Schema.Struct({ files: Schema.Array(Schema.String), rules: Rules }).pipe(
-			Schema.Array,
-			Schema.withDecodingDefaultKey(Effect.succeed([]))
-		)
+		overrides: Schema.Struct({
+			files: Schema.Array(Schema.String),
+			excludeFiles: Schema.String.pipe(
+				Schema.Array,
+				Schema.withDecodingDefaultKey(Effect.succeed([]))
+			),
+			rules: Rules
+		}).pipe(Schema.Array, Schema.withDecodingDefaultKey(Effect.succeed([])))
 	})
 )
 
@@ -119,27 +125,37 @@ const JsonPlugins = Schema.Struct({
 /** A scope's rules, each by the name oxlint gives it, at its level. */
 type ScopeRules = Readonly<Record<string, Level>>
 
+/** A scope's rules as oxlint resolves them, each under the name oxlint gives it, its level alone or before its
+ * options. */
+type ResolvedRules = typeof Rules.Type
+
+/** A rule's entry's level (Entry): the entry itself, or its first. */
+const levelOf = (entry: typeof Entry.Type): Level => (typeof entry === "string" ? entry : entry[0])
+
 /** A scope's rules as oxlint prints them, each at its level alone (ScopeRules). */
-const scopeRulesOf = (rules: typeof Rules.Type): ScopeRules =>
-	Record.map(rules, (entry) => (typeof entry === "string" ? entry : entry[0]))
+const scopeRulesOf = (rules: ResolvedRules): ScopeRules => Record.map(rules, levelOf)
 
 /**
  * A scope of a configuration, its rules as oxlint resolves them (those of the plugins the scope loads, a category's
- * among them) and as the configuration states them (every rule the scope names, at the level it names it, whatever
- * plugin runs it).
+ * among them), each with its options, and as the configuration states them (every rule the scope names, at the level it
+ * names it, whatever plugin runs it).
  */
-type Scope = Readonly<{ resolved: ScopeRules; stated: ScopeRules }>
+type Scope = Readonly<{ resolved: ResolvedRules; stated: ScopeRules }>
 
 /**
  * A configuration of the repository as the gate judges it: its path, whether its top loads the dev tools' plugin, and
  * its scopes, as oxlint resolves them and as the configuration states them: its top, which every file reads, and each
- * of its overrides, in the order oxlint's resolution lists them, with the files it holds.
+ * of its overrides, in the order oxlint's resolution lists them, with the files it holds and those it leaves out. It is
+ * the gate's one reading of a configuration: the core lint set, the test system's gates and the dead paths each read
+ * these.
  */
 type JudgedConfiguration = Readonly<{
 	file: string
 	loadsPlugin: boolean
 	top: Scope
-	overrides: ReadonlyArray<Scope & Readonly<{ files: ReadonlyArray<string> }>>
+	overrides: ReadonlyArray<
+		Scope & Readonly<{ files: ReadonlyArray<string>; excludeFiles: ReadonlyArray<string> }>
+	>
 }>
 
 /** Where a configuration names a rule: at its top, or in one of its overrides, by the override's index in oxlint's
@@ -180,7 +196,14 @@ export const coreFaults = (
 	core: ReadonlyArray<string>
 ): CoreFaults => ({
 	noPlugin: !configuration.loadsPlugin,
-	missing: Arr.filter(core, (rule) => configuration.top.resolved[rule] !== "deny"),
+	missing: Arr.filter(
+		core,
+		(rule) =>
+			!Option.exists(
+				Record.get(configuration.top.resolved, rule),
+				(entry) => levelOf(entry) === "deny"
+			)
+	),
 	silent: [
 		...silentIn(configuration.top, { kind: "top" }),
 		...Arr.flatMap(configuration.overrides, (override, index) =>
@@ -405,13 +428,14 @@ export const judgedConfiguration = (
 			return {
 				file,
 				loadsPlugin: Arr.contains(loaded, plugin),
-				top: { resolved: scopeRulesOf(resolved.rules), stated: scopeRulesOf(stated.rules) },
+				top: { resolved: resolved.rules, stated: scopeRulesOf(stated.rules) },
 				overrides: Arr.zipWith(
 					resolved.overrides,
 					stated.overrides,
 					(override, statedOverride) => ({
 						files: override.files,
-						resolved: scopeRulesOf(override.rules),
+						excludeFiles: override.excludeFiles,
+						resolved: override.rules,
 						stated: scopeRulesOf(statedOverride.rules)
 					})
 				)
@@ -419,46 +443,61 @@ export const judgedConfiguration = (
 		})
 	)
 
-/**
- * The repository's oxlint configurations: each tracked file oxlint reads as one (`files`, repository-relative), and each
- * one that stands in a workspace package's directory (`packages`, absolute, the repository's own and those it vendors,
- * Repository vendored), which git need not track: a package checked out as a submodule of its own, as edullm's qti-pie
- * is, lints by its own configuration, which no file the repository tracks names.
- */
-const configurationsOf = (
-	root: string,
-	files: ReadonlyArray<string>,
-	packages: ReadonlyArray<string>
-) =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const path = yield* Path.Path
-		const own = yield* Effect.forEach(packages, (directory) =>
-			fs.readDirectory(directory).pipe(
-				Effect.mapBoth({
-					onFailure: failureFrom(`${directory} could not be read`),
-					onSuccess: (names) =>
-						Arr.map(names, (name) => path.relative(root, path.join(directory, name)))
-				})
-			)
-		)
-		return Arr.getSomes(Arr.map(Arr.dedupe([...files, ...Arr.flatten(own)]), lintConfigurationOf))
-	})
+/** A repository's configurations, as files or judged: its own, and its vendored packages'. */
+type Configurations<A> = Readonly<{ own: ReadonlyArray<A>; vendored: ReadonlyArray<A> }>
 
-/** The core-lint findings of the repository's configurations (configurationsOf), each judged against the dev tools'
- * plugin, resolved once. */
-export const repositoryCoreLintFindings = (
+/**
+ * The repository's oxlint configurations, each a file oxlint reads as one (lintConfigurationOf): its own, every one of
+ * its files (`files`, repository-relative, gitFilesUnder's) at any depth, and its vendored packages' (`vendored`,
+ * absolute, Repository vendored), every one of the files at any depth under such a package that the foreign tree holding
+ * it lists as its own (`foreign`, TreeFiles): a package of another repository's that the repository's workspace runs, as
+ * edullm runs its qti-pie submodule's, lints by its configurations wherever oxlint finds one beneath its files, which no
+ * file the repository lists names. A file of a tree the package's tree holds in turn is that tree's, linted where that
+ * tree's own packages are.
+ */
+export const configurationsOf = (
 	root: string,
 	files: ReadonlyArray<string>,
-	packages: ReadonlyArray<string>
-) =>
+	foreign: ReadonlyArray<ForeignTree>,
+	vendored: ReadonlyArray<string>
+): Configurations<LintConfiguration> => {
+	const under = (directory: string) => (file: string) => Str.startsWith(`${directory}/`)(file)
+	const vendoredFiles = Arr.flatMap(vendored, (directory) =>
+		Arr.flatMap(foreign, (tree: ForeignTree) =>
+			tree.root === directory || under(tree.root)(directory)
+				? Arr.filter(tree.files, under(directory))
+				: []
+		)
+	)
+	return {
+		own: Arr.getSomes(Arr.map(files, lintConfigurationOf)),
+		vendored: Arr.getSomes(
+			Arr.map(Arr.map(Arr.dedupe(vendoredFiles), relativeTo(root)), lintConfigurationOf)
+		)
+	}
+}
+
+/** The repository's configurations (configurationsOf), each judged against the dev tools' plugin, resolved once: the
+ * gate's one lint view, its own configurations apart from its vendored packages'. */
+export const judgedConfigurationsOf = (
+	root: string,
+	configurations: Configurations<LintConfiguration>
+): Effect.Effect<
+	Configurations<JudgedConfiguration>,
+	DevtoolFailure,
+	ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+> =>
 	Effect.gen(function* () {
 		const plugin = yield* devToolsPlugin
-		const configurations = yield* configurationsOf(root, files, packages)
-		const judged = yield* Effect.forEach(
-			configurations,
-			(configuration) => judgedConfiguration(root, configuration, plugin),
-			{ concurrency: "unbounded" }
+		const judged = (list: ReadonlyArray<LintConfiguration>) =>
+			Effect.forEach(list, (configuration) => judgedConfiguration(root, configuration, plugin), {
+				concurrency: "unbounded"
+			})
+		const [own, vendored] = yield* Effect.all(
+			[judged(configurations.own), judged(configurations.vendored)],
+			{
+				concurrency: 2
+			}
 		)
-		return coreLintFindings(judged, CORE_RULES)
+		return { own, vendored }
 	})

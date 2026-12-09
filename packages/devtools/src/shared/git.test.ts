@@ -17,7 +17,7 @@
  * root's own, one of whose names a submodule's or a vendored tree's prefixes, the own packages are exactly those at or
  * under no submodule .gitmodules names and no tree vendor/VENDORED.json lists.
  *
- * And the files of one name a check of everything a repository runs reads at any depth (filesNamedUnder, which the
+ * And the files of one name a check of everything a repository runs reads at any depth (treeFilesUnder and filesNamed, which the
  * catalog agreement reads every pnpm workspace by): over trees of real repositories, a root with a workspace of its own
  * deeper in its tree or not, a vendored toolchain cloned, left uninitialized, with its directory gone or vendored by
  * snapshot (its files the root's own, at a dest vendor/VENDORED.json lists, found once), and a vendored
@@ -156,27 +156,26 @@ export const filesNamed = property.exhaust(trees, {
 				assert.deepEqual(found, treeExpectedOf(root, tree))
 			})
 		),
-	oracle: { kind: "specification", name: "filesNamedUnder's stated contract" },
+	oracle: { kind: "specification", name: "treeFilesUnder's and filesNamed's stated contract" },
 	kept: [],
 	kills: [
 		{
 			file: "packages/devtools/src/shared/git.ts",
-			original:
-				"\t\tconst nested = yield* Effect.forEach(submodules, (submodule) =>\n\t\t\tfilesNamedUnder(submodule, name)\n\t\t)\n",
-			replacement: "\t\tconst nested: ReadonlyArray<ReadonlyArray<string>> = []\n",
+			original: "\t\treturn { own, foreign: Arr.flatten(nested) }\n",
+			replacement: "\t\treturn { own, foreign: [] }\n",
 			why: "A submodule's files are never read: in a working tree the root lists a submodule as its gitlink alone, so a vendored qti-pie's workspace goes unseen and the catalog agreement judges nothing; the trees with a cloned submodule fail."
 		},
 		{
 			file: "packages/devtools/src/shared/git.ts",
-			original: `\t\t\t[...Arr.filter(own, Str.endsWith(\`/\${name}\`)), ...Arr.flatten(nested)],\n`,
-			replacement: "\t\t\t[...Arr.filter(own, Str.endsWith(name)), ...Arr.flatten(nested)],\n",
+			original: `\t\t\tStr.endsWith(\`/\${name}\`)\n`,
+			replacement: "\t\t\tStr.endsWith(name)\n",
 			why: "A file whose name only ends like the one sought (docs/not-pnpm-workspace.yaml) is found as one; every tree fails."
 		},
 		{
 			file: "packages/devtools/src/shared/git.ts",
 			original:
-				"\t\tconst submodules = yield* Effect.filter(listed, (submodule) =>\n\t\t\tfs.exists(submodule).pipe(Effect.mapError(inspectionFailure(submodule)))\n\t\t)\n",
-			replacement: "\t\tconst submodules = listed\n",
+				"\t\tconst present = yield* Effect.filter(listed, (foreign) =>\n\t\t\tfs.exists(foreign).pipe(Effect.mapError(inspectionFailure(foreign)))\n\t\t)\n",
+			replacement: "\t\tconst present = listed\n",
 			why: "A submodule .gitmodules lists whose directory is gone is listed by git run inside it, which fails: the gate fails on a tree it should read; the trees whose toolchain's directory is gone fail."
 		},
 		{

@@ -210,20 +210,18 @@ const submodulesOf = (
  */
 export const submodulesUnder = (root: string) => submodulesOf(root, "")
 
-/** gitFilesUnder's list, of the files `pathspecs` (git's pathspecs, relative to `directory`) match, or all for none. */
-const listedUnder = Effect.fn("listedUnder")(function* (
-	directory: string,
-	pathspecs: ReadonlyArray<string>
-) {
+/**
+ * The files git shows under a directory, tracked or untracked but not ignored, that still exist, in path order, leaving
+ * out each submodule's files. A working tree lists a submodule as its one gitlink, but the gate's snapshot (a fresh git
+ * repository with each submodule filled in as plain files) would list every file in it as untracked, so a check reading
+ * this list would judge another repository's files in the snapshot and not in the tree. Leaving the submodule's paths
+ * out makes the two lists the same. A tree vendor/VENDORED.json lists is left out as a submodule is
+ * (foreignPathsUnder): its files are tracked, but another repository's. A nested repository git has not been told of (a
+ * directory holding a .git of its own, untracked) is listed as git lists it, its directory, ending in "/".
+ */
+export const gitFilesUnder = Effect.fn("gitFilesUnder")(function* (directory: string) {
 	const fs = yield* FileSystem.FileSystem
-	const listed = yield* lsFilesIn(directory, [
-		"--cached",
-		"--others",
-		"--exclude-standard",
-		"-z",
-		"--",
-		...pathspecs
-	])
+	const listed = yield* lsFilesIn(directory, ["--cached", "--others", "--exclude-standard", "-z"])
 	const submodules = yield* foreignPathsUnder(directory)
 	const files = Arr.filter(
 		Arr.map(listed, (relative) => `${directory}/${relative}`),
@@ -234,49 +232,57 @@ const listedUnder = Effect.fn("listedUnder")(function* (
 	)
 })
 
-/**
- * The files git shows under a directory, tracked or untracked but not ignored, that still exist, in path order, leaving
- * out each submodule's files. A working tree lists a submodule as its one gitlink, but the gate's snapshot (a fresh git
- * repository with each submodule filled in as plain files) would list every file in it as untracked, so a check reading
- * this list would judge another repository's files in the snapshot and not in the tree. Leaving the submodule's paths
- * out makes the two lists the same. A tree vendor/VENDORED.json lists is left out as a submodule is
- * (foreignPathsUnder): its files are tracked, but another repository's. A nested repository git has not been told of (a
- * directory holding a .git of its own, untracked) is listed as git lists it, its directory, ending in "/".
- */
-export const gitFilesUnder = (directory: string) => listedUnder(directory, [])
+/** A tree of another repository's that a directory holds (foreignPathsUnder): its root, and its own files, absolute,
+ * in path order (gitFilesUnder's at its root: the trees it holds in turn are trees of their own). */
+export type ForeignTree = Readonly<{ root: string; files: ReadonlyArray<string> }>
+
+/** Every file a directory's tree holds on disk at any depth: its own (gitFilesUnder's), and each foreign tree's, a
+ * submodule's submodules' among them, every one by its own list. */
+type TreeFiles = Readonly<{
+	own: ReadonlyArray<string>
+	foreign: ReadonlyArray<ForeignTree>
+}>
 
 /**
- * The files named `name` under `directory` at any depth, the directory's own (gitFilesUnder's) and each submodule's or
- * vendored tree's (foreignPathsUnder), a submodule's submodules' among them, in path order: what a check of everything
- * a repository runs reads where another repository's copy of a file matters as much as the repository's own (each pnpm
- * workspace's manifest, for the catalog agreement). A submodule's files are its own repository's list in a working tree
- * and the snapshot's under it in the gate's snapshot, which fills each submodule in as plain files, so both read the
- * same files; a submodule left uninitialized, or absent, holds none. A vendored tree's files are the directory's own
- * repository's list under it, in a working tree and a snapshot alike.
+ * The files of `directory`'s tree (TreeFiles): what a check of everything a repository runs reads where another
+ * repository's copy of a file matters as much as the repository's own (each pnpm workspace's manifest, for the catalog
+ * agreement; each oxlint configuration a vendored package lints by, for the core lint set). A submodule's files are its
+ * own repository's list in a working tree and the snapshot's under it in the gate's snapshot, which fills each submodule
+ * in as plain files, so both read the same files; a submodule left uninitialized, or absent, holds none. A vendored
+ * tree's files are the directory's own repository's list under it, in a working tree and a snapshot alike.
  */
-export const filesNamedUnder = (
-	directory: string,
-	name: string
+export const treeFilesUnder = (
+	directory: string
 ): Effect.Effect<
-	ReadonlyArray<string>,
+	TreeFiles,
 	DevtoolFailure,
 	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
 > =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const own = yield* listedUnder(directory, [`*${name}`])
+		const own = yield* gitFilesUnder(directory)
 		const listed = yield* foreignPathsUnder(directory)
-		const submodules = yield* Effect.filter(listed, (submodule) =>
-			fs.exists(submodule).pipe(Effect.mapError(inspectionFailure(submodule)))
+		const present = yield* Effect.filter(listed, (foreign) =>
+			fs.exists(foreign).pipe(Effect.mapError(inspectionFailure(foreign)))
 		)
-		const nested = yield* Effect.forEach(submodules, (submodule) =>
-			filesNamedUnder(submodule, name)
+		const nested = yield* Effect.forEach(present, (root) =>
+			Effect.map(treeFilesUnder(root), (tree): ReadonlyArray<ForeignTree> => [
+				{ root, files: tree.own },
+				...tree.foreign
+			])
 		)
-		return Arr.sort(
-			[...Arr.filter(own, Str.endsWith(`/${name}`)), ...Arr.flatten(nested)],
-			Order.String
-		)
+		return { own, foreign: Arr.flatten(nested) }
 	})
+
+/** The files named `name` a tree holds at any depth (TreeFiles), its own and each foreign tree's, in path order. */
+export const filesNamed = (tree: TreeFiles, name: string): ReadonlyArray<string> =>
+	Arr.sort(
+		Arr.filter(
+			[...tree.own, ...Arr.flatMap(tree.foreign, (foreign) => foreign.files)],
+			Str.endsWith(`/${name}`)
+		),
+		Order.String
+	)
 
 /**
  * The files the repository-relative paths `named` (style/paths.ts) name inside a submodule or a vendored tree of

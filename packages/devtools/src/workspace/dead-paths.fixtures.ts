@@ -23,6 +23,8 @@ import { deadPathFindings, LISTING_RULE, listedPathsOf } from "#workspace/dead-p
 type Feature =
 	| "a live glob"
 	| "a dead glob"
+	| "a live glob in a package's configuration"
+	| "a root path in a package's configuration"
 	| "an unreadable glob"
 	| "a standard glob"
 	| "a live listing"
@@ -127,9 +129,21 @@ const deadListingGen =
 /** Where an oxlint configuration sets side-effect-free's options: at its top, in an override, or in both. */
 type Place = "top" | "override"
 
+/** The oxlint configurations a glob may stand in: the root's, and a package's own, which reads its globs from its
+ * directory, packages/a. */
+const PACKAGE = "packages/a"
+
+type Configuration = "oxlint.config.ts" | `${typeof PACKAGE}/oxlint.config.ts`
+
 /** One statement of a repository about its files, the findings the contract gives it, and what it is. */
 type Stated =
-	| Readonly<{ kind: "glob"; glob: string; findings: number; feature: Feature }>
+	| Readonly<{
+			kind: "glob"
+			configuration: Configuration
+			glob: string
+			findings: number
+			feature: Feature
+	  }>
 	| Readonly<{
 			kind: "listing"
 			path: string
@@ -138,12 +152,16 @@ type Stated =
 			feature: Feature
 	  }>
 
-const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
+const statedOf = (
+	files: Arr.NonEmptyReadonlyArray<string>,
+	packageFiles: Arr.NonEmptyReadonlyArray<string>
+): Gen<Stated> =>
 	weighted([
 		[
 			3,
 			(source): Stated => ({
 				kind: "glob",
+				configuration: "oxlint.config.ts",
 				glob: source.draw(liveGlobOf(source.draw(element(files)))).glob,
 				findings: 0,
 				feature: "a live glob"
@@ -153,15 +171,37 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 			2,
 			(source): Stated => ({
 				kind: "glob",
+				configuration: "oxlint.config.ts",
 				glob: source.draw(deadGlobGen),
 				findings: 1,
 				feature: "a dead glob"
 			})
 		],
 		[
+			2,
+			(source): Stated => ({
+				kind: "glob",
+				configuration: `${PACKAGE}/oxlint.config.ts`,
+				glob: source.draw(liveGlobOf(source.draw(element(packageFiles)))).glob,
+				findings: 0,
+				feature: "a live glob in a package's configuration"
+			})
+		],
+		[
 			1,
 			(source): Stated => ({
 				kind: "glob",
+				configuration: `${PACKAGE}/oxlint.config.ts`,
+				glob: `${PACKAGE}/${source.draw(element(packageFiles))}`,
+				findings: 1,
+				feature: "a root path in a package's configuration"
+			})
+		],
+		[
+			1,
+			(source): Stated => ({
+				kind: "glob",
+				configuration: "oxlint.config.ts",
 				glob: source.draw(
 					element(["src/[ab].ts", "!src/**", `${source.draw(element(files))}[0]`] as const)
 				),
@@ -173,6 +213,7 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 			1,
 			(source): Stated => ({
 				kind: "glob",
+				configuration: "oxlint.config.ts",
 				glob: source.draw(
 					Option.liftPredicate(STANDARD_GLOBS, Arr.isReadonlyArrayNonEmpty).pipe(
 						Option.getOrThrow,
@@ -229,9 +270,8 @@ const statedOf = (files: Arr.NonEmptyReadonlyArray<string>): Gen<Stated> =>
 
 /** What a statement states: a glob or a listing's path, which the gate holds apart. */
 const statedKey = (one: Stated): string =>
-	one.kind === "glob" ? `glob ${one.glob}` : `${one.kind} ${one.path}`
+	one.kind === "glob" ? `glob ${one.configuration} ${one.glob}` : `${one.kind} ${one.path}`
 
-/** A repository: the files of its tree and what it states about them. */
 /** A repository: the files of its tree, what it states about them, and whether side-effect-free's entries carry
  * options beside the first, which oxlint passes the rule and the rule does not read. */
 type Repository = Readonly<{
@@ -241,9 +281,12 @@ type Repository = Readonly<{
 }>
 
 export const repositories: Gen<Repository> = (source) => {
-	const files = Arr.dedupe(source.draw(array(fileGen, { min: 1, max: 6 })))
-	const nonEmpty = Option.getOrThrow(Option.liftPredicate(files, Arr.isArrayNonEmpty))
-	const stated = source.draw(array(statedOf(nonEmpty), { min: 1, max: 5 }))
+	const nonEmptyOf = (drawn: ReadonlyArray<string>) =>
+		Option.getOrThrow(Option.liftPredicate(Arr.dedupe(drawn), Arr.isArrayNonEmpty))
+	const own = nonEmptyOf(source.draw(array(fileGen, { min: 1, max: 6 })))
+	const packageFiles = nonEmptyOf(source.draw(array(fileGen, { min: 1, max: 3 })))
+	const files = nonEmptyOf([...own, ...Arr.map(packageFiles, (file) => `${PACKAGE}/${file}`)])
+	const stated = source.draw(array(statedOf(files, packageFiles), { min: 1, max: 5 }))
 	return {
 		files,
 		stated: Arr.dedupeWith(stated, (a, b) => statedKey(a) === statedKey(b)),
@@ -280,14 +323,25 @@ export const findingsOf = (repository: Repository): number =>
 	deadPathFindings({
 		root: "/repository",
 		files: repository.files,
-		lint: {
-			path: "oxlint.config.ts",
-			text: "",
-			globs: Arr.filterMap(repository.stated, (one) =>
-				one.kind === "glob" ? Result.succeed(one.glob) : Result.failVoid
-			),
-			listed: listedPathsOf([rulesAt(repository, "top"), rulesAt(repository, "override")])
-		},
+		lint: Arr.map(
+			[
+				"oxlint.config.ts",
+				`${PACKAGE}/oxlint.config.ts`
+			] as const satisfies ReadonlyArray<Configuration>,
+			(configuration) => ({
+				path: configuration,
+				text: "",
+				globs: Arr.filterMap(repository.stated, (one) =>
+					one.kind === "glob" && one.configuration === configuration
+						? Result.succeed(one.glob)
+						: Result.failVoid
+				),
+				listed:
+					configuration === "oxlint.config.ts"
+						? listedPathsOf([rulesAt(repository, "top"), rulesAt(repository, "override")])
+						: []
+			})
+		),
 		standard: STANDARD_GLOBS
 	}).length
 

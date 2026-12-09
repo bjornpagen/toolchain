@@ -115,58 +115,78 @@ const lineOf = (text: string, needle: string): number =>
 		() => 0
 	) + 1
 
-/** What the dead-paths gate reads: the repository's root and files (by their path from the root), the globs of its
- * oxlint configuration's overrides beside the preset's own, the paths its side-effect-free options list modules at, and
- * the configuration's text and path, which a finding points into. */
+/** An oxlint configuration of the repository's own as the dead-paths gate reads it, as oxlint resolves it (core-lint.ts
+ * JudgedConfiguration): its path from the root and its text, which a finding points into, the globs its overrides
+ * hold and leave out, each read from the configuration's directory as oxlint reads it, and the paths its
+ * side-effect-free options list modules at (listedPathsOf). */
+type StatedLint = Readonly<{
+	path: string
+	text: string
+	globs: ReadonlyArray<string>
+	listed: ReadonlyArray<string>
+}>
+
+/** What the dead-paths gate reads: the repository's root and files (by their path from the root), every oxlint
+ * configuration of its own (StatedLint), and the preset's own globs. */
 type Stated = Readonly<{
 	root: string
 	files: ReadonlyArray<string>
-	lint: Readonly<{
-		path: string
-		text: string
-		globs: ReadonlyArray<string>
-		listed: ReadonlyArray<string>
-	}>
+	lint: ReadonlyArray<StatedLint>
 	standard: ReadonlyArray<string>
 }>
 
+/** The files of the repository beneath a configuration's directory, each by its path from there, as the configuration's
+ * globs name them: every file for the root's. */
+const filesFrom = (files: ReadonlyArray<string>, configuration: string): ReadonlyArray<string> => {
+	const directory = Arr.join(Arr.dropRight(Str.split("/")(configuration), 1), "/")
+	return Str.isEmpty(directory)
+		? files
+		: Arr.filterMap(files, (file) =>
+				Str.startsWith(`${directory}/`)(file)
+					? Result.succeed(Str.slice(directory.length + 1)(file))
+					: Result.failVoid
+			)
+}
+
 /** Every glob of an override and every side-effect-free listing that names no file. */
 export const deadPathFindings = (stated: Stated): ReadonlyArray<WorkspaceFinding<"dead-paths">> => {
-	const globs = Arr.dedupe(
-		Arr.filter(stated.lint.globs, (glob) => !Arr.contains(stated.standard, glob))
-	)
-	const deadGlobs = Arr.filterMap(
-		globs,
-		(glob): Result.Result<WorkspaceFinding<"dead-paths">, void> => {
-			if (Arr.some(UNREAD, (mark) => Str.includes(mark)(glob))) {
-				return Result.succeed({
-					file: `${stated.root}/${stated.lint.path}`,
-					line: lineOf(stated.lint.text, glob),
-					column: 1,
-					rule: "dead-paths",
-					message: `The override glob ${glob} holds a character class or a negation, which the gate cannot read: name the files with *, ** and {a,b}.`
-				})
-			}
-			return Arr.some(stated.files, (file) => globMatches(glob, file))
-				? Result.failVoid
-				: Result.succeed({
-						file: `${stated.root}/${stated.lint.path}`,
-						line: lineOf(stated.lint.text, glob),
+	const deadGlobs = Arr.flatMap(stated.lint, (lint) => {
+		const files = filesFrom(stated.files, lint.path)
+		return Arr.filterMap(
+			Arr.dedupe(Arr.filter(lint.globs, (glob) => !Arr.contains(stated.standard, glob))),
+			(glob): Result.Result<WorkspaceFinding<"dead-paths">, void> => {
+				if (Arr.some(UNREAD, (mark) => Str.includes(mark)(glob))) {
+					return Result.succeed({
+						file: `${stated.root}/${lint.path}`,
+						line: lineOf(lint.text, glob),
 						column: 1,
 						rule: "dead-paths",
-						message: `The override glob ${glob} names no file of the repository: it lints nothing. Delete it, or name the files it was written for.`
+						message: `The override glob ${glob} holds a character class or a negation, which the gate cannot read: name the files with *, ** and {a,b}.`
 					})
-		}
-	)
-	const deadListings = Arr.map(
-		Arr.filter(stated.lint.listed, (path) => !Arr.contains(stated.files, path)),
-		(path): WorkspaceFinding<"dead-paths"> => ({
-			file: `${stated.root}/${stated.lint.path}`,
-			line: lineOf(stated.lint.text, path),
-			column: 1,
-			rule: "dead-paths",
-			message: `side-effect-free lists a module at ${path}, which names no file of the repository's own (a submodule's or a vendored tree's files are another repository's, which this configuration never lints): no claim listed for it is checked, and every file importing it reads them as proven. Delete the listing, or list the module at its file's path from the root.`
-		})
+				}
+				return Arr.some(files, (file) => globMatches(glob, file))
+					? Result.failVoid
+					: Result.succeed({
+							file: `${stated.root}/${lint.path}`,
+							line: lineOf(lint.text, glob),
+							column: 1,
+							rule: "dead-paths",
+							message: `The override glob ${glob} names no file of the repository beneath its configuration's directory, which oxlint reads it from: it lints nothing. Delete it, or name the files it was written for.`
+						})
+			}
+		)
+	})
+	const deadListings = Arr.flatMap(stated.lint, (lint) =>
+		Arr.map(
+			Arr.filter(lint.listed, (path) => !Arr.contains(stated.files, path)),
+			(path): WorkspaceFinding<"dead-paths"> => ({
+				file: `${stated.root}/${lint.path}`,
+				line: lineOf(lint.text, path),
+				column: 1,
+				rule: "dead-paths",
+				message: `side-effect-free lists a module at ${path}, which names no file of the repository's own (a submodule's or a vendored tree's files are another repository's, which this configuration never lints): no claim listed for it is checked, and every file importing it reads them as proven. Delete the listing, or list the module at its file's path from the root.`
+			})
+		)
 	)
 	return [...deadGlobs, ...deadListings]
 }

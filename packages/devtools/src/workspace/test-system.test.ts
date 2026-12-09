@@ -9,9 +9,10 @@
  * YAML's punctuation, a file written with CRLF) beside their neighbours the contract leaves alone (pnpm's dependency
  * patches, a patch outside a plants directory, a test module whose name ends in a word, a Vite configuration whose
  * comment or plugin options name Vitest or `test`, a near flag, a flag in a comment or a manifest's prose, a script of
- * another name), a manifest Node cannot read or whose scripts are no object of string commands, and oxlint overrides
- * that hold the preset's test-module shape at error, in another spelling, below it, or state another rule, in a
- * repository that runs the properties pack and in one that does not. Each file is read as the workspace gate reads it
+ * another name), a manifest Node cannot read or whose scripts are no object of string commands, and oxlint overrides,
+ * as oxlint resolves them, that hold the preset's test-module shape at error, alone or before options, below it, or
+ * state another rule, in the root's configuration or a package's own (neon-r2 gate-model#2: the gate read the root's
+ * alone), in a repository that runs the properties pack and in one that does not. Each file is read as the workspace gate reads it
  * (readFilesOf, a Vite configuration parsed by the native compiler) and judged (testSystemFindings): a repository with
  * a malformed manifest fails on that manifest, and every other gets exactly the findings its files and overrides draw,
  * each at its line and by its rule, the properties pack's only where the repository runs it (neon tc-gate2.4 #1-#4 and
@@ -52,7 +53,8 @@
  * configuration names (constants.js configFiles), each glob's and filter's matches written by hand. Features: a plant,
  * a shard, a Vitest configuration by its name, a Vite configuration Vitest's, a Vite configuration left alone, a worker
  * flag, a kebab-case worker flag, a flag against punctuation, a file written with CRLF, a script named before its
- * manifest's scripts, a malformed manifest, an override below error, an override at error, a file the gates leave
+ * manifest's scripts, a malformed manifest, an override below error, an override at error, an override in a package's
+ * configuration, a file the gates leave
  * alone, a repository with the properties pack, a repository without it; a test module its runner includes, a test
  * module its runner's include misses, a test module under a nested runner, a test module under no runner, a test
  * module under node_modules, a repository with no runner config, an include read through a name or a spread, an
@@ -95,6 +97,7 @@ export const repositoryFindings = property.explore(repositories, {
 		"a malformed manifest",
 		"an override below error",
 		"an override at error",
+		"an override in a package's configuration",
 		"a file the gates leave alone",
 		"a repository with the properties pack",
 		"a repository without it"
@@ -297,28 +300,35 @@ export const loneFileFindings = property.exhaust(loneRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: 'const AtError = Schema.Literals(["error", "deny", 2])\n',
-			replacement: 'const AtError = Schema.Literals(["error", "deny", 2, "warn", 1])\n',
+			original: 'const AtError = Schema.Literal("deny")\n',
+			replacement: 'const AtError = Schema.Literals(["deny", "warn"])\n',
 			why: "An override holding a test module's shape at warn is at error: an override that warns where the preset refuses passes (neon tc-gate2.4 #1-#4)."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: 'const AtError = Schema.Literals(["error", "deny", 2])\n',
-			replacement: 'const AtError = Schema.Literals(["error"])\n',
-			why: 'Only `error` is at error: an override restating the preset\'s shape as `2` or `["deny"]` is a finding.'
+			original: 'const AtError = Schema.Literal("deny")\n',
+			replacement: 'const AtError = Schema.Literal("error")\n',
+			why: "Only the configuration's spelling `error` is at error: an override oxlint resolves to the preset's shape at `deny`, as it prints every rule at error, is a finding."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
 			original:
 				"\tSchema.Union([AtError, Schema.TupleWithRest(Schema.Tuple([AtError]), [Schema.Unknown])])\n",
 			replacement: "\tAtError\n",
-			why: 'An entry of `[level, ...options]` holds no level: an override restating the preset\'s shape as `["deny"]` is a finding.'
+			why: 'An entry of `[level, ...options]` holds no level: an override resolved to the preset\'s shape as `["deny", {}]` is a finding.'
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: "\t\t\t\t\tRecord.has(override.rules, rule) && !isAtError(override.rules[rule])\n",
-			replacement: "\t\t\t\t\t!isAtError(override.rules[rule])\n",
+			original:
+				"\t\t\t\t\t\t\tRecord.has(override.resolved, rule) && !isAtError(override.resolved[rule])\n",
+			replacement: "\t\t\t\t\t\t\t!isAtError(override.resolved[rule])\n",
 			why: "An override that states no module rule holds every one below error: an override of another rule is a finding."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t...Arr.flatMap(tree.lint, (configuration) =>\n",
+			replacement: "\t\t\t...Arr.flatMap(Arr.take(tree.lint, 1), (configuration) =>\n",
+			why: "Only the root's configuration is read, as the gate read its root oxlint.config.ts alone: an override below error in a package's own configuration passes (neon-r2 gate-model#2)."
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",

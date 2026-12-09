@@ -2,22 +2,17 @@
 
 import { Array as Arr, Console, Effect, FileSystem, Option, Record } from "effect"
 import { packNamesOf } from "#config.ts"
-import { BANNED_PACKAGES, STANDARD_GLOBS } from "#preset.ts"
+import { BANNED_PACKAGES, CORE_RULES, STANDARD_GLOBS } from "#preset.ts"
 import { invocationOf } from "#shared/arguments.ts"
-import {
-	CONFIG_FILE,
-	LINT_CONFIG_FILE,
-	repositoryLint,
-	repositoryToolchain
-} from "#shared/config.ts"
+import { CONFIG_FILE, repositoryToolchain } from "#shared/config.ts"
 import { failureFrom } from "#shared/devtool.ts"
 import { renderFindings, statusOf } from "#shared/finding.ts"
-import { filesNamedUnder, gitFilesUnder, submodulesUnder } from "#shared/git.ts"
+import { filesNamed, submodulesUnder, treeFilesUnder } from "#shared/git.ts"
 import { relativeTo, Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
 import { bannedPackageFindings, LOCKFILE, WORKSPACE_MANIFEST } from "#workspace/banned-packages.ts"
 import { catalogAgreementFindings } from "#workspace/catalog-agreement.ts"
-import { repositoryCoreLintFindings } from "#workspace/core-lint.ts"
+import { configurationsOf, coreLintFindings, judgedConfigurationsOf } from "#workspace/core-lint.ts"
 import { deadPathFindings, listedPathsOf } from "#workspace/dead-paths.ts"
 import { exceptedFindings } from "#workspace/exceptions.ts"
 import { readsLoaderText, tsOnlyExtensionFindings } from "#workspace/extensions.ts"
@@ -76,7 +71,10 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * records, so no tool runs another commit's files than the repository's, which no exception excuses; and the
  * submodules' key in turbo's hash (workspace/turbo-key.ts): in a repository whose index records a submodule,
  * turbo.json's globalEnv lists TOOLCHAIN_SUBMODULES, which toolchain-turbo sets to the submodules' checkouts and their
- * files' changes, so no task replays a pass another commit of a submodule gave, which no exception excuses. The repository's
+ * files' changes, so no task replays a pass another commit of a submodule gave, which no exception excuses. Every oxlint configuration is read once, as oxlint resolves it (core-lint.ts
+ * judgedConfigurationsOf): the core lint set judges each, the repository's own at any depth and its vendored packages'
+ * at any depth beneath them, and the test system's gates and the dead paths read every one of the repository's own, its
+ * globs from its directory. The repository's
  * decisions come from its toolchain.config.ts: its rejected diagnostics, its Effect-free packages, and its exceptions,
  * which excuse the files they list, each by its plain path as written, from one of these rules and name no other
  * (workspace/exceptions.ts). `--fixtures` runs the tsconfig gate against its fixture workspaces instead. Exit status
@@ -115,8 +113,12 @@ const checkRepository = Effect.gen(function* () {
 		fs
 			.readFileString(`${root}/${path}`)
 			.pipe(Effect.mapError(failureFrom(`${path} could not be read`)))
-	const tracked = yield* gitFilesUnder(root)
-	const files = Arr.map(tracked, relativeTo(root))
+	const tree = yield* treeFilesUnder(root)
+	const files = Arr.map(tree.own, relativeTo(root))
+	const lint = yield* judgedConfigurationsOf(
+		root,
+		configurationsOf(root, files, tree.foreign, vendored)
+	)
 	const tsconfigs = yield* loadedTsconfigs({ root, packages, files, effectFree: config.effectFree })
 	const tsconfigGate = yield* tsconfigFindings(tsconfigs, Record.keys(config.rejected.diagnostics))
 	const loaderTexts = yield* Effect.forEach(
@@ -127,32 +129,31 @@ const checkRepository = Effect.gen(function* () {
 	const texts = new Map(loaderTexts)
 	const textOf = (path: string) => Option.fromUndefinedOr(texts.get(path))
 	const extensions = tsOnlyExtensionFindings({ root, files, textOf })
-	const lint = yield* repositoryLint
 	const { read: testFiles, runs } = yield* readFilesOf({ root, files, read })
 	const testSystem = testSystemFindings(
-		{
-			root,
-			files,
-			read: testFiles,
-			runs,
-			lint: { path: LINT_CONFIG_FILE, overrides: lint.overrides }
-		},
+		{ root, files, read: testFiles, runs, lint: lint.own },
 		packNamesOf(config.packs)
 	)
-	const lintText = yield* read(LINT_CONFIG_FILE)
-	const globs = Arr.flatMap(lint.overrides, (override) => [
-		...override.files,
-		...override.excludeFiles
-	])
-	const listed = listedPathsOf([
-		lint.rules,
-		...Arr.map(lint.overrides, (override) => override.rules)
-	])
+	const statedLint = yield* Effect.forEach(lint.own, (configuration) => {
+		const path = relativeTo(root)(configuration.file)
+		return Effect.map(read(path), (text) => ({
+			path,
+			text,
+			globs: Arr.flatMap(configuration.overrides, (override) => [
+				...override.files,
+				...override.excludeFiles
+			]),
+			listed: listedPathsOf([
+				configuration.top.resolved,
+				...Arr.map(configuration.overrides, (override) => override.resolved)
+			])
+		}))
+	})
 	const toolchainText = yield* read(CONFIG_FILE)
 	const deadPaths = deadPathFindings({
 		root,
 		files,
-		lint: { path: LINT_CONFIG_FILE, text: lintText, globs, listed },
+		lint: statedLint,
 		standard: STANDARD_GLOBS
 	})
 	const manifest = yield* read(ROOT_MANIFEST)
@@ -193,7 +194,7 @@ const checkRepository = Effect.gen(function* () {
 		lockfile: yield* optionalText(LOCKFILE)
 	})
 	const rootWorkspace = `${root}/${WORKSPACE_MANIFEST}`
-	const workspaces = yield* filesNamedUnder(root, WORKSPACE_MANIFEST)
+	const workspaces = filesNamed(tree, WORKSPACE_MANIFEST)
 	const vendoredWorkspaces = yield* Effect.forEach(
 		Arr.filter(workspaces, (file) => file !== rootWorkspace),
 		(file) => Effect.map(read(relativeTo(root)(file)), (text) => ({ file, text }))
@@ -203,7 +204,6 @@ const checkRepository = Effect.gen(function* () {
 		vendored: vendoredWorkspaces
 	})
 	const components = yield* installedComponents
-	const coreLint = yield* repositoryCoreLintFindings(root, files, [...packages, ...vendored])
 	const vendoring = yield* vendoringFindings(root, files)
 	const findings = exceptedFindings({
 		root,
@@ -221,7 +221,7 @@ const checkRepository = Effect.gen(function* () {
 			...bannedPackages,
 			...catalogAgreement,
 			...tsgoComponentFindings(components),
-			...coreLint,
+			...coreLintFindings([...lint.own, ...lint.vendored], CORE_RULES),
 			...vendoring,
 			...submoduleFindings(root, submodules)
 		]

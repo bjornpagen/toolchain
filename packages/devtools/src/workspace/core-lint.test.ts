@@ -21,7 +21,14 @@
  * loads none, every core rule it holds at less than error, and every rule it turns on where no plugin of the scope
  * runs it, and where; the preset's nothing.
  *
- * Oracle: the specification, the rule's JSDoc read over the preset's CORE_RULES.
+ * And the configurations the rule judges (configurationsOf), over a repository that vendors a package (vendoredLayouts):
+ * the package at its tree's root or beneath it, its configuration at the package's root or nested beneath it, and a
+ * tree the package's tree holds in turn beneath it or none, beside the repository's own configurations at its root and
+ * nested in a package of its own: they are exactly the repository's own and the vendored package's at any depth in its
+ * own tree, never its tree's beside it or another tree's (neon-r2 gate-model#1: a vendored package's root alone was
+ * read, so a configuration nested beneath it, which oxlint loads, was never judged).
+ *
+ * Oracle: the specification, the rule's JSDoc read over the preset's CORE_RULES, and configurationsOf's.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { property } from "@bjornpagen/testing/property"
@@ -30,9 +37,13 @@ import { CORE_RULES } from "#preset.ts"
 import {
 	coreConfigurations,
 	expectedOf,
-	lintConfigurationOf
+	layoutConfigurationsOf,
+	layoutFilesOf,
+	lintConfigurationOf,
+	vendoredLayouts
 } from "#workspace/core-lint.fixtures.ts"
 import {
+	configurationsOf,
 	coreFaults,
 	coreLintFindings,
 	devToolsPlugin,
@@ -70,10 +81,8 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 	kills: [
 		{
 			file: "packages/devtools/src/workspace/core-lint.ts",
-			original:
-				'\tmissing: Arr.filter(core, (rule) => configuration.top.resolved[rule] !== "deny"),\n',
-			replacement:
-				"\tmissing: Arr.filter(core, (rule) => configuration.top.resolved[rule] === undefined),\n",
+			original: '\t\t\t\t(entry) => levelOf(entry) === "deny"\n',
+			replacement: "\t\t\t\t() => true\n",
 			why: "A core rule held at less than error reads as held: the partial configuration's no-spread-argument, a warning, is no fault."
 		},
 		{
@@ -118,10 +127,9 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 		},
 		{
 			file: "packages/devtools/src/workspace/core-lint.ts",
-			original:
-				"\t\t\t\ttop: { resolved: scopeRulesOf(resolved.rules), stated: scopeRulesOf(stated.rules) },\n",
+			original: "\t\t\t\ttop: { resolved: resolved.rules, stated: scopeRulesOf(stated.rules) },\n",
 			replacement:
-				"\t\t\t\ttop: {\n\t\t\t\t\tresolved: Record.union(\n\t\t\t\t\t\tscopeRulesOf(resolved.rules),\n\t\t\t\t\t\tRecord.fromEntries(\n\t\t\t\t\t\t\tArr.flatMap(resolved.overrides, (override) => Record.toEntries(scopeRulesOf(override.rules)))\n\t\t\t\t\t\t),\n\t\t\t\t\t\t(level) => level\n\t\t\t\t\t),\n\t\t\t\t\tstated: scopeRulesOf(stated.rules)\n\t\t\t\t},\n",
+				"\t\t\t\ttop: {\n\t\t\t\t\tresolved: Record.union(\n\t\t\t\t\t\tresolved.rules,\n\t\t\t\t\t\tRecord.fromEntries(\n\t\t\t\t\t\t\tArr.flatMap(resolved.overrides, (override) => Record.toEntries(override.rules))\n\t\t\t\t\t\t),\n\t\t\t\t\t\t(level) => level\n\t\t\t\t\t),\n\t\t\t\t\tstated: scopeRulesOf(stated.rules)\n\t\t\t\t},\n",
 			why: "The top's resolution pools every override's: the masked configuration's vitest rule, which oxlint runs only on its override's files, reads as one its top runs."
 		},
 		{
@@ -142,6 +150,45 @@ export const coreLintSetHeld = property.exhaust(coreConfigurations, {
 				"\t\t\treturn yield* Schema.encodeEffect(JsonText)({ extends: [file], ...STATED }).pipe(\n",
 			replacement: "\t\t\treturn yield* Schema.encodeEffect(JsonText)({ ...STATED }).pipe(\n",
 			why: "A JSON configuration states nothing: the path-extends and commented configurations' rules, which no plugin of theirs runs, are no fault."
+		}
+	]
+})
+
+/** The rule judges every configuration of the repository's own and of its vendored packages, at any depth, and none of
+ * another tree's. */
+export const vendoredConfigurationsJudged = property.exhaust(vendoredLayouts, {
+	box: "a vendored package at its tree's root or beneath it, its configuration at its root or nested, a tree it holds in turn or none, beside the repository's own configurations at its root and nested",
+	needs: {},
+	situations: [],
+	check: () => (layout) =>
+		Effect.sync(() => {
+			const { root, files, foreign, vendored } = layoutFilesOf(layout)
+			assert.deepEqual(
+				configurationsOf(root, files, foreign, vendored),
+				layoutConfigurationsOf(layout)
+			)
+		}),
+	oracle: { kind: "specification", name: "configurationsOf's stated contract" },
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/workspace/core-lint.ts",
+			original: "\t\t\t\t? Arr.filter(tree.files, under(directory))\n",
+			replacement:
+				'\t\t\t\t? Arr.filter(tree.files, (file) => under(directory)(file) && !Str.includes("/")(Str.slice(directory.length + 1)(file)))\n',
+			why: "A vendored package's root alone is read, as the depth-1 readDirectory read it: a configuration nested beneath the package, which oxlint loads, is never judged; the layouts whose configuration is nested fail (neon-r2 gate-model#1)."
+		},
+		{
+			file: "packages/devtools/src/workspace/core-lint.ts",
+			original: "\t\t\ttree.root === directory || under(tree.root)(directory)\n",
+			replacement: "\t\t\ttrue\n",
+			why: "Every foreign tree's files beneath the package are read: a tree the package's tree holds in turn, linted where its own packages are, is judged as the package's; the layouts with an inner tree fail."
+		},
+		{
+			file: "packages/devtools/src/workspace/core-lint.ts",
+			original: "\t\t\t\t? Arr.filter(tree.files, under(directory))\n",
+			replacement: "\t\t\t\t? tree.files\n",
+			why: "A vendored package's tree is read whole: its tree's configuration beside the package, which lints none of the package's files, is judged as the package's; the layouts with the package beneath its tree's root fail."
 		}
 	]
 })
