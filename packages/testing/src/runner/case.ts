@@ -98,14 +98,20 @@ export type DrawingCase<F extends string> = Case<F> &
 /** A need's resource as one case takes it, in the case's scope. */
 type Taker<A> = Effect.Effect<A, NeedFailed, Scope.Scope>
 
-/** The cache a process keeps its opened needs in: what a need's `open` gave, by the need's key. */
-type NeedSlot<A> = Deferred.Deferred<Taker<A>, NeedFailed>
+/**
+ * A need's entry in a process's cache, one a key: the slot every ask of the need awaits, which its open fills once, and
+ * the scope that holds the open, its fiber and the scope its resources are in, from the moment it is owed until a
+ * release closes it. Closing it ends the open wherever it is (building the process's services, opening, or done), and
+ * releases what it acquired, before the close returns.
+ */
+type NeedEntry<A> = Readonly<{
+	slot: Deferred.Deferred<Taker<A>, NeedFailed>
+	held: Scope.Closeable
+}>
 
-/** The identifier of the slot a need's opening is kept under, by its key. */
-const slotIdOf = (key: string) => `@bjornpagen/testing/runner/case/need/${key}`
-
-/** The slot a need's opening is kept under in a process's cache: one per key, so needs of one key share it. */
-const needSlotOf = <A>(need: Need<A>) => Context.Service<NeedSlot<A>>(slotIdOf(need.key))
+/** The entry a need of key `key` is kept under in a process's cache: one per key, so needs of one key share it. */
+const entryOf = <A>(key: string) =>
+	Context.Service<NeedEntry<A>>(`@bjornpagen/testing/runner/case/need/${key}`)
 
 /**
  * The needs an evaluating process has opened. `opened` opens those of `needs` the process has not opened (needs of one
@@ -117,9 +123,10 @@ const needSlotOf = <A>(need: Need<A>) => Context.Service<NeedSlot<A>>(slotIdOf(n
  * budgets of those not yet opened, summed, which a worker tells its pool. Every later ask gets what the first open gave:
  * the need's taker, or the NeedFailed it failed with (its group past its bound among them, and an open that died, its
  * defect's text the failure's message, so a defect opening a need refuses its property on that process, every case
- * unopened, never ending the process with nothing said), which no later ask retries. What a need keeps warm stays warm
- * across cases and properties until `release` closes its scope (what it holds: clones, sessions, lease permits,
- * released) and forgets it, so a later ask opens it again.
+ * unopened, never ending the process with nothing said), which no later ask retries; an open that fails releases what
+ * it acquired then. What a need keeps warm stays warm across cases and properties until `release` closes its entry's
+ * hold (NeedEntry), which stops its open wherever it is and releases what it holds (clones, sessions, lease permits)
+ * before the release returns, and forgets it, so a later ask opens it again.
  */
 export class NeedCache extends Context.Service<
 	NeedCache,
@@ -131,8 +138,12 @@ export class NeedCache extends Context.Service<
 	}>
 >()("@bjornpagen/testing/runner/case/NeedCache") {}
 
-/** A need this process owes an open: its key and budget, and its open into its slot, under its group's judge. */
-type Owed = Member & Readonly<{ into: (judged: Judged) => Effect.Effect<void> }>
+/**
+ * A need this process owes an open: its key and budget, and its open begun, under its group's judge, on a fiber its
+ * entry holds.
+ */
+type Owed = Member &
+	Readonly<{ begun: (judging: Effect.Effect<Judged>) => Effect.Effect<Fiber.Fiber<boolean>> }>
 
 /**
  * The need cache of a process whose needs open in the context `services` gives: its scope, the platform, its worker
@@ -145,22 +156,39 @@ export const needCacheOf = (
 	services: Effect.Effect<Context.Context<NeedContext>, RunnerServicesFailed>,
 	stall: number
 ): Context.Service.Shape<typeof NeedCache> => {
-	let slots: Context.Context<never> = Context.empty()
-	const scopes = new Map<string, Scope.Closeable>()
-	/** A need's open, in a scope of its own under the process's, judged as a member of its group. */
-	const openOf = <A>(need: Need<A>, judged: Judged): Effect.Effect<Taker<A>, NeedFailed> =>
+	let entries: Context.Context<never> = Context.empty()
+	/**
+	 * A need's open, judged as a member of its group, in a scope of its own under the process's: its entry's hold closes
+	 * it, and it closes at once when the open fails or is stopped, so what a failed open acquired waits for no release.
+	 */
+	const openOf = <A>(
+		need: Need<A>,
+		entry: NeedEntry<A>,
+		judging: Effect.Effect<Judged>
+	): Effect.Effect<Taker<A>, NeedFailed> =>
 		Effect.catchCauseIf(
-			judged.within(
-				need.key,
-				Effect.flatMap(
-					Effect.mapError(services, (failed) =>
-						NeedFailed.make({ need: need.key, message: failed.message })
-					),
-					(context) =>
-						Effect.flatMap(Scope.fork(Context.get(context, Scope.Scope)), (scope) => {
-							scopes.set(need.key, scope)
-							return Effect.provideContext(need.open, Context.add(context, Scope.Scope, scope))
-						})
+			Effect.flatMap(judging, (judged) =>
+				judged.within(
+					need.key,
+					Effect.flatMap(
+						Effect.mapError(services, (failed) =>
+							NeedFailed.make({ need: need.key, message: failed.message })
+						),
+						(context) =>
+							Effect.uninterruptibleMask((restore) =>
+								Effect.flatMap(Scope.fork(Context.get(context, Scope.Scope)), (scope) =>
+									Effect.andThen(
+										Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),
+										Effect.onError(
+											restore(
+												Effect.provideContext(need.open, Context.add(context, Scope.Scope, scope))
+											),
+											(cause) => Scope.close(scope, Exit.failCause(cause))
+										)
+									)
+								)
+							)
+					)
 				)
 			),
 			(cause) => !Cause.hasInterruptsOnly(cause),
@@ -171,37 +199,42 @@ export const needCacheOf = (
 					)
 				)
 		)
-	/** The slot `need` is kept in here, and the open it is owed when this ask makes the slot. */
-	const slotOf = <A>(need: Need<A>): Readonly<{ slot: NeedSlot<A>; owed: Option.Option<Owed> }> =>
-		Option.match(Context.getOption(slots, needSlotOf(need)), {
-			onSome: (slot) => ({ slot, owed: Option.none() }),
+	/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
+	const askOf = <A>(need: Need<A>): Readonly<{ entry: NeedEntry<A>; owed: Option.Option<Owed> }> =>
+		Option.match(Context.getOption(entries, entryOf<A>(need.key)), {
+			onSome: (entry) => ({ entry, owed: Option.none() }),
 			onNone: () => {
-				const slot = Deferred.makeUnsafe<Taker<A>, NeedFailed>()
-				slots = Context.add(slots, needSlotOf(need), slot)
+				const entry: NeedEntry<A> = { slot: Deferred.makeUnsafe(), held: Scope.makeUnsafe() }
+				entries = Context.add(entries, entryOf<A>(need.key), entry)
 				const owed: Owed = {
 					key: need.key,
 					budget: need.budget,
-					into: (judged) => Effect.asVoid(Deferred.into(openOf(need, judged), slot))
+					begun: (judging) =>
+						Effect.forkIn(Deferred.into(openOf(need, entry, judging), entry.slot), entry.held)
 				}
-				return { slot, owed: Option.some(owed) }
+				return { entry, owed: Option.some(owed) }
 			}
 		})
-	/** Begins the owed opens at once, as one group under its judge, on a fiber of its own that no ask can cut short. */
+	/**
+	 * Begins the owed opens at once, as one group under one judge, which the first of them to run begins: each fills its
+	 * own slot, whatever its open does, and the judge ends once every one of them has.
+	 */
 	const begin = (owed: ReadonlyArray<Owed>): Effect.Effect<void> =>
 		Arr.match(owed, {
 			onEmpty: () => Effect.void,
 			onNonEmpty: (group) =>
-				Effect.asVoid(
-					Effect.forkDetach(
-						Effect.flatMap(judgedGroup(group, stall), (judged) =>
-							Effect.andThen(
-								Effect.forEach(group, (one) => one.into(judged), {
-									concurrency: "unbounded",
-									discard: true
-								}),
-								judged.ended
+				Effect.flatMap(Effect.cached(judgedGroup(group, stall)), (judging) =>
+					Effect.flatMap(
+						Effect.forEach(group, (one) => one.begun(judging)),
+						(opens) =>
+							Effect.asVoid(
+								Effect.forkDetach(
+									Effect.ensuring(
+										Fiber.awaitAll(opens),
+										Effect.flatMap(judging, (judged) => judged.ended)
+									)
+								)
 							)
-						)
 					)
 				)
 		})
@@ -210,40 +243,48 @@ export const needCacheOf = (
 		Arr.dedupeWith(needs, (one, other) => one.key === other.key)
 	return {
 		opened: (needs) =>
-			Effect.suspend(() => {
-				const asked = Arr.map(distinct(needs), slotOf)
-				return Effect.andThen(
-					begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))),
-					Effect.forEach(asked, ({ slot }) => Deferred.await(slot), {
+			Effect.flatMap(
+				Effect.uninterruptible(
+					Effect.suspend(() => {
+						const asked = Arr.map(distinct(needs), askOf)
+						return Effect.as(begin(Arr.getSomes(Arr.map(asked, ({ owed }) => owed))), asked)
+					})
+				),
+				(asked) =>
+					Effect.forEach(asked, ({ entry }) => Deferred.await(entry.slot), {
 						concurrency: "unbounded",
 						discard: true
 					})
-				)
-			}),
+			),
 		taker: (need) =>
-			Effect.suspend(() => {
-				const { slot, owed } = slotOf(need)
-				return Effect.andThen(begin(Option.toArray(owed)), Deferred.await(slot))
-			}),
+			Effect.flatMap(
+				Effect.uninterruptible(
+					Effect.suspend(() => {
+						const { entry, owed } = askOf(need)
+						return Effect.as(begin(Option.toArray(owed)), entry)
+					})
+				),
+				(entry) => Deferred.await(entry.slot)
+			),
 		budget: (needs) =>
 			budgetOf(
 				Arr.filter(distinct(needs), (need) =>
-					Option.isNone(Context.getOption(slots, needSlotOf(need)))
+					Option.isNone(Context.getOption(entries, entryOf(need.key)))
 				)
 			),
 		release: (keys) =>
 			Effect.forEach(
 				keys,
 				(key) =>
-					Effect.suspend(() => {
-						const scope = Option.fromUndefinedOr(scopes.get(key))
-						scopes.delete(key)
-						slots = Context.omit(Context.Service<NeedSlot<unknown>>(slotIdOf(key)))(slots)
-						return Option.match(scope, {
+					Effect.suspend(() =>
+						Option.match(Context.getOption(entries, entryOf(key)), {
 							onNone: () => Effect.void,
-							onSome: (open) => Scope.close(open, Exit.void)
+							onSome: (entry) => {
+								entries = Context.omit(entryOf(key))(entries)
+								return Scope.close(entry.held, Exit.void)
+							}
 						})
-					}),
+					),
 				{ discard: true }
 			)
 	}

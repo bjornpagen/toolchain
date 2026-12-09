@@ -59,6 +59,8 @@ import {
 	lifetimes,
 	lifetimesOf,
 	needing,
+	openEndedEarly,
+	openEnds,
 	pastTheGrace,
 	releasedAt,
 	scheduledBy,
@@ -482,13 +484,52 @@ export const releasedNeedsClose = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original: "\t\t\t\t\t\t\tonSome: (open) => Scope.close(open, Exit.void)",
-				replacement: "\t\t\t\t\t\t\tonSome: () => Effect.void",
-				why: "A released need is forgotten but its scope is never closed, so the clones, sessions and lease permits its open acquired stay held for the worker's life (GZ-FOUNDATION: LeaseBudgetExhausted over a full run); this property fails."
+				original: "\t\t\t\t\t\t\t\treturn Scope.close(entry.held, Exit.void)",
+				replacement: "\t\t\t\t\t\t\t\treturn Effect.void",
+				why: "A released need is forgotten but its hold is never closed, so the clones, sessions and lease permits its open acquired stay held for the worker's life (GZ-FOUNDATION: LeaseBudgetExhausted over a full run); this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/case.ts",
+				original:
+					"\t\t\t\t\t\t\t\t\t\tScope.addFinalizer(entry.held, Scope.close(scope, Exit.void)),",
+				replacement: "\t\t\t\t\t\t\t\t\t\tEffect.void,",
+				why: "An open's scope is no part of its entry's hold, so a release ends nothing an open that opened acquired (the side table of scopes the hold replaced, neon tc-runner2.1 #1, lost its entry the same way); this property fails."
 			}
 		]
 	}
 )
+
+export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
+	box: "a need's open its release overtakes while its process's services build, or inside its open past its first acquire, and one that fails there, its property's ask given up",
+	needs: {},
+	situations: [],
+	check: () => (end) =>
+		Effect.gen(function* () {
+			const left = yield* openEndedEarly(end)
+			assert.deepEqual(left, { acquiredAfter: 0, held: 0 })
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a release stops the open it overtakes, which acquires nothing after it, and nothing an open that ended before it opened acquired stays held"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original:
+				"\t\t\t\t\t\tEffect.forkIn(Deferred.into(openOf(need, entry, judging), entry.slot), entry.held)",
+			replacement:
+				"\t\t\t\t\t\tEffect.forkDetach(Deferred.into(openOf(need, entry, judging), entry.slot))",
+			why: "An open runs on a fiber no hold owns, so a release that overtakes it leaves it running: it builds its process's services, opens and acquires after the release returned, as a refused property's second need did on begin's detached fiber (neon tc-runner2.1 #1); this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/case.ts",
+			original: "\t\t\t\t\t\t\t\t\t\t\t(cause) => Scope.close(scope, Exit.failCause(cause))",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\t() => Effect.void",
+			why: "An open that fails keeps what it acquired before it failed until a release, and forever when no property retires to release it (neon tc-runner2.1 #1); this property fails."
+		}
+	]
+})
 
 export const needFailsInCase = property.explore(
 	(source) => ({

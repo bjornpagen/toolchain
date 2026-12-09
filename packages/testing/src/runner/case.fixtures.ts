@@ -1,6 +1,16 @@
 import { createHook } from "node:async_hooks"
 import type { NodeServices } from "@effect/platform-node/NodeServices"
-import { Array as Arr, Context, Duration, Effect, Option, Record as Rec, Scope } from "effect"
+import {
+	Array as Arr,
+	Context,
+	Deferred,
+	Duration,
+	Effect,
+	Fiber,
+	Option,
+	Record as Rec,
+	Scope
+} from "effect"
 import { element, finite, followed, type Gen, int, map, subarray } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep } from "#live.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
@@ -572,14 +582,14 @@ const countedNeed = (key: string, counts: HeldCounts): Need<number> => ({
 })
 
 /**
- * A need cache of this process, as a worker of one keeps it, its needs opening in `scope` (a case's) with the platform,
- * worker 0 of 1, this package's module closures and a lease of its own, held in that scope.
+ * The context a need of this process opens in, as a worker of one keeps it: `scope` (a case's) with the platform, worker
+ * 0 of 1, this package's module closures and a lease of its own, held in that scope.
  */
-const processNeedCache = Effect.gen(function* () {
+const processNeedContext = Effect.gen(function* () {
 	const scope = yield* Scope.Scope
 	const platform = yield* Effect.context<NodeServices>()
 	const closures = yield* moduleClosureAt(process.cwd(), Option.none())
-	const context = Context.add(
+	return Context.add(
 		Context.add(
 			Context.add(
 				Context.add(platform, WorkerIndex, { index: 0, workers: 1 }),
@@ -592,8 +602,12 @@ const processNeedCache = Effect.gen(function* () {
 		Scope.Scope,
 		scope
 	)
-	return needCacheOf(Effect.succeed(context), needStallMillis)
 })
+
+/** A need cache of this process, its needs opening in its context (processNeedContext). */
+const processNeedCache = Effect.map(processNeedContext, (context) =>
+	needCacheOf(Effect.succeed(context), needStallMillis)
+)
 
 /** An open, released and opened again need's counts after each release, from `cycles` cycles. */
 export const cycledReleases = (cycles: number, kept: number) =>
@@ -612,6 +626,76 @@ export const cycledReleases = (cycles: number, kept: number) =>
 			after.push({ opens: cycled.opens, releases: cycled.releases, others: others.releases })
 		}
 		return { after, kept: Option.some(others.opens) }
+	})
+
+/**
+ * Where a need's open ends before it opens: a release overtakes it while its process's services build, or inside its own
+ * open, past what it acquired first; or it fails there.
+ */
+const OPEN_ENDS = [
+	"released while its services build",
+	"released inside its open",
+	"failed inside its open"
+] as const
+
+export type OpenEnd = (typeof OPEN_ENDS)[number]
+
+/** Every way a need's open ends before it opens (OpenEnd). */
+export const openEnds: Gen<OpenEnd> = element(OPEN_ENDS)
+
+/** The key of the need whose open ends before it opens. */
+const ENDED_KEY = "ended early"
+
+/**
+ * A need of process cache whose open ends as `end` says (OpenEnd), its property's ask given up as a refused property's
+ * is; then, for a release, the need asked again and released, so the cache settles: what the first open left behind,
+ * the resources it acquired after its end and the resources of its key still held.
+ */
+export const openEndedEarly = (end: OpenEnd) =>
+	Effect.gen(function* () {
+		const context = yield* processNeedContext
+		const gate = yield* Deferred.make<void>()
+		const reached = yield* Deferred.make<void>()
+		const counts = { acquired: 0, released: 0 }
+		const acquire = Effect.acquireRelease(
+			Effect.sync(() => {
+				counts.acquired += 1
+			}),
+			() =>
+				Effect.sync(() => {
+					counts.released += 1
+				})
+		)
+		const waited = Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(gate))
+		const cache = needCacheOf(
+			end === "released while its services build"
+				? Effect.as(waited, context)
+				: Effect.succeed(context),
+			needStallMillis
+		)
+		const inside = end === "released while its services build" ? Effect.void : waited
+		const need = (opening: Effect.Effect<void, NeedFailed>): Need<void> => ({
+			key: ENDED_KEY,
+			budget: plantedBudget,
+			runNeeds: [],
+			open: Effect.andThen(acquire, Effect.andThen(opening, Effect.as(acquire, Effect.void)))
+		})
+		if (end === "failed inside its open") {
+			yield* Effect.exit(
+				cache.opened([need(Effect.fail(NeedFailed.make({ need: ENDED_KEY, message: "planted" })))])
+			)
+			return { acquiredAfter: 0, held: counts.acquired - counts.released }
+		}
+		const asking = yield* Effect.forkChild(Effect.exit(cache.opened([need(inside)])))
+		yield* Deferred.await(reached)
+		yield* Fiber.interrupt(asking)
+		yield* cache.release([ENDED_KEY])
+		const acquiredBefore = counts.acquired
+		yield* Deferred.succeed(gate, undefined)
+		yield* Effect.exit(cache.opened([need(Effect.void)]))
+		const acquiredAfter = counts.acquired - acquiredBefore - 2
+		yield* cache.release([ENDED_KEY])
+		return { acquiredAfter, held: counts.acquired - counts.released }
 	})
 
 /** The members of the choice an inner search of `choosing` needs. */
