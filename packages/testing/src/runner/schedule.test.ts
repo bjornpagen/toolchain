@@ -4,6 +4,8 @@
  *
  * - Every case of every window runs exactly once, and every search ends, at any width: a worker that holds a module,
  *   waits, takes or steals never loses, repeats or starves a unit.
+ * - A search a failure stops, with units of its round still on a worker, keeps no worker once it has ended: the units
+ *   it sent run once each, read by no search, and the work queued beside it runs, at one worker or two.
  * - A module whose whole work is no more than readying it takes is readied by one worker, at any width: its holder
  *   starts every case before a further worker could be readied.
  * - A module spreads by one rule: an idle worker takes its queued work exactly when its holder would not have started
@@ -56,10 +58,12 @@ import {
 	type SpreadState,
 	stepped,
 	steppedChains,
+	stoppings,
 	tripBound,
 	unitChains,
 	workloadOfChain,
 	workloadOfLike,
+	workloadOfStopping,
 	workloads
 } from "#runner/schedule.fixtures.ts"
 import { messageWorkMillis } from "#runner/schedule.ts"
@@ -124,13 +128,72 @@ export const everyCaseOnce = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
-				original: "\t\tended: (property) => {\n\t\t\tkeeping.delete(property)\n\t\t},\n",
-				replacement: "\t\tended: () => {},\n",
+				original: "\t\tended: (property) => {\n\t\t\tkeeping.delete(property)\n",
+				replacement: "\t\tended: (property) => {\n",
 				why: "A search that ends with rounds its plan still held (a shrink that reached its minimum within its budget) keeps its worker to it for good: the worker that ran its last round waits for a round that never comes, and on one worker the run stalls with work queued; this property fails."
 			}
 		]
 	}
 )
+
+/**
+ * A search a failure stops keeps no worker once it has ended, though units of its stopped round it sent still run:
+ * exhaustive over a stopping search's round of two to four cases sent to its worker in one message, stopped after one
+ * to all but one of them have finished, one to three rounds still ahead in its plan, on one worker or two forked
+ * lazily or whole, beside a search of four queued cases in its module or another (schedule.fixtures.ts stoppings).
+ * Grizzle's lower tier at f1887fa4ea1a never ended on fresh caches (2026-12-09, lane S-RUNNER's hang2 and hang3): a
+ * callCounting property's round of sixteen units stopped when its first came back unopened, and the last of the
+ * fifteen still on its pool's one worker, answered after its search ended, kept that worker to the ended search, so
+ * the 170 units queued behind it never ran. Oracle: the specification.
+ */
+export const aStoppedSearchKeepsNoWorker = property.exhaust(stoppings, {
+	box: "a search's round of two to four cases on one worker, stopped after one to all but one have finished, one to three rounds ahead, on one or two workers forked lazily or whole, beside four queued cases of its module or another",
+	needs: {},
+	situations: [],
+	check: () => (stopping) =>
+		Effect.sync(() => {
+			const ran = simulate(workloadOfStopping(stopping), stopping.forking)
+			assert.deepEqual(
+				{
+					finished: ran.finished,
+					ran: ran.runs.size,
+					again: Arr.filter(Arr.fromIterable(ran.runs.values()), (runs) => runs !== 1).length
+				},
+				{ finished: true, ran: ran.units - ran.dropped, again: 0 }
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a search stopped with units of its round on a worker keeps no worker once it has ended: every search ends, each unit not dropped runs exactly once, and the work queued beside it runs"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\t\tunit.id > (endedThrough.get(unit.property) ?? 0) &&\n",
+			replacement: "",
+			why: "A unit its search sent before a failure stopped it, answered after the search ended, keeps its worker to the ended search, as at faf147c: nothing of the search is left to release the keep, so on one worker the four cases queued beside it never run and the run stalls (grizzle's lower tier, which never ended); this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\tendedThrough.set(property, newest)\n",
+			replacement: "",
+			why: "A search's end is not recorded, so a unit of it still on a worker, answered after the end, keeps its worker to the ended search for good; on one worker the run stalls with the cases beside it queued; this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\tnewest = Math.max(newest, unit.id)\n",
+			replacement: "",
+			why: "A search's end is recorded as covering no unit (the newest queued unit never counted), so its units still on a worker keep it to the ended search as if a later search had queued them; on one worker the run stalls; this property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\t\tunit.id > (endedThrough.get(unit.property) ?? 0) &&\n",
+			replacement: "\t\t\t\tunit.id >= (endedThrough.get(unit.property) ?? 0) &&\n",
+			why: "A search's end covers every unit queued before its newest one but not that one, the last of the round it sent, which its worker runs last and which then keeps the worker to the ended search; on one worker the run stalls; this property fails."
+		}
+	]
+})
 
 export const cheapReadiedOnce = property.explore(cheap, {
 	needs: {},

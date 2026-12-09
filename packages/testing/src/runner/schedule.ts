@@ -16,10 +16,12 @@ import { widthOf } from "#workers.ts"
  * sequential search is never starved behind short independent units that could run beside it at any time; units of
  * equal chains go oldest first. A worker that ran the last unit of a search's round, with rounds ahead in its plan,
  * keeps to that search while the search's chain outranks what it could take: it takes nothing until the search queues
- * its next round, which it then takes first, or ends (Scheduler.ran, ended). A search reads its round only once the
- * pool has settled what the round's last unit changed, the worker's choice among it (pool.ts answer), and queues its
- * next round after that, so a worker given other work then would leave the round to wait for whichever worker frees
- * first, every round of the chain.
+ * its next round, which it then takes first, or ends (Scheduler.ran, ended). A unit queued before its search ended keeps
+ * no worker: a search a failure stops ends with the units of its round it sent still running, and once it has ended no
+ * round or end of it would release the worker its last one kept. A search reads its round only once the pool has
+ * settled what the round's last unit changed, the worker's choice among it (pool.ts answer), and queues its next round
+ * after that, so a worker given other work then would leave the round to wait for whichever worker frees first, every
+ * round of the chain.
  *
  * An idle worker takes queued units of a module it holds first; else of a module it would start sooner than every
  * worker that holds it, by one rule: a module no worker holds, which some worker must ready, or one whose queued cases
@@ -169,10 +171,15 @@ type Scheduler<U extends Scheduled> = Readonly<{
 	 * Worker `worker` ran `unit` (its answer read, the unit no longer among its sent): when no other unit of its property
 	 * is queued or sent, it ran its search's round to its end, and with rounds ahead in the search's plan (Scheduled.ahead)
 	 * the worker keeps to the search, taking nothing (takes), while those rounds' chain outranks every unit it could
-	 * take now, until a unit of the property is queued (the next round, which it then takes first) or the search ends.
+	 * take now, until a unit of the property is queued (the next round, which it then takes first) or the search ends. A
+	 * unit queued before its property's search ended (ended) keeps no worker: its search, which a failure stopped with
+	 * it sent, reads it no longer, and nothing of that search is left to come.
 	 */
 	ran: (worker: number, unit: U, view: View<U>) => void
-	/** A property's search ended: it queues no further round, so no worker keeps to it. */
+	/**
+	 * A property's search ended: it queues no further round, so no worker keeps to it, and no unit of it queued until
+	 * now that a worker still runs makes one keep to it (ran).
+	 */
 	ended: (property: string) => void
 	/** A property's cases finished: how many, and their milliseconds; a unit that ran none (a count) measures nothing. */
 	finished: (property: string, cases: number, millis: number) => void
@@ -267,6 +274,14 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	const openings = new Map<string, number>()
 	/** Each search a worker keeps to (ran), by its property: the worker, and the unit it ran the search's round to its end with. */
 	const keeping = new Map<string, Readonly<{ worker: number; unit: U }>>()
+	/** The newest unit queued (its id; Scheduled ids grow as units are queued), none before one is. */
+	let newest = 0
+	/**
+	 * Each property whose search ended (ended), by the newest unit queued when it did: a unit of the property queued by
+	 * then is of a search that ended, one a failure stopped with the unit sent to a worker, and no round or end of that
+	 * search will come to release a keep, so the unit makes none (ran); a unit queued since is of a later search.
+	 */
+	const endedThrough = new Map<string, number>()
 	let total = 0
 	let measuredCases = 0
 	let measuredMillis = 0
@@ -676,7 +691,10 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	}
 
 	return {
-		enqueue: (unit) => queueIn(unit, insertByRound),
+		enqueue: (unit) => {
+			newest = Math.max(newest, unit.id)
+			queueIn(unit, insertByRound)
+		},
 		requeue: (units) => {
 			for (const unit of units) {
 				queueIn(unit, insertByRound)
@@ -775,6 +793,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				})
 			)
 			if (
+				unit.id > (endedThrough.get(unit.property) ?? 0) &&
 				unit.ahead * chainWorkOf(unit) > rivals &&
 				!(queue.get(unit.module)?.byProperty.has(unit.property) ?? false) &&
 				!Arr.some(
@@ -787,6 +806,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		},
 		ended: (property) => {
 			keeping.delete(property)
+			endedThrough.set(property, newest)
 		},
 		finished: (property, count, millis) => {
 			if (count === 0) {
