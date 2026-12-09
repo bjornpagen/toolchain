@@ -192,11 +192,12 @@ export type Needs = Readonly<Record<string, Need<unknown>>>
 
 /**
  * The resources a case receives for its needs, by the name its check reads each under: each an effect that takes the
- * need's resource in the case's scope the first time the check yields it (`const db = yield* resources.db`), and gives
- * the same resource every later time, so a check takes only what it uses.
+ * need's resource in the case's scope (a batched property's: its batch's) the first time the check yields it (`const db
+ * = yield* resources.db`), whatever scope that yield is in and whichever of the check's fibers yields it, and gives the
+ * same resource every later time, so a check takes only what it uses and holds it until the case ends.
  */
 export type Resources<N extends Needs> = {
-	readonly [K in keyof N]: Effect.Effect<NeedValue<N[K]>, NeedFailed, Scope.Scope>
+	readonly [K in keyof N]: Effect.Effect<NeedValue<N[K]>, NeedFailed>
 }
 
 /** The resource a need gives. */

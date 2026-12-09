@@ -70,6 +70,8 @@ import {
 	syncExhaustion,
 	syncProperties,
 	takenMembers,
+	takes,
+	takingAs,
 	UNOPENED_ENDINGS,
 	unopenedEndings,
 	usingLate,
@@ -237,8 +239,8 @@ export const synchronousCases = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/runner/case.ts",
-				original: "\t\t\t\t\tstartImmediately: true\n",
-				replacement: "\t\t\t\t\tstartImmediately: false\n",
+				original: "\t\t\t\t{\n\t\t\t\t\tstartImmediately: true\n",
+				replacement: "\t\t\t\t{\n\t\t\t\t\tstartImmediately: false\n",
 				why: "Every case starts in a forked fiber on a later turn, arming its deadline's timer, never inline (sync-case-forked, re-anchored from explore.ts to case.ts guarded); the synchronous case property fails."
 			}
 		]
@@ -530,6 +532,66 @@ export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
 		}
 	]
 })
+
+export const aCaseHoldsWhatItTakes = property.exhaust(
+	finite((source) => ({ take: source.draw(takes), checking: source.draw(checkings) })),
+	{
+		box: "a need's resource a case takes twice, first inside a scope of its own or on two fibers at once, the first interrupted mid-take, its property checked one case at a time and a batch at a time",
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			({ take, checking }) =>
+				Effect.gen(function* () {
+					const inner = takingAs(take, checking)
+					const verdict = yield* searchedAt(
+						inner.property,
+						fullRun("a case holds what it takes/inner", 0)
+					)
+					assert.deepEqual(
+						{
+							verdict: verdictKind(verdict),
+							held: inner.counts.held,
+							acquired: inner.counts.acquired,
+							released: inner.counts.released
+						},
+						{
+							verdict: "explored",
+							held: inner.counts.checks,
+							acquired: inner.counts.checks,
+							released: inner.counts.checks
+						}
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a case takes each need's resource once, in its own scope (a batch's, batched), whatever scope its check yields it in and whichever of the fibers taking it is interrupted, and holds it until the case ends"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/runner/case.ts",
+				original:
+					"\t\t\t\tEffect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {",
+				replacement: "\t\t\t\tEffect.forkIn(Deferred.into(take, taken), scope, {",
+				why: "A take runs in whatever scope encloses its first yield, as `once` took it (neon tc-runner2.1 #3), so a check that first takes a resource inside a scope of its own releases it there and goes on with a released resource; this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/case.ts",
+				original:
+					"\t\t\t\tEffect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {\n\t\t\t\t\tstartImmediately: true\n\t\t\t\t}),",
+				replacement: "\t\t\t\trestore(Deferred.into(Scope.provide(take, scope), taken)),",
+				why: "A take runs on the fiber of its first yield, as `once` ran it (neon tc-runner2.1 #3), so interrupting that fiber mid-take settles the take interrupted for every other fiber taking it, and the case fails though nothing of it was interrupted; this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/case.ts",
+				original: "\t\t\t\tDeferred.succeed(begun, undefined)",
+				replacement: "\t\t\t\tEffect.succeed(true)",
+				why: "Every yield of a resource takes it again, so a case that yields it twice holds two (two clones, two lease permits); this property fails."
+			}
+		]
+	}
+)
 
 export const needFailsInCase = property.explore(
 	(source) => ({

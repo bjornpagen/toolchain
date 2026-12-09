@@ -348,41 +348,53 @@ export type CaseEnv = NeedCache | Perception | CallCounter | LateUses | Stopped 
 const openAll = (needs: Needs): Effect.Effect<void, NeedFailed, NeedCache> =>
 	NeedCache.use((cache) => cache.opened(Rec.values(needs)))
 
-/** One case's taker of a need its process opened, as `Struct.map` maps a property's needs. */
+/** One case's take of a need its process opened, as `Struct.map` maps a property's needs. */
 interface Taking extends Struct.Lambda {
-	<A>(need: Need<A>): Taker<A>
-	readonly "~lambda.out": Taker<NeedValue<this["~lambda.in"]>>
+	<A>(need: Need<A>): Effect.Effect<A, NeedFailed>
+	readonly "~lambda.out": Effect.Effect<NeedValue<this["~lambda.in"]>, NeedFailed>
 }
 
 /**
- * An effect that runs `effect` the first time it is run and gives every later run the same exit: a case takes each
- * resource once, however often its check yields it.
+ * An effect whose first run forks `take` into `scope`, on a fiber the scope holds (begun by the run that completes
+ * `begun`, so by one run only), and whose every run waits for that take's exit: a run interrupted while it waits leaves
+ * the take running for the others, and the scope's close interrupts a take still running.
  */
-const once = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>): Effect.Effect<A, E, Scope.Scope> => {
-	const settled = Deferred.makeUnsafe<A, E>()
-	let started = false
-	return Effect.suspend(() => {
-		if (started) {
-			return Deferred.await(settled)
-		}
-		started = true
-		return Effect.andThen(Deferred.into(effect, settled), Deferred.await(settled))
-	})
+const takenIn = <A>(
+	take: Effect.Effect<A, NeedFailed, Scope.Scope>,
+	scope: Scope.Scope
+): Effect.Effect<A, NeedFailed> => {
+	const begun = Deferred.makeUnsafe<void>()
+	const taken = Deferred.makeUnsafe<A, NeedFailed>()
+	return Effect.uninterruptibleMask((restore) =>
+		Effect.andThen(
+			Effect.when(
+				Effect.forkIn(Deferred.into(Scope.provide(take, scope), taken), scope, {
+					startImmediately: true
+				}),
+				Deferred.succeed(begun, undefined)
+			),
+			restore(Deferred.await(taken))
+		)
+	)
 }
 
 /**
- * One case's resources, by the name its check reads each under: each an effect that takes the need's resource, the
- * need opened on this process before the case (openAll), in the case's scope the first time the check yields it, and
- * gives the same resource every later time.
+ * One case's resources, by the name its check reads each under, made in the case's scope (a batch's, for a batched
+ * property): each an effect that takes the need's resource, the need opened on this process before the case
+ * (openAll), in that scope the first time the check yields it, whatever scope the yield is in and whichever of the
+ * check's fibers yields it, and gives the same resource every later time.
  */
 const resourcesOf = <N extends Needs>(
-	needs: N,
-	cache: Context.Service.Shape<typeof NeedCache>
-): Resources<N> =>
-	Struct.map(
-		needs,
-		Struct.lambda<Taking>((need) => once(Effect.flatten(cache.taker(need))))
-	)
+	needs: N
+): Effect.Effect<Resources<N>, never, NeedCache | Scope.Scope> =>
+	Effect.gen(function* () {
+		const scope = yield* Effect.scope
+		const cache = yield* NeedCache
+		return Struct.map(
+			needs,
+			Struct.lambda<Taking>((need) => takenIn(Effect.flatten(cache.taker(need)), scope))
+		)
+	})
 
 /**
  * A property's evaluations on a process where its needs are open: of a batch of its cases (the results, one an order,
@@ -1019,8 +1031,8 @@ const evaluateCase =
 										perception.perceive(
 											order.sense,
 											Effect.scoped(
-												NeedCache.use((cache) =>
-													check(resourcesOf(needs, cache), drawn.handle.c)(drawn.value)
+												Effect.flatMap(resourcesOf(needs), (resources) =>
+													check(resources, drawn.handle.c)(drawn.value)
 												)
 											)
 										),
@@ -1112,14 +1124,13 @@ const runsOf = <S, F extends string, N extends Needs, E>(
 			const drawnCases = Arr.flatMap(slots, (slot) =>
 				slot.kind === "drawn" ? [[slot.drawn.value, slot.drawn.handle.c] as const] : []
 			)
+			const resources = yield* resourcesOf(needs)
 			let verdicts: ReadonlyArray<Effect.Effect<void, E>> = []
 			const whole: Settled = Arr.isReadonlyArrayNonEmpty(drawnCases)
 				? yield* guarded(
-						NeedCache.use((cache) =>
-							Effect.map(checkAll(resourcesOf(needs, cache))(drawnCases), (given) => {
-								verdicts = given
-							})
-						),
+						Effect.map(checkAll(resources)(drawnCases), (given) => {
+							verdicts = given
+						}),
 						deadline
 					)
 				: { kind: "passed" }

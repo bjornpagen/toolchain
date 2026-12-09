@@ -698,6 +698,129 @@ export const openEndedEarly = (end: OpenEnd) =>
 		return { acquiredAfter, held: counts.acquired - counts.released }
 	})
 
+/**
+ * How a case takes a need's resource twice: first inside a scope of its own that closes before the second take, or on
+ * two fibers at once, the first interrupted while its take runs.
+ */
+const TAKES = [
+	"first inside an inner scope",
+	"on two fibers, the first interrupted mid-take"
+] as const
+
+type Take = (typeof TAKES)[number]
+
+export const takes: Gen<Take> = element(TAKES)
+
+/** A resource a case took: whether its release ran. */
+type Taken = { released: boolean }
+
+/**
+ * What a taking search counted: the checks it ran, the resources their takes acquired and released, and the checks
+ * that ended holding the resource they took.
+ */
+type TakeCounts = { checks: number; acquired: number; released: number; held: number }
+
+/**
+ * The needs of a taking search: one need, whose every take acquires a resource of its own in the taker's scope, then
+ * yields once before it gives it.
+ */
+type TakenNeeds = Readonly<{ taken: Need<Taken> }>
+
+/** The taken need, its acquisitions and releases counted in `counts`. */
+const takenNeeds = (counts: TakeCounts): TakenNeeds => ({
+	taken: {
+		key: "taken",
+		budget: plantedBudget,
+		runNeeds: [],
+		open: Effect.succeed(
+			Effect.tap(
+				Effect.acquireRelease(
+					Effect.sync((): Taken => {
+						counts.acquired += 1
+						return { released: false }
+					}),
+					(taken) =>
+						Effect.sync(() => {
+							taken.released = true
+							counts.released += 1
+						})
+				),
+				() => Effect.yieldNow
+			)
+		)
+	}
+})
+
+/** A check's two takes of the taken need, as `take` says: the resource the second gave. */
+const takenAs = (
+	take: Take,
+	resources: Resources<TakenNeeds>
+): Effect.Effect<Taken, NeedFailed> => {
+	switch (take) {
+		case "first inside an inner scope":
+			return Effect.andThen(Effect.scoped(resources.taken), resources.taken)
+		case "on two fibers, the first interrupted mid-take":
+			return Effect.gen(function* () {
+				const first = yield* Effect.forkChild(resources.taken, { startImmediately: true })
+				const second = yield* Effect.forkChild(resources.taken, { startImmediately: true })
+				yield* Fiber.interrupt(first)
+				return yield* Fiber.join(second)
+			})
+	}
+}
+
+/** A check that takes the taken need as `take` says, counted: the check, and whether it ended holding the resource. */
+const checkedTaking = (take: Take, counts: TakeCounts, resources: Resources<TakenNeeds>) =>
+	Effect.gen(function* () {
+		counts.checks += 1
+		const taken = yield* takenAs(take, resources)
+		counts.held += taken.released ? 0 : 1
+	})
+
+/**
+ * An inner search over 0..9 whose property takes the taken need twice as `take` says, checked as `checking` says (a
+ * batch of four taking it once); and its counts.
+ */
+export const takingAs = (
+	take: Take,
+	checking: Checking
+): Readonly<{ counts: TakeCounts; property: Property }> => {
+	const counts: TakeCounts = { checks: 0, acquired: 0, released: 0, held: 0 }
+	const needs = takenNeeds(counts)
+	switch (checking) {
+		case "one at a time":
+			return {
+				counts,
+				property: property.explore(int(0, 9), {
+					needs,
+					situations: [],
+					check: (resources) => () => checkedTaking(take, counts, resources),
+					oracle: planted,
+					kept: [],
+					kills: []
+				})
+			}
+		case "a batch at a time":
+			return {
+				counts,
+				property: property.batched(int(0, 9), {
+					needs,
+					situations: [],
+					window: 4,
+					batches: 1,
+					checkAll: (resources) => (cases) =>
+						Effect.as(
+							checkedTaking(take, counts, resources),
+							Arr.map(cases, () => Effect.void)
+						),
+					oracle: planted,
+					kept: [],
+					kills: []
+				})
+			}
+	}
+}
+
 /** The members of the choice an inner search of `choosing` needs. */
 export const CHOICE_MEMBERS = ["first", "second", "third"] as const
 
