@@ -68,6 +68,7 @@ export default defineRunner({
 		"src/runner/keep.test.ts",
 		"src/runner/began.test.ts",
 		"src/runner/cache.test.ts",
+		"src/runner/notes.test.ts",
 		"src/runner/keys.test.ts",
 		"src/runner/compile-cache.test.ts",
 		"src/runner/consumer.test.ts",

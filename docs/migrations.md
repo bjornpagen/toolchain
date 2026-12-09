@@ -2,6 +2,19 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a property's conduct note is one file (2026-12-09)
+
+What a property's own windows did past its key, which places its next run's cases on workers of its kind, is noted in
+one file, `<cache>/<repository key>/conduct/<SHA-256 of its id>`, its first line the conduct (observing, spawning or
+reading) and its second why, written whole by a rename and removed once a run of the property does nothing past its key;
+a file there whose first line names no conduct fails the run as an unusable verdict cache, naming the file. The three
+directories a note was a file of, `{reading,spawning,observing}/`, are no longer read or written.
+
+Before you move `vendor/toolchain` past this section: nothing to do. The first run after it reads no note, so each
+property an old note placed runs once on a clean worker (an observer's leaving that worker unclean for that run, so
+the properties after it there are not cached that once) and is noted anew; the old directories under the cache may be
+deleted.
+
 ## Consumer migration: every test module a runner config's include reaches (2026-12-09)
 
 The workspace gate has a core rule, no-orphan-test-modules: in a repository that states a runner config

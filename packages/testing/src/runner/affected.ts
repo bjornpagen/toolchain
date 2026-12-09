@@ -935,63 +935,70 @@ const footprintOf = (weighing: Weighing, lookup: TraceLookup, one: Weighed, id: 
 /**
  * What a repository's runs know each property does past its key (runner/run.ts Conduct), so a run gives each workers
  * of its conduct's kind (runner/run.ts Workers). `conductOf` answers what its last run did in windows of its own, and
- * `kept` keeps what its run's pools saw it do (conductSeen): a note of its conduct, none where it did nothing past its
- * key. A note is a file `<home>/<observing | spawning | reading>/<SHA-256 of the property id>`, which no verdict reads:
- * it only places a property's cases, and deleting it at any time costs one run of the property on a clean worker. A
- * property that observes or reads only through a value another left in a module may lose its note and find it again,
- * run after run.
+ * `kept` keeps what its run's pools saw it do (noteOf): a note of its conduct, none where it did nothing past its key.
+ * A note is one file `<home>/conduct/<SHA-256 of the property id>`, its conduct's name on its first line and why on the
+ * next (an observer's observation), written whole by a rename and removed once a run of its property does nothing past
+ * its key, which no verdict reads: it only places a property's cases, and deleting it at any time costs one run of the
+ * property on a clean worker. A file there whose first line names no conduct is the cache's refusal. A property that observes or reads
+ * only through a value another left in a module may lose its note and find it again, run after run.
  */
 type Notes = Readonly<{
 	conductOf: (id: PropertyId) => Effect.Effect<Conduct, VerdictCacheUnusable>
 	kept: (id: PropertyId, seen: ReadonlyArray<Observed>) => Effect.Effect<void, VerdictCacheUnusable>
 }>
 
-/** The conducts a note states, the widest first: a property noted under more than one is the first's. */
-const NOTED = ["observing", "spawning", "reading"] as const
+/** A note's conduct, as its first line names it: any but clean, which no note states. */
+const Noted = Schema.Literals(["observing", "spawning", "reading"])
 
-/** A conduct a note states (NOTED). */
-type Noted = (typeof NOTED)[number]
+/** A note (Notes): its conduct, and why. */
+type Note = Readonly<{ conduct: typeof Noted.Type; why: string }>
+
+/** The note each widest reader of a property's own windows' keyable reads makes (ReadBy): none where none read. */
+const readerNotes: Readonly<Record<ReadBy, Option.Option<Note>>> = {
+	none: Option.none(),
+	process: Option.some({
+		conduct: "reading",
+		why: "its windows' keyable reads were made by its process"
+	}),
+	children: Option.some({
+		conduct: "spawning",
+		why: "its windows' keyable reads were made by its children"
+	})
+}
 
 /**
- * What a run's pools saw a property do in windows of its own (runner/pool.ts Observed), the widest of its runs': an
- * observation; else a child's keyable reads; else its own; else nothing.
+ * The note of what a run's pools saw a property do in windows of its own (runner/pool.ts Observed), the widest of its
+ * runs': its first observation; else its widest reader's (readerNotes); none where it did nothing past its key.
  */
-const conductSeen = (seen: ReadonlyArray<Observed>): Conduct => {
-	if (Arr.some(seen, (one) => Option.isSome(one.own))) {
-		return "observing"
-	}
-	const by = Arr.reduce<Observed, ReadBy>(seen, "none", (wider, one) => widerOf(wider, one.readBy))
-	return by === "children" ? "spawning" : by === "process" ? "reading" : "clean"
-}
+const noteOf = (seen: Arr.NonEmptyReadonlyArray<Observed>): Option.Option<Note> =>
+	Option.match(Arr.head(Arr.getSomes(Arr.map(seen, (one) => one.own))), {
+		onNone: () =>
+			readerNotes[
+				Arr.reduce<Observed, ReadBy>(seen, "none", (wider, one) => widerOf(wider, one.readBy))
+			],
+		onSome: (observation) =>
+			Option.some({ conduct: "observing", why: observationText(observation) })
+	})
 
 /** The refusal of the verdict cache's directory or file at `path`, by how the file system failed there. */
 const unusable = (path: string) => (cause: unknown) => VerdictCacheUnusable.make({ path, cause })
 
 /**
- * The notes under `home` (Notes): a property's under the directory of its conduct (`observing/`, `spawning/`,
- * `reading/`), an observer's holding its observation's text, each created as it is written.
+ * The notes under `home` (Notes): a property's one file under `conduct/`, its conduct read off its first line (Noted),
+ * clean where there is none.
  */
-const notesAt = (home: string) =>
+export const notesAt = (home: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const digest = yield* Digest.Digest
-		const fileOf = (conduct: Noted, id: PropertyId) =>
+		const directory = `${home}/conduct`
+		const fileOf = (id: PropertyId) =>
 			Effect.map(
 				digest.digestHex(Digest.sha256, new TextEncoder().encode(id)),
-				(hash) => `${home}/${conduct}/${hash}`
+				(hash) => `${directory}/${hash}`
 			)
-		const noted = (conduct: Noted, id: PropertyId) =>
-			Effect.flatMap(fileOf(conduct, id), (file) =>
-				Effect.mapError(fs.exists(file), unusable(file))
-			)
-		const removed = (conduct: Noted, id: PropertyId) =>
-			Effect.flatMap(fileOf(conduct, id), (file) =>
-				Effect.mapError(fs.remove(file, { force: true }), unusable(file))
-			)
-		const written = (conduct: Noted, id: PropertyId, text: string) =>
+		const written = (file: string, note: Note) =>
 			Effect.gen(function* () {
-				const file = yield* fileOf(conduct, id)
-				const directory = `${home}/${conduct}`
 				yield* Effect.mapError(
 					fs.makeDirectory(directory, { recursive: true }),
 					unusable(directory)
@@ -1002,40 +1009,45 @@ const notesAt = (home: string) =>
 							fs.makeTempFileScoped({ directory, prefix: ".note-" }),
 							unusable(directory)
 						)
-						yield* Effect.mapError(fs.writeFileString(temporary, `${text}\n`), unusable(temporary))
+						yield* Effect.mapError(
+							fs.writeFileString(temporary, `${note.conduct}\n${note.why}\n`),
+							unusable(temporary)
+						)
 						yield* Effect.mapError(fs.rename(temporary, file), unusable(file))
 					})
 				)
 			})
 		return {
 			conductOf: (id) =>
-				Effect.map(
-					Effect.findFirst(NOTED, (conduct) => noted(conduct, id)),
-					Option.getOrElse((): Conduct => "clean")
-				),
-			kept: (id, seen) =>
 				Effect.gen(function* () {
-					if (!Arr.isReadonlyArrayNonEmpty(seen)) {
-						return
-					}
-					const conduct = conductSeen(seen)
-					const observation = Arr.head(Arr.getSomes(Arr.map(seen, (one) => one.own)))
-					yield* Effect.forEach(
-						NOTED,
-						(one) =>
-							one === conduct
-								? written(
-										one,
-										id,
-										Option.match(observation, {
-											onNone: () =>
-												`its windows' keyable reads were made by its ${one === "spawning" ? "children" : "process"}`,
-											onSome: observationText
-										})
-									)
-								: removed(one, id),
-						{ discard: true }
+					const file = yield* fileOf(id)
+					const text = yield* fs.readFileString(file).pipe(
+						Effect.asSome,
+						Effect.catchReasons(
+							"PlatformError",
+							{ NotFound: () => Effect.succeedNone },
+							(_, cause) => cause.pipe(unusable(file), Effect.fail)
+						)
 					)
+					return yield* Option.match(text, {
+						onNone: () => Effect.succeed<Conduct>("clean"),
+						onSome: (note) =>
+							Effect.mapError(
+								Schema.decodeUnknownEffect(Noted)(Arr.headNonEmpty(Str.split("\n")(note))),
+								unusable(file)
+							)
+					})
+				}),
+			kept: (id, seen) =>
+				Arr.match(seen, {
+					onEmpty: () => Effect.void,
+					onNonEmpty: (ran) =>
+						Effect.flatMap(fileOf(id), (file) =>
+							Option.match(noteOf(ran), {
+								onNone: () => Effect.mapError(fs.remove(file, { force: true }), unusable(file)),
+								onSome: (note) => written(file, note)
+							})
+						)
 				})
 		} satisfies Notes
 	})

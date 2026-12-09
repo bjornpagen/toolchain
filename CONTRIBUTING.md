@@ -179,7 +179,7 @@ any window (a worker's start, its runner config's modules evaluated, work that o
 its reads in every later trace, an observation making the next window's property unclean. A worker that observed once
 is unclean for the rest of its life, and so is every property it runs after, since a module may keep what it read for
 another (a memo); for the same reason a trace takes every read of its workers up to its last unit there. A property is
-noted by what its own windows did (`<repository key>/<observing | spawning | reading>/<SHA-256 of its id>`): observed;
+noted by what its own windows did, in one file (`<repository key>/conduct/<SHA-256 of its id>`, its first line the conduct's name): observed;
 made keyable reads through a child it started (a compiler's thousands of sources and libraries); or made them in its
 own process alone (a fixture, a prelude, the build's catalog). The next run gives each workers of its own kind, so an
 observer leaves no reader's worker unclean, a compiler's reads join no mere reader's trace, and no reader's reads join
