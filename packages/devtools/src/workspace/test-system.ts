@@ -308,13 +308,14 @@ const isVitestModule = (specifier: string): boolean =>
  * configuration's own. */
 type Member = Exclude<ts.ObjectLiteralElementLike, ts.SpreadAssignment>
 
-/** The modules Vitest exports its configuration's defaults from, `configDefaults`, whose include and exclude are the
- * lists Vitest reads where a configuration states none (DEFAULT_REACH). */
-const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config"]
+/** The module Vitest exports its configuration's defaults from, `configDefaults`, whose include and exclude are the
+ * lists Vitest reads where a configuration states none (DEFAULT_REACH): vitest/config alone, since the runner's entry,
+ * `vitest`, exports none, and a configuration importing it from there reads undefined. */
+const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest/config"]
 
 /** What a module's top names that a configuration's lists may read: what each name it declares holds (a variable's
  * initializer, or a function declaration), and each name it imports Vitest's `configDefaults` as from DEFAULTS_MODULES,
- * under its own name or another (a type-only import of it is no value a list can read, which the compiler refuses). */
+ * under its own name or another, by a value import: a type-only one is erased when Vite loads the configuration. */
 type Declared = Readonly<{ held: ReadonlyMap<string, ts.Node>; defaults: ReadonlySet<string> }>
 
 const declaredOf = (tree: ts.SourceFile): Declared => ({
@@ -342,10 +343,11 @@ const declaredOf = (tree: ts.SourceFile): Declared => ({
 			return ts.isImportDeclaration(statement) &&
 				ts.isStringLiteral(statement.moduleSpecifier) &&
 				Arr.contains(DEFAULTS_MODULES, statement.moduleSpecifier.text) &&
+				statement.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword &&
 				bindings !== undefined &&
 				ts.isNamedImports(bindings)
 				? Arr.filterMap(bindings.elements, (element): Result.Result<string, void> =>
-						(element.propertyName ?? element.name).text === "configDefaults"
+						!element.isTypeOnly && (element.propertyName ?? element.name).text === "configDefaults"
 							? Result.succeed(element.name.text)
 							: Result.failVoid
 					)

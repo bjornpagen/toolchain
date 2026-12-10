@@ -956,7 +956,7 @@ type Shape = Readonly<{
 /** Configurations the gate cannot read as Vitest does, each with its first mark's line: an include that is a call, a
  * test block with projects, a root at its top, a test directory, a builder of no name the gate knows, a conditional, a
  * glob beyond `*` and `**`, a spread of an imported configuration, a `configDefaults` imported from no module of
- * Vitest's, a small-stack glob the runner's grammar refuses, no default export, and a function of two returns. */
+ * Vitest's, from the runner's entry, by a type-only import and by a type-only specifier, a small-stack glob the runner's grammar refuses, no default export, and a function of two returns. */
 const UNREADABLE_VITEST = nonEmpty<readonly [text: string, mark: Option.Option<number>]>([
 	["export default defineConfig({ test: { include: globs() } })", Option.some(1)],
 	['export default defineConfig({ test: { projects: ["packages/*"] } })', Option.some(1)],
@@ -984,6 +984,18 @@ const UNREADABLE_VITEST = nonEmpty<readonly [text: string, mark: Option.Option<n
 	[
 		'import { configDefaults } from "./defaults.ts"\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude] } })',
 		Option.some(2)
+	],
+	[
+		'import { configDefaults } from "vitest"\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude] } })',
+		Option.some(1)
+	],
+	[
+		'import type { configDefaults } from "vitest/config"\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude] } })',
+		Option.some(1)
+	],
+	[
+		'import { type configDefaults } from "vitest/config"\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude] } })',
+		Option.some(1)
 	],
 	[
 		'export default defineTestConfig({ include: ["src/**/*.test.ts"], smallStack: ["!src/a.test.ts"] })',
@@ -1042,7 +1054,7 @@ const SHAPES = nonEmpty<Shape>([
 	},
 	{
 		text: () =>
-			'import { configDefaults as vitestDefaults, defineConfig } from "vitest"\nexport default defineConfig({ test: { include: [...vitestDefaults.include] } })',
+			'import { configDefaults as vitestDefaults, defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: [...vitestDefaults.include] } })',
 		mark: Option.some(1),
 		reach: "defaults",
 		library: false

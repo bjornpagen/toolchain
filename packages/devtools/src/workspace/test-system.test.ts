@@ -853,16 +853,31 @@ export const loneVitestFindings = property.exhaust(loneVitestRepositories, {
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: '\t\t\t\t\t\t(element.propertyName ?? element.name).text === "configDefaults"\n',
-			replacement: '\t\t\t\t\t\t(element.propertyName ?? element.name).text === "defaults"\n',
+			original:
+				'\t\t\t\t\t\t!element.isTypeOnly && (element.propertyName ?? element.name).text === "configDefaults"\n',
+			replacement:
+				'\t\t\t\t\t\t!element.isTypeOnly && (element.propertyName ?? element.name).text === "defaults"\n',
 			why: 'Vitest\'s default list is no list the gate reads: `exclude: [...configDefaults.exclude, "**/deep/**"]` fails the gate.'
 		},
 		{
 			file: "packages/devtools/src/workspace/test-system.ts",
-			original: 'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config"]\n',
+			original: 'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest/config"]\n',
 			replacement:
-				'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config", "./defaults.ts"]\n',
+				'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest/config", "./defaults.ts"]\n',
 			why: "A `configDefaults` of any module is Vitest's: one imported from ./defaults.ts is read as Vitest's defaults."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: "\t\t\t\tstatement.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword &&\n",
+			replacement: "\t\t\t\ttrue &&\n",
+			why: "A type-only import is a value: `import type { configDefaults }` is read as Vitest's defaults, which Vite erases."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original:
+				'\t\t\t\t\t\t!element.isTypeOnly && (element.propertyName ?? element.name).text === "configDefaults"\n',
+			replacement: '\t\t\t\t\t\t(element.propertyName ?? element.name).text === "configDefaults"\n',
+			why: "A type-only specifier is a value: `import { type configDefaults }` is read as Vitest's defaults, which Vite erases."
 		}
 	]
 })
