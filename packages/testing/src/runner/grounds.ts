@@ -167,6 +167,9 @@ const postgresTaken = (taken: FileTaken) =>
 			Arr.join(Arr.dropRight(Str.split("/")(bin), 1), "/"),
 			taken
 		)
+		if (process.platform !== "linux") {
+			return yield* listDigestOf([["installation", installation]])
+		}
 		const unit = yield* outputOf("systemctl", ["--user", "cat", "postgres@.service"])
 		const home = yield* Effect.orDie(Config.String("HOME"))
 		const named = Arr.dedupe(

@@ -12,6 +12,7 @@ import {
 	String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { darwinStopFamily, isDarwin } from "#pg/darwin.ts"
 import { ClusterFailed, failed, type Step, succeeded } from "#pg/server.ts"
 import { membersOf } from "#pg/settings.ts"
 import { type LocalCluster, UnitName } from "#pg/spec.ts"
@@ -728,6 +729,9 @@ export const familiesCollected = (
 				})
 			)
 		)
+		if (isDarwin) {
+			yield* Effect.forEach(gone, (name) => darwinStopFamily(homes.data, name), { discard: true })
+		}
 		yield* Effect.forEach(gone, (name) => familyRemoved(homes, name), { discard: true })
 		return gone
 	})

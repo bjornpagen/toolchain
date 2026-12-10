@@ -14,6 +14,13 @@ import {
 } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import {
+	darwinCaFile,
+	darwinSocketOf,
+	darwinTlsReady,
+	darwinWithSettleLock,
+	isDarwin
+} from "#pg/darwin.ts"
+import {
 	type Checkout,
 	type CheckoutFamily,
 	checkoutRecorded,
@@ -110,14 +117,17 @@ export const caVariable = "PGSSLROOTCERT"
 
 /** A member's socket directory, its unit's runtime directory: `$XDG_RUNTIME_DIR/postgresql-<name>`. */
 const socketOf = (name: string): Effect.Effect<string, ClusterFailed> =>
-	Effect.mapBoth(Config.String("XDG_RUNTIME_DIR"), {
-		onFailure: () =>
-			ClusterFailed.make({
-				cluster: name,
-				message: "XDG_RUNTIME_DIR is unset: a member's socket is in its unit's runtime directory"
-			}),
-		onSuccess: (runtime) => `${runtime}/postgresql-${name}`
-	})
+	isDarwin
+		? Effect.succeed(darwinSocketOf(name))
+		: Effect.mapBoth(Config.String("XDG_RUNTIME_DIR"), {
+				onFailure: () =>
+					ClusterFailed.make({
+						cluster: name,
+						message:
+							"XDG_RUNTIME_DIR is unset: a member's socket is in its unit's runtime directory"
+					}),
+				onSuccess: (runtime) => `${runtime}/postgresql-${name}`
+			})
 
 /**
  * The files a family's state holds (family.ts stateOf, `<statesHome>/<family>`, beside no server's data): its owner's
@@ -664,7 +674,9 @@ const familyState = (
 			Effect.mapError(() => unsettled(`${files.password} holds no owner password`))
 		)
 		const tlsOf = Effect.gen(function* () {
-			const caFile = yield* caFileOf(step)
+			const caFile = yield* isDarwin
+				? Effect.orElseSucceed(Config.String(caVariable), () => darwinCaFile(family.homes.states))
+				: caFileOf(step)
 			const ca = yield* Effect.mapError(fs.readFileString(caFile), (error) =>
 				failed(step, `${caFile}: ${error.message}`)
 			)
@@ -854,6 +866,9 @@ export const familySettled = (
 		yield* written(step, files.hba, hbaOf(cluster))
 		yield* written(step, files.ident, identOf())
 		const unrelated = yield* readIfThere(files.wrongCa)
+		if (cluster.network.kind === "tls" && isDarwin) {
+			yield* darwinTlsReady(family.homes.states, step)
+		}
 		if (cluster.network.kind === "tls" && Option.isNone(unrelated)) {
 			const pem = yield* unrelatedCa(step, "/CN=toolchain unrelated CA")
 			yield* written(step, files.wrongCa, pem)
@@ -1152,6 +1167,17 @@ const unitSettled = (family: CheckoutFamily, target: SettleTarget) => {
 
 /** A family's settles run as their units (unitSettled): its state's as `<family>-settle`, a member's as its own. */
 export const unitSettler: Settler = {
-	family: (family) => unitSettled(family, { kind: "family" }),
-	member: (family, index) => unitSettled(family, { kind: "member", index })
+	family: (family) =>
+		isDarwin
+			? darwinWithSettleLock(stateOf(family), family.name, "family", familySettled(family))
+			: unitSettled(family, { kind: "family" }),
+	member: (family, index) =>
+		isDarwin
+			? darwinWithSettleLock(
+					stateOf(family),
+					family.name,
+					`member-${index}`,
+					memberSettled(family, index)
+				)
+			: unitSettled(family, { kind: "member", index })
 }

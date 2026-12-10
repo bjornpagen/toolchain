@@ -988,12 +988,14 @@ const referenced = (pipe: unknown): void => {
  * network's TCP sockets; none where the helper read no table.
  */
 const tablesOf = (ledger: BackendLedger): Effect.Effect<Option.Option<SocketTables>> =>
-	Effect.suspend(() =>
-		Effect.map(
-			helperOf(ledger).ask,
-			Option.map((unix) => observedRead(() => ({ unix, tcp: tcpSocketsAt(ledger.root) })))
-		)
-	)
+	process.platform !== "linux"
+		? Effect.succeedNone
+		: Effect.suspend(() =>
+				Effect.map(
+					helperOf(ledger).ask,
+					Option.map((unix) => observedRead(() => ({ unix, tcp: tcpSocketsAt(ledger.root) })))
+				)
+			)
 
 /**
  * The ledger brought up to the sockets `pids` hold, the tree `owner` roots (scanned, its socket tables read by

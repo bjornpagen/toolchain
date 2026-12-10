@@ -5,6 +5,7 @@ import { Array as Arr, Config, Console, Effect, Option, type PlatformError, Reda
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { failureText } from "#failure.ts"
 import { specAt } from "#pg/config-file.ts"
+import { isDarwin } from "#pg/darwin.ts"
 import {
 	type Checkout,
 	type CheckoutFamily,
@@ -233,7 +234,7 @@ const commands = (
 					return Option.match(targetOf(family, args), {
 						onNone: () => Effect.as(Console.error(usage), 2),
 						onSome: (target) =>
-							Option.isNone(given)
+							Option.isNone(given) && !isDarwin
 								? Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
 										Effect.map(
 											spawner.exitCode(settleUnit(family, target, "inherit").command),

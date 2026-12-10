@@ -318,6 +318,10 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 	}
 	/** The bytes of `at`'s file read so far punched out of it; false where fallocate failed. */
 	const punched = (at: string, file: FileRead): boolean => {
+		if (process.platform !== "linux") {
+			file.punched = file.read
+			return true
+		}
 		const done = spawnSync(
 			FALLOCATE,
 			[

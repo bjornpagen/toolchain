@@ -1,7 +1,14 @@
 import { regex } from "arkregex"
 import { Array as Arr, Brand, Effect, type Scope, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
-import { type CheckoutFamily, memberNames, sliceOf, unitOf } from "#pg/family.ts"
+import {
+	type DarwinFamily,
+	darwinFamilyHeld,
+	darwinLeaseRestarted,
+	darwinLeaseStarted,
+	isDarwin
+} from "#pg/darwin.ts"
+import { type CheckoutFamily, memberNames, sliceOf, stateOf, unitOf } from "#pg/family.ts"
 import { type ClusterFailed, failed, type Step, unitAwaited } from "#pg/server.ts"
 
 /**
@@ -167,6 +174,16 @@ const jobsEnded = (family: CheckoutFamily, holder: Holder) => {
 	)
 }
 
+/** Projects a CheckoutFamily to the minimal shape the macOS backend expects. */
+const darwinOf = (family: CheckoutFamily): DarwinFamily => ({
+	name: family.name,
+	stateDir: stateOf(family),
+	dataHome: family.homes.data,
+	statesHome: family.homes.states,
+	tls: family.cluster.network.kind === "tls",
+	members: memberNames(family)
+})
+
 /**
  * `family` held by this process for the enclosing scope (HeldFamily): a hold of its own (holderMade), wanting every
  * member's lease, which ends as the scope closes or as this process ends, however it ends, handed out once every job of
@@ -181,10 +198,12 @@ export const familyHeld = (
 	ClusterFailed,
 	Scope.Scope | ChildProcessSpawner.ChildProcessSpawner
 > =>
-	Effect.acquireRelease(holderMade(family), holderEnded).pipe(
-		Effect.tap((holder) => jobsEnded(family, holder)),
-		Effect.as(heldOf(family))
-	)
+	isDarwin
+		? Effect.as(darwinFamilyHeld(darwinOf(family)), heldOf(family))
+		: Effect.acquireRelease(holderMade(family), holderEnded).pipe(
+				Effect.tap((holder) => jobsEnded(family, holder)),
+				Effect.as(heldOf(family))
+			)
 
 /**
  * What systemd-run is given to make member `name`'s lease (leaseOf) of `family` and start it: a transient unit in the
@@ -288,6 +307,9 @@ export const leaseStarted = (
 	name: string,
 	step: Step
 ): Effect.Effect<void, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> => {
+	if (isDarwin) {
+		return darwinLeaseStarted(darwinOf(family), name, step)
+	}
 	const at: Step = { ...step, doing: `${step.doing}: starting it by its lease ${leaseOf(name)}` }
 	return Effect.andThen(leaseMade(family, name, at), whileLeased(family, name, "start", at))
 }
@@ -302,4 +324,6 @@ export const leaseRestarted = (
 	name: string,
 	step: Step
 ): Effect.Effect<void, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> =>
-	whileLeased(family, name, "try-restart", step)
+	isDarwin
+		? darwinLeaseRestarted(darwinOf(family), name, step)
+		: whileLeased(family, name, "try-restart", step)
