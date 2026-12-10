@@ -498,7 +498,8 @@ export const guardInstalled = (
 	 * Whether this process can watch its children: no tracer traces it and no recorder records it (a process has one
 	 * tracer, and a recorded process's recorder watches every child it starts itself, runner/recorder.ts).
 	 */
-	const tracer = TRACER.exec(original.readFileSync("/proc/self/status", "utf8"))
+	const status = failing(() => original.readFileSync("/proc/self/status", "utf8"))
+	const tracer = status === "failed" ? null : TRACER.exec(status)
 	const watches = (tracer === null || tracer[1] === "0") && !recorded()
 	/** What stands at a path as execvp(3) would run it (intercept.ts Found). */
 	const executable = (file: string) => executableStatus(original, file)

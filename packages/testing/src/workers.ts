@@ -92,6 +92,11 @@ const unifiedLine = regex("^0::(.*)$", "m")
  * ancestors, its own first and the hierarchy's root last, each cgroup that has none passed over.
  */
 export const cpuFactsAt = (root: string): CpuFacts => {
+	if (root === "" && process.platform !== "linux") {
+		const { availableParallelism } = process.getBuiltinModule("node:os")
+		const count = Math.max(1, availableParallelism())
+		return { affinity: `0-${String(count - 1)}`, limits: [] }
+	}
 	const { existsSync, readFileSync } = process.getBuiltinModule("node:fs")
 	const status = readFileSync(`${root}/proc/self/status`, "utf8")
 	const affinity = affinityLine.exec(status)?.[1]
