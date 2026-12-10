@@ -2,6 +2,7 @@ import { Array as Arr, Option, String as Str } from "effect"
 import type { Observation } from "#runner/observe.ts"
 import type { RecordedLine } from "#runner/recorder.ts"
 import { type ChildActs, type KeyedRead, type Made, ownedOut } from "#runner/strace.ts"
+import { PRESENCES } from "#traces.ts"
 
 /**
  * What a child the guard watched did (runner/observe.ts), read off its record directory as its reader thread read it
@@ -42,10 +43,16 @@ const lineAt = (
 		return Option.some({ line: [kind, first], taken: 2 })
 	}
 	if (
-		(kind === "file" || kind === "directory" || kind === "presence" || kind === "link") &&
+		(kind === "file" || kind === "directory" || kind === "link") &&
 		(first === "absent" || first === "present")
 	) {
 		return Option.some({ line: [kind, first, second], taken: 3 })
+	}
+	if (kind === "presence") {
+		return Option.map(
+			Arr.findFirst(PRESENCES, (one) => one === first),
+			(saw) => ({ line: [kind, saw, second], taken: 3 })
+		)
 	}
 	if (kind === "made" && (second === "file" || second === "directory")) {
 		return Option.some({ line: [kind, first, second], taken: 3 })
@@ -104,9 +111,11 @@ const recordedOf = (
 						? { kind: "read", call: line[2], path: line[3] }
 						: { kind: "child", call: line[2], command: line[3] })
 				break
+			case "presence":
+				reads.push({ kind: line[0], path: line[2], outcome: line[1] })
+				break
 			case "file":
 			case "directory":
-			case "presence":
 			case "link":
 				reads.push({ kind: line[0], path: line[2], outcome: line[1] })
 				break

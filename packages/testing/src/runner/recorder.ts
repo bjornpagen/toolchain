@@ -14,7 +14,9 @@ import {
 	launchedWorkerOf,
 	lookedFor,
 	optionOf,
+	kindOfStatus,
 	outcomeOf,
+	presenceOf,
 	partsOf,
 	pathOf,
 	RECORDER_KEY,
@@ -35,7 +37,7 @@ import {
 	wrapped,
 	writes
 } from "#runner/intercept.ts"
-import type { Outcome } from "#traces.ts"
+import type { Outcome, Presence } from "#traces.ts"
 
 /**
  * A Node child's recorder: what the child reads of the file system, recorded in its own process, where strace(1) stopped
@@ -258,8 +260,11 @@ const recordingOf = (args: ReadonlyArray<string>, own: ReadonlySet<string>): Rec
 	return { by: "this", rest }
 }
 
-/** What a read reads (runner/strace.ts KeyedRead's file-system kinds but `resolution`, which strace never reads). */
-type RecordedKind = "file" | "directory" | "presence" | "link"
+/**
+ * What a read reads (runner/strace.ts KeyedRead's file-system kinds but `resolution`, which strace never reads) whose
+ * outcome is whether something stood at its path (traces.ts Outcome); a presence read is recorded with what it saw.
+ */
+type RecordedKind = "file" | "directory" | "link"
 
 /**
  * A line of the record, its fields NUL-separated and NUL-ended (no path holds a NUL): the recorder installed in a
@@ -271,6 +276,7 @@ type RecordedKind = "file" | "directory" | "presence" | "link"
 export type RecordedLine =
 	| readonly ["installed", "first" | "late"]
 	| readonly [RecordedKind, Outcome, string]
+	| readonly ["presence", Presence, string]
 	| readonly ["made", string, "file" | "directory"]
 	| readonly ["observed", "read" | "child", string, string]
 
@@ -361,6 +367,19 @@ const STAT_ABSENCES: ReadonlySet<number> = new Set([
 	-process.getBuiltinModule("node:os").constants.errno.ENOTDIR
 ])
 
+/**
+ * What the loader's internalModuleStat saw at a path by its answer `value` (traces.ts Presence, every link followed): a
+ * file (0), a directory (1), nothing (STAT_ABSENCES), or something else (another errno).
+ */
+const loaderStatusOf = (value: unknown): Presence =>
+	value === 0
+		? "file"
+		: value === 1
+			? "directory"
+			: typeof value === "number" && STAT_ABSENCES.has(value)
+				? "absent"
+				: "other"
+
 /** The sync realpath calls, whose walk the recorder reads from their answer (answeredSync). */
 const SYNC_REALPATHS: ReadonlySet<string> = new Set(["realpathSync", "realpathSync.native"])
 
@@ -448,20 +467,31 @@ const install = (to: string, record: RecordStream): void => {
 	add(record)
 	Reflect.set(globalThis, RECORDER_KEY, { add } satisfies Installed)
 	/**
-	 * A read of `file` that found `outcome`, once a thread; none of the machine's live state (/proc, /sys, /dev), which no
-	 * key holds.
+	 * A read's line (its kind, what it found or saw, its path), once a thread; none of the machine's live state (/proc,
+	 * /sys, /dev), which no key holds.
 	 */
-	const read = (kind: RecordedKind, file: string | undefined, outcome: Outcome): void => {
-		if (file === undefined) {
-			return
-		}
-		const text = lineText([kind, outcome, file])
+	const recorded = (
+		entry: readonly [RecordedKind, Outcome, string] | readonly ["presence", Presence, string]
+	): void => {
+		const text = lineText(entry)
 		if (seen.has(text)) {
 			return
 		}
 		seen.add(text)
-		if (!isLive(file)) {
+		if (!isLive(entry[2])) {
 			appended(text)
+		}
+	}
+	/** A read of `kind` of `file` that found `outcome`; none where the call names no path. */
+	const read = (kind: RecordedKind, file: string | undefined, outcome: Outcome): void => {
+		if (file !== undefined) {
+			recorded([kind, outcome, file])
+		}
+	}
+	/** A presence read of `file` that saw `saw` (traces.ts Presence); none where the call names no path. */
+	const presence = (file: string | undefined, saw: Presence): void => {
+		if (file !== undefined) {
+			recorded(["presence", saw, file])
 		}
 	}
 	/**
@@ -510,6 +540,25 @@ const install = (to: string, record: RecordStream): void => {
 	/** What a status of a path (statusOf) found there: nothing where none or a component is no directory. */
 	const foundBy = (status: ReturnType<typeof statusOf>): Outcome =>
 		status === undefined || status === "failed" ? "absent" : "present"
+	/** What a path's own status (statusOf) saw there (traces.ts Presence, `own <kind>`): absent where none, other where it failed. */
+	const ownAt = (status: ReturnType<typeof statusOf>): Presence =>
+		status === undefined
+			? "own absent"
+			: status === "failed"
+				? "own other"
+				: `own ${kindOfStatus(status)}`
+	/**
+	 * What stands at `file` every link followed, as the recorder's own status of it finds it (traces.ts Presence): absent
+	 * where none, other where it failed, else its kind.
+	 */
+	const followedAt = (file: string): Presence => {
+		const status = within(() => original.statSync(file, { throwIfNoEntry: false }))
+		if (status === undefined) {
+			return "absent"
+		}
+		const kind = status === "failed" ? "other" : kindOfStatus(status)
+		return kind === "link" ? "other" : kind
+	}
 	/**
 	 * The reads of realpath's JavaScript walk of `file` (fs.realpathSync and fs.realpath): each component's presence as it
 	 * lstats it, and each link's text, the walk going on from where the link points; a walk the recorder makes itself only
@@ -520,9 +569,10 @@ const install = (to: string, record: RecordStream): void => {
 			return
 		}
 		if (answer === file) {
-			for (const component of componentsOf(file)) {
-				read("presence", component, "present")
+			for (const component of componentsOf(path.dirname(file))) {
+				presence(component, "own directory")
 			}
+			presence(file, ownAt(statusOf(file)))
 			return
 		}
 		let pending = namesOf(file)
@@ -530,7 +580,7 @@ const install = (to: string, record: RecordStream): void => {
 		for (let links = 0; pending.length > 0 && links <= 40;) {
 			const at = path.join(resolved, pending.shift() ?? "")
 			const status = statusOf(at)
-			read("presence", at, foundBy(status))
+			presence(at, ownAt(status))
 			if (status === undefined || status === "failed") {
 				return
 			}
@@ -625,7 +675,7 @@ const install = (to: string, record: RecordStream): void => {
 				read("file", one.path, "present")
 				runs = one.path
 			} else {
-				read("presence", one.path, one.found)
+				presence(one.path, one.found)
 			}
 		}
 		return runs
@@ -849,6 +899,16 @@ const install = (to: string, record: RecordStream): void => {
 			read(kind, file, outcomeOf(name, answer))
 		})
 	}
+	/**
+	 * A probe or a status of node:fs named `name` (its FS_ACTS name), its arguments `args`: a presence read recorded with
+	 * what the call saw there (intercept.ts presenceOf) once it has answered.
+	 */
+	const probed = (name: string, args: Array<unknown>): After => {
+		const file = pathOf(args[0])
+		return answering(name, args, (answer) => {
+			presence(file, presenceOf(name, answer))
+		})
+	}
 	/** What a call of node:fs records of its arguments, by its act (runner/intercept.ts Act), given its names. */
 	const actOf =
 		(name: string, call: string, act: (typeof FS_ACTS)[number][1]) =>
@@ -864,7 +924,7 @@ const install = (to: string, record: RecordStream): void => {
 					return answered("directory", name, args)
 				case "probes":
 				case "inspects":
-					return answered("presence", name, args)
+					return probed(name, args)
 				case "resolves":
 					resolving(call, args[0], undefined)
 					return undefined
@@ -988,7 +1048,7 @@ const install = (to: string, record: RecordStream): void => {
 				read("file", candidate, "present")
 				return
 			}
-			read("presence", candidate, foundBy(statusOf(candidate)))
+			presence(candidate, followedAt(candidate))
 			directory = path.dirname(directory)
 		}
 	}
@@ -1014,7 +1074,7 @@ const install = (to: string, record: RecordStream): void => {
 				read("file", candidate, "present")
 				return
 			}
-			read("presence", candidate, foundBy(statusOf(candidate)))
+			presence(candidate, followedAt(candidate))
 			const up = path.dirname(directory)
 			if (up === directory) {
 				return
@@ -1031,17 +1091,11 @@ const install = (to: string, record: RecordStream): void => {
 		const value = answer.kind === "answered" ? answer.value : undefined
 		switch (key) {
 			case "internalModuleStat":
-				read(
-					"presence",
-					pathOf(args[0]),
-					answer.kind === "answered" && typeof value === "number" && STAT_ABSENCES.has(value)
-						? "absent"
-						: "present"
-				)
+				presence(pathOf(args[0]), answer.kind === "answered" ? loaderStatusOf(value) : "other")
 				return
 			case "readPackageJSON":
 				if (answer.kind === "answered" && value === undefined) {
-					read("presence", pathOf(args[0]), "absent")
+					presence(pathOf(args[0]), "absent")
 				} else {
 					read("file", pathOf(args[0]), "present")
 				}
@@ -1059,10 +1113,10 @@ const install = (to: string, record: RecordStream): void => {
 						`${byMain ? String(main) : ""}${loader.extensions[index] ?? ""}`
 					)
 					if (answer.kind === "answered" && value === index) {
-						read("presence", candidate, "present")
+						presence(candidate, "file")
 						return
 					}
-					read("presence", candidate, foundBy(statusOf(candidate)))
+					presence(candidate, followedAt(candidate))
 				}
 				return
 			}

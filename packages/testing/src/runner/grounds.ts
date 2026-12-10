@@ -234,7 +234,7 @@ export const postgresStanding = Effect.gen(function* () {
 		byWhen
 	)
 	return {
-		standing: { digest, there: { kind: "present", changed: Option.some(changed.at) } },
+		standing: { kind: "present", digest, changed: Option.some(changed.at) },
 		named: `the PostgreSQL serving the run's clusters (${changed.where})`
 	} satisfies ReadStanding
 })

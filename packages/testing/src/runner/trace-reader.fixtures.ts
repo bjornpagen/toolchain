@@ -137,8 +137,11 @@ export const tracedOf = (directory: string, checkout: CheckoutDir, call: UnreadC
  */
 const VOLUME_BYTES = 600_000_000
 
-/** How the chatty child's path stands: not there, or there (a directory a kilobyte deep under the case's own). */
-const STANDINGS = ["absent", "present"] as const
+/**
+ * How the chatty child's path stands, as its stat sees it every link followed (traces.ts Presence): not there, or a
+ * directory a kilobyte deep under the case's own.
+ */
+const STANDINGS = ["absent", "directory"] as const
 
 type Standing = (typeof STANDINGS)[number]
 
@@ -435,7 +438,7 @@ export const volumeOf = (directory: string, checkout: CheckoutDir, standing: Sta
 	Effect.gen(function* () {
 		const probe =
 			standing === "absent" ? `${PROBED}${CHATTY_TAIL}` : `${directory}/deep${CHATTY_TAIL}`
-		if (standing === "present") {
+		if (standing === "directory") {
 			process.getBuiltinModule("node:fs").mkdirSync(probe, { recursive: true })
 		}
 		const printed = yield* printedOf(

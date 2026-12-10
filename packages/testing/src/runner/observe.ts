@@ -18,6 +18,7 @@ import {
 	pathOf,
 	LAUNCHED_RECORD,
 	outcomeOf,
+	presenceOf,
 	RECORD_FILE,
 	recordFileOf,
 	recordLaunchOf,
@@ -39,6 +40,7 @@ import { recorderArguments } from "#runner/recorder.ts"
 import { type KeyedRead, readKeyOf } from "#runner/strace.ts"
 import { traceReaderOf } from "#runner/trace-reader.ts"
 import { CHILD_PREFIX, traceBoundText } from "#runner/trace-reading.ts"
+import type { ContentKind } from "#traces.ts"
 
 /**
  * What a property does past its verdict's key, watched in the process that runs it (runner/worker.ts). A verdict is
@@ -608,7 +610,7 @@ export const guardInstalled = (
 	 * made in; nothing where the act is no property's or the call names no path.
 	 */
 	const readOf =
-		(kind: Exclude<KeyedRead["kind"], "postgres">, name: string) =>
+		(name: string, readBy: (file: string, answer: Answer) => KeyedRead) =>
 		(call: string, args: Array<unknown>): After => {
 			const read = pathOf(args[0])
 			if (!acting() || read === undefined || reading(read, call) === "none") {
@@ -616,9 +618,12 @@ export const guardInstalled = (
 			}
 			const into = guard.collecting()
 			return answering(name, args, (answer) => {
-				traced({ kind, path: read, outcome: outcomeOf(name, answer) }, into)
+				traced(readBy(read, answer), into)
 			})
 		}
+	/** A read of `kind` of its path, with what the call named `name` found there (intercept.ts outcomeOf). */
+	const contentOf = (kind: ContentKind, name: string) =>
+		readOf(name, (file, answer) => ({ kind, path: file, outcome: outcomeOf(name, answer) }))
 	/** A call that reads what no key holds (a status, a watch, a glob's walk): an observation of its path. */
 	const unkeyable = (call: string, given: unknown): After => {
 		const read = pathOf(given)
@@ -632,11 +637,15 @@ export const guardInstalled = (
 		(args: Array<unknown>): After => {
 			switch (act) {
 				case "reads":
-					return readOf("file", name)(call, args)
+					return contentOf("file", name)(call, args)
 				case "lists":
-					return readOf("directory", name)(call, args)
+					return contentOf("directory", name)(call, args)
 				case "probes":
-					return readOf("presence", name)(call, args)
+					return readOf(name, (file, answer) => ({
+						kind: "presence",
+						path: file,
+						outcome: presenceOf(name, answer)
+					}))(call, args)
 				case "resolves": {
 					const last = args.length - 1
 					const callback = args[last]
@@ -645,10 +654,10 @@ export const guardInstalled = (
 							return within.exit(() => Reflect.apply(callback, this, answered))
 						}
 					}
-					return readOf("resolution", name)(call, args)
+					return contentOf("resolution", name)(call, args)
 				}
 				case "readsLink":
-					return readOf("link", name)(call, args)
+					return contentOf("link", name)(call, args)
 				case "inspects":
 				case "watches":
 				case "globs":
@@ -658,7 +667,7 @@ export const guardInstalled = (
 						made(pathOf(args[0]), false)
 						return undefined
 					}
-					return readOf("file", name)(call, args)
+					return contentOf("file", name)(call, args)
 				case "temporary":
 					return answering(name, args, (answer) => {
 						if (answer.kind === "gave") {

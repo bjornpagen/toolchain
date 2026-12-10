@@ -65,7 +65,7 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		{
 			file: "packages/testing/src/runner/recorder.ts",
 			original:
-				'			case "internalModuleStat":\n				read(\n					"presence",\n					pathOf(args[0]),\n					answer.kind === "answered" && typeof value === "number" && STAT_ABSENCES.has(value)\n						? "absent"\n						: "present"\n				)\n',
+				'			case "internalModuleStat":\n				presence(pathOf(args[0]), answer.kind === "answered" ? loaderStatusOf(value) : "other")\n',
 			replacement: '			case "internalModuleStat":\n',
 			why: "The loader's status reads go unrecorded: a module's presence and a package's place among the node_modules directories are no key's, so a package placed nearer the importer would not end the pass; the property fails."
 		},
@@ -77,7 +77,7 @@ export const aNodeChildRecordsWhatStraceReads = property.exhaust(programs, {
 		},
 		{
 			file: "packages/testing/src/runner/recorder.ts",
-			original: '\t\t\t\t\tread("presence", candidate, foundBy(statusOf(candidate)))\n',
+			original: "\t\t\t\t\tpresence(candidate, followedAt(candidate))\n",
 			replacement: "",
 			why: "A package's legacy main candidates go unrecorded: a file placed where the loader looked before the one it runs would not end the pass; the property fails."
 		},
@@ -197,8 +197,8 @@ export const aRecordedChildRunsUnstopped = property.exhaust(programs, {
 		{
 			file: "packages/testing/src/runner/recorder.ts",
 			original:
-				"		if (seen.has(text)) {\n			return\n		}\n		seen.add(text)\n		if (!isLive(file)) {\n",
-			replacement: "		seen.add(text)\n		if (!isLive(file)) {\n",
+				"		if (seen.has(text)) {\n			return\n		}\n		seen.add(text)\n		if (!isLive(entry[2])) {\n",
+			replacement: "		seen.add(text)\n		if (!isLive(entry[2])) {\n",
 			why: "The recorder writes every read it sees, each time: its writes grow with the child's calls, not its reads; the property fails."
 		},
 		{

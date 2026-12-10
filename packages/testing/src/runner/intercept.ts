@@ -6,8 +6,8 @@
  * is in place before any module of the child's loads.
  */
 
-import { TRACED_CALLS } from "#runner/traced-calls.ts"
-import type { Outcome } from "#traces.ts"
+import { TRACED_CALLS, VERBOSE_CALLS } from "#runner/traced-calls.ts"
+import type { Outcome, OwnKind, Presence } from "#traces.ts"
 
 /** A callable, as a wrapper wraps one. */
 type Callable = (...args: Array<unknown>) => unknown
@@ -177,6 +177,51 @@ export const outcomeOf = (name: string, answer: Answer): Outcome => {
 		: "present"
 }
 
+/**
+ * What a status of a path (node:fs's stat or lstat, any form) found there (traces.ts OwnKind): a regular file, a
+ * directory, a symbolic link, or something else, a value that is no status among it.
+ */
+export const kindOfStatus = (status: unknown): OwnKind => {
+	const is = (test: string): boolean => {
+		const method: unknown =
+			typeof status === "object" && status !== null ? Reflect.get(status, test) : undefined
+		return typeof method === "function" && Reflect.apply(method, status, []) === true
+	}
+	return is("isFile")
+		? "file"
+		: is("isDirectory")
+			? "directory"
+			: is("isSymbolicLink")
+				? "link"
+				: "other"
+}
+
+/** The status calls, by the lens each sees a path's kind through (traces.ts Presence): stat's every link followed, lstat's its own. */
+const KIND_LENSES: ReadonlyMap<string, "followed" | "own"> = new Map([
+	["stat", "followed"],
+	["lstat", "own"]
+])
+
+/**
+ * What a probe or a status of node:fs named `name` (its FS_ACTS name) saw at its path by its answer (traces.ts
+ * Presence): a status (KIND_LENSES) the kind it gave (kindOfStatus), every link followed for a stat, the path's own for
+ * an lstat (`own <kind>`), absent where it found nothing (outcomeOf), other where it failed otherwise; any other
+ * (exists, access, statfs) whether something stands there (outcomeOf).
+ */
+export const presenceOf = (name: string, answer: Answer): Presence => {
+	const found = outcomeOf(name, answer)
+	const lens = KIND_LENSES.get(name)
+	if (lens === undefined) {
+		return found
+	}
+	const kind: OwnKind =
+		found === "absent" ? "absent" : answer.kind === "failed" ? "other" : kindOfStatus(answer.value)
+	if (lens === "own") {
+		return `own ${kind}`
+	}
+	return kind === "link" ? "other" : kind
+}
+
 /** A file's path as node:fs takes one: a string, a Buffer or a file: URL, made absolute; none for a file descriptor. */
 export const pathOf = (given: unknown): string | undefined => {
 	const path = process.getBuiltinModule("node:path")
@@ -319,8 +364,9 @@ export const partsOf = (text: string, separator: string): ReadonlyArray<string> 
 
 /**
  * strace's arguments before a child's trace file: every process it starts, exactly the calls its trace is read for
- * (runner/traced-calls.ts TRACED_CALLS), each fd's path, no structure a call points to (a stat's buffer, a listing's
- * entries, an exec's arguments: an address, where the reader reads none of them) and no signal, and its tracees killed
+ * (runner/traced-calls.ts TRACED_CALLS), each fd's path, no structure a call points to but a status's (VERBOSE_CALLS,
+ * whose mode states the kind it found; a listing's entries, an exec's arguments: an address, where the reader reads
+ * none of them) and no signal, and its tracees killed
  * with it; and a signal that would end the child ends strace (`--interruptible=waiting`: fatal
  * signals held only while it writes a call's line), which hands it to the child it started and lets go of the rest, so a
  * traced child ends as its caller ends it. strace's default with `-o` and a command is `never`, every fatal signal
@@ -338,7 +384,7 @@ export const STRACE_PREFIX: ReadonlyArray<string> = [
 	"-e",
 	`trace=${TRACED_CALLS}`,
 	"-e",
-	"verbose=none",
+	`verbose=${VERBOSE_CALLS}`,
 	"-e",
 	"signal=none",
 	"-o"

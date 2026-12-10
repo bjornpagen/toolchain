@@ -50,7 +50,7 @@ import { guardRecorded, type Observation } from "#runner/observe.ts"
 import { ObservationWire } from "#runner/protocol.ts"
 import { ModuleClosure, NeedFailed, WorkerIndex } from "#runner/services.ts"
 import type { KeyedRead } from "#runner/strace.ts"
-import { absoluteOf, placeOf, standingOf, standsSince, TracedRead } from "#traces.ts"
+import { absoluteOf, digestOf, placeOf, standingOf, standsSince, TracedRead } from "#traces.ts"
 
 /**
  * What determines what a template's build makes, besides its code: data, never a function or an instance, so it has
@@ -589,11 +589,10 @@ const weighedOf = (
 				const standing = yield* standingOf(checkout, read.kind, read.path)
 				changed = changed || !standsSince(read.outcome, standing, began)
 				distinct.set(key, {
-					kind: read.kind,
+					...read,
 					place: place.kind,
 					path: place.path,
-					outcome: read.outcome,
-					digest: standing.digest
+					digest: digestOf(read.outcome, standing)
 				})
 			}
 			return {
@@ -619,7 +618,7 @@ const readsStand = (
 					read.kind,
 					absoluteOf(checkout, { kind: read.place, path: read.path })
 				)
-				if (now.digest !== read.digest) {
+				if (digestOf(read.outcome, now) !== read.digest) {
 					return false
 				}
 			}
@@ -655,10 +654,9 @@ const standingOn = (
 				continue
 			}
 			guardRecorded(
-				Arr.map(kept.value.reads, (read) => ({
-					kind: read.kind,
-					path: absoluteOf(checkout, { kind: read.place, path: read.path }),
-					outcome: read.outcome
+				Arr.map(kept.value.reads, ({ place, path, digest: _digest, ...read }) => ({
+					...read,
+					path: absoluteOf(checkout, { kind: place, path })
 				})),
 				kept.value.observed ?? undefined,
 				"a database template's build"

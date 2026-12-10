@@ -8,9 +8,16 @@ import {
 	MAKE_DIRECTORY,
 	MAKE_SECOND,
 	OPENS,
-	PROBES
+	PROBES,
+	STATUSES
 } from "#runner/traced-calls.ts"
-import { type Outcome, READ_KINDS } from "#traces.ts"
+import {
+	CONTENT_KINDS,
+	type KeyedRead as FileRead,
+	type Outcome,
+	type OwnKind,
+	type Presence
+} from "#traces.ts"
 
 /**
  * A child process's acts on the file system, read from strace(1)'s trace of it and of every process it starts (`strace
@@ -23,21 +30,18 @@ import { type Outcome, READ_KINDS } from "#traces.ts"
  */
 
 /**
- * What a runner's keyable read reads: a file-system read of its path (traces.ts READ_KINDS: a file's bytes, a directory's
- * entries, a path's presence, where it resolves to, a link's text), or, for a connection to one of the run's own
- * PostgreSQL servers (`postgres`, its path empty), the installation that serves it.
+ * What a runner's keyable read reads beside a path's presence, whose outcome is whether something stood there: a
+ * file-system read of its path (traces.ts CONTENT_KINDS: a file's bytes, a directory's entries, where it resolves to, a
+ * link's text), or, for a connection to one of the run's own PostgreSQL servers (`postgres`, its path empty), the
+ * installation that serves it.
  */
-export const RUNNER_READ_KINDS = [...READ_KINDS, "postgres"] as const
+export const RUNNER_CONTENT_KINDS = [...CONTENT_KINDS, "postgres"] as const
 
 /**
- * One keyable read of the runner's: what it reads (RUNNER_READ_KINDS) of its absolute path, and what it found there when
- * it was made (traces.ts Outcome; a connection's, `present`: the server it reached).
+ * One keyable read of the runner's: what it reads (a presence, or RUNNER_CONTENT_KINDS) of its absolute path, and what
+ * it found there when it was made (traces.ts KeyedRead; a connection's, `present`: the server it reached).
  */
-export type KeyedRead = Readonly<{
-	kind: (typeof RUNNER_READ_KINDS)[number]
-	path: string
-	outcome: Outcome
-}>
+export type KeyedRead = FileRead | Readonly<{ kind: "postgres"; path: string; outcome: Outcome }>
 
 /** The key a read is kept once under: its kind, what it found and its path, so a path found both ways is kept both ways. */
 export const readKeyOf = (read: KeyedRead): string =>
@@ -208,8 +212,42 @@ const succeeded = (call: Call): boolean => !Str.startsWith("-1")(call.result)
 /** A failed call's result that found nothing at its path: no entry, or a component of it no directory. */
 const ABSENT = regex("^-1 (?:ENOENT|ENOTDIR) ")
 
-/** What a call found at its path (traces.ts Outcome): nothing where it failed for no entry (ABSENT), else something. */
+/**
+ * What a call found at its path (traces.ts Outcome; an existence probe's Presence, an access or an open refused): nothing
+ * where it failed for no entry (ABSENT), else something.
+ */
 const outcomeOfCall = (call: Call): Outcome => (ABSENT.test(call.result) ? "absent" : "present")
+
+/** A status's mode as strace writes its structure (VERBOSE_CALLS): stat's `st_mode=S_IF<type>`, statx's `stx_mode=`. */
+const MODE = regex("stx?_mode=S_IF([A-Z]+)")
+
+/** The kind each type of a mode (MODE) names: a regular file, a directory, a link; any other is `other`. */
+const KIND_OF_TYPE: ReadonlyMap<string, OwnKind> = new Map([
+	["REG", "file"],
+	["DIR", "directory"],
+	["LNK", "link"]
+])
+
+/** The status calls that read a path's own status, never following a last link, whatever their flags. */
+const OWN_STATUSES: ReadonlySet<string> = new Set(["lstat", "lstat64"])
+
+/** The flag by which an fstatat or a statx reads a path's own status. */
+const NOFOLLOW = regex("AT_SYMLINK_NOFOLLOW")
+
+/**
+ * What a status call saw at its path (traces.ts Presence): nothing where it failed for no entry, else the kind its mode
+ * states (KIND_OF_TYPE), `other` where it failed otherwise or names another type; the path's own (`own <kind>`) where
+ * the call follows no last link (OWN_STATUSES, NOFOLLOW), else every link followed, where no link stands.
+ */
+const presenceOfStatus = (call: Call): Presence => {
+	const kind: OwnKind = ABSENT.test(call.result)
+		? "absent"
+		: (KIND_OF_TYPE.get(succeeded(call) ? (MODE.exec(call.args)?.[1] ?? "") : "") ?? "other")
+	if (OWN_STATUSES.has(call.name) || NOFOLLOW.test(call.args)) {
+		return `own ${kind}`
+	}
+	return kind === "link" ? "other" : kind
+}
 
 /** Whether open's flags, as strace writes them, write or create. */
 const WRITES = regex("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
@@ -218,14 +256,23 @@ const WRITES = regex("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
 const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 	const reads = new Map<string, KeyedRead>()
 	const made: Array<Made> = []
+	const kept = (one: KeyedRead): void => {
+		if (!isLive(one.path)) {
+			reads.set(readKeyOf(one), one)
+		}
+	}
 	const read = (
-		kind: "file" | "directory" | "presence" | "link",
+		kind: "file" | "directory" | "link",
 		path: string | undefined,
 		outcome: Outcome
 	): void => {
-		if (path !== undefined && !isLive(path)) {
-			const one: KeyedRead = { kind, path, outcome }
-			reads.set(readKeyOf(one), one)
+		if (path !== undefined) {
+			kept({ kind, path, outcome })
+		}
+	}
+	const seen = (path: string | undefined, outcome: Presence): void => {
+		if (path !== undefined) {
+			kept({ kind: "presence", path, outcome })
 		}
 	}
 	for (const call of calls) {
@@ -238,14 +285,18 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 				continue
 			}
 			if (!succeeded(call)) {
-				read("presence", path, outcomeOfCall(call))
+				seen(path, outcomeOfCall(call))
 				continue
 			}
 			read(Str.includes("O_DIRECTORY")(call.args) ? "directory" : "file", path, "present")
 			continue
 		}
 		if (EXECUTES.has(call.name)) {
-			read(succeeded(call) ? "file" : "presence", path, outcomeOfCall(call))
+			if (succeeded(call)) {
+				read("file", path, "present")
+			} else {
+				seen(path, outcomeOfCall(call))
+			}
 			continue
 		}
 		if (LISTS.has(call.name)) {
@@ -255,8 +306,12 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 			}
 			continue
 		}
+		if (STATUSES.has(call.name)) {
+			seen(path, presenceOfStatus(call))
+			continue
+		}
 		if (PROBES.has(call.name)) {
-			read("presence", path, outcomeOfCall(call))
+			seen(path, outcomeOfCall(call))
 			continue
 		}
 		if (LINK_READS.has(call.name)) {

@@ -23,6 +23,8 @@ import {
 	KEPT_KINDS,
 	KEPT_SINCE,
 	keptOf,
+	PRESENCE_SINCE,
+	presenceKeptOf,
 	readOf,
 	reads
 } from "#traces.fixtures.ts"
@@ -137,7 +139,7 @@ export const aReadStandsWhileWhatItFoundStands = property.exhaust(
 		change: source.draw(element(KEPT_SINCE))
 	})),
 	{
-		box: "a read of a file's bytes, a directory's entries, a path's presence or a link's text, its path found present then edited or deleted, or found absent then left, a sibling made beside it, or made, after a mark of the file system's clock",
+		box: "a read of a file's bytes, a directory's entries or a link's text, its path found present then edited or deleted, or found absent then left, a sibling made beside it, or made, after a mark of the file system's clock",
 		needs: { directory: Scratch.dir, digest: digests },
 		situations: [],
 		check:
@@ -166,6 +168,60 @@ export const aReadStandsWhileWhatItFoundStands = property.exhaust(
 				original: '\t\tcase "absent":\n\t\t\treturn outcome === "absent"\n',
 				replacement: '\t\tcase "absent":\n\t\t\treturn false\n',
 				why: "A path found absent never stands, so a probe of a path under a directory that changes all the time ($HOME) never keeps its pass; the absent paths fail."
+			}
+		]
+	}
+)
+
+export const aPresenceStandsWhileItsLensSeesWhatItSaw = property.exhaust(
+	finite((source) => source.draw(element(PRESENCE_SINCE))),
+	{
+		box: "a presence read of a file, a directory or an absent path, through the lens of an existence probe, a stat or an lstat, its path then given an entry inside, a sibling beside, a link to a directory like it, a directory in a file's place, deleted, made or left, after a mark of the file system's clock",
+		needs: { directory: Scratch.dir, digest: digests },
+		situations: [],
+		check:
+			({ directory, digest }) =>
+			(one) =>
+				Effect.gen(function* () {
+					const scratch = yield* directory
+					const sha256 = yield* digest
+					const stands = yield* Effect.provideService(
+						presenceKeptOf(scratch, one),
+						Digest.Digest,
+						sha256
+					)
+					assert.equal(stands, one.stands)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a presence read stands exactly while its lens sees what it saw: whether something stands there, its kind every link followed, or its own kind; never by time"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/traces.ts",
+				original: '\t\tcase "seen":\n\t\t\treturn LENSES[outcome](standing) === outcome\n',
+				replacement: '\t\tcase "seen":\n\t\t\treturn false\n',
+				why: "A presence read never stands, as a read weighed by its directory's own time never did once an entry was made inside it, so a property whose children resolve paths under $HOME never keeps its pass; the entry made inside the directory fails."
+			},
+			{
+				file: "packages/testing/src/traces.ts",
+				original: `\t"own directory": (seen) => \`own \${seen.own}\`,\n`,
+				replacement: `\t"own directory": (seen) => \`own \${seen.followed}\`,\n`,
+				why: "A path's own kind is read every link followed, so a real-path walk's component replaced by a link to a directory like it stands, where the walk now goes elsewhere; the link in a directory's place fails."
+			},
+			{
+				file: "packages/testing/src/traces.ts",
+				original: '\tpresent: (seen) => (seen.followed === "absent" ? "absent" : "present"),\n',
+				replacement: "\tpresent: (seen) => seen.followed,\n",
+				why: "An existence probe is read by the kind it never saw, so a file found present and replaced by a directory does not stand where the probe answers alike; the directory in the file's place fails."
+			},
+			{
+				file: "packages/testing/src/traces.ts",
+				original:
+					'\t\tconst followed: FollowedKind = own === "link" ? yield* followedBy(path) : own\n',
+				replacement: '\t\tconst followed: FollowedKind = own === "link" ? "other" : own\n',
+				why: "A link is never followed, so a stat of a directory replaced by a link to a directory like it reads other, and a read through a link never stands; the link in a directory's place fails."
 			}
 		]
 	}

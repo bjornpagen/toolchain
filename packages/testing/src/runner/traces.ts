@@ -2,14 +2,15 @@ import { Array as Arr, Effect, FileSystem, Option, Result, Schema, String as Str
 import { Digest } from "effect/crypto"
 import type { ChildProcessSpawner } from "effect/process"
 import { postgresStanding } from "#runner/grounds.ts"
-import { type KeyedRead, RUNNER_READ_KINDS } from "#runner/strace.ts"
+import { type KeyedRead, RUNNER_CONTENT_KINDS } from "#runner/strace.ts"
 import {
 	absoluteOf,
+	digestOf,
 	placeOf,
 	type Standing,
 	standingOf as fileStandingOf,
 	standsSince,
-	TracedRead as FileRead
+	TracedReadOf
 } from "#traces.ts"
 
 /**
@@ -38,8 +39,8 @@ import {
  * under a directory that changes all the time ($HOME) keeps its pass.
  */
 
-/** One read of a trace as a pass keeps it (traces.ts TracedRead), of the runner's kinds (RUNNER_READ_KINDS). */
-const TracedRead = Schema.Struct({ ...FileRead.fields, kind: Schema.Literals(RUNNER_READ_KINDS) })
+/** One read of a trace as a pass keeps it (traces.ts TracedReadOf), of the runner's kinds (RUNNER_CONTENT_KINDS). */
+const TracedRead = TracedReadOf(RUNNER_CONTENT_KINDS)
 
 /**
  * A run's reads as its reads file holds them: each distinct read once, with its digest; and each worker's reads in the
@@ -183,11 +184,10 @@ export const tracesWritten = (
 				}
 				const place = placeOf(repository, read.path)
 				const entry = {
-					kind: read.kind,
+					...read,
 					place: place.kind,
 					path: place.path,
-					outcome: read.outcome,
-					digest: weighed.standing.digest
+					digest: digestOf(read.outcome, weighed.standing)
 				}
 				const key = `${entry.kind}\u0000${entry.place}\u0000${entry.path}\u0000${entry.outcome}\u0000${entry.digest}`
 				const known = table.get(key)
@@ -336,7 +336,7 @@ const prefixStands = (lookup: TraceLookup, file: ReadsWeighed, worker: number, u
 						read.kind,
 						absoluteOf(lookup.repository, { kind: read.place, path: read.path })
 					),
-					({ standing }) => standing.digest === read.digest
+					({ standing }) => digestOf(read.outcome, standing) === read.digest
 				))
 			file.stands.set(index, stands)
 			if (!stands) {

@@ -3,7 +3,7 @@ import type { Residual } from "#features.ts"
 import { wordsOf } from "#random.ts"
 import { ClosureAnswer } from "#runner/closure-hash.ts"
 import type { Limits } from "#runner/limits.ts"
-import { RUNNER_READ_KINDS } from "#runner/strace.ts"
+import { RUNNER_CONTENT_KINDS } from "#runner/strace.ts"
 import { Helper, Overrun } from "#runner/work.ts"
 import {
 	type Chooser,
@@ -12,7 +12,7 @@ import {
 	randomChooser,
 	simplestChooser
 } from "#source.ts"
-import { OUTCOMES } from "#traces.ts"
+import { ReadOf } from "#traces.ts"
 
 /**
  * The seam between a search and the processes that evaluate its cases. A search (the parent's state machine) never
@@ -905,11 +905,7 @@ const ChildrenCpu = Schema.Union([
 export type ChildrenCpu = typeof ChildrenCpu.Type
 
 /** A keyable read as it crosses from a worker to its parent (runner/strace.ts KeyedRead). */
-const TraceWire = Schema.Struct({
-	kind: Schema.Literals(RUNNER_READ_KINDS),
-	path: Schema.String,
-	outcome: Schema.Literals(OUTCOMES)
-})
+const TraceWire = ReadOf(RUNNER_CONTENT_KINDS, { path: Schema.String })
 
 /** A worker's reads since its last drain as they cross to its parent (runner/observe.ts Drained). */
 const DrainedWire = Schema.Struct({
