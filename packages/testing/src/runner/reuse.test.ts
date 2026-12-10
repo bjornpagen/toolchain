@@ -4,8 +4,9 @@
  * variable no worker is given (which the property finds unset); it runs it again when a module it imports, a file of
  * the toolchain no module imports, a variable the runner config gives its workers, or TEST_SEED changed; a property
  * that reads a fixture file at run time, or whose child process reads it, resolves a path or reads a link, is answered
- * cached while what it read stands and runs again once it changed (runner/traces.ts), and a run whose read changed while
- * it ran keeps nothing under its key, so a third run, the file read as the first run read it, answers from the first's
+ * cached while what it read stands as it read it and runs again once it changed (runner/traces.ts), a link made to it
+ * and removed as it ran (another checkout's install of a shared store's file) changing nothing it read, and a run whose
+ * read changed while it ran keeps nothing under its key, so a third run, the file read as the first run read it, answers from the first's
  * pass; another checkout of the repository answers from the first's verdicts, its property resolving its own root; one
  * that reads a file's status,
  * which no key holds, runs every time (runner/observe.ts), as one that fails does, its failure keeping no pass; and one
@@ -27,7 +28,7 @@ import { Scratch } from "#resources/scratch.ts"
 import { changes, expectedOf, reusedOf } from "#runner/reuse.fixtures.ts"
 
 export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
-	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not, or touched while its second run ran and restored before a third; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that clones a template of its own cluster whose build reads a file, the file changed or not; one that does so and whose child reads its member's socket directory; and one that fails",
+	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not, linked to as it ran, or touched while its second run ran and restored before a third; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that clones a template of its own cluster whose build reads a file, the file changed or not; one that does so and whose child reads its member's socket directory; and one that fails",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:

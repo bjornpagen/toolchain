@@ -1160,8 +1160,8 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/resources/template.ts",
-				original: "\t\t\t\tchanged = changed || !standsSince(read.outcome, standing, began)\n",
-				replacement: "\t\t\t\tchanged = changed && !standsSince(read.outcome, standing, began)\n",
+				original: "\t\t\t\tchanged = changed || !stands(read, standing)\n",
+				replacement: "\t\t\t\tchanged = changed && !stands(read, standing)\n",
 				why: "A build one of whose reads changed while it ran is kept, under the digest of what the file holds after, which its database may not hold; the file rewritten while the first build ran is built once, and the property fails."
 			}
 		]

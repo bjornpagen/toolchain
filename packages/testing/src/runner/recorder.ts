@@ -24,6 +24,7 @@ import {
 	recordFileOf,
 	restarted,
 	searchPathOf,
+	seenOf,
 	shellQuoted,
 	STRACE,
 	STRACE_PREFIX,
@@ -270,18 +271,20 @@ type RecordedKind = "file" | "directory" | "link"
  * A line of the record, its fields NUL-separated and NUL-ended (no path holds a NUL): the recorder installed in a
  * thread (`installed`, `first` where it loaded before every module of the child's, `late` where not); a read (its
  * kind, what it found when it was made, traces.ts Outcome, as its call answered or the recorder's own status of the
- * path read it, and its path); a path made (`made`, its path, `file` or `directory`); an observation (`observed`, `read` or
+ * path read it, its path, and where it found something what stood there as it was recorded, intercept.ts seenOf); a
+ * path made (`made`, its path, `file` or `directory`); an observation (`observed`, `read` or
  * `child`, its call, the path or command it was on).
  */
 export type RecordedLine =
 	| readonly ["installed", "first" | "late"]
-	| readonly [RecordedKind, Outcome, string]
+	| readonly [RecordedKind, "absent", string]
+	| readonly [RecordedKind, "present", string, string]
 	| readonly ["presence", Presence, string]
 	| readonly ["made", string, "file" | "directory"]
 	| readonly ["observed", "read" | "child", string, string]
 
-/** A record line's text: each field followed by a NUL. */
-const lineText = (line: RecordedLine): string => {
+/** A record line's text (RecordedLine, or the fields a read is recorded once by): each field followed by a NUL. */
+const lineText = (line: ReadonlyArray<string>): string => {
 	let text = ""
 	for (const field of line) {
 		text += `${field}\u0000`
@@ -467,11 +470,13 @@ const install = (to: string, record: RecordStream): void => {
 	add(record)
 	Reflect.set(globalThis, RECORDER_KEY, { add } satisfies Installed)
 	/**
-	 * A read's line (its kind, what it found or saw, its path), once a thread; none of the machine's live state (/proc,
-	 * /sys, /dev), which no key holds.
+	 * A read's line (`whole`: its kind, what it found or saw, its path, and what stood there where it found something),
+	 * once a thread by `entry` (the same but what stood there); none of the machine's live state (/proc, /sys, /dev),
+	 * which no key holds.
 	 */
 	const recorded = (
-		entry: readonly [RecordedKind, Outcome, string] | readonly ["presence", Presence, string]
+		entry: readonly [RecordedKind, Outcome, string] | readonly ["presence", Presence, string],
+		whole: () => RecordedLine
 	): void => {
 		const text = lineText(entry)
 		if (seen.has(text)) {
@@ -479,19 +484,26 @@ const install = (to: string, record: RecordStream): void => {
 		}
 		seen.add(text)
 		if (!isLive(entry[2])) {
-			appended(text)
+			appended(lineText(whole()))
 		}
 	}
-	/** A read of `kind` of `file` that found `outcome`; none where the call names no path. */
+	/**
+	 * A read of `kind` of `file` that found `outcome`, with what stands there as it is recorded where it found something
+	 * (intercept.ts seenOf), once a thread; none where the call names no path.
+	 */
 	const read = (kind: RecordedKind, file: string | undefined, outcome: Outcome): void => {
 		if (file !== undefined) {
-			recorded([kind, outcome, file])
+			recorded([kind, outcome, file], () =>
+				outcome === "absent"
+					? [kind, outcome, file]
+					: [kind, outcome, file, seenOf(original, kind, file)]
+			)
 		}
 	}
 	/** A presence read of `file` that saw `saw` (traces.ts Presence); none where the call names no path. */
 	const presence = (file: string | undefined, saw: Presence): void => {
 		if (file !== undefined) {
-			recorded(["presence", saw, file])
+			recorded(["presence", saw, file], () => ["presence", saw, file])
 		}
 	}
 	/**

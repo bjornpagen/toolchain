@@ -2,8 +2,8 @@ import { Array as Arr, Effect, FileSystem, String as Str } from "effect"
 import { element, finite } from "#gen.ts"
 
 /**
- * What the run-began property (began.test.ts) draws and writes: the cache's verdicts directory a run marks its
- * beginning in, a directory it may make and write, or a path under a regular file, which no directory can be made at.
+ * What the writable property (writable.test.ts) draws and writes: the cache's verdicts directory a run makes its mark
+ * in, a directory it may make and write, or a path under a regular file, which no directory can be made at.
  */
 
 /** Where a drawn verdicts directory lies. */

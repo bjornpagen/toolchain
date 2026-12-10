@@ -5,6 +5,7 @@ import {
 	Console,
 	Context,
 	Effect,
+	Exit,
 	FileSystem,
 	Inspectable,
 	Layer,
@@ -47,7 +48,7 @@ import {
 } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { counted } from "#runner/counted.ts"
-import { type KeyGrounds, keyGroundsOf } from "#runner/grounds.ts"
+import { type KeyGrounds, keyGroundsOf, postgresSeen } from "#runner/grounds.ts"
 import { type Discovered, runnersAt } from "#runner/load.ts"
 import type { LoadKeying } from "#runner/loads.ts"
 import { observationText, type ReadBy } from "#runner/observe.ts"
@@ -1114,10 +1115,10 @@ export const notesAt = (home: string) =>
 /**
  * Records the verdict of each weighed property `due` that its run ran (`outcome`, each property's one run found by its
  * identity), under its key: a pass when its run answers for its key (run.ts answersForItsKey) and every read of its trace
- * stands since the run began `began` (traces.ts tracesWritten), its trace written before its record, so a record always
- * has its trace; a failure when its run does not answer for its key, which removes the pass its key held; and nothing
- * where its trace read a file that changed while it ran, which is said: that run answers neither way, so whatever its
- * key held stands. It keeps what each run saw its property do (Notes), so its next run takes workers of their kind. A
+ * stands as its call saw it (traces.ts tracesWritten), its trace written before its record, so a record always has its
+ * trace; a failure when its run does not answer for its key, which removes the pass its key held; and nothing where its
+ * trace read a path that changed while it ran, which is said: that run answers neither way, so whatever its key held
+ * stands. It keeps what each run saw its property do (Notes), so its next run takes workers of their kind. A
  * property the run never ran keeps nothing.
  */
 const recorded = (
@@ -1125,7 +1126,7 @@ const recorded = (
 	notes: Notes,
 	due: ReadonlyArray<Weighed>,
 	outcome: RunOutcome,
-	began: number
+	postgres: string
 ) =>
 	Effect.gen(function* () {
 		const runs = new Map(Arr.map(outcome.properties, (ran) => [ran.id, ran] as const))
@@ -1146,7 +1147,7 @@ const recorded = (
 		const changed = yield* tracesWritten(
 			weighing.repository,
 			weighing.verdicts,
-			began,
+			postgres,
 			Arr.map(
 				Arr.filter(placed, (each) => each.answers),
 				(each) => ({ record: each.record, traces: each.ran.observed.traces })
@@ -1175,28 +1176,33 @@ const recorded = (
 	})
 
 /**
- * When a run began, as the file system's clock reads it: the modification time of a mark made in the cache's directory
- * `verdicts` and removed once read, the clock every read's own modification time is on (traces.ts traceWritten), which
- * the kernel ticks coarser than the wall clock, so a file changed after the mark is never stamped before it. A directory
- * the run cannot write, or a mark whose status holds no modification time, is the cache's refusal (VerdictCacheUnusable).
+ * That a run may keep verdicts in the cache's directory `verdicts`, known before anything runs: the directory made,
+ * and a mark made in it and removed at once. A directory the run cannot make or write is the cache's refusal
+ * (VerdictCacheUnusable), before the run spends anything it could not keep.
  */
-export const runBegan = (verdicts: string) =>
+export const verdictsWritable = (verdicts: string) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const fs = yield* FileSystem.FileSystem
 			yield* Effect.mapError(fs.makeDirectory(verdicts, { recursive: true }), unusable(verdicts))
-			const mark = yield* Effect.mapError(
+			yield* Effect.mapError(
 				fs.makeTempFileScoped({ directory: verdicts, prefix: ".run-" }),
 				unusable(verdicts)
 			)
-			const info = yield* Effect.mapError(fs.stat(mark), unusable(mark))
-			return yield* info.mtime.pipe(
-				Option.map((at) => at.getTime()),
-				Effect.fromOption,
-				Effect.mapError(unusable(mark))
-			)
 		})
 	)
+
+/**
+ * What stands of the PostgreSQL serving a run's clusters as the run begins (grounds.ts postgresSeen), which a pass's
+ * connections to its members are weighed against at keep (runner/traces.ts tracesWritten); where none serves it (no
+ * pg_config, no unit template), that, which nothing a later PostgreSQL stands as.
+ */
+const postgresAtStart = postgresSeen.pipe(
+	Effect.exit,
+	Effect.map((seen) =>
+		Exit.isSuccess(seen) ? seen.value : "no PostgreSQL served the run as it began"
+	)
+)
 
 /** A property `run` answers from the cache: its identity and its key, which holds a pass. */
 type Cached = Readonly<{ id: PropertyId; key: VerdictKey }>
@@ -1229,8 +1235,8 @@ export type RunKeying =
 /**
  * The run keying of the properties `selected` names in the package at `root` (RunKeying), its seeds `seeding`'s: each
  * property weighed (its joint closure, the run's grounds and its seed), its key read; a record the cache refuses as
- * corrupt is said and its property runs. When the run began (runBegan) is read once what is due is known, before any of
- * it runs, and only when something is: a run answered wholly from the cache writes nothing.
+ * corrupt is said and its property runs. That the cache is writable (verdictsWritable) is known once what is due is known,
+ * before any of it runs, and only when something is: a run answered wholly from the cache writes nothing.
  */
 export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seeding: Seeding) =>
 	Effect.gen(function* () {
@@ -1271,14 +1277,14 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 			}))
 		)
 		const record = Arr.isReadonlyArrayNonEmpty(unanswered)
-			? Effect.map(
-					runBegan(weighed.verdicts),
-					(began): Recording =>
-						(outcome) =>
-							recorded(weighed, notes, unanswered, outcome, began).pipe(
-								Effect.provideService(Digest.Digest, digest)
-							)
-				)
+			? Effect.gen(function* () {
+					yield* verdictsWritable(weighed.verdicts)
+					const postgres = yield* postgresAtStart
+					return (outcome: RunOutcome) =>
+						recorded(weighed, notes, unanswered, outcome, postgres).pipe(
+							Effect.provideService(Digest.Digest, digest)
+						)
+				})
 			: Effect.succeed<Recording>(() => Effect.void)
 
 		return {

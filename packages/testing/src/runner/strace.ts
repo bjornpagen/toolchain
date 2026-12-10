@@ -1,6 +1,6 @@
 import { regex } from "arkregex"
 import { Array as Arr, Option, String as Str } from "effect"
-import { isLive } from "#runner/intercept.ts"
+import { contentReadOf, isLive, type SeeingCalls } from "#runner/intercept.ts"
 import {
 	EXECUTES,
 	LINK_READS,
@@ -41,10 +41,32 @@ export const RUNNER_CONTENT_KINDS = [...CONTENT_KINDS, "postgres"] as const
  * One keyable read of the runner's: what it reads (a presence, or RUNNER_CONTENT_KINDS) of its absolute path, and what
  * it found there when it was made (traces.ts KeyedRead; a connection's, `present`: the server it reached).
  */
-export type KeyedRead = FileRead | Readonly<{ kind: "postgres"; path: string; outcome: Outcome }>
+export type KeyedRead = FileRead | Readonly<{ kind: "postgres"; path: string; outcome: "present" }>
+
+/**
+ * A read as a child's trace states it (TracedActs): what it read of its path and what its call found there, a presence
+ * read what it saw; what stood there as the call saw it is no part of a trace, so its reader adds it as it reads the
+ * trace (runner/trace-reader-thread.ts, intercept.ts contentReadOf), a moment after the call.
+ */
+type TracedFileRead =
+	| Readonly<{ kind: "presence"; path: string; outcome: Presence }>
+	| Readonly<{ kind: "file" | "directory" | "link"; path: string; outcome: Outcome }>
+
+/**
+ * A traced read as the guard keys it (KeyedRead): a presence as it is; any other with what stands at its path now, as
+ * its trace is read (intercept.ts contentReadOf, by `calls`), a moment after its call answered.
+ */
+export const seenReadOf = (calls: SeeingCalls, one: TracedFileRead): FileRead =>
+	one.kind === "presence" ? one : contentReadOf(calls, one.kind, one.path, one.outcome)
+
+/** What a child's trace says it did: its reads as the trace states them (TracedFileRead), and what it made. */
+export type TracedActs = Readonly<{
+	reads: ReadonlyArray<TracedFileRead>
+	made: ReadonlyArray<Made>
+}>
 
 /** The key a read is kept once under: its kind, what it found and its path, so a path found both ways is kept both ways. */
-export const readKeyOf = (read: KeyedRead): string =>
+export const readKeyOf = (read: KeyedRead | TracedFileRead): string =>
 	`${read.kind}\u0000${read.outcome}\u0000${read.path}`
 
 /** A path a child made: a file it created or wrote, a directory it made, a name it renamed or linked to. */
@@ -252,11 +274,11 @@ const presenceOfStatus = (call: Call): Presence => {
 /** Whether open's flags, as strace writes them, write or create. */
 const WRITES = regex("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
 
-/** What a trace's whole calls say its child did (ChildActs; straceActsOf). */
-const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
-	const reads = new Map<string, KeyedRead>()
+/** What a trace's whole calls say its child did (TracedActs; straceActsOf). */
+const actsOfCalls = (calls: ReadonlyArray<Call>): TracedActs => {
+	const reads = new Map<string, TracedFileRead>()
 	const made: Array<Made> = []
-	const kept = (one: KeyedRead): void => {
+	const kept = (one: TracedFileRead): void => {
 		if (!isLive(one.path)) {
 			reads.set(readKeyOf(one), one)
 		}
@@ -333,16 +355,17 @@ const actsOfCalls = (calls: ReadonlyArray<Call>): ChildActs => {
 }
 
 /**
- * What a child's trace says it did (ChildActs), its own data among its reads (ownedOut takes it out): each file it opened
+ * What a child's trace says it did (TracedActs), its own data among its reads (ownedOut takes it out): each file it opened
  * to read (its bytes), each directory it opened or listed (its entries), each path it probed or failed to open (its
  * presence), each link it read (its text), each program it executed (its bytes), and each path it created, wrote, made,
  * renamed or linked to; its reads of the machine's live state are none of them.
  */
-export const straceActsOf = (text: string): ChildActs => actsOfCalls(callsOf(Str.split("\n")(text)))
+export const straceActsOf = (text: string): TracedActs =>
+	actsOfCalls(callsOf(Str.split("\n")(text)))
 
 /** A call's acts, each with the key it is kept once under (readKeyOf; a making's madeKeyOf). */
 export type KeyedActs = Readonly<{
-	reads: ReadonlyArray<readonly [string, KeyedRead]>
+	reads: ReadonlyArray<readonly [string, TracedFileRead]>
 	made: ReadonlyArray<readonly [string, Made]>
 }>
 
@@ -688,12 +711,12 @@ export const straceBytesRead = (
 }
 
 /** What a live child's trace holds from where its last reading stopped, as text (straceBytesRead of its bytes). */
-type TraceSoFar = Readonly<{ acts: ChildActs; taken: number }>
+type TraceSoFar = Readonly<{ acts: TracedActs; taken: number }>
 
 /** A live child's trace from where its last reading stopped, `text`, read with `memo` (TraceSoFar). */
 export const straceSoFarOf = (text: string, carried: Carried, memo: Memo): TraceSoFar => {
 	const bytes = new TextEncoder().encode(text)
-	const reads = new Map<string, KeyedRead>()
+	const reads = new Map<string, TracedFileRead>()
 	const made = new Map<string, Made>()
 	const taken = straceBytesRead(bytes, bytes.length, carried, memo, (acts) => {
 		for (const [key, one] of acts.reads) {

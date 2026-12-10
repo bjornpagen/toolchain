@@ -8,6 +8,7 @@ import {
 	type Answer,
 	answering,
 	asIs,
+	contentReadOf,
 	cwdOf,
 	executableStatus,
 	FS_ACTS,
@@ -479,6 +480,7 @@ export const guardInstalled = (
 		rmSync: fs.rmSync,
 		existsSync: fs.existsSync,
 		statSync: fs.statSync,
+		readlinkSync: fs.readlinkSync,
 		accessSync: fs.accessSync,
 		realpathNative: fs.realpathSync.native,
 		fstatSync: fs.fstatSync,
@@ -621,9 +623,12 @@ export const guardInstalled = (
 				traced(readBy(read, answer), into)
 			})
 		}
-	/** A read of `kind` of its path, with what the call named `name` found there (intercept.ts outcomeOf). */
+	/**
+	 * A read of `kind` of its path, with what the call named `name` found there (intercept.ts outcomeOf) and, where it
+	 * found something, what stands there as it answered (intercept.ts contentReadOf).
+	 */
 	const contentOf = (kind: ContentKind, name: string) =>
-		readOf(name, (file, answer) => ({ kind, path: file, outcome: outcomeOf(name, answer) }))
+		readOf(name, (file, answer) => contentReadOf(original, kind, file, outcomeOf(name, answer)))
 	/** A call that reads what no key holds (a status, a watch, a glob's walk): an observation of its path. */
 	const unkeyable = (call: string, given: unknown): After => {
 		const read = pathOf(given)
@@ -687,7 +692,7 @@ export const guardInstalled = (
 				case "copies": {
 					const source = pathOf(args[0])
 					if (acting() && source !== undefined && reading(source, call) === "kept") {
-						traced({ kind: "file", path: source, outcome: "present" }, guard.collecting())
+						traced(contentReadOf(original, "file", source, "present"), guard.collecting())
 					}
 					made(pathOf(args[1]), name === "cp")
 					return undefined
@@ -850,7 +855,7 @@ export const guardInstalled = (
 				const outcome = reader.outcome({ node: isNode, lines: read.lines, traces: read.traces })
 				closed()
 				if (isNode && runs !== undefined && reading(runs, by) === "kept") {
-					traced({ kind: "file", path: runs, outcome: "present" }, into)
+					traced(contentReadOf(original, "file", runs, "present"), into)
 				}
 				applied(outcome.acts, outcome.observation)
 				guard.by = "children"

@@ -2,6 +2,22 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a read stands as its call saw it, by no clock (2026-12-10)
+
+A pass a run kept stood only where every file its trace read had not changed since the run began, weighed by the later
+of its modification and status-change times. A file in pnpm's shared store is a hard link from every checkout that
+installs it, so any other checkout's install moves its status-change time though nothing it holds changes: grizzle's
+warm `pnpm check` reran six entry properties every time ("@effect/platform-node/package.json changed while it ran").
+Now a read records what stood at its path as its call answered (a file's or a directory's device, inode, length and
+modification time; a link's text; a resolution's target), and a pass is kept exactly where each read still stands as
+its call saw it; the PostgreSQL's read stands while its installation and its cluster's configuration are as they were
+when the run began. A trace still keeps each read's digest, and a lookup weighs it by its digest alone. A link made to
+a file, or a mode change, keeps a pass; a touch, an edit, or a backup restored with an older modification time does
+not.
+
+Before you move `vendor/toolchain` past this section: nothing to change. The toolchain's digest keys every verdict, so
+every property runs once at the new pin; its passes then stay kept across other checkouts' installs.
+
 ## Consumer migration: a share toolchain-turbo is started under names its CPUs, not its tasks (2026-12-10)
 
 toolchain-turbo started under `TURBO_CONCURRENCY=N%` took N% of the machine's CPUs as its allowance and then read the

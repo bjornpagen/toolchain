@@ -10,7 +10,7 @@ import {
 	String as Str
 } from "effect"
 import { Digest } from "effect/crypto"
-import { kindOfStatus } from "#runner/intercept.ts"
+import { kindOfStatus, NODE_SEEING, seenOf } from "#runner/intercept.ts"
 
 /**
  * The reads a verifying trace keys a run by: a cache that answers a run while every read the run made stands (the
@@ -41,9 +41,9 @@ export type ContentKind = (typeof CONTENT_KINDS)[number]
 /**
  * What a read of a path's bytes, entries, resolution or link found at its path when it was made, as the call that made
  * it answered: nothing (`absent`: the call failed with ENOENT or ENOTDIR), or something (`present`: any other answer, a
- * failure of another code among them). What it read there is digested at keep, so such a read is weighed at keep by what
- * it found and by time (standsSince): a path read absent that is absent still stands however its directories changed,
- * and a path read present stands while it has not changed since its run began.
+ * failure of another code among them), with what stood there as the call saw it (KeyedRead `seen`, runner/intercept.ts seenOf). What it read
+ * is digested at keep, where the read stands exactly while what stands there is what it saw (stands), with no clock: a
+ * file another checkout's install links to, its status-change time moved and nothing it holds, reads as it saw it.
  */
 export const OUTCOMES = ["absent", "present"] as const
 
@@ -65,7 +65,7 @@ export type FollowedKind = Exclude<OwnKind, "link">
  * anything stands there, every link followed (`absent` or `present`: an existence probe, an access, an open refused);
  * what kind stands there, every link followed (`absent`, `file`, `directory`, `other`: a stat, the module loader's
  * status); or what kind stands at the path itself (`own <OwnKind>`: an lstat, a component of a real-path walk). A
- * presence read is whole when made, so it stands exactly while its lens sees the same now (standsSince, LENSES), with
+ * presence read is whole when made, so it stands exactly while its lens sees the same now (digestOf, LENSES), with
  * no time: an entry made inside a directory read by its presence changes nothing it read.
  */
 export const PRESENCES = [
@@ -86,11 +86,13 @@ export type Presence = (typeof PRESENCES)[number]
 
 /**
  * One read: what it reads (READ_KINDS) of its absolute path, and what it found there when it was made: a presence read
- * what it saw (Presence), any other what its call found (Outcome).
+ * what it saw (Presence), any other what its call found (Outcome), and, where it found something, what stood there as
+ * the call saw it (`seen`, seenOf).
  */
 export type KeyedRead =
 	| Readonly<{ kind: "presence"; path: string; outcome: Presence }>
-	| Readonly<{ kind: ContentKind; path: string; outcome: Outcome }>
+	| Readonly<{ kind: ContentKind; path: string; outcome: "absent" }>
+	| Readonly<{ kind: ContentKind; path: string; outcome: "present"; seen: string }>
 
 /**
  * Where a read's path lies: under the repository, by its path from the repository's root (the root itself the empty
@@ -101,18 +103,38 @@ export type Place =
 	| Readonly<{ kind: "repository"; path: string }>
 	| Readonly<{ kind: "machine"; path: string }>
 
+/** A read's schema (KeyedRead), its absolute path among its fields: as a read crosses from a process to another. */
+export const KeyedReadSchema = Schema.Union([
+	Schema.Struct({
+		kind: Schema.Literal("presence"),
+		path: Schema.String,
+		outcome: Schema.Literals(PRESENCES)
+	}),
+	Schema.Struct({
+		kind: Schema.Literals(CONTENT_KINDS),
+		path: Schema.String,
+		outcome: Schema.Literal("absent")
+	}),
+	Schema.Struct({
+		kind: Schema.Literals(CONTENT_KINDS),
+		path: Schema.String,
+		outcome: Schema.Literal("present"),
+		seen: Schema.String
+	})
+])
+
 /**
- * A read's schema, of the read kinds `kinds` beside `presence`, its fields `fields` beside its kind and what it found
- * when it was made: a presence read what it saw (Presence), any other what its call found (Outcome).
+ * A read as a trace keeps it, of the read kinds `kinds` beside `presence`: what it read, where (Place), what it found
+ * when it was made (a presence read what it saw, any other what its call found), and the digest of what it read
+ * (digestOf). What stood there as its call saw it is no part of it: a lookup weighs a read by its digest alone.
  */
-export const ReadOf = <
-	const Kinds extends ReadonlyArray<string>,
-	const Fields extends Schema.Struct.Fields
->(
-	kinds: Kinds,
-	fields: Fields
-) =>
-	Schema.Union([
+export const TracedReadOf = <const Kinds extends ReadonlyArray<string>>(kinds: Kinds) => {
+	const fields = {
+		place: Schema.Literals(["repository", "machine"]),
+		path: Schema.String,
+		digest: Schema.String
+	}
+	return Schema.Union([
 		Schema.Struct({
 			kind: Schema.Literal("presence"),
 			outcome: Schema.Literals(PRESENCES),
@@ -120,17 +142,37 @@ export const ReadOf = <
 		}),
 		Schema.Struct({ kind: Schema.Literals(kinds), outcome: Schema.Literals(OUTCOMES), ...fields })
 	])
+}
 
 /**
- * A read as a trace keeps it, of the read kinds `kinds` beside `presence` (ReadOf): what it read, where, what it found
- * when it was made, and the digest of what it read now (digestOf).
+ * A read as a trace keeps it (TracedReadOf), at `place`, with the digest of what it read: what it found when it was
+ * made, without what stood there as its call saw it.
  */
-export const TracedReadOf = <const Kinds extends ReadonlyArray<string>>(kinds: Kinds) =>
-	ReadOf(kinds, {
-		place: Schema.Literals(["repository", "machine"]),
-		path: Schema.String,
-		digest: Schema.String
-	})
+export const tracedOf = (read: KeyedRead, place: Place, digest: string): typeof TracedRead.Type =>
+	read.kind === "presence"
+		? { kind: read.kind, outcome: read.outcome, place: place.kind, path: place.path, digest }
+		: { kind: read.kind, outcome: read.outcome, place: place.kind, path: place.path, digest }
+
+/**
+ * A read a trace kept (TracedRead), at its absolute path `path`, as it stands now (`standing`, its digest the one the
+ * trace kept), as a process that read it now would record it (KeyedRead): where it found something, with what stands
+ * there now; none where what stands is no read of what it found.
+ */
+export const readNowOf = (
+	read: typeof TracedRead.Type,
+	path: string,
+	standing: Standing
+): Option.Option<KeyedRead> => {
+	if (read.kind === "presence") {
+		return Option.some({ kind: read.kind, path, outcome: read.outcome })
+	}
+	if (read.outcome === "absent") {
+		return Option.some({ kind: read.kind, path, outcome: read.outcome })
+	}
+	return standing.kind === "present"
+		? Option.some({ kind: read.kind, path, outcome: read.outcome, seen: standing.seen })
+		: Option.none()
+}
 
 /** A file-system read as a trace keeps it (TracedReadOf). */
 export const TracedRead = TracedReadOf(CONTENT_KINDS)
@@ -153,14 +195,14 @@ export const absoluteOf = (repository: string, place: Place): string =>
 
 /**
  * What a read reads of a path as it stands (standingOf): for a presence read, what stands there (`seen`), its own kind
- * and its kind with every link followed, which its lens reads (LENSES); for any other, its digest, and what stands
- * there: nothing (`absent`: no entry at the path, or a component of it no directory), or something, with when it last
- * changed, in milliseconds (`present`, none where no status of it can be read: it is weighed as changed).
+ * and its kind with every link followed, which its lens reads (LENSES); for any other, its digest, and whether anything
+ * stands there: nothing (`absent`: no entry at the path, or a component of it no directory), or something (`present`),
+ * with what stands there as a call would see it now (`seen`, seenOf).
  */
 export type Standing =
 	| Readonly<{ kind: "seen"; own: OwnKind; followed: FollowedKind }>
 	| Readonly<{ kind: "absent"; digest: string }>
-	| Readonly<{ kind: "present"; digest: string; changed: Option.Option<number> }>
+	| Readonly<{ kind: "present"; digest: string; seen: string }>
 
 /** What a presence read that saw each Presence sees now of what stands at its path (Standing `seen`), through its lens. */
 const LENSES: Readonly<
@@ -186,23 +228,20 @@ export const digestOf = (outcome: Presence, standing: Standing): string =>
 	standing.kind === "seen" ? LENSES[outcome](standing) : standing.digest
 
 /**
- * Whether a read that found `outcome` when it was made still reads what `standing` holds, for a run begun at `began`
- * (milliseconds since the epoch): a presence read, exactly where its lens sees now what it saw, with no time, since it
- * read nothing more; a path absent now stands exactly where the read found it absent, whatever changed beside it (a
- * path read present and gone since changed while the run ran); a path there now stands where it has not changed since
- * the run began, which a path made since the read, as every read is made after its run began, has.
+ * Whether `read` still reads what its call saw, by what `standing` holds, at keep: a presence read, exactly where its
+ * lens sees what it saw; a read that found nothing, exactly where nothing stands; one that found something, exactly
+ * where what stands there is what its call saw (seenOf: the same file of the same length and modification, the same
+ * link text, the same resolution). No clock weighs it, so a file whose status-change time alone moved (a link made to
+ * it from another checkout's install of a shared store) stands, and the digest kept then is what the read read.
  */
-export const standsSince = (outcome: Presence, standing: Standing, began: number): boolean => {
+export const stands = (read: KeyedRead, standing: Standing): boolean => {
 	switch (standing.kind) {
 		case "seen":
-			return LENSES[outcome](standing) === outcome
+			return read.kind === "presence" && LENSES[read.outcome](standing) === read.outcome
 		case "absent":
-			return outcome === "absent"
+			return read.outcome === "absent"
 		case "present":
-			return Option.match(standing.changed, {
-				onNone: () => false,
-				onSome: (at) => at < began
-			})
+			return read.kind !== "presence" && read.outcome === "present" && read.seen === standing.seen
 	}
 }
 
@@ -221,24 +260,7 @@ const failureOf = (error: PlatformError.PlatformError): string => {
 		: reason._tag
 }
 
-/**
- * When a path last changed, in milliseconds since the epoch, as `status` (node:fs/promises' stat, which follows symbolic
- * links, or lstat, which does not) reads it: the later of its modification time and its status change time, none where
- * nothing is there. A tool that restores an older modification time (cp -p, rsync -a, a backup moved back: utimes)
- * moves the status change time to the restore, which only the kernel sets, so a reverted edit never reads as unchanged
- * since a run began (METIS-DBOPT, 2026-11-26: metis's level compile skip read such a revert as unchanged). Effect's
- * File.Info states no status change time.
- */
-const changeOf = (
-	status: (path: string) => Promise<Readonly<{ mtimeMs: number; ctimeMs: number }>>,
-	path: string
-): Effect.Effect<Option.Option<number>> =>
-	Effect.tryPromise({ try: () => status(path), catch: () => "nothing there" }).pipe(
-		Effect.option,
-		Effect.map(Option.map((info) => Math.max(info.mtimeMs, info.ctimeMs)))
-	)
-
-/** node:fs/promises, whose stat and lstat state a path's status change time (changeOf). */
+/** node:fs/promises, whose stat and lstat state what kind of entry stands at a path (kindBy). */
 const statuses = process.getBuiltinModule("node:fs").promises
 
 /** The SHA-256 of `bytes`, in hex. */
@@ -283,70 +305,72 @@ const followedBy = (path: string): Effect.Effect<FollowedKind> =>
  * link's text (`to <text>`); each `absent` where its status cannot be read, a file's read of another kind of path that
  * kind (`directory`, `other`), a directory's of something else `no directory`, and a resolution or a link that fails the
  * failure's code (failureOf). What stands there is what the kind's own call finds: nothing where it fails for no entry
- * (ABSENCES), the path's status followed for every kind but a link's, whose own status is its; else something, changed
- * when that status last changed (changeOf), or the path's own where it follows to nothing readable.
+ * (ABSENCES), else something.
  */
 export const standingOf = (
 	repository: string,
 	kind: KeyedRead["kind"],
 	path: string
 ): Effect.Effect<Standing, never, FileSystem.FileSystem | Digest.Digest> =>
+	kind === "presence" ? seenAt(path) : contentStandingOf(repository, kind, path)
+
+/** What a read of `kind`, none a presence, reads of `path` as it stands (standingOf). */
+const contentStandingOf = (
+	repository: string,
+	kind: ContentKind,
+	path: string
+): Effect.Effect<Standing, never, FileSystem.FileSystem | Digest.Digest> =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		/** Something stands at the path: changed when its status (followed, or for a link its own) last changed. */
-		const present = (digest: string, follows: boolean) =>
-			Effect.gen(function* () {
-				const followed = follows ? yield* changeOf(statuses.stat, path) : Option.none()
-				const changed = Option.isSome(followed) ? followed : yield* changeOf(statuses.lstat, path)
-				return { kind: "present", digest, changed } satisfies Standing
-			})
-		/** What stands after a failed call: nothing where it failed for no entry, else something. */
-		const failed = (code: string, follows: boolean) =>
-			ABSENCES.has(code)
-				? Effect.succeed<Standing>({ kind: "absent", digest: code })
-				: present(code, follows)
+		/** Something stands at the path, read as `digest`, seen now as its call would see it (seenOf). */
+		const present = (digest: string): Standing => ({
+			kind: "present",
+			digest,
+			seen: seenOf(NODE_SEEING, kind, path)
+		})
+		/** What stands after a call failed with `error`: nothing where it failed for no entry, else something, read as its code. */
+		const failed = (error: PlatformError.PlatformError): Standing => {
+			const code = failureOf(error)
+			return ABSENCES.has(code) ? { kind: "absent", digest: code } : present(code)
+		}
 		switch (kind) {
 			case "resolution": {
 				const answer = yield* Effect.result(fs.realPath(path))
 				if (Result.isFailure(answer)) {
-					return yield* failed(failureOf(answer.failure), true)
+					return failed(answer.failure)
 				}
 				const place = placeOf(repository, answer.success)
-				return yield* present(`${place.kind} ${place.path}`, true)
+				return present(`${place.kind} ${place.path}`)
 			}
 			case "link": {
 				const answer = yield* Effect.result(fs.readLink(path))
-				return Result.isSuccess(answer)
-					? yield* present(`to ${answer.success}`, false)
-					: yield* failed(failureOf(answer.failure), false)
+				return Result.isSuccess(answer) ? present(`to ${answer.success}`) : failed(answer.failure)
 			}
-			case "presence":
-				return yield* seenAt(path)
 			case "directory":
 			case "file": {
 				const info = yield* Effect.result(fs.stat(path))
 				if (Result.isFailure(info)) {
 					return ABSENCES.has(failureOf(info.failure))
 						? { kind: "absent", digest: "absent" }
-						: yield* present("absent", true)
+						: present("absent")
 				}
 				const type = info.success.type
 				if (kind === "directory") {
 					if (type !== "Directory") {
-						return yield* present("no directory", true)
+						return present("no directory")
 					}
 					const names = yield* Effect.orDie(fs.readDirectory(path))
 					const digest = yield* sha256Of(
 						new TextEncoder().encode(Arr.join(Arr.sort(names, Order.String), "\u0000"))
 					)
-					return yield* present(digest, true)
+					return present(digest)
 				}
 				if (type !== "File") {
-					return yield* present(type === "Directory" ? "directory" : "other", true)
+					return present(type === "Directory" ? "directory" : "other")
 				}
 				const bytes = yield* Effect.orDie(fs.readFile(path))
 				const digest = yield* sha256Of(bytes)
-				return yield* present(digest, true)
+				return present(digest)
 			}
 		}
 	})

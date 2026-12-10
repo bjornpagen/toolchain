@@ -7,7 +7,7 @@
  */
 
 import { TRACED_CALLS, VERBOSE_CALLS } from "#runner/traced-calls.ts"
-import type { Outcome, OwnKind, Presence } from "#traces.ts"
+import type { ContentKind, KeyedRead, Outcome, OwnKind, Presence } from "#traces.ts"
 
 /** A callable, as a wrapper wraps one. */
 type Callable = (...args: Array<unknown>) => unknown
@@ -176,6 +176,77 @@ export const outcomeOf = (name: string, answer: Answer): Outcome => {
 		? "absent"
 		: "present"
 }
+
+/**
+ * The calls of node:fs seenOf reads a path by, as the process holds them before it wraps any (a recorder's or a guard's
+ * originals, or node:fs's own in a process that wraps none), so reading what stands at a path is no read of its own.
+ */
+export type SeeingCalls = Readonly<{
+	statSync: typeof import("node:fs").statSync
+	readlinkSync: typeof import("node:fs").readlinkSync
+	realpathNative: typeof import("node:fs").realpathSync.native
+}>
+
+/**
+ * node:fs's own calls seenOf reads a path by, as this module finds them when it loads: in a process whose node:fs a
+ * guard or a recorder wraps (each wraps it after it loads this module), its originals still, so reading what stands at
+ * a path is no read of the process's; in any other (the runner's, a reader thread), node:fs's own.
+ */
+export const NODE_SEEING: SeeingCalls = {
+	statSync: process.getBuiltinModule("node:fs").statSync,
+	readlinkSync: process.getBuiltinModule("node:fs").readlinkSync,
+	realpathNative: process.getBuiltinModule("node:fs").realpathSync.native
+}
+
+/** A failure's code (ENOENT, EINVAL …), or `failed` where it states none. */
+const codeOf = (failure: unknown): string => {
+	const code: unknown =
+		typeof failure === "object" && failure !== null ? Reflect.get(failure, "code") : undefined
+	return typeof code === "string" ? code : "failed"
+}
+
+/**
+ * What stands at `path` as a read of `kind` sees it, the moment it is called (traces.ts KeyedRead `seen`): for a file's
+ * bytes or a directory's entries, which file stands there and the version of it (its device, inode, length and
+ * modification time in nanoseconds, every link followed: any write moves its length or its modification time, a file
+ * put in its place its inode); for a link, its text; for a resolution, the path it resolves to; each the failure's code
+ * where its call fails. Its status-change time is none of it, so a link made to the file from elsewhere, which moves
+ * only that, changes nothing a read saw. Taken as the read is made, beside its call, and again at keep, so a read
+ * stands exactly while the two are one (traces.ts stands), with no clock.
+ */
+export const seenOf = (calls: SeeingCalls, kind: ContentKind, path: string): string => {
+	try {
+		switch (kind) {
+			case "file":
+			case "directory": {
+				const status = calls.statSync(path, { bigint: true, throwIfNoEntry: false })
+				return status === undefined
+					? "ENOENT"
+					: `${String(status.dev)}:${String(status.ino)}:${String(status.size)}:${String(status.mtimeNs)}`
+			}
+			case "link":
+				return `to ${calls.readlinkSync(path, "utf8")}`
+			case "resolution":
+				return `at ${calls.realpathNative(path, "utf8")}`
+		}
+	} catch (failure) {
+		return codeOf(failure)
+	}
+}
+
+/**
+ * A read of `kind` of `path` that found `outcome`, as a process records it (traces.ts KeyedRead): where it found
+ * something, with what stands there now, beside its call (seenOf).
+ */
+export const contentReadOf = (
+	calls: SeeingCalls,
+	kind: ContentKind,
+	path: string,
+	outcome: Outcome
+): KeyedRead =>
+	outcome === "absent"
+		? { kind, path, outcome }
+		: { kind, path, outcome, seen: seenOf(calls, kind, path) }
 
 /**
  * What a status of a path (node:fs's stat or lstat, any form) found there (traces.ts OwnKind): a regular file, a

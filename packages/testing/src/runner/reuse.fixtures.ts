@@ -41,7 +41,9 @@ import {
  * build reads a file, the property reading nothing itself; and nothing, of one that does so and starts a Node child
  * that reads its member's socket directory, a path the member holds (its substrate's state), which no key holds and
  * which changes whenever the member starts; nothing, of a property that fails, whose failure keeps no pass; and a
- * file a property reads at run time, which its second run touches as it runs (TOUCHES), restored before a third run.
+ * file a property reads at run time, which its second run touches as it runs (TOUCHES), restored before a third run;
+ * and nothing, of a property that makes and removes a link to a file it reads as it runs (RELINKS), as another
+ * checkout's install of a shared store's file moves its status-change time and nothing it holds.
  */
 const CHANGES = [
 	"nothing",
@@ -53,6 +55,7 @@ const CHANGES = [
 	"nothing, a file read at run time",
 	"a file it reads at run time",
 	"a file it reads at run time, touched as it ran, then restored",
+	"nothing, a file it reads at run time, linked to as it ran",
 	"nothing, a file its child process reads",
 	"a file its child process reads",
 	"nothing, a path resolved at run time",
@@ -113,6 +116,14 @@ const STATUS = `() => (a) => (statSync(new URL("./data.txt", import.meta.url)).s
  * which no guard sees, so the run observes nothing past its key), so its read of the marker changed while it ran.
  */
 const TOUCHES = `() => (a) => (readFileSync(new URL("./marker.txt", import.meta.url), "utf8") === "touch\\n" ? utimesSync(new URL("./marker.txt", import.meta.url), new Date(), new Date()) : undefined, a >= 0 ? Effect.void : Effect.die("never"))`
+
+/**
+ * A check that reads a fixture file at run time, then makes and removes a hard link to it (linkSync, whose new name is
+ * the property's own; unlinkSync, which no guard sees), as another checkout's install of a shared store's file does:
+ * the file's status-change time moves while what it holds, its length and its modification time stay as the check
+ * read them.
+ */
+const RELINKS = `() => (a) => (readFileSync(new URL("./data.txt", import.meta.url), "utf8").length, linkSync(new URL("./data.txt", import.meta.url), new URL("./data.link", import.meta.url)), unlinkSync(new URL("./data.link", import.meta.url)), a >= 0 ? Effect.void : Effect.die("never"))`
 
 /** The marker TOUCHES reads, as a case writes it: `keep`, or `touch`. */
 const markerOf = (text: "keep" | "touch"): Write => ({
@@ -218,6 +229,7 @@ const MAKINGS: Readonly<Record<Change, Making>> = {
 	}),
 	TEST_SEED: making(PLAIN_CHECK, [], { ...FIRST, TEST_SEED: "7" }),
 	"nothing, a file read at run time": making(READS, [], FIRST),
+	"nothing, a file it reads at run time, linked to as it ran": making(RELINKS, [], FIRST),
 	"a file it reads at run time": making(
 		READS,
 		[{ kind: "file", path: "test/data.txt", text: "other data\n" }],
@@ -428,7 +440,7 @@ const propertyFilesOf = (
 					["test.config.ts", PLAIN_CONFIG],
 					[
 						"test/reused.test.ts",
-						`import { readFileSync, readlinkSync, realpath, statSync, utimesSync } from "node:fs"\nimport { spawnSync } from "node:child_process"\nimport { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { shared } from "./shared.ts"\n\nexport const reused = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: ${property.check},\n\toracle: { kind: "specification", name: "never fails" },\n\tkept: [],\n\tkills: []\n})\n`
+						`import { linkSync, readFileSync, readlinkSync, realpath, statSync, unlinkSync, utimesSync } from "node:fs"\nimport { spawnSync } from "node:child_process"\nimport { Effect } from "effect"\nimport { int } from "@bjornpagen/testing/gen"\nimport { property } from "@bjornpagen/testing/property"\nimport { shared } from "./shared.ts"\n\nexport const reused = property.explore(int(0, 9), {\n\tneeds: {},\n\tsituations: [],\n\tcheck: ${property.check},\n\toracle: { kind: "specification", name: "never fails" },\n\tkept: [],\n\tkills: []\n})\n`
 					]
 				],
 				before: () => Effect.void,
@@ -616,6 +628,7 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 	"nothing, a file read at run time": true,
 	"a file it reads at run time": false,
 	"a file it reads at run time, touched as it ran, then restored": false,
+	"nothing, a file it reads at run time, linked to as it ran": true,
 	"nothing, a file its child process reads": true,
 	"a file its child process reads": false,
 	"nothing, a path resolved at run time": true,

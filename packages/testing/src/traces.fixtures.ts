@@ -1,6 +1,7 @@
 import { Array as Arr, type Context, Effect, String as Str } from "effect"
 import { Digest } from "effect/crypto"
 import { element, finite } from "#gen.ts"
+import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
 import {
 	absoluteOf,
 	digestOf,
@@ -9,7 +10,7 @@ import {
 	type Presence,
 	placeOf,
 	standingOf,
-	standsSince
+	stands
 } from "#traces.ts"
 
 /**
@@ -128,11 +129,11 @@ const STANDS: Readonly<Record<Target, Readonly<{ own: string; followed: string }
  * path itself; any other the kind every link followed.
  */
 const seenOf = (read: Read): string => {
-	const stands = STANDS[read.target]
+	const at = STANDS[read.target]
 	if (read.found === "present") {
-		return stands.followed === "absent" ? "absent" : "present"
+		return at.followed === "absent" ? "absent" : "present"
 	}
-	return Str.startsWith("own ")(read.found) ? `own ${stands.own}` : stands.followed
+	return Str.startsWith("own ")(read.found) ? `own ${at.own}` : at.followed
 }
 
 /**
@@ -176,35 +177,68 @@ export const expectedOf = (repository: string, read: Read): Stood => {
 }
 
 /**
- * How a file is changed after a mark of the file system's clock: edited in place; or edited, then its first bytes put
- * back with the modification time of a backup a minute older than the mark, as cp -p or rsync -a restores one (utimes).
+ * Whether a read of `kind` that found `found` at `path`, made now as a process makes it (a presence read with what it
+ * saw, any other with what stands there as its call saw it, runner/intercept.ts contentReadOf), stands at keep once
+ * `change` ran after it (traces.ts stands), by what standingOf makes of the path then, with no clock.
  */
-export const AFTER_A_MARK = [
-	"edited in place",
-	"edited, then restored with an older modification time"
-] as const
+const standsOnceChanged = (
+	repository: string,
+	kind: KeyedRead["kind"],
+	found: Presence,
+	path: string,
+	change: () => void
+) =>
+	Effect.gen(function* () {
+		const read: KeyedRead =
+			kind === "presence"
+				? { kind, path, outcome: found }
+				: contentReadOf(NODE_SEEING, kind, path, found === "absent" ? "absent" : "present")
+		change()
+		const now = yield* standingOf(repository, kind, path)
+		return stands(read, now)
+	})
 
 /**
- * What a read found at its path and what happened to the path between the read and its keep (traces.ts standsSince),
- * with whether the read stands: a path found present then edited, or deleted, does not; a path found absent stands
- * while it is absent, a sibling made beside it (its directory's time moved) among them, and does not once it is made.
+ * What a read found at its path, what happened to the path after the read, the read kinds whose path it applies to,
+ * and whether the read stands: a path found present and edited, deleted, or given times of its own (a touch) does not,
+ * nor one restored with its bytes and an older modification time (cp -p, rsync -a: another version of the file stood
+ * between); one linked from elsewhere (another checkout's install of a shared store's file) or whose mode changed, its
+ * status-change time alone moved, does; a link whose own times were set reads its text as it was, and stands; a path
+ * found absent stands while it is absent, a sibling made beside it among them, and does not once made.
  */
 export const KEPT_SINCE = [
-	{ found: "present", since: "edited", stands: false },
-	{ found: "present", since: "deleted", stands: false },
-	{ found: "absent", since: "untouched", stands: true },
-	{ found: "absent", since: "a sibling made beside it", stands: true },
-	{ found: "absent", since: "made", stands: false }
-] as const satisfies ReadonlyArray<Readonly<{ found: Outcome; since: string; stands: boolean }>>
-
-/** The read kinds a keep case reads its path by: a file's bytes, a directory's entries, a link's text. */
-export const KEPT_KINDS = ["file", "directory", "link"] as const satisfies ReadonlyArray<
-	KeyedRead["kind"]
+	{ found: "present", since: "edited", stands: false, kinds: ["file", "directory", "link"] },
+	{ found: "present", since: "deleted", stands: false, kinds: ["file", "directory", "link"] },
+	{
+		found: "present",
+		since: "edited, then restored with an older modification time",
+		stands: false,
+		kinds: ["file"]
+	},
+	{ found: "present", since: "its times set", stands: false, kinds: ["file", "directory"] },
+	{ found: "present", since: "its times set", stands: true, kinds: ["link"] },
+	{ found: "present", since: "linked from elsewhere", stands: true, kinds: ["file"] },
+	{ found: "present", since: "its mode changed", stands: true, kinds: ["file", "directory"] },
+	{ found: "absent", since: "untouched", stands: true, kinds: ["file", "directory", "link"] },
+	{
+		found: "absent",
+		since: "a sibling made beside it",
+		stands: true,
+		kinds: ["file", "directory", "link"]
+	},
+	{ found: "absent", since: "made", stands: false, kinds: ["file", "directory", "link"] }
+] as const satisfies ReadonlyArray<
+	Readonly<{
+		found: Outcome
+		since: string
+		stands: boolean
+		kinds: ReadonlyArray<"file" | "directory" | "link">
+	}>
 >
 
 /** One keep case: a read's kind, and what it found and what happened since (KEPT_SINCE). */
-type KeptCase = Readonly<{
-	kind: (typeof KEPT_KINDS)[number]
+export type KeptCase = Readonly<{
+	kind: (typeof KEPT_SINCE)[number]["kinds"][number]
 	change: (typeof KEPT_SINCE)[number]
 }>
 
@@ -223,10 +257,12 @@ const madeFor = (kind: KeptCase["kind"], path: string, text: string): void => {
 	fs.writeFileSync(path, text)
 }
 
+/** The times a restored backup carries, long before any read: 2000-01-01, in seconds since the epoch. */
+const BACKED_UP = 946_684_800
+
 /**
- * A keep case run in `directory`: the path made as its read found it (present or not), the run's start marked after it
- * (the mark's modification time, on the file system's clock), the read's path changed as the case says, and whether the
- * read stands (standsSince) by what standingOf makes of the path then.
+ * A keep case run in `directory`: the path made as its read found it (present or not), the read made, its change made
+ * after it, and whether the read stands (standsOnceChanged).
  */
 export const keptOf = (directory: string, one: KeptCase) =>
 	Effect.gen(function* () {
@@ -238,32 +274,44 @@ export const keptOf = (directory: string, one: KeptCase) =>
 		if (one.change.found === "present") {
 			madeFor(one.kind, path, "first")
 		}
-		fs.writeFileSync(`${at}/mark`, "")
-		const began = fs.statSync(`${at}/mark`).mtimeMs
-		switch (one.change.since) {
-			case "edited":
-				fs.rmSync(path, { recursive: true, force: true })
-				madeFor(one.kind, path, "second")
-				break
-			case "deleted":
-				fs.rmSync(path, { recursive: true, force: true })
-				break
-			case "untouched":
-				break
-			case "a sibling made beside it":
-				fs.writeFileSync(`${at}/sibling`, "")
-				break
-			case "made":
-				madeFor(one.kind, path, "first")
-				break
-		}
-		const standing = yield* standingOf(directory, one.kind, path)
-		return standsSince(one.change.found, standing, began)
+		return yield* standsOnceChanged(directory, one.kind, one.change.found, path, () => {
+			switch (one.change.since) {
+				case "edited":
+					fs.rmSync(path, { recursive: true, force: true })
+					madeFor(one.kind, path, "other")
+					return
+				case "edited, then restored with an older modification time":
+					fs.writeFileSync(path, "other")
+					fs.writeFileSync(path, "first")
+					fs.utimesSync(path, BACKED_UP, BACKED_UP)
+					return
+				case "deleted":
+					fs.rmSync(path, { recursive: true, force: true })
+					return
+				case "its times set":
+					fs.lutimesSync(path, BACKED_UP, BACKED_UP)
+					return
+				case "linked from elsewhere":
+					fs.linkSync(path, `${at}/elsewhere`)
+					return
+				case "its mode changed":
+					fs.chmodSync(path, 0o700)
+					return
+				case "untouched":
+					return
+				case "a sibling made beside it":
+					fs.writeFileSync(`${at}/sibling`, "")
+					return
+				case "made":
+					madeFor(one.kind, path, "first")
+					return
+			}
+		})
 	})
 
 /**
  * What stands at a presence case's path when it is read, what the read saw there through its lens (traces.ts Presence),
- * what happened to the path between the read and its keep, after a mark of the file system's clock, and whether the
+ * what happened to the path after the read, and whether the
  * read stands: an entry made inside a directory, or a sibling beside a path, changes nothing any lens saw; a directory
  * replaced by a link to a directory like it changes what its own kind is, not what it is every link followed; a file
  * replaced by a directory changes its kind, not that something stands there; a path deleted or made changes every lens.
@@ -300,9 +348,8 @@ export const PRESENCE_SINCE = [
 >
 
 /**
- * A presence case (PRESENCE_SINCE) run in `directory`: the path made as it stands when read, the run's start marked
- * after it, the path changed as the case says, and whether the read stands (standsSince) by what standingOf makes of
- * the path then.
+ * A presence case (PRESENCE_SINCE) run in `directory`: the path made as it stands when read, the path changed as the
+ * case says after the read, and whether the read stands (standsOnceChanged).
  */
 export const presenceKeptOf = (directory: string, one: (typeof PRESENCE_SINCE)[number]) =>
 	Effect.gen(function* () {
@@ -321,33 +368,32 @@ export const presenceKeptOf = (directory: string, one: (typeof PRESENCE_SINCE)[n
 			case "absent":
 				break
 		}
-		fs.writeFileSync(`${at}/mark`, "")
-		const began = fs.statSync(`${at}/mark`).mtimeMs
-		switch (one.since) {
-			case "an entry made inside it":
-				fs.writeFileSync(`${path}/entry`, "")
-				break
-			case "replaced by a link to a directory like it":
-				fs.mkdirSync(`${at}/like`)
-				fs.rmSync(path, { recursive: true })
-				fs.symlinkSync("like", path)
-				break
-			case "replaced by a directory":
-				fs.rmSync(path)
-				fs.mkdirSync(path)
-				break
-			case "deleted":
-				fs.rmSync(path)
-				break
-			case "untouched":
-				break
-			case "a sibling made beside it":
-				fs.writeFileSync(`${at}/sibling`, "")
-				break
-			case "made":
-				fs.writeFileSync(path, "first")
-				break
+		const change = (): void => {
+			switch (one.since) {
+				case "an entry made inside it":
+					fs.writeFileSync(`${path}/entry`, "")
+					return
+				case "replaced by a link to a directory like it":
+					fs.mkdirSync(`${at}/like`)
+					fs.rmSync(path, { recursive: true })
+					fs.symlinkSync("like", path)
+					return
+				case "replaced by a directory":
+					fs.rmSync(path)
+					fs.mkdirSync(path)
+					return
+				case "deleted":
+					fs.rmSync(path)
+					return
+				case "untouched":
+					return
+				case "a sibling made beside it":
+					fs.writeFileSync(`${at}/sibling`, "")
+					return
+				case "made":
+					fs.writeFileSync(path, "first")
+					return
+			}
 		}
-		const standing = yield* standingOf(directory, "presence", path)
-		return standsSince(one.found, standing, began)
+		return yield* standsOnceChanged(directory, "presence", one.found, path, change)
 	})

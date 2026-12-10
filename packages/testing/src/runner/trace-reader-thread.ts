@@ -1,7 +1,7 @@
 import { MessagePort, workerData } from "node:worker_threads"
 import { Array as Arr, Option, String as Str } from "effect"
 import { recordSoFarOf } from "#runner/child-record.ts"
-import { RECORD_FILE, STRACE } from "#runner/intercept.ts"
+import { NODE_SEEING, RECORD_FILE, STRACE } from "#runner/intercept.ts"
 import { traceHeldBytes, traceReadChunkBytes, traceReadPeriodMillis } from "#runner/limits.ts"
 import type { Observation } from "#runner/observe.ts"
 import type { RecordedLine } from "#runner/recorder.ts"
@@ -14,6 +14,7 @@ import {
 	carriedAnew,
 	type KeyedActs,
 	madeKeyOf,
+	seenReadOf,
 	memoAnew,
 	straceBytesRead
 } from "#runner/strace.ts"
@@ -79,10 +80,15 @@ const keptIn = (acts: ChildActs, reads: Map<string, KeyedRead>, made: Map<string
 	}
 }
 
-/** A call's acts with their keys (KeyedActs) kept in `reads` and `made`, each once. */
+/**
+ * A call's acts with their keys (KeyedActs) kept in `reads` and `made`, each once: a read the first time its key is
+ * read, with what stood at its path then (runner/strace.ts seenReadOf).
+ */
 const keyedIn = (acts: KeyedActs, reads: Map<string, KeyedRead>, made: Map<string, Made>): void => {
 	for (const [key, one] of acts.reads) {
-		reads.set(key, one)
+		if (!reads.has(key)) {
+			reads.set(key, seenReadOf(NODE_SEEING, one))
+		}
 	}
 	for (const [key, one] of acts.made) {
 		made.set(key, one)

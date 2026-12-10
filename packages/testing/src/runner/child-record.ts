@@ -42,11 +42,11 @@ const lineAt = (
 	if (kind === "installed" && (first === "first" || first === "late")) {
 		return Option.some({ line: [kind, first], taken: 2 })
 	}
-	if (
-		(kind === "file" || kind === "directory" || kind === "link") &&
-		(first === "absent" || first === "present")
-	) {
+	if ((kind === "file" || kind === "directory" || kind === "link") && first === "absent") {
 		return Option.some({ line: [kind, first, second], taken: 3 })
+	}
+	if ((kind === "file" || kind === "directory" || kind === "link") && first === "present") {
+		return Option.some({ line: [kind, first, second, third], taken: 4 })
 	}
 	if (kind === "presence") {
 		return Option.map(
@@ -117,7 +117,11 @@ const recordedOf = (
 			case "file":
 			case "directory":
 			case "link":
-				reads.push({ kind: line[0], path: line[2], outcome: line[1] })
+				reads.push(
+					line[1] === "absent"
+						? { kind: line[0], path: line[2], outcome: line[1] }
+						: { kind: line[0], path: line[2], outcome: line[1], seen: line[3] }
+				)
 				break
 		}
 	}

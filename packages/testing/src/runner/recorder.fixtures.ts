@@ -2,10 +2,16 @@ import { Array as Arr, Effect, Order, Schema, String as Str } from "effect"
 import { element, finite, type Gen } from "#gen.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { childOutcomeOf, linesOf } from "#runner/child-record.ts"
-import { STRACE, STRACE_PREFIX } from "#runner/intercept.ts"
+import { NODE_SEEING, STRACE, STRACE_PREFIX } from "#runner/intercept.ts"
 import { unwatched } from "#runner/observe.ts"
-import { type KeyedRead, RUNNER_CONTENT_KINDS, straceActsOf } from "#runner/strace.ts"
-import { ReadOf } from "#traces.ts"
+import {
+	type ChildActs,
+	type KeyedRead,
+	seenReadOf,
+	straceActsOf,
+	type TracedActs
+} from "#runner/strace.ts"
+import { KeyedReadSchema } from "#traces.ts"
 
 /**
  * What the recorder properties (recorder.test.ts) run: a Node child program in a tree of the case's own, run three ways,
@@ -322,12 +328,20 @@ const ranUnwatched = (
 		})
 	})
 
+/** A trace's acts with what stands at each read's path now, as the guard's reader thread reads them (seenReadOf). */
+const seenActsOf = (acts: TracedActs): ChildActs => ({
+	reads: Arr.map(acts.reads, (one) => seenReadOf(NODE_SEEING, one)),
+	made: acts.made
+})
+
 /** The reads strace's trace at `trace` holds, as the guard reads a traced child's (childOutcomeOf). */
 const tracedReadsOf = (trace: string): ReadonlyArray<KeyedRead> =>
 	childOutcomeOf({
 		node: false,
 		lines: [],
-		traces: [straceActsOf(process.getBuiltinModule("node:fs").readFileSync(trace, "utf8"))]
+		traces: [
+			seenActsOf(straceActsOf(process.getBuiltinModule("node:fs").readFileSync(trace, "utf8")))
+		]
 	}).acts.reads
 
 /** The reads of `command` run in `cwd` alone under strace, as the guard read a child's before the recorder, and what it said. */
@@ -342,7 +356,7 @@ const Guarded = Schema.fromJsonString(
 	Schema.Struct({
 		code: Schema.String,
 		stdout: Schema.String,
-		reads: Schema.Array(ReadOf(RUNNER_CONTENT_KINDS, { path: Schema.String })),
+		reads: Schema.Array(KeyedReadSchema),
 		records: Schema.Array(Schema.String),
 		traced: Schema.Finite,
 		observed: Schema.Boolean
@@ -382,7 +396,7 @@ const guardProgramOf = (
 			'const child = await import("node:child_process")',
 			"guardWindow({ kind: 'open', property: 'planted' })",
 			ran,
-			"const reads = guardDrain().reads.map((read) => ({ kind: read.kind, path: read.path, outcome: read.outcome }))",
+			"const reads = guardDrain().reads",
 			"guardWindow({ kind: 'closed' })",
 			"console.log(JSON.stringify({ code: String(ran.status ?? ran.signal), stdout: ran.stdout, reads, records, traced, observed }))",
 			""

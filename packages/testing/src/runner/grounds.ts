@@ -1,10 +1,12 @@
 import { regex } from "arkregex"
 import { Array as Arr, Config, Effect, FileSystem, Option, Order, String as Str } from "effect"
+import type { Digest } from "effect/crypto"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { type ContentHash, contentHashOf } from "#runner/closure.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { workerEnvironmentOf, workerEnvironmentText } from "#runner/environment.ts"
-import type { ReadStanding } from "#runner/traces.ts"
+import { NODE_SEEING, seenOf } from "#runner/intercept.ts"
+import type { Standing } from "#traces.ts"
 import { allowanceVariable, processors } from "#workers.ts"
 
 /**
@@ -86,49 +88,31 @@ const filesUnder = (
 		return yield* walk("")
 	})
 
-/** When something last changed, in milliseconds since the epoch, and the path of what changed then. */
-type Changed = Readonly<{ at: number; where: string }>
+/** How a digest takes one file at its path: the SHA-256 of its bytes, or what stands there (intercept.ts seenOf). */
+type FileTaken = (
+	path: string
+) => Effect.Effect<string, never, FileSystem.FileSystem | Digest.Digest>
 
-/** Changes by when they were made, so the latest of them is their max (the first of those made at once). */
-const byWhen = Order.mapInput(Order.Number, (changed: Changed) => changed.at)
+/** A file taken by the SHA-256 of its bytes. */
+const bytesOf: FileTaken = (path) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
+	)
 
-/** When the file system entry `info` at `where` last changed: its modification time, the epoch where it states none. */
-const changeAt = (where: string, info: FileSystem.File.Info): Changed => ({
-	at: info.mtime.pipe(
-		Option.map((at) => at.getTime()),
-		Option.getOrElse(() => 0)
-	),
-	where
-})
+/** A file taken by what stands at its path (intercept.ts seenOf: its device, inode, length and modification). */
+const seenFileOf: FileTaken = (path) => Effect.sync(() => seenOf(NODE_SEEING, "file", path))
 
 /**
- * The digest of the tree at `directory`: each file's path and the SHA-256 of its bytes (filesUnder), so two trees
- * digest alike exactly when they hold the same files with the same bytes; and when it last changed: its latest file's
- * modification time, in milliseconds, and that file's path (the directory's own, at the epoch, where it holds none).
+ * The digest of the tree at `directory`, each file taken by `taken`: each file's path and what it takes of it
+ * (filesUnder), so two trees digest alike exactly when they hold the same files taken alike.
  */
-const treeStandingOf = (directory: string) =>
+const treeDigestOf = (directory: string, taken: FileTaken) =>
 	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
 		const files = yield* filesUnder(directory)
 		const entries = yield* Effect.forEach(files, (file) =>
-			Effect.gen(function* () {
-				const path = `${directory}/${file}`
-				const hash = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
-				const info = yield* Effect.orDie(fs.stat(path))
-				return { file, hash, changed: changeAt(path, info) }
-			})
+			Effect.map(taken(`${directory}/${file}`), (hash) => [file, hash] as const)
 		)
-		const digest = yield* listDigestOf(Arr.map(entries, (one) => [one.file, one.hash] as const))
-		return {
-			digest,
-			changed: Arr.max(
-				Arr.prepend(
-					Arr.map(entries, (one) => one.changed),
-					{ at: 0, where: directory }
-				),
-				byWhen
-			)
-		}
+		return yield* listDigestOf(entries)
 	})
 
 /**
@@ -138,8 +122,7 @@ const treeStandingOf = (directory: string) =>
  */
 const toolchainDigest = FileSystem.FileSystem.pipe(
 	Effect.flatMap((fs) => Effect.orDie(fs.realPath(`${import.meta.dirname}/../..`))),
-	Effect.flatMap(treeStandingOf),
-	Effect.map((standing) => standing.digest)
+	Effect.flatMap((root) => treeDigestOf(root, bytesOf))
 )
 
 /**
@@ -170,73 +153,71 @@ const outputOf = (command: string, args: ReadonlyArray<string>) =>
 	)
 
 /**
- * The PostgreSQL a run's clusters are served by, as a property that connects to a member reads it (a KeyedRead of kind
- * `postgres`, runner/traces.ts): the digest of the installation the workbench's units run (the directory above `pg_config --bindir`, its programs,
- * libraries and shared files, every byte), of the workbench's unit template (`systemctl --user cat postgres@.service`,
- * its drop-ins among it) and of each file or directory its lines name under the account's home (its cluster script and
- * configuration files, %h read as the home), so another build, version or cluster configuration keys anew; changed when
- * the latest file of them changed, which it names where the read no longer stands, since the read's path is empty.
+ * The PostgreSQL a run's clusters are served by, each file of it taken by `taken`: the digest of the installation the
+ * workbench's units run (the directory above `pg_config --bindir`, its programs, libraries and shared files), of the
+ * workbench's unit template (`systemctl --user cat postgres@.service`, its drop-ins among it) and of each file or
+ * directory its lines name under the account's home (its cluster script and configuration files, %h read as the home).
  */
-export const postgresStanding = Effect.gen(function* () {
-	const fs = yield* FileSystem.FileSystem
-	const printed = yield* outputOf("pg_config", ["--bindir"])
-	const bin = Str.trim(printed)
-	const installation = yield* treeStandingOf(Arr.join(Arr.dropRight(Str.split("/")(bin), 1), "/"))
-	const unit = yield* outputOf("systemctl", ["--user", "cat", "postgres@.service"])
-	const home = yield* Effect.orDie(Config.String("HOME"))
-	const named = Arr.dedupe(
-		Arr.filter(
-			Arr.flatMap(Str.split(WHITESPACE)(Str.replaceAll("%h", home)(unit)), (word) =>
-				Str.split("=")(word)
-			),
-			(word) => Str.startsWith(`${home}/`)(word)
+const postgresTaken = (taken: FileTaken) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const printed = yield* outputOf("pg_config", ["--bindir"])
+		const bin = Str.trim(printed)
+		const installation = yield* treeDigestOf(
+			Arr.join(Arr.dropRight(Str.split("/")(bin), 1), "/"),
+			taken
 		)
-	)
-	const configured = yield* Effect.forEach(Arr.sort(named, Order.String), (path) =>
-		Effect.gen(function* () {
-			const info = yield* Effect.option(fs.stat(path))
-			if (Option.isNone(info)) {
-				return Option.none()
-			}
-			switch (ENTRY_ROLES[info.value.type]) {
-				case "directory":
-					return Option.some([path, yield* treeStandingOf(path)] as const)
-				case "file": {
-					const digest = yield* fs.readFile(path).pipe(Effect.orDie, Effect.flatMap(contentHashOf))
-					return Option.some([path, { digest, changed: changeAt(path, info.value) }] as const)
-				}
-				case "none":
-					return Option.none()
-			}
-		})
-	)
-	const unitHash = yield* contentHashOf(new TextEncoder().encode(unit))
-	const digest = yield* listDigestOf([
-		["installation", installation.digest],
-		["postgres@.service", unitHash],
-		...Arr.getSomes(
-			Arr.map(
-				configured,
-				Option.map(([path, standing]) => [path, standing.digest] as const)
+		const unit = yield* outputOf("systemctl", ["--user", "cat", "postgres@.service"])
+		const home = yield* Effect.orDie(Config.String("HOME"))
+		const named = Arr.dedupe(
+			Arr.filter(
+				Arr.flatMap(Str.split(WHITESPACE)(Str.replaceAll("%h", home)(unit)), (word) =>
+					Str.split("=")(word)
+				),
+				(word) => Str.startsWith(`${home}/`)(word)
 			)
 		)
-	])
-	const changed = Arr.max(
-		Arr.prepend(
-			Arr.getSomes(
-				Arr.map(
-					configured,
-					Option.map(([, standing]) => standing.changed)
-				)
-			),
-			installation.changed
-		),
-		byWhen
-	)
-	return {
-		standing: { kind: "present", digest, changed: Option.some(changed.at) },
-		named: `the PostgreSQL serving the run's clusters (${changed.where})`
-	} satisfies ReadStanding
+		const configured = yield* Effect.forEach(Arr.sort(named, Order.String), (path) =>
+			Effect.gen(function* () {
+				const info = yield* Effect.option(fs.stat(path))
+				if (Option.isNone(info)) {
+					return Option.none()
+				}
+				switch (ENTRY_ROLES[info.value.type]) {
+					case "directory":
+						return Option.some([path, yield* treeDigestOf(path, taken)] as const)
+					case "file":
+						return Option.some([path, yield* taken(path)] as const)
+					case "none":
+						return Option.none()
+				}
+			})
+		)
+		const unitHash = yield* contentHashOf(new TextEncoder().encode(unit))
+		const digest = yield* listDigestOf([
+			["installation", installation],
+			["postgres@.service", unitHash],
+			...Arr.getSomes(configured)
+		])
+		return digest
+	})
+
+/**
+ * What stands of the PostgreSQL a run's clusters are served by (postgresTaken), each file taken by what stands at its
+ * path (intercept.ts seenOf): taken as a run starts, and again at keep, so a property's connection to a member stands
+ * exactly while the installation and the cluster's configuration are what they were when the run began, with no clock.
+ */
+export const postgresSeen = postgresTaken(seenFileOf)
+
+/**
+ * The PostgreSQL a run's clusters are served by, as a property that connects to a member reads it (a KeyedRead of kind
+ * `postgres`, runner/traces.ts): every byte of it (postgresTaken), so another build, version or cluster configuration
+ * keys anew; and what stands of it now (postgresSeen).
+ */
+export const postgresStanding = Effect.gen(function* () {
+	const digest = yield* postgresTaken(bytesOf)
+	const seen = yield* postgresSeen
+	return { kind: "present", digest, seen } satisfies Standing
 })
 
 /**

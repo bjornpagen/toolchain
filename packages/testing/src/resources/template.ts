@@ -4,7 +4,6 @@ import {
 	Array as Arr,
 	Context,
 	Effect,
-	FileSystem,
 	Layer,
 	Option,
 	Predicate,
@@ -50,7 +49,16 @@ import { guardRecorded, type Observation } from "#runner/observe.ts"
 import { ObservationWire } from "#runner/protocol.ts"
 import { ModuleClosure, NeedFailed, WorkerIndex } from "#runner/services.ts"
 import type { KeyedRead } from "#runner/strace.ts"
-import { absoluteOf, digestOf, placeOf, standingOf, standsSince, TracedRead } from "#traces.ts"
+import {
+	absoluteOf,
+	digestOf,
+	placeOf,
+	readNowOf,
+	standingOf,
+	stands,
+	tracedOf,
+	TracedRead
+} from "#traces.ts"
 
 /**
  * What determines what a template's build makes, besides its code: data, never a function or an instance, so it has
@@ -531,43 +539,17 @@ const createdFresh = (
 	})
 
 /**
- * When a build began, as the file system's clock reads it: the modification time of a file made for it, the clock
- * every read's own modification time is on (traces.ts standingOf), which the kernel ticks coarser than the wall clock,
- * so a file changed after the mark is never stamped before it (runner/affected.ts runBegan). The runner's own act
- * (runner/infrastructure.ts), no property's.
- */
-const buildBegan = (template: DatabaseTemplate): Effect.Effect<number, NeedFailed, NeedContext> =>
-	Effect.gen(function* () {
-		const fs = yield* FileSystem.FileSystem
-		const mark = yield* fs.makeTempFileScoped({ prefix: "toolchain-build-" })
-		const info = yield* fs.stat(mark)
-		return info.mtime.pipe(
-			Option.map((at) => at.getTime()),
-			Option.getOrElse(() => 0)
-		)
-	}).pipe(
-		Effect.scoped,
-		Effect.mapError((failure) =>
-			NeedFailed.make({
-				need: template.key,
-				message: `the start of template ${template.name}'s build could not be marked: ${failure.message}`
-			})
-		),
-		asInfrastructure
-	)
-
-/**
  * The reads `reads` of a build as its template keeps them (Kept): each once, in order of kind, place and path, by its
  * place in the checkout at `checkout` (traces.ts placeOf) with what it found when it was made and the digest of what it
- * reads now (traces.ts standingOf); and whether any no longer stands since `began`, when the build began (buildBegan;
- * traces.ts standsSince), so that what the build read may not be what its digest holds. A read of the PostgreSQL serving the member is none of them: the template lives on that
+ * reads as its build ends (traces.ts standingOf), what the build read, which stands exactly while its path reads that
+ * digest; and whether any read's record disagrees with what its call found (traces.ts agrees), so that no digest says
+ * what the build read. A read of the PostgreSQL serving the member is none of them: the template lives on that
  * server, and each opener's own connection to it reads it (runner/observe.ts guardServers). Weighed as the runner's
  * own work (runner/infrastructure.ts): reading a path's status to weigh it is no act of the property's.
  */
 const weighedOf = (
 	checkout: string,
-	reads: ReadonlyArray<KeyedRead>,
-	began: number
+	reads: ReadonlyArray<KeyedRead>
 ): Effect.Effect<
 	Readonly<{ reads: BuildReads["reads"]; changed: boolean }>,
 	never,
@@ -587,13 +569,8 @@ const weighedOf = (
 					continue
 				}
 				const standing = yield* standingOf(checkout, read.kind, read.path)
-				changed = changed || !standsSince(read.outcome, standing, began)
-				distinct.set(key, {
-					...read,
-					place: place.kind,
-					path: place.path,
-					digest: digestOf(read.outcome, standing)
-				})
+				changed = changed || !stands(read, standing)
+				distinct.set(key, tracedOf(read, place, digestOf(read.outcome, standing)))
 			}
 			return {
 				reads: Arr.map(
@@ -605,30 +582,37 @@ const weighedOf = (
 		})
 	)
 
-/** Whether every read of `reads`, kept by a template's build (Kept), reads alike now in the checkout at `checkout`. */
-const readsStand = (
+/**
+ * The reads `reads`, kept by a template's build (Kept), as an opener reads them now in the checkout at `checkout`
+ * (traces.ts readNowOf): each as it stands, what stands there now among it; none where any reads otherwise than its
+ * build read it.
+ */
+const readsNow = (
 	checkout: string,
 	reads: BuildReads["reads"]
-): Effect.Effect<boolean, never, NeedContext | Digest.Digest> =>
+): Effect.Effect<Option.Option<ReadonlyArray<KeyedRead>>, never, NeedContext | Digest.Digest> =>
 	asInfrastructure(
 		Effect.gen(function* () {
+			const now: Array<KeyedRead> = []
 			for (const read of reads) {
-				const now = yield* standingOf(
-					checkout,
-					read.kind,
-					absoluteOf(checkout, { kind: read.place, path: read.path })
-				)
-				if (digestOf(read.outcome, now) !== read.digest) {
-					return false
+				const path = absoluteOf(checkout, { kind: read.place, path: read.path })
+				const standing = yield* standingOf(checkout, read.kind, path)
+				const found =
+					digestOf(read.outcome, standing) === read.digest
+						? readNowOf(read, path, standing)
+						: Option.none()
+				if (Option.isNone(found)) {
+					return Option.none()
 				}
+				now.push(found.value)
 			}
-			return true
+			return Option.some(now)
 		})
 	)
 
 /**
  * The first built template of `identified`'s identity on the member (templatesQuery, over `session`) whose build's reads
- * all read alike now (Kept, readsStand), its build's reads and observation given to the property opening it as if it
+ * all read alike now (Kept, readsNow), its build's reads and observation given to the property opening it as if it
  * had made them (runner/observe.ts guardRecorded): its verdict rests on what the template holds, so on what its build
  * read, whichever worker built it. None where none stands.
  */
@@ -650,17 +634,14 @@ const standingOn = (
 				continue
 			}
 			const kept = yield* Effect.option(decodeKept(comment))
-			if (Option.isNone(kept) || !(yield* readsStand(checkout, kept.value.reads))) {
+			if (Option.isNone(kept)) {
 				continue
 			}
-			guardRecorded(
-				Arr.map(kept.value.reads, ({ place, path, digest: _digest, ...read }) => ({
-					...read,
-					path: absoluteOf(checkout, { kind: place, path })
-				})),
-				kept.value.observed ?? undefined,
-				"a database template's build"
-			)
+			const reads = yield* readsNow(checkout, kept.value.reads)
+			if (Option.isNone(reads)) {
+				continue
+			}
+			guardRecorded(reads.value, kept.value.observed ?? undefined, "a database template's build")
 			return Option.some(named.value.name)
 		}
 		return Option.none<DatabaseName>()
@@ -742,7 +723,6 @@ const builtIn = (
 ): Effect.Effect<BuildReads, NeedFailed, NeedContext | Digest.Digest> =>
 	Effect.gen(function* () {
 		const { template } = identified
-		const began = yield* buildBegan(template)
 		yield* emptied(cluster, member, building, template)
 		yield* databaseDroppedOn(gate, building, "ended")
 		yield* Option.match(identified.origin, {
@@ -769,7 +749,7 @@ const builtIn = (
 		const [, collected] = yield* template
 			.build({ member, name: building })
 			.pipe(Effect.scoped, collectedOf)
-		const weighed = yield* weighedOf(checkout, collected.reads, began)
+		const weighed = yield* weighedOf(checkout, collected.reads)
 		return weighed.changed
 			? yield* builtIn(cluster, owner, gate, identified, member, building, checkout)
 			: { reads: weighed.reads, observed: collected.observed }
