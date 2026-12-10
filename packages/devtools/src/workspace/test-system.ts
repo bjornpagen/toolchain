@@ -308,11 +308,17 @@ const isVitestModule = (specifier: string): boolean =>
  * configuration's own. */
 type Member = Exclude<ts.ObjectLiteralElementLike, ts.SpreadAssignment>
 
-/** What each name declared at a module's top holds: a variable's initializer, or a function declaration. */
-type Declared = ReadonlyMap<string, ts.Node>
+/** The modules Vitest exports its configuration's defaults from, `configDefaults`, whose include and exclude are the
+ * lists Vitest reads where a configuration states none (DEFAULT_REACH). */
+const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config"]
 
-const declaredOf = (tree: ts.SourceFile): Declared =>
-	new Map(
+/** What a module's top names that a configuration's lists may read: what each name it declares holds (a variable's
+ * initializer, or a function declaration), and each name it imports Vitest's `configDefaults` as from DEFAULTS_MODULES,
+ * under its own name or another (a type-only import of it is no value a list can read, which the compiler refuses). */
+type Declared = Readonly<{ held: ReadonlyMap<string, ts.Node>; defaults: ReadonlySet<string> }>
+
+const declaredOf = (tree: ts.SourceFile): Declared => ({
+	held: new Map(
 		Arr.flatMap(tree.statements, (statement): ReadonlyArray<readonly [string, ts.Node]> => {
 			if (ts.isVariableStatement(statement)) {
 				return Arr.filterMap(
@@ -327,7 +333,26 @@ const declaredOf = (tree: ts.SourceFile): Declared =>
 				? [[statement.name.text, statement]]
 				: []
 		})
+	),
+	defaults: new Set(
+		Arr.flatMap(tree.statements, (statement): ReadonlyArray<string> => {
+			const bindings = ts.isImportDeclaration(statement)
+				? statement.importClause?.namedBindings
+				: undefined
+			return ts.isImportDeclaration(statement) &&
+				ts.isStringLiteral(statement.moduleSpecifier) &&
+				Arr.contains(DEFAULTS_MODULES, statement.moduleSpecifier.text) &&
+				bindings !== undefined &&
+				ts.isNamedImports(bindings)
+				? Arr.filterMap(bindings.elements, (element): Result.Result<string, void> =>
+						(element.propertyName ?? element.name).text === "configDefaults"
+							? Result.succeed(element.name.text)
+							: Result.failVoid
+					)
+				: []
+		})
 	)
+})
 
 /** What a name declared at a module's top holds, and the names followed to reach it, this one among them: none for a
  * node that is no name, a name followed already, which names itself through another, or one the top declares not. */
@@ -337,7 +362,7 @@ const heldOf = (
 	node: ts.Node
 ): Option.Option<readonly [held: ts.Node, followed: ReadonlySet<string>]> =>
 	ts.isIdentifier(node) && !followed.has(node.text)
-		? Option.fromUndefinedOr(declared.get(node.text)).pipe(
+		? Option.fromUndefinedOr(declared.held.get(node.text)).pipe(
 				Option.map((held) => [held, new Set([...followed, node.text])] as const)
 			)
 		: Option.none()
@@ -501,10 +526,25 @@ const valueOf = (member: Member, name: string): Result.Result<ts.Node, string> =
 		: Result.fail(`its ${name} is no property`)
 }
 
+/** Vitest's default list a node reads, `<configDefaults>.include` or `.exclude` of a name the module imports Vitest's
+ * `configDefaults` as (Declared's defaults): the include and exclude Vitest reads where a configuration states none,
+ * as the gate takes them (DEFAULT_REACH); none for any other node. */
+const defaultListOf = (declared: Declared, node: ts.Node): Option.Option<ReadonlyArray<string>> =>
+	ts.isPropertyAccessExpression(node) &&
+	ts.isIdentifier(node.expression) &&
+	declared.defaults.has(node.expression.text)
+		? node.name.text === "include"
+			? Option.some(DEFAULT_REACH.include)
+			: node.name.text === "exclude"
+				? Option.some(DEFAULT_REACH.exclude)
+				: Option.none()
+		: Option.none()
+
 /** The globs a list of a configuration, its include or another, states: an array, each element a string literal or
- * the globs of an array it spreads, through parentheses, `as`, `satisfies`, `!`, a type assertion and what a name
- * declared at the module's top holds (heldOf); why the gate cannot read them where the value is anything else, which
- * only running the module knows. */
+ * the globs of an array it spreads, through parentheses, `as`, `satisfies`, `!`, a type assertion, what a name
+ * declared at the module's top holds (heldOf) and Vitest's own default list, the include or exclude of its
+ * `configDefaults` as the module imports it (defaultListOf); why the gate cannot read them where the value is anything
+ * else, which only running the module knows. */
 const globsOf = (
 	declared: Declared,
 	followed: ReadonlySet<string>,
@@ -536,6 +576,10 @@ const globsOf = (
 		ts.isTypeAssertion(node)
 	) {
 		return of(node.expression)
+	}
+	const defaultList = defaultListOf(declared, node)
+	if (Option.isSome(defaultList)) {
+		return Result.succeed(defaultList.value)
 	}
 	return Option.match(heldOf(declared, followed, node), {
 		onNone: () =>

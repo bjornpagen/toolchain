@@ -955,8 +955,8 @@ type Shape = Readonly<{
 
 /** Configurations the gate cannot read as Vitest does, each with its first mark's line: an include that is a call, a
  * test block with projects, a root at its top, a test directory, a builder of no name the gate knows, a conditional, a
- * glob beyond `*` and `**`, a spread of an imported configuration, a small-stack glob the runner's grammar refuses, no
- * default export, and a function of two returns. */
+ * glob beyond `*` and `**`, a spread of an imported configuration, a `configDefaults` imported from no module of
+ * Vitest's, a small-stack glob the runner's grammar refuses, no default export, and a function of two returns. */
 const UNREADABLE_VITEST = nonEmpty<readonly [text: string, mark: Option.Option<number>]>([
 	["export default defineConfig({ test: { include: globs() } })", Option.some(1)],
 	['export default defineConfig({ test: { projects: ["packages/*"] } })', Option.some(1)],
@@ -982,6 +982,10 @@ const UNREADABLE_VITEST = nonEmpty<readonly [text: string, mark: Option.Option<n
 		Option.none()
 	],
 	[
+		'import { configDefaults } from "./defaults.ts"\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude] } })',
+		Option.some(2)
+	],
+	[
 		'export default defineTestConfig({ include: ["src/**/*.test.ts"], smallStack: ["!src/a.test.ts"] })',
 		Option.none()
 	],
@@ -1002,15 +1006,24 @@ const INCLUDED: Shape = {
 	library: false
 }
 
-/** The shapes a Vitest configuration takes: its include in its test block (INCLUDED), beside an exclude, in a declared
- * test block, none, the testing library's lists, a Vite configuration with no test block, a test block stated over a
- * spread one, and a function's return; and every configuration the gate cannot read. */
+/** The shapes a Vitest configuration takes: its include in its test block (INCLUDED), beside an exclude, beside an
+ * exclude that spreads Vitest's default one (`configDefaults.exclude`), in a declared test block, none, Vitest's
+ * default include spread from its `configDefaults` imported under another name, the testing library's lists, a Vite
+ * configuration with no test block, a test block stated over a spread one, and a function's return; and every
+ * configuration the gate cannot read. */
 const SHAPES = nonEmpty<Shape>([
 	INCLUDED,
 	{
 		text: (globs) =>
 			`import { defineConfig } from "vite"\nexport default defineConfig({\n\tplugins: [],\n\ttest: {\n\t\tinclude: [${quoted(globs)}],\n\t\texclude: ["**/deep/**"]\n\t}\n})`,
 		mark: Option.some(4),
+		reach: "excluded",
+		library: false
+	},
+	{
+		text: (globs) =>
+			`import { configDefaults, defineConfig } from "vitest/config"\nexport default defineConfig({\n\ttest: {\n\t\tinclude: [${quoted(globs)}],\n\t\texclude: [...configDefaults.exclude, "**/deep/**"]\n\t}\n})`,
+		mark: Option.some(1),
 		reach: "excluded",
 		library: false
 	},
@@ -1023,6 +1036,13 @@ const SHAPES = nonEmpty<Shape>([
 	},
 	{
 		text: () => "export default defineConfig({ test: { globals: true } })",
+		mark: Option.some(1),
+		reach: "defaults",
+		library: false
+	},
+	{
+		text: () =>
+			'import { configDefaults as vitestDefaults, defineConfig } from "vitest"\nexport default defineConfig({ test: { include: [...vitestDefaults.include] } })',
 		mark: Option.some(1),
 		reach: "defaults",
 		library: false

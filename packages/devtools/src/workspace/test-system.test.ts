@@ -850,6 +850,19 @@ export const loneVitestFindings = property.exhaust(loneVitestRepositories, {
 				'\t\t\t\tStr.startsWith("-")(word) ? read : { ...read, positionals: [...read.positionals, word] }\n',
 			replacement: "\t\t\t\tfalse ? read : { ...read, positionals: [...read.positionals, word] }\n",
 			why: "A flag is a filter: `--reporter=dot` narrows a run to the modules whose path holds it, none."
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: '\t\t\t\t\t\t(element.propertyName ?? element.name).text === "configDefaults"\n',
+			replacement: '\t\t\t\t\t\t(element.propertyName ?? element.name).text === "defaults"\n',
+			why: 'Vitest\'s default list is no list the gate reads: `exclude: [...configDefaults.exclude, "**/deep/**"]` fails the gate.'
+		},
+		{
+			file: "packages/devtools/src/workspace/test-system.ts",
+			original: 'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config"]\n',
+			replacement:
+				'const DEFAULTS_MODULES: ReadonlyArray<string> = ["vitest", "vitest/config", "./defaults.ts"]\n',
+			why: "A `configDefaults` of any module is Vitest's: one imported from ./defaults.ts is read as Vitest's defaults."
 		}
 	]
 })
