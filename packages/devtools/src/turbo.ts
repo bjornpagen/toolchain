@@ -12,13 +12,15 @@ import { runWidth, type TurboRun } from "#shared/threads.ts"
 
 /**
  * toolchain-turbo: `turbo run` with the arguments it is given, at the width it executes at (shared/threads.ts
- * runWidth: the fewer of turbo's concurrency and the tasks its dry run plans), which it sets as TURBO_CONCURRENCY, and
+ * runWidth: the fewer of its tasks at once and the tasks its dry run plans), which it sets as TURBO_CONCURRENCY, and
  * its own CPU allowance, which it sets as TURBO_TOOLCHAIN_CPU_ALLOWANCE (testing's runAllowanceVariable): turbo runs at
  * the width and passes both to every task, which takes the allowance over the width as its share (testing's processors),
  * every tool's threads and every test pool's workers. Its own allowance is its share as a process of no turbo run
  * (testing's processors): the CPUs the kernel states of it, or the share of them the TURBO_CONCURRENCY it is started
- * under names, `N%` of them, so a unit that starts it at 25% on 64 CPUs runs four tasks at once, a quarter of its 16, on
- * four CPUs each; a count leaves it them all, so one started at 4 hands each of its four tasks a quarter of the machine.
+ * under names, `N%` of them, its tasks at once then turbo's configured concurrency on that share (testing's
+ * startedTasksAtOnce), so a unit that starts it at 25% on 64 CPUs, in a repository configured at 100%, runs sixteen tasks
+ * at once on one CPU each; a count leaves it them all and names its tasks at once, so one started at 4 hands each of its
+ * four tasks a quarter of the machine.
  * So a check of six tasks at a concurrency of every processor hands each tool a sixth of the machine, where the
  * concurrency alone would have handed it one thread, and a run of more tasks than processors hands each one. It sets
  * NODE_COMPILE_CACHE to the repository root's compile cache (testing's runner/compile-cache.ts: its own directory in
@@ -39,7 +41,7 @@ import { runWidth, type TurboRun } from "#shared/threads.ts"
  * `--concurrency` (which turbo would run at, over the TURBO_CONCURRENCY its every task divides the machine by) or a
  * `--cwd` (another directory than the one whose repository keys the cache) or a `--root-turbo-json` (a configuration
  * other than the root's turbo.json, which the workspace gate checks) among turbo's own arguments is refused; a
- * run's width is its environment's TURBO_CONCURRENCY, or turbo's configured concurrency. It answers turbo's exit
+ * run's width is the count its environment's TURBO_CONCURRENCY names, else turbo's configured concurrency. It answers turbo's exit
  * status.
  */
 
@@ -55,7 +57,7 @@ const OwnArguments = Schema.TupleWithRest(Schema.Tuple([Schema.Literal("run"), S
  */
 const OWNED_FLAGS = {
 	"--concurrency":
-		"its width: its environment's TURBO_CONCURRENCY, else turbo's configured concurrency, which it hands turbo and every task alike. Set TURBO_CONCURRENCY instead",
+		"its width: the count its environment's TURBO_CONCURRENCY names, else turbo's configured concurrency on the share of the CPUs a TURBO_CONCURRENCY of N% names, which it hands turbo and every task alike. Set TURBO_CONCURRENCY instead",
 	"--root-turbo-json":
 		"its configuration: the turbo.json at the repository's root, the one file the workspace gate holds to passing every variable a task needs and registering every root task (workspace/root-tasks.ts, workspace/pass-through.ts). Write the configuration there instead",
 	"--cwd":

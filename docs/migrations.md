@@ -2,6 +2,20 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a share toolchain-turbo is started under names its CPUs, not its tasks (2026-12-10)
+
+toolchain-turbo started under `TURBO_CONCURRENCY=N%` took N% of the machine's CPUs as its allowance and then read the
+same N% again as its tasks at once, N% of that allowance: a unit at `6.25%` on 64 CPUs held 4 CPUs and ran one task at
+a time on all four, so a check of many independent tasks took the sum of their times where its longest chain of
+dependent tasks bounds it (grizzle's cold `pnpm check`: 368 CPU-s in 986 s). Now a share names the allowance alone,
+spent once; the tasks at once are turbo's configured concurrency (turbo.json's `concurrency`, read by `turbo config`
+without the TURBO_CONCURRENCY the run is started under, which it reports over turbo.json's) on that allowance, each task
+holding the allowance over them: at `6.25%` in a repository configured at `100%`, 4 tasks at once on one CPU each. A
+count is as before: the tasks at once, on all the CPUs.
+
+Before you move `vendor/toolchain` past this section: nothing to change. A unit at `N%` holds the same CPUs and runs
+its independent tasks side by side within them; a task's tools and test pools take a smaller share each.
+
 ## Consumer migration: `toolchain-test load` loads modules together (2026-12-10)
 
 `toolchain-test load` loaded every test module apart, each in a process of its own, so each process evaluated its

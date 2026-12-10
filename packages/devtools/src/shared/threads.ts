@@ -1,11 +1,5 @@
-import {
-	configuredConcurrency,
-	processors,
-	tasksAtOnceOf,
-	type Width,
-	widthOf
-} from "@bjornpagen/testing/workers"
-import { Array as Arr, Config, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { processors, startedTasksAtOnce, type Width, widthOf } from "@bjornpagen/testing/workers"
+import { Array as Arr, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { Repository } from "#shared/repository.ts"
@@ -20,21 +14,15 @@ import { Repository } from "#shared/repository.ts"
  * hands each task. No script names a thread count (the workspace gate's no-worker-flags).
  */
 
-/** The tasks a run executes at once under `concurrency`, or the failure that turbo's concurrency is no count. */
-const tasksAtOnce = (concurrency: string) =>
-	tasksAtOnceOf(concurrency, processors).pipe(
-		Effect.fromOption,
-		Effect.mapError(() =>
-			DevtoolFailure.make({
-				detail: `turbo's concurrency ${concurrency} is no count of tasks: a whole number of at least 1 or a share of the processors, N%`
-			})
-		)
+/**
+ * The tasks a run started here executes at once on its own CPUs (testing's startedTasksAtOnce), or the failure that its
+ * concurrency is no count or turbo's configuration could not be read.
+ */
+const tasksAtOnce = Effect.try({
+	try: () => startedTasksAtOnce(processors),
+	catch: failureFrom(
+		"turbo's concurrency could not be read: a whole number of at least 1 or a share of the processors, N%"
 	)
-
-/** The concurrency turbo's configuration resolves to in this directory (testing's configuredConcurrency). */
-const turboConcurrency = Effect.try({
-	try: configuredConcurrency,
-	catch: failureFrom("turbo config could not be run, or reported no concurrency this reads")
 })
 
 /**
@@ -76,19 +64,16 @@ const tasksOfRun = (run: TurboRun) =>
 	})
 
 /**
- * The tasks a run executes at once (toolchain-turbo): the fewer of its width (the TURBO_CONCURRENCY it is started
- * under, else turbo's configured concurrency in this directory, a count of tasks or a share of its own allowance,
- * processors, which under a share it started under is that share of the kernel's) and the tasks the run has, one at
- * least, so a run of a few tasks at a wide concurrency hands each tool a share of the machine its tasks can use, and a
- * run of many never holds more than its allowance.
+ * The tasks a run executes at once (toolchain-turbo): the fewer of its width (testing's startedTasksAtOnce: the count of
+ * tasks the TURBO_CONCURRENCY it is started under names, else turbo's configured concurrency on its own allowance,
+ * processors, the share a TURBO_CONCURRENCY of `N%` names of the kernel's CPUs, spent on the allowance alone) and the
+ * tasks the run has, one at least, so a run of a few tasks at a wide concurrency hands each tool a share of the machine
+ * its tasks can use, a run of many never holds more than its allowance, and a narrow unit runs its independent tasks
+ * side by side, one CPU each, where it ran them one after another.
  */
 export const runWidth = (run: TurboRun) =>
 	Effect.gen(function* () {
-		const told = yield* Config.option(Config.String("TURBO_CONCURRENCY"))
-		const width = yield* Option.match(told, {
-			onSome: tasksAtOnce,
-			onNone: () => Effect.flatMap(turboConcurrency, tasksAtOnce)
-		})
+		const width = yield* tasksAtOnce
 		const tasks = yield* tasksOfRun(run)
 		return widthOf(Math.min(width, tasks))
 	})

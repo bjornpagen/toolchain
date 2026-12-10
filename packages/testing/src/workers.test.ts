@@ -203,14 +203,14 @@ export const aConcurrencyIsReadAsItsPlaceMeansIt = property.exhaust(finite(placi
 	kills: [
 		{
 			file: "packages/testing/src/workers.ts",
-			original: '\t\t\treturn Str.endsWith("%")(concurrency) ? named : kernel\n',
-			replacement: "\t\t\treturn kernel\n",
+			original: "onSome: (share) => tasksOn(share, kernel)",
+			replacement: "onSome: () => kernel",
 			why: "A share a process of no turbo run is started under bounds nothing, so a unit started at 4% on 64 CPUs holds all 64 and 32 test workers; the property fails for every share below the whole outside a turbo run."
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: '\t\t\treturn Str.endsWith("%")(concurrency) ? named : kernel\n',
-			replacement: "\t\t\treturn named\n",
+			original: '\t\tOption.filter((concurrency) => concurrency.kind === "share"),\n',
+			replacement: "",
 			why: "A count is read as a share of CPUs, so `TURBO_CONCURRENCY=1 toolchain-turbo run test` (metis's watch) runs its one task at a time on one CPU, and toolchain-turbo started at 4 hands its four tasks one CPU each; the property fails for every count outside a turbo run."
 		},
 		{

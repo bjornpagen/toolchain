@@ -16,6 +16,9 @@
  * the invariant that holds is: the run's tasks hold their shares, the allowance at most, and a load among them holds
  * half the allowance where it would hold its share, so the run holds at most one and a half times its allowance while
  * its tasks run beside its load, and half of it once only the load runs.
+ * A TURBO_CONCURRENCY of `N%` that toolchain-turbo is started under names its allowance alone, N% of the kernel's CPUs:
+ * its tasks at once are turbo's configured concurrency on that allowance, never the share again, which ran a unit's
+ * independent tasks one after another (GATE-PARALLEL, 2026-12-10).
  * Each case runs toolchain-turbo from the checkout, turbo a stub on the PATH answering its configuration and dry run as
  * a turbo of the case's shape would and running the case's wrapper as its task, the wrapper's tool a stub that writes
  * down what it was handed. Oracle: the specification, threadsPerTask's JSDoc and turbo's documented concurrency (a whole
@@ -29,7 +32,7 @@ import { Effect, Option } from "effect"
 import { allowanceOfRun, handedTo, tasksOf, threadings } from "#threads.fixtures.ts"
 
 export const threadsShared = property.exhaust(threadings, {
-	box: "each wrapper of the gate's tools and a test task, each a task of a run toolchain-turbo starts: six tasks at every processor, more tasks than processors at every processor, and more at a quarter of them, each under the kernel's allowance and under 4 given its starter",
+	box: "each wrapper of the gate's tools and a test task, each a task of a run toolchain-turbo starts: six tasks at every processor, more tasks than processors at every processor, and more at a quarter of them, each under the kernel's allowance and under 4 given its starter, its starter started under TURBO_CONCURRENCY=25% or none",
 	needs: { dir: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -77,11 +80,11 @@ export const threadsShared = property.exhaust(threadings, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a tool of the gate is handed the machine's logical CPUs over the tasks its run executes at once, the fewer of its concurrency and its tasks, one at least, so a narrow run's tools use the machine and a wide run's hold it at most, and the typecheck one checker; a load takes half the run's allowance, so a run holds one and a half times its allowance at most"
+		name: "a tool of the gate is handed the machine's logical CPUs over the tasks its run executes at once, the fewer of its concurrency and its tasks, one at least, a share its starter is started under naming its allowance alone, so a narrow run's tools use the machine and a wide run's hold it at most, and the typecheck one checker; a load takes half the run's allowance, so a run holds one and a half times its allowance at most"
 	},
 	kept: [
 		{
-			token: ReplayToken("src/threads.test.ts#threadsShared:-:3.0.0"),
+			token: ReplayToken("src/threads.test.ts#threadsShared:-:3.0.0.0"),
 			reason:
 				"toolchain-typecheck as a task, handed an argument its stub turbo wrote as `--an-argument`: since dcc1967 the wrapper refuses every argument but a project and a check flag, so it exited 2 before its tool started; the fixture hands each wrapper an argument it takes (shared/typecheck-flags.ts for the typecheck)",
 			since: "2026-12-09"
@@ -109,15 +112,28 @@ export const threadsShared = property.exhaust(threadings, {
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\t\tonSome: (concurrency) => tasksUnder(concurrency, allowance),\n",
-			replacement: "\t\tonSome: () => widthOf(1),\n",
+			original:
+				"\treturn tasksOn(Option.getOrElse(startedConcurrency(), configuredConcurrency), allowance)\n",
+			replacement: "\treturn widthOf(1)\n",
 			why: "A task toolchain-turbo told its run's width reads itself as a run of one, so every tool of a turbo run takes the whole machine; the property fails."
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "widthOf((processors * Number(share)) / 100)",
-			replacement: "widthOf(Number(share))",
+			original: "widthOf((processors * concurrency.percent) / 100)",
+			replacement: "widthOf(concurrency.percent)",
 			why: "A share of the processors is read as a count of tasks, so a run at a quarter of them hands each tool the CPUs over 25 tasks, not over a quarter of the machine; the property fails."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: '\t\t\tOption.filter((concurrency) => concurrency.kind === "tasks"),\n',
+			replacement: "",
+			why: "toolchain-turbo started under a share reads it again as its tasks at once, a share of the allowance that share named: a unit at 6.25% on 64 CPUs ran its 4 CPUs one task at a time, a gate of 26 independent tasks waiting out their sum (GATE-PARALLEL, grizzle's cold check 986 s for 368 CPU-s); the property fails for every run started at 25%."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: "\t\t\tenv: environment,\n",
+			replacement: "\t\t\tenv: { ...environment, TURBO_CONCURRENCY: _held },\n",
+			why: "turbo's configuration is read with the TURBO_CONCURRENCY toolchain-turbo is started under, which `turbo config` reports over turbo.json's, so a share it is started under is its tasks at once again; the property fails for every run started at 25%."
 		},
 		{
 			file: "packages/devtools/src/shared/threads.ts",

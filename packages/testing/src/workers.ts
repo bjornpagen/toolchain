@@ -140,21 +140,50 @@ const TURBO_DEFAULT_CONCURRENCY = 10
 const tasksText = regex("^(?:([1-9][0-9]*)|([0-9]+(?:\\.[0-9]+)?)%)$")
 
 /**
- * How many tasks a run executes at once on `processors` logical CPUs under turbo's concurrency `concurrency`, as turbo
- * reads it (its --concurrency, TURBO_CONCURRENCY or turbo.json's `concurrency`): `N%`, that share of the processors
- * rounded down, one at least; or `N`, a whole number of at least one; none for any other text, which turbo refuses too.
+ * A concurrency as turbo reads one (its --concurrency, TURBO_CONCURRENCY or turbo.json's `concurrency`), read once: a
+ * count of tasks, `N`, or a share of the processors, `N%`, more than none of them.
  */
-export const tasksAtOnceOf = (concurrency: string, processors: Width): Option.Option<Width> => {
-	const read = tasksText.exec(concurrency)
+type Concurrency =
+	| Readonly<{ kind: "tasks"; tasks: Width }>
+	| Readonly<{ kind: "share"; percent: number }>
+
+/** The concurrency `text` states, or none for any other text, which turbo refuses too. */
+const concurrencyOf = (text: string): Option.Option<Concurrency> => {
+	const read = tasksText.exec(text)
 	if (read === null) {
 		return Option.none()
 	}
 	const [, count, share] = read
 	return count === undefined
 		? Number(share) > 0
-			? Option.some(widthOf((processors * Number(share)) / 100))
+			? Option.some({ kind: "share", percent: Number(share) })
 			: Option.none()
-		: Option.some(widthOf(Number(count)))
+		: Option.some({ kind: "tasks", tasks: widthOf(Number(count)) })
+}
+
+/**
+ * The concurrency `text` states; a text that is no count is turbo's own refusal, and fails the process.
+ */
+const concurrencyUnder = (text: string): Concurrency =>
+	Option.getOrThrowWith(
+		concurrencyOf(text),
+		() =>
+			new Error(
+				`turbo's concurrency ${text} is no count of tasks: a whole number of at least 1 or a share of the processors, N%`
+			)
+	)
+
+/**
+ * How many tasks a run executes at once on `processors` logical CPUs under `concurrency`, as turbo reads it: `N%`, that
+ * share of the processors rounded down, one at least; or `N`, its count.
+ */
+const tasksOn = (concurrency: Concurrency, processors: Width): Width => {
+	switch (concurrency.kind) {
+		case "tasks":
+			return concurrency.tasks
+		case "share":
+			return widthOf((processors * concurrency.percent) / 100)
+	}
 }
 
 /** What `turbo config` reports that a width reads: the concurrency its configuration resolves to, null for none. */
@@ -163,33 +192,30 @@ const TurboConfig = Schema.fromJsonString(
 )
 
 /**
- * The concurrency turbo's configuration resolves to in this process's directory, as `turbo config` reports it: its
- * text, or turbo's default where it names none.
+ * The concurrency turbo's configuration (turbo.json's `concurrency`) resolves to in this process's directory, as `turbo
+ * config` reports it run without the TURBO_CONCURRENCY this process holds, which turbo would report over its
+ * configuration's: its concurrency, or turbo's default where it names none.
  */
-export const configuredConcurrency = (): string => {
+const configuredConcurrency = (): Concurrency => {
+	const { TURBO_CONCURRENCY: _held, ...environment } = process.env
 	const reported = process
 		.getBuiltinModule("node:child_process")
-		.execFileSync("turbo", ["config"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-	return Option.getOrElse(
-		Option.fromNullishOr(
-			Schema.decodeEffect(TurboConfig)(reported).pipe(Effect.orDie, Effect.runSync).concurrency
-		),
-		() => `${TURBO_DEFAULT_CONCURRENCY}`
+		.execFileSync("turbo", ["config"], {
+			encoding: "utf8",
+			env: environment,
+			stdio: ["ignore", "pipe", "ignore"]
+		})
+	return Option.fromNullishOr(
+		Schema.decodeEffect(TurboConfig)(reported).pipe(Effect.orDie, Effect.runSync).concurrency
+	).pipe(
+		Option.getOrElse(() => `${TURBO_DEFAULT_CONCURRENCY}`),
+		concurrencyUnder
 	)
 }
 
-/**
- * The tasks a run executes at once under `concurrency` on `allowance` CPUs; a concurrency that is no count is turbo's
- * own refusal, and fails the process.
- */
-const tasksUnder = (concurrency: string, allowance: Width): Width =>
-	Option.getOrThrowWith(
-		tasksAtOnceOf(concurrency, allowance),
-		() =>
-			new Error(
-				`turbo's concurrency ${concurrency} is no count of tasks: a whole number of at least 1 or a share of the processors, N%`
-			)
-	)
+/** The concurrency this process is started under (TURBO_CONCURRENCY), read once where it is read; none where unset. */
+const startedConcurrency = (): Option.Option<Concurrency> =>
+	Option.map(variable("TURBO_CONCURRENCY"), concurrencyUnder)
 
 /**
  * Whether this process is a task of a turbo run, or a process one starts: turbo sets TURBO_HASH, the task's hash, for
@@ -211,10 +237,7 @@ const tasksAtOnceHere = (allowance: Width): Width => {
 	if (!inTurboRun()) {
 		return widthOf(1)
 	}
-	return Option.match(variable("TURBO_CONCURRENCY"), {
-		onSome: (concurrency) => tasksUnder(concurrency, allowance),
-		onNone: () => tasksUnder(configuredConcurrency(), allowance)
-	})
+	return tasksOn(Option.getOrElse(startedConcurrency(), configuredConcurrency), allowance)
 }
 
 /**
@@ -259,22 +282,38 @@ const allowanceGiven = (name: string, given: string): Width => {
 /**
  * The CPU allowance of a process of no turbo run (inTurboRun), of `kernel`, the CPUs the kernel states of it, by the
  * TURBO_CONCURRENCY it is started under, as a unit or a shell narrows what it runs: `N%`, that share of them, rounded
- * down and one at least, the same N% of the same CPUs turbo reads it as (tasksAtOnceOf), so a unit started at 4% on 64
- * CPUs holds 2 and one at 25% holds 16; a count of tasks, which a process of no turbo run is no task of, or none, leaves
- * it them whole, so `TURBO_CONCURRENCY=1 toolchain-turbo run test` runs one task at a time on every CPU (metis's
- * `watch`) and toolchain-turbo started at 4 hands each of its four tasks a quarter of them. A concurrency turbo would
- * refuse fails the process (tasksUnder). Such a process read `N%` as its tasks at once and took its CPUs over them, so on
+ * down and one at least, the same N% of the same CPUs turbo reads it as (tasksOn), so a unit started at 4% on 64 CPUs
+ * holds 2 and one at 25% holds 16; a count of tasks, which a process of no turbo run is no task of, or none, leaves it
+ * them whole, so `TURBO_CONCURRENCY=1 toolchain-turbo run test` runs one task at a time on every CPU (metis's `watch`)
+ * and toolchain-turbo started at 4 hands each of its four tasks a quarter of them. A concurrency turbo would refuse
+ * fails the process (concurrencyUnder). Such a process read `N%` as its tasks at once and took its CPUs over them, so on
  * 64 CPUs 4% held 32, 2% all 64 and 100% one, a narrower percent a wider run, and toolchain-turbo started at 4 divided
  * itself by 4 before turbo divided its tasks' share again, holding 16 CPUs in all (S-RUNNER's probe, 2026-12-09).
  */
 const startedAllowance = (kernel: Width): Width =>
-	Option.match(variable("TURBO_CONCURRENCY"), {
-		onNone: () => kernel,
-		onSome: (concurrency) => {
-			const named = tasksUnder(concurrency, kernel)
-			return Str.endsWith("%")(concurrency) ? named : kernel
-		}
-	})
+	startedConcurrency().pipe(
+		Option.filter((concurrency) => concurrency.kind === "share"),
+		Option.match({ onNone: () => kernel, onSome: (share) => tasksOn(share, kernel) })
+	)
+
+/**
+ * How many tasks a turbo run this process starts executes at once (devtools' runWidth, for toolchain-turbo, a process of
+ * no turbo run), on `allowance`, its own CPUs (processors): the count of tasks the TURBO_CONCURRENCY it is started under
+ * names; else turbo's configured concurrency (configuredConcurrency) on that allowance, under no TURBO_CONCURRENCY and
+ * under a share alike, since a share names the run's allowance (startedAllowance), which it is spent on once. So a
+ * unit started at 6.25% on 64 CPUs, in a repository configured at 100%, holds 4 CPUs and runs 4 independent tasks at
+ * once on one each, where it read 6.25% again as its tasks, 6.25% of its 4 CPUs, one task at a time on all four, and a
+ * gate of 26 independent tasks waited out their sum where its longest chain bounds it (GATE-PARALLEL, 2026-12-10:
+ * grizzle's cold `pnpm check` at 6.25%, 368 CPU-s in 986 s).
+ */
+export const startedTasksAtOnce = (allowance: Width): Width =>
+	tasksOn(
+		startedConcurrency().pipe(
+			Option.filter((concurrency) => concurrency.kind === "tasks"),
+			Option.getOrElse(configuredConcurrency)
+		),
+		allowance
+	)
 
 /**
  * The CPU allowance of the run this process is of, undivided by its tasks: the allowance its turbo run's starter handed

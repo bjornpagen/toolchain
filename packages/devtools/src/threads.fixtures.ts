@@ -101,21 +101,44 @@ const SHAPES: Arr.NonEmptyReadonlyArray<Shape> = [
 ]
 
 /**
- * A case: a task, the turbo run it is a task of, and the CPU allowance the run's starter holds: the kernel's, or 4 given
- * it (TOOLCHAIN_CPU_ALLOWANCE), as a gate unit gives its run, which real turbo strips from its tasks' environment.
+ * The share of the machine a unit narrows its run to: TURBO_CONCURRENCY in toolchain-turbo's environment, `N%`, as a
+ * gate unit starts it (`-E TURBO_CONCURRENCY=6.25%`).
  */
-type Threaded = Readonly<{ wrapped: Wrapped; shape: Shape; given: Option.Option<number> }>
+const STARTED_PERCENT = 25
 
-/** Every task in every shape of run, under the kernel's allowance and under 4 given. */
+/**
+ * A case: a task, the turbo run it is a task of, the CPU allowance the run's starter is given (the kernel's, or 4 given
+ * it as TOOLCHAIN_CPU_ALLOWANCE, as a process of a run hands its children, which real turbo strips from its tasks'
+ * environment), and whether the starter is started under TURBO_CONCURRENCY at a share of the machine
+ * (STARTED_PERCENT).
+ */
+type Threaded = Readonly<{
+	wrapped: Wrapped
+	shape: Shape
+	given: Option.Option<number>
+	started: Option.Option<number>
+}>
+
+/** Every task in every shape of run, under the kernel's allowance and under 4 given, started at a share or not. */
 export const threadings = finite((source): Threaded => ({
 	wrapped: source.draw(element(WRAPPED)),
 	shape: source.draw(element(SHAPES)),
-	given: source.draw(element([Option.none(), Option.some(4)] as const))
+	given: source.draw(element([Option.none(), Option.some(4)] as const)),
+	started: source.draw(element([Option.none(), Option.some(STARTED_PERCENT)] as const))
 }))
 
-/** The allowance a case's run holds: the one given its starter, else the kernel's. */
+/**
+ * The allowance a case's run holds: the one given its starter, else the share of the kernel's it is started under,
+ * rounded down and one at least, else the kernel's. A share started under names the allowance alone: the run's tasks at
+ * once are its configured concurrency on that allowance (tasksOf), never the share again.
+ */
 export const allowanceOfRun = (threaded: Threaded): number =>
-	Option.getOrElse(threaded.given, () => allowance)
+	Option.getOrElse(threaded.given, () =>
+		Option.match(threaded.started, {
+			onNone: () => allowance,
+			onSome: (percent) => Math.max(1, Math.floor((allowance * percent) / 100))
+		})
+	)
 
 /**
  * The tasks a run of `shape` executes at once on this machine: the fewer of its concurrency, as turbo's documentation
@@ -154,7 +177,8 @@ const testTask = (workers: string): string =>
 const TASK_HASH = "0123456789abcdef"
 
 /**
- * A stub turbo of `shape`: its configuration names the shape's concurrency, its dry run plans its tasks and its
+ * A stub turbo of `shape`: its configuration names the shape's concurrency, or the TURBO_CONCURRENCY it is run under,
+ * which real turbo's `turbo config` reports over its configuration's, its dry run plans its tasks and its
  * scriptless ones, and a run runs `wrapper`, handed `argument`, with the caller's environment but its CPU allowance and
  * with TURBO_HASH, as turbo runs a task in its strict environment mode, which passes every TURBO_ variable, strips every
  * other and sets the task's hash, by which a process reads itself as a task of a turbo run (testing's workers.ts).
@@ -175,7 +199,7 @@ const stubTurbo = (shape: Shape, wrapper: string, argument: string): string => {
 			"#!/bin/sh",
 			'case " $* " in',
 			`*" --dry=json "*) printf '%s\\n' '{"tasks":[${planned}]}' ;;`,
-			`" config ") printf '%s\\n' '{"concurrency":"${shape.concurrency}"}' ;;`,
+			`" config ") printf '{"concurrency":"%s"}\\n' "\${TURBO_CONCURRENCY:-${shape.concurrency}}" ;;`,
 			`*) exec env -u ${allowanceVariable} TURBO_HASH=${TASK_HASH} '${process.execPath}' '${wrapper}' '${argument}' ;;`,
 			"esac",
 			""
@@ -254,6 +278,10 @@ export const handedTo = (packageRoot: string, directory: string, threaded: Threa
 					HOME: directory,
 					XDG_CACHE_HOME: `${directory}/cache`,
 					[SEEN]: seen,
+					...Option.match(threaded.started, {
+						onNone: () => ({}),
+						onSome: (percent) => ({ TURBO_CONCURRENCY: `${percent}%` })
+					}),
 					...Option.match(threaded.given, {
 						onNone: () => ({}),
 						onSome: (given) => ({ [allowanceVariable]: `${given}` })
