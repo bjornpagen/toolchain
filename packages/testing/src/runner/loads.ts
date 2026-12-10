@@ -1,4 +1,16 @@
-import { Array as Arr, Console, Effect, Fiber, Option, Ref, Stream, String as Str } from "effect"
+import {
+	Array as Arr,
+	Console,
+	Effect,
+	Fiber,
+	Option,
+	Order,
+	type PlatformError,
+	Ref,
+	Result,
+	Stream,
+	String as Str
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { LoadCache, LoadKey } from "#runner/cache.ts"
 import { childCompileCacheOf, sharedStore } from "#runner/compile-cache.ts"
@@ -14,17 +26,21 @@ import { loadWorkers, nodePoolFlag } from "#workers.ts"
  * `toolchain-test load`, the cheap check that every test module of a package loads, for a repository's `pnpm check`
  * and its push gate: a module that throws as it loads (a const read in its temporal dead zone, an initializer that
  * throws, an export that is no property) fails every full run and every `pnpm mutate` before anything runs, and the
- * check names it with what it threw, where only a run that loads every module met it. Each module the runner config
- * includes loads apart, in a process of its own under this process's flags, as a worker loads a property's module
- * first (load-entry.ts, through the runner's own discover), so whether it loads is a function of its closure alone and
- * never of which module a process loaded before it; the processes run one for every two CPUs of the run's allowance,
- * never of the task's share (workers.ts loadWorkers). Each process starts as a pool's worker starts: the worker
- * environment and the root's compile cache (environment.ts childEnvironmentOf), and on its standard input every
- * resolution this process holds and every one its earlier processes handed back (resolutions.ts), so only the first
- * process to meet a module compiles it and resolves its specifiers: the work that is a function of the files alone is
- * done once a load, and each process does what isolation needs, its closure's modules linked and run afresh (grizzle,
- * 2026-11-26, lane LOADFAST: 2.77 CPU-s a process compiling and resolving everything, 0.96 handed and cached). A module
- * whose closure (with the config's and the runner's) loaded before is a known answer: the repository's load cache holds its pass
+ * check names it with what it threw, where only a run that loads every module met it. Whether a module loads is a
+ * function of its closure alone and never of which module a process loaded before it: the modules are loaded one after
+ * another in a few processes (load-child.ts), each a share of them in their order, as many at once as the run's
+ * allowance has pairs of CPUs (workers.ts loadWorkers), and a process vouches for a module exactly where it evaluated
+ * as it would alone (its closure holds no import cycle, every module whose closure holds one loaded alone; no module
+ * holds mutable state at its top level; and the process's ambient state did not move before it, load-child.ts); every
+ * module it cannot vouch for, and every module that failed, is loaded alone in a process of its own (loadedTogether),
+ * so a failure is always a module's own. Each module's import is under this process's flags, as a worker loads a
+ * property's module first (load-entry.ts, through the runner's own discover). Each process starts as a pool's worker
+ * starts: the worker environment and the root's compile cache (environment.ts childEnvironmentOf), and on its standard
+ * input every resolution this process holds and every one its earlier processes handed back (resolutions.ts), so only
+ * the first process to meet a module compiles it and resolves its specifiers. Each module of the shared closure
+ * evaluates once a process, where a process a module evaluated it all afresh (grizzle, 2026-12-10, lane GATE-WASTE: its
+ * 1,664 modules loaded apart took 1,050 CPU-s and 1,014 s, loaded together 110 CPU-s and 160 s). A module whose closure
+ * (with the config's and the runner's) loaded before is a known answer: the repository's load cache holds its pass
  * (`<toolchain-test cache>/<repository key>/loads`, cache.ts loadCacheAt, keyed by affected.ts loadKeyingAt), and it is
  * not loaded again; a failure records nothing, so a module that failed loads again next time.
  */
@@ -38,15 +54,18 @@ export type LoadKeying =
 	| Readonly<{
 			kind: "keyed"
 			cache: LoadCache
-			keys: ReadonlyArray<Readonly<{ module: string; key: LoadKey }>>
+			keys: ReadonlyArray<
+				Readonly<{ module: string; key: LoadKey; cycles: ReadonlyArray<ReadonlyArray<string>> }>
+			>
 	  }>
 	| Readonly<{ kind: "unkeyed"; why: string }>
 
-/** The module each test module loads in: load-entry.ts, beside this one. */
+/** The module each load's process runs: load-entry.ts, beside this one. */
 const LOAD_ENTRY = `${import.meta.dirname}/load-entry.ts`
 
 /** What loading one module came to: it loaded, or what it threw, with what its process printed before. */
-type Loaded = Readonly<{ module: string }> & ModuleVerdict
+type Loaded = Readonly<{ module: string }> &
+	(Readonly<{ kind: "loads" }> | Readonly<{ kind: "failed"; message: string }>)
 
 /**
  * How a load's processes start: the environment each is given (childEnvironmentOf), and the resolutions each is handed,
@@ -68,14 +87,17 @@ const startOf = (root: string, config: RunnerConfig) =>
 		} satisfies Start
 	})
 
+/** What one process of a load reported (load-report.ts), with what it printed. */
+type Ran = Readonly<{ verdicts: ReadonlyArray<ModuleVerdict>; printed: string }>
+
 /**
- * `module` of the package at `root` loaded in a process of its own under this process's flags (load-entry.ts), started
- * as `start` says: handed every resolution `start` holds. Its verdict is its report (load-report.ts), read to the end of
- * its descriptor 3, what its chunk holds that this process did not kept for every process after it (freshChunksOf); then its process group is ended, so a module that left a
- * handle open holds nothing, and no process of a load ever ends by process.exit (nodejs/node#54918). A process that
- * ended before it reported fails, with what it printed.
+ * `modules` of the package at `root` loaded one after another in one process (load-entry.ts, load-child.ts), started
+ * as `start` says: handed every resolution `start` holds. Its report is read to the end of its descriptor 3, what its
+ * chunk holds that this process did not kept for every process after it (freshChunksOf); then its process group is
+ * ended, so a module that left a handle open holds nothing, and no process of a load ever ends by process.exit
+ * (nodejs/node#54918).
  */
-const loadedApart = (root: string, module: string, start: Start) =>
+const ranTogether = (root: string, modules: Arr.NonEmptyReadonlyArray<string>, start: Start) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -83,7 +105,7 @@ const loadedApart = (root: string, module: string, start: Start) =>
 			const handle = yield* spawner.spawn(
 				ChildProcess.make(
 					process.execPath,
-					[...process.execArgv, nodePoolFlag, LOAD_ENTRY, root, module],
+					[...process.execArgv, nodePoolFlag, LOAD_ENTRY, root, ...modules],
 					{
 						cwd: root,
 						env: start.env,
@@ -108,27 +130,115 @@ const loadedApart = (root: string, module: string, start: Start) =>
 			const report = reportedBy(parts)
 			const fresh = yield* Effect.sync(() => freshChunksOf(report.chunks))
 			yield* Ref.update(start.chunks, Arr.appendAll(fresh))
-			return Option.match(report.verdict, {
-				onNone: (): Loaded => ({
-					module,
-					kind: "failed",
-					message: Str.trim(
-						`its process ended before it reported, having printed: ${stdout}${stderr}`
-					)
-				}),
-				onSome: (verdict): Loaded =>
-					verdict.kind === "loads"
-						? { module, kind: "loads" }
-						: { module, kind: "failed", message: Str.trim(`${stdout}${stderr}${verdict.message}`) }
-			})
+			return { verdicts: report.verdicts, printed: `${stdout}${stderr}` } satisfies Ran
 		})
 	)
 
-/** Every module of `modules` loaded apart, as many at once as the load's width (workers.ts loadWorkers). */
-const loadedEach = (root: string, modules: ReadonlyArray<string>, start: Start) =>
-	Effect.forEach(modules, (module) => loadedApart(root, module, start), {
-		concurrency: loadWorkers
+/**
+ * `module` loaded alone, in a process of its own: what it threw with what its process printed, or that it loaded, or
+ * that its process ended before it reported.
+ */
+const loadedAlone = (root: string, module: string, start: Start) =>
+	Effect.map(ranTogether(root, [module], start), (ran): Loaded =>
+		Option.match(Arr.head(ran.verdicts), {
+			onNone: () => ({
+				module,
+				kind: "failed",
+				message: Str.trim(`its process ended before it reported, having printed: ${ran.printed}`)
+			}),
+			onSome: (verdict) =>
+				verdict.kind === "loads"
+					? { module, kind: "loads" }
+					: {
+							module,
+							kind: "failed",
+							message: Str.trim(`${ran.printed}${verdict.kind === "failed" ? verdict.message : ""}`)
+						}
+		})
+	)
+
+/**
+ * `modules` loaded together (ranTogether): a module the process reports loaded has loaded, since it evaluated as it
+ * would alone (load-child.ts); every other is judged alone (loadedAlone): one that failed, so its failure is its own and
+ * says what its process printed; one whose import moved the process's ambient state, and every module after it, loaded
+ * together again in a process of their own; and the module the process ended in before it reported, and the modules
+ * after it, likewise. So a pass may come from a shared process, and a failure only from a module's own.
+ */
+const loadedTogether = (
+	root: string,
+	modules: ReadonlyArray<string>,
+	start: Start
+): Effect.Effect<
+	ReadonlyArray<Loaded>,
+	PlatformError.PlatformError,
+	ChildProcessSpawner.ChildProcessSpawner
+> => {
+	if (!Arr.isReadonlyArrayNonEmpty(modules)) {
+		return Effect.succeed([])
+	}
+	if (modules.length === 1) {
+		return Effect.map(loadedAlone(root, modules[0], start), Arr.of)
+	}
+	return Effect.flatMap(ranTogether(root, modules, start), (ran) => {
+		const stopped = Arr.findFirstIndex(ran.verdicts, (verdict) => verdict.kind === "ambient")
+		const vouched = Option.getOrElse(stopped, () => ran.verdicts.length)
+		const judged = Arr.zip(Arr.take(modules, vouched), ran.verdicts)
+		const passed = Arr.filterMap(judged, ([module, verdict]) =>
+			verdict.kind === "loads" ? Result.succeed<Loaded>({ module, kind: "loads" }) : Result.failVoid
+		)
+		const failed = Arr.filterMap(judged, ([module, verdict]) =>
+			verdict.kind === "loads" ? Result.failVoid : Result.succeed(module)
+		)
+		const unvouched = Arr.drop(modules, vouched)
+		return Effect.map(
+			Effect.all([
+				Effect.forEach(failed, (module) => loadedAlone(root, module, start)),
+				Option.match(Arr.head(unvouched), {
+					onNone: () => Effect.succeed<ReadonlyArray<Loaded>>([]),
+					onSome: (first) =>
+						Effect.map(
+							Effect.all([
+								loadedAlone(root, first, start),
+								loadedTogether(root, Arr.drop(unvouched, 1), start)
+							]),
+							([alone, rest]) => [alone, ...rest]
+						)
+				})
+			]),
+			([again, rest]) => [...passed, ...again, ...rest]
+		)
 	})
+}
+
+/**
+ * Every module of `modules` loaded, as many processes at once as the load's width (workers.ts loadWorkers): each module
+ * whose closure holds an import cycle alone (loadedAlone), since which module of a cycle runs first decides what the
+ * others read in their temporal dead zone, so one may load after another and never alone; every other module in a
+ * share of them in their order (loadedTogether). A module whose closure is unknown (an unkeyed load) is one that may hold
+ * a cycle.
+ */
+const loadedEach = (root: string, modules: ReadonlyArray<Due>, start: Start) => {
+	const acyclic = Arr.filter(modules, (due) => due.acyclic)
+	const cyclic = Arr.filter(modules, (due) => !due.acyclic)
+	const shares = Arr.chunksOf(
+		Arr.map(acyclic, (due) => due.module),
+		Math.max(1, Math.ceil(acyclic.length / loadWorkers))
+	)
+	return Effect.map(
+		Effect.forEach(
+			[
+				...Arr.map(shares, (share) => loadedTogether(root, share, start)),
+				...Arr.map(cyclic, (due) => Effect.map(loadedAlone(root, due.module, start), Arr.of))
+			],
+			(loading) => loading,
+			{ concurrency: loadWorkers }
+		),
+		Arr.flatten
+	)
+}
+
+/** A module a load loads: its path, and whether its closure is known to hold no import cycle. */
+type Due = Readonly<{ module: string; acyclic: boolean }>
 
 /** What a load check found: each module it loaded and how, how many it took as cached, and what it says beside. */
 type Checked = Readonly<{
@@ -162,13 +272,21 @@ const checkedBy = (
 				const due = Arr.filter(answered, (one) => !one.cached)
 				const loaded = yield* loadedEach(
 					root,
-					Arr.map(due, (one) => one.keyed.module),
+					Arr.map(due, (one) => ({
+						module: one.keyed.module,
+						acyclic: Arr.isReadonlyArrayEmpty(one.keyed.cycles)
+					})),
 					start
 				)
+				const keys = new Map(Arr.map(due, (one) => [one.keyed.module, one.keyed.key] as const))
 				yield* Effect.forEach(
-					Arr.zip(due, loaded),
-					([one, outcome]) =>
-						keying.cache.record(one.keyed.key, outcome.kind === "loads" ? "passed" : "failed"),
+					loaded,
+					(outcome) =>
+						Option.match(Option.fromUndefinedOr(keys.get(outcome.module)), {
+							onNone: () => Effect.void,
+							onSome: (key) =>
+								keying.cache.record(key, outcome.kind === "loads" ? "passed" : "failed")
+						}),
 					{ discard: true }
 				)
 				return {
@@ -178,18 +296,25 @@ const checkedBy = (
 				} satisfies Checked
 			})
 		case "unkeyed":
-			return Effect.map(loadedEach(root, modules, start), (loaded): Checked => ({
-				loaded,
-				cached: 0,
-				said: [`loads not recorded: ${keying.why}`]
-			}))
+			return Effect.map(
+				loadedEach(
+					root,
+					Arr.map(modules, (module) => ({ module, acyclic: false })),
+					start
+				),
+				(loaded): Checked => ({
+					loaded,
+					cached: 0,
+					said: [`loads not recorded: ${keying.why}`]
+				})
+			)
 	}
 }
 
 /**
- * `load` in the package at `root`: every test module its runner config includes that has no cached load, loaded apart
- * (loadedApart), keyed by `keyingOf` (affected.ts loadKeyingAt, or unkeyed where the closure hasher does not load);
- * each failure printed with what it threw, then a count; 1 when any module failed to load.
+ * `load` in the package at `root`: every test module its runner config includes that has no cached load, loaded
+ * (loadedEach), keyed by `keyingOf` (affected.ts loadKeyingAt, or unkeyed where the closure hasher does not load);
+ * each failure printed with what it threw, in path order, then a count; 1 when any module failed to load.
  */
 export const loadCommand = <R>(
 	root: string,
@@ -204,13 +329,16 @@ export const loadCommand = <R>(
 		const keying = yield* keyingOf(config, modules)
 		const start = yield* startOf(root, config)
 		const checked = yield* checkedBy(root, modules, keying, start)
-		const failed = Arr.filter(checked.loaded, (one) => one.kind === "failed")
+		const failed = Arr.sort(
+			Arr.filter(checked.loaded, (one) => one.kind === "failed"),
+			Order.mapInput(Str.Order, (one: Loaded) => one.module)
+		)
 		yield* Console.log(
 			Arr.join(
 				[
 					...checked.said,
 					...Arr.map(failed, (one) => `${one.module}: FAILED TO LOAD: ${one.message}`),
-					`${counted(modules.length, "module", "modules")}: ${checked.loaded.length} loaded apart, ${checked.cached} cached, ${failed.length} failed`
+					`${counted(modules.length, "module", "modules")}: ${checked.loaded.length} loaded, ${checked.cached} cached, ${failed.length} failed`
 				],
 				"\n"
 			)

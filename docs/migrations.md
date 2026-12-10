@@ -2,6 +2,22 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: `toolchain-test load` loads modules together (2026-12-10)
+
+`toolchain-test load` loaded every test module apart, each in a process of its own, so each process evaluated its
+module's whole closure afresh: grizzle's 1,664 modules took 1,050 CPU-s and 1,014 s cold. It now loads them one after
+another in a few processes, one per two CPUs of the run's allowance, each a share of the modules in path order, so a
+closure the modules share evaluates once a process (grizzle: 110 CPU-s, 160 s). A process vouches for a module only
+where it evaluated as it would alone: its closure holds no import cycle (a module whose closure holds one loads in a
+process of its own, as before), no module holds mutable state at its top level (devtools no-module-state, in every
+preset), and the process's ambient state (the global object's properties, each global function and its prototype,
+each namespace, `process.env`, the count of `process`'s listeners) did not move while the modules before it loaded. A
+module whose import moves that state, and every module after it, is judged again in processes of its own, and so is
+every module that failed in a shared process, so each failure is its module's own, named, and no failure hides
+another's; failures are printed in path order. The summary line says `N loaded` where it said `N loaded apart`. Before
+you move `vendor/toolchain` past this section: nothing to change; a script or test of yours that reads the summary
+line reads `loaded`.
+
 ## Consumer migration: a kill caught only by `@ts-expect-error` directives is killed by a type test (2026-12-09)
 
 A kill whose mutant types in its own file and in every file that reads it, but leaves a `@ts-expect-error` directive

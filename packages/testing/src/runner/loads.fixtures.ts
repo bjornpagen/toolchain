@@ -27,13 +27,17 @@ import {
  * What the load-check property (loads.test.ts) draws, and the consumer package its check runs `toolchain-test load` in
  * twice: a package holding the library as a workspace link, in a git repository with its lockfile, its runner config
  * including test/*.test.ts, with a module that loads, a module that loads through a fixture module (test/shared.ts,
- * which the include leaves out), and at most one module that throws as it loads; between the two runs the fixture may
- * be changed to throw.
+ * which the include leaves out), and the fault's modules: one that throws as it loads, two that import one fixture that
+ * throws, or one that sets a global as it loads beside one that throws where none set it; between the two runs the
+ * fixture may be changed to throw.
  */
 
 /**
  * How a module can fail to load, or none; or how it loads with a handle left open, which holds no process of the load,
- * since its parent ends each process once it reported.
+ * since its parent ends each process once it reported. Two faults are of two modules, which a load may load in one
+ * process: a fixture that throws imported by both, each failing and named, so no failure hides another's; and a module
+ * that sets a global as it loads, sorted before one that throws where no module set it, which fails, as it fails alone
+ * (load-child.ts: the global moved the process's ambient state, so the one after it is judged alone).
  */
 type Fault =
 	| "none"
@@ -43,6 +47,8 @@ type Fault =
 	| "an exit as it loads"
 	| "a handle left open"
 	| "a sample of a space an exhaustion states"
+	| "a throw two modules import"
+	| "a global one module sets and another reads"
 
 /** A case: the module that fails to load, if any, and whether the fixture is changed to throw before the second run. */
 type Package = Readonly<{ fault: Fault; fixtureThrows: boolean }>
@@ -57,7 +63,9 @@ export const packages = finite((source): Package => ({
 			"an export that is no property",
 			"an exit as it loads",
 			"a handle left open",
-			"a sample of a space an exhaustion states"
+			"a sample of a space an exhaustion states",
+			"a throw two modules import",
+			"a global one module sets and another reads"
 		] as const)
 	),
 	fixtureThrows: source.draw(boolean)
@@ -82,56 +90,107 @@ const PROLOGUE = Arr.join(
 	"\n"
 )
 
-/** The text of the module that fails to load as `fault` says, none for no fault. */
-const faultText = (fault: Fault): Option.Option<string> => {
+/** The fault's module that fails, or loads, as `fault` says: test/fault.test.ts. */
+const FAULT = "test/fault.test.ts"
+
+/** The module beside it for a fault of two, which sorts before it: test/fault-too.test.ts. */
+const FAULT_TOO = "test/fault-too.test.ts"
+
+/** The files of the modules that fail to load as `fault` says, with the fixtures they import; none for no fault. */
+const faultFiles = (fault: Fault): ConsumerFiles => {
 	switch (fault) {
 		case "none":
-			return Option.none()
+			return []
 		case "a temporal dead zone":
-			return Option.some(
-				`${PROLOGUE}export const read = property.explore(int(0, 2 ** 20 + size), spec)\nconst size = 9\n`
-			)
+			return [
+				[
+					FAULT,
+					`${PROLOGUE}export const read = property.explore(int(0, 2 ** 20 + size), spec)\nconst size = 9\n`
+				]
+			]
 		case "a throwing initializer":
-			return Option.some(
-				`${PROLOGUE}const size: number = (() => {\n\tthrow new Error("an initializer throws")\n})()\nexport const thrown = property.explore(int(0, 2 ** 20 + size), spec)\n`
-			)
+			return [
+				[
+					FAULT,
+					`${PROLOGUE}const size: number = (() => {\n\tthrow new Error("an initializer throws")\n})()\nexport const thrown = property.explore(int(0, 2 ** 20 + size), spec)\n`
+				]
+			]
 		case "an export that is no property":
-			return Option.some(`${PROLOGUE}export const helper = 9\n`)
+			return [[FAULT, `${PROLOGUE}export const helper = 9\n`]]
 		case "an exit as it loads":
-			return Option.some(
-				`${PROLOGUE}process.exit(0)\nexport const exited = property.explore(int(0, 2 ** 20 + 9), spec)\n`
-			)
+			return [
+				[
+					FAULT,
+					`${PROLOGUE}process.exit(0)\nexport const exited = property.explore(int(0, 2 ** 20 + 9), spec)\n`
+				]
+			]
 		case "a handle left open":
-			return Option.some(
-				`${PROLOGUE}setInterval(() => undefined, 1000)\nexport const held = property.explore(int(0, 2 ** 20 + 9), spec)\n`
-			)
+			return [
+				[
+					FAULT,
+					`${PROLOGUE}setInterval(() => undefined, 1000)\nexport const held = property.explore(int(0, 2 ** 20 + 9), spec)\n`
+				]
+			]
 		case "a sample of a space an exhaustion states":
-			return Option.some(`${PROLOGUE}export const small = property.explore(int(0, 99), spec)\n`)
+			return [[FAULT, `${PROLOGUE}export const small = property.explore(int(0, 99), spec)\n`]]
+		case "a throw two modules import":
+			return [
+				[
+					"test/throws.ts",
+					'throw new Error("the imported fixture throws")\nexport const thrown = 9\n'
+				],
+				[
+					FAULT_TOO,
+					`${PROLOGUE}import { thrown } from "./throws.ts"\nexport const first = property.explore(int(0, 2 ** 20 + thrown), spec)\n`
+				],
+				[
+					FAULT,
+					`${PROLOGUE}import { thrown } from "./throws.ts"\nexport const second = property.explore(int(0, 2 ** 20 + thrown), spec)\n`
+				]
+			]
+		case "a global one module sets and another reads":
+			return [
+				[
+					FAULT_TOO,
+					`${PROLOGUE}Reflect.set(globalThis, "loadsFixtureGlobal", 9)\nexport const sets = property.explore(int(0, 2 ** 20 + 9), spec)\n`
+				],
+				[
+					FAULT,
+					`${PROLOGUE}if (!("loadsFixtureGlobal" in globalThis)) {\n\tthrow new Error("no module set the global")\n}\nexport const reads = property.explore(int(0, 2 ** 20 + 9), spec)\n`
+				]
+			]
 	}
 }
 
-/** What a run says of a module that fails as `fault` says, a part of its message; none for a module that loads. */
-const faultMessage = (fault: Fault): Option.Option<string> => {
-	switch (fault) {
+/** The failing modules of `drawn`'s package, each with what its failure says, in path order: none for no fault. */
+const faultsOf = (drawn: Package): ReadonlyArray<readonly [module: string, says: string]> => {
+	switch (drawn.fault) {
 		case "none":
 		case "a handle left open":
-			return Option.none()
+			return []
 		case "a temporal dead zone":
-			return Option.some("Cannot access 'size' before initialization")
+			return [[FAULT, "Cannot access 'size' before initialization"]]
 		case "a throwing initializer":
-			return Option.some("an initializer throws")
+			return [[FAULT, "an initializer throws"]]
 		case "an export that is no property":
-			return Option.some("test/fault.test.ts#helper is neither a Property nor a Family")
+			return [[FAULT, "test/fault.test.ts#helper is neither a Property nor a Family"]]
 		case "an exit as it loads":
-			return Option.some("its process ended before it reported")
+			return [[FAULT, "its process ended before it reported"]]
 		case "a sample of a space an exhaustion states":
-			return Option.some("test/fault.test.ts#small samples a space of 100 cases, no more than the ")
+			return [[FAULT, "test/fault.test.ts#small samples a space of 100 cases, no more than the "]]
+		case "a throw two modules import":
+			return [
+				[FAULT_TOO, "the imported fixture throws"],
+				[FAULT, "the imported fixture throws"]
+			]
+		case "a global one module sets and another reads":
+			return [[FAULT, "no module set the global"]]
 	}
 }
 
-/** The failing module of `drawn`'s package and what its failure says, none when it holds no module that fails. */
-const faultOf = (drawn: Package): Option.Option<readonly [module: string, says: string]> =>
-	Option.map(faultMessage(drawn.fault), (says) => ["test/fault.test.ts", says] as const)
+/** How many test modules the fault adds to the package. */
+const faultModules = (fault: Fault): number =>
+	Arr.filter(faultFiles(fault), ([path]) => Str.endsWith(".test.ts")(path)).length
 
 /** The module the changed fixture fails, and what its failure says. */
 const FIXTURED: readonly [module: string, says: string] = [
@@ -160,10 +219,7 @@ const filesOf = (drawn: Package): ConsumerFiles => [
 		"test/fixtured.test.ts",
 		`${PROLOGUE}import { shared } from "./shared.ts"\nexport const fixtured = property.explore(int(0, 2 ** 20 + shared), spec)\n`
 	],
-	...Option.match(faultText(drawn.fault), {
-		onNone: () => [],
-		onSome: (text) => [["test/fault.test.ts", text] as const]
-	})
+	...faultFiles(drawn.fault)
 ]
 
 /** What one `toolchain-test load` run said: its exit code, the modules it failed with their messages, and its counts. */
@@ -228,22 +284,22 @@ type Compared = Readonly<{
 }>
 
 /**
- * What `toolchain-test load` must say of `drawn`'s package, by the specification: its first run loads every module apart,
- * none cached, and fails the faulty one, naming it with what it threw; its second loads only what has no cached load,
- * the faulty module again (a failure records nothing) and the fixtured module when its fixture now throws, failing
- * each, and takes every other as cached. Each fails the run, exit 1.
+ * What `toolchain-test load` must say of `drawn`'s package, by the specification: its first run loads every module, none
+ * cached, and fails each faulty one, in path order, naming it with what it threw; its second loads only what has no
+ * cached load, the faulty modules again (a failure records nothing) and the fixtured module when its fixture now
+ * throws, failing each, and takes every other as cached. Each fails the run, exit 1.
  */
 export const expectedOf = (drawn: Package, run: "first" | "second"): Compared => {
-	const modules = 2 + Option.match(faultText(drawn.fault), { onNone: () => 0, onSome: () => 1 })
+	const modules = 2 + faultModules(drawn.fault)
 	const failing = [
-		...Option.toArray(faultOf(drawn)),
+		...faultsOf(drawn),
 		...(run === "second" && drawn.fixtureThrows ? [FIXTURED] : [])
 	]
 	const loaded = run === "first" ? modules : failing.length
 	return {
 		exitCode: failing.length > 0 ? 1 : 0,
 		failed: Arr.map(failing, ([module]) => [module, true] as const),
-		summary: `${modules} modules: ${loaded} loaded apart, ${modules - loaded} cached, ${failing.length} failed`
+		summary: `${modules} modules: ${loaded} loaded, ${modules - loaded} cached, ${failing.length} failed`
 	}
 }
 
@@ -253,7 +309,7 @@ export const comparedOf = (drawn: Package, run: LoadRun): Compared => ({
 	failed: Arr.map(run.failed, ([module, message]) => [
 		module,
 		Arr.some(
-			[...Option.toArray(faultOf(drawn)), FIXTURED],
+			[...faultsOf(drawn), FIXTURED],
 			([failing, says]) => failing === module && Str.includes(says)(message)
 		)
 	]),
@@ -261,27 +317,28 @@ export const comparedOf = (drawn: Package, run: LoadRun): Compared => ({
 })
 
 /**
- * What the apart-load property (loads.test.ts loadsApartAtItsBound) draws, and the consumer its one load runs in, one
- * module at a time (TOOLCHAIN_CPU_ALLOWANCE=2, so loadWorkers is 1 and the processes start in path order): a.test.ts
+ * What the bound property (loads.test.ts loadsAtItsBound) draws, and the consumer its one load runs in, one process at
+ * a time (TOOLCHAIN_CPU_ALLOWANCE=2, so loadWorkers is 1: the modules whose closures hold no cycle share one process, in
+ * path order, then each module whose closure holds one has a process of its own, in path order): a.test.ts
  * importing the shared fixture, b.test.ts the shared fixture and the pair, c.test.ts the fixtures the case draws, each
  * fixture importing a deeper one; and two modules entering one import cycle (cycle-x.ts and cycle-y.ts, each importing
  * the other) from its two sides, the one entering at x reading x in its temporal dead zone (cycle-y.ts runs first and
  * reads x), the one entering at y loading, the reading one sorted first or second. An observer every process of the load
  * imports (the parent's --import, which each process it starts inherits with its flags) writes down, as each process
- * exits, its role, its module, how many resolutions of a specifier named by a module of the consumer's test/ reached
+ * exits, its role, its first module, how many resolutions of a specifier named by a module of the consumer's test/ reached
  * Node's resolver (a hook installed first, so the last a resolution reaches, as resolutions.fixtures.ts counts), its
  * compile cache's directory and whether Node's switch reached it. The load's parent is started as an account's unit
  * starts it: the switch set (NODE_DISABLE_COMPILE_CACHE=1), no compile cache directory, the hardened flags given.
  */
 
-/** A fixture a test module of the apart load may import. */
+/** A fixture a test module of the bound load may import. */
 type Fixture = "shared" | "pair"
 
 /** A case: whether the module reading the cycle's const in its temporal dead zone sorts first, and c.test.ts's fixtures. */
-type Apart = Readonly<{ readingFirst: boolean; third: ReadonlyArray<Fixture> }>
+type Bound = Readonly<{ readingFirst: boolean; third: ReadonlyArray<Fixture> }>
 
 /** Every case: either side of the cycle first, and c.test.ts importing no fixture, either one, or both. */
-export const aparts = finite((source): Apart => ({
+export const bounds = finite((source): Bound => ({
 	readingFirst: source.draw(boolean),
 	third: source.draw(
 		element<ReadonlyArray<Fixture>>([[], ["shared"], ["pair"], ["shared", "pair"]])
@@ -295,7 +352,7 @@ type Module = Readonly<{
 	body: string
 }>
 
-/** What every test module of the apart load imports first, and the spec every property of it shares. */
+/** What every test module of the bound load imports first, and the spec every property of it shares. */
 const PROPERTY_IMPORTS: ReadonlyArray<readonly [string, string]> = [
 	["Effect", "effect"],
 	["int", "@bjornpagen/testing/gen"],
@@ -305,7 +362,7 @@ const PROPERTY_IMPORTS: ReadonlyArray<readonly [string, string]> = [
 const SPEC =
 	'const spec = { needs: {}, situations: [], check: () => () => Effect.void, oracle: { kind: "specification", name: "never run" }, kept: [], kills: [] } as const\n'
 
-/** A test module of the apart load: the property imports, its own, and one property bounded by `bound`. */
+/** A test module of the bound load: the property imports, its own, and one property bounded by `bound`. */
 const testModule = (
 	path: string,
 	own: ReadonlyArray<readonly [string, string]>,
@@ -337,14 +394,14 @@ const FIXTURES: Readonly<Record<Fixture, Module>> = {
 	}
 }
 
-/** The module the apart load's case enters its cycle at x by, and the one at y, by where each sorts. */
-const cycleModules = (drawn: Apart): readonly [readingAtX: string, loadingAtY: string] =>
+/** The module the bound load's case enters its cycle at x by, and the one at y, by where each sorts. */
+const cycleModules = (drawn: Bound): readonly [readingAtX: string, loadingAtY: string] =>
 	drawn.readingFirst
 		? ["test/k-enters-x.test.ts", "test/m-enters-y.test.ts"]
 		: ["test/m-enters-x.test.ts", "test/k-enters-y.test.ts"]
 
-/** Every module of the apart load's consumer for `drawn`, its test modules in path order after the rest. */
-const apartModules = (drawn: Apart): ReadonlyArray<Module> => {
+/** Every module of the bound load's consumer for `drawn`, its test modules in path order after the rest. */
+const boundModules = (drawn: Bound): ReadonlyArray<Module> => {
 	const [atX, atY] = cycleModules(drawn)
 	const cycle = Arr.sort(
 		[
@@ -408,12 +465,16 @@ const testModulesOf = (modules: ReadonlyArray<Module>): ReadonlyArray<string> =>
 	)
 
 /**
- * The resolutions a module's process sends to Node's resolver from the consumer's test/ modules, by the specification:
- * its closure's every (module, specifier), which a process resolves before any module of it runs, but those an earlier
- * process of the load resolved, which it is handed; so each process after the first resolves only what no process
- * before it met. A relative specifier names a module of test/; any other a package's, outside test/.
+ * The resolutions each process of `processes` (each the test modules it loads, in order) sends to Node's resolver from
+ * the consumer's test/ modules, by its first module, by the specification: its modules' closures' every (module,
+ * specifier), but those it met before or an earlier process of the load resolved, which it is handed; so each process
+ * after the first resolves only what no process before it met. A relative specifier names a module of test/; any other
+ * a package's, outside test/.
  */
-const byNodeOf = (modules: ReadonlyArray<Module>): ReadonlyArray<readonly [string, number]> => {
+const byNodeOf = (
+	modules: ReadonlyArray<Module>,
+	processes: ReadonlyArray<Arr.NonEmptyReadonlyArray<string>>
+): ReadonlyArray<readonly [string, number]> => {
 	const byPath = new Map(Arr.map(modules, (module) => [module.path, module] as const))
 	const closureKeys = (entry: string): ReadonlySet<string> => {
 		const keys = new Set<string>()
@@ -434,19 +495,19 @@ const byNodeOf = (modules: ReadonlyArray<Module>): ReadonlyArray<readonly [strin
 		return keys
 	}
 	const resolved = new Set<string>()
-	return Arr.map(testModulesOf(modules), (module) => {
-		const keys = [...closureKeys(module)]
-		const fresh = Arr.filter(keys, (key) => !resolved.has(key)).length
+	return Arr.map(processes, (loaded) => {
+		const keys = new Set(Arr.flatMap(loaded, (module) => [...closureKeys(module)]))
+		const fresh = Arr.filter([...keys], (key) => !resolved.has(key)).length
 		for (const key of keys) {
 			resolved.add(key)
 		}
-		return [module, fresh] as const
+		return [loaded[0], fresh] as const
 	})
 }
 
 /**
- * The observer the apart load's processes import, which writes a line of JSON (Observed) for each event: a load's
- * process as it starts (its module, its compile cache's directory, whether Node's switch reached it), each resolution of
+ * The observer the bound load's processes import, which writes a line of JSON (Observed) for each event: a load's
+ * process as it starts (its first module, its compile cache's directory, whether Node's switch reached it), each resolution of
  * a specifier named by a module of the consumer's test/ that reaches Node's resolver in one, and each call of
  * process.exit by one; and the load's parent as it exits (its compile cache's directory, the switch). A load's process
  * keeps its descriptor 3 open until it ends (its close does nothing), so its parent reads the report's end only once the
@@ -494,8 +555,8 @@ const Observed = Schema.Union([
 
 const decodeObserved = Schema.decodeUnknownEffect(Schema.fromJsonString(Observed))
 
-/** What the apart load came to: its exit code, its failures, its summary, each event the observer saw, in order. */
-type ApartRun = Readonly<{
+/** What the bound load came to: its exit code, its failures, its summary, each event the observer saw, in order. */
+type BoundRun = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, message: string]>
 	summary: string
@@ -504,17 +565,17 @@ type ApartRun = Readonly<{
 }>
 
 /**
- * Writes the apart load's consumer for `drawn` into `directory` from the checkout whose testing package is at `library`,
+ * Writes the bound load's consumer for `drawn` into `directory` from the checkout whose testing package is at `library`,
  * with its observer, and runs `toolchain-test load` in it once, one module at a time, as an account's unit starts it.
  */
-export const loadedApartOnce = (directory: string, library: string, drawn: Apart) =>
+export const loadedOnce = (directory: string, library: string, drawn: Bound) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 		const consumer = `${directory}/consumer`
 		const cache = `${directory}/cache`
 		const observed = `${directory}/observed.jsonl`
-		const modules = apartModules(drawn)
+		const modules = boundModules(drawn)
 		yield* consumerIn(consumer, layout, library, [
 			["package.json", manifestOf(layout)],
 			[
@@ -590,11 +651,11 @@ export const loadedApartOnce = (directory: string, library: string, drawn: Apart
 			summary: Option.getOrElse(Arr.last(said), () => ""),
 			events,
 			cacheDirectory
-		} satisfies ApartRun
+		} satisfies BoundRun
 	})
 
-/** The apart load as compared: each failure and whether it says what its module threw, its summary, and its processes. */
-type ApartCompared = Readonly<{
+/** The load as compared: each failure and whether it says what its module threw, its summary, and its processes. */
+type BoundCompared = Readonly<{
 	exitCode: number
 	failed: ReadonlyArray<readonly [module: string, said: boolean]>
 	summary: string
@@ -613,8 +674,8 @@ type ApartCompared = Readonly<{
 /** What the TDZ read of the module entering the cycle at x says. */
 const TDZ = "Cannot access 'x' before initialization"
 
-/** The apart load as compared, from what it came to: each process with the resolutions it sent to Node's resolver. */
-export const comparedApart = (drawn: Apart, run: ApartRun): ApartCompared => ({
+/** The load as compared, from what it came to: each process with the resolutions it sent to Node's resolver. */
+export const comparedAtBound = (drawn: Bound, run: BoundRun): BoundCompared => ({
 	exitCode: run.exitCode,
 	failed: Arr.map(run.failed, ([module, message]) => [
 		module,
@@ -641,21 +702,35 @@ export const comparedApart = (drawn: Apart, run: ApartRun): ApartCompared => ({
 })
 
 /**
- * What the apart load must come to, by the specification: every module loaded apart, one process each in path order
- * (the parent's exit last), exactly the module entering the cycle at x failing with its temporal dead zone read and the
- * one entering at y loading, whichever sorts first; each process resolving by Node only what no process before it met
+ * The processes the load runs, by the specification, each the test modules it loads in order: the modules whose
+ * closures hold no import cycle in one, in path order (loadWorkers is 1, so they are one share), then each module whose
+ * closure holds one, both sides of the cycle, in a process of its own, in path order.
+ */
+const processesOf = (drawn: Bound): ReadonlyArray<Arr.NonEmptyReadonlyArray<string>> => {
+	const cyclic = Arr.sort(cycleModules(drawn), Str.Order)
+	const acyclic = Arr.filter(
+		testModulesOf(boundModules(drawn)),
+		(module) => !Arr.contains(cyclic, module)
+	)
+	return [...(Arr.isReadonlyArrayNonEmpty(acyclic) ? [acyclic] : []), ...Arr.map(cyclic, Arr.of)]
+}
+
+/**
+ * What the load must come to, by the specification: its processes (processesOf, the parent's exit last), each named by
+ * its first module, exactly the module entering the cycle at x failing with its temporal dead zone read and the one
+ * entering at y loading, whichever sorts first; each process resolving by Node only what no process before it met
  * (byNodeOf); the parent and every process with its compile cache in the root's directory of the store and none
  * reached by the account's switch; and no process calling process.exit.
  */
-export const expectedApart = (drawn: Apart): ApartCompared => {
-	const modules = apartModules(drawn)
+export const expectedAtBound = (drawn: Bound): BoundCompared => {
+	const modules = boundModules(drawn)
 	const tested = testModulesOf(modules)
 	return {
 		exitCode: 1,
 		failed: [[cycleModules(drawn)[0], true]],
-		summary: `${tested.length} modules: ${tested.length} loaded apart, 0 cached, 1 failed`,
+		summary: `${tested.length} modules: ${tested.length} loaded, 0 cached, 1 failed`,
 		processes: [
-			...Arr.map(byNodeOf(modules), ([module, byNode]) => ({
+			...Arr.map(byNodeOf(modules, processesOf(drawn)), ([module, byNode]) => ({
 				role: "child",
 				module,
 				byNode,

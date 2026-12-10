@@ -834,7 +834,8 @@ export const loadKeyingAt = (
 		const keys = yield* Effect.forEach(modules, (module) =>
 			Effect.map(weighed.jointOf(module), (closure) => ({
 				module,
-				key: { module, closure: closure.hash }
+				key: { module, closure: closure.hash },
+				cycles: closure.cycles
 			}))
 		)
 		const cache = yield* loadCacheAt(`${weighing.home}/loads`)

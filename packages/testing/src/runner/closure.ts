@@ -709,9 +709,14 @@ type Leaf =
 /** What a specifier resolves to before the walk places it. */
 type Resolved = Readonly<{ kind: "file"; path: RepoPath }> | Readonly<{ kind: "leaf"; leaf: Leaf }>
 
-/** A module's closure: its hash, and what it holds, each list sorted. */
+/**
+ * A module's closure: its hash, and what it holds, each list sorted; `cycles`, each import cycle it holds (a strongly
+ * connected component of more than one module, or a module that imports itself), its members sorted, none for an
+ * acyclic closure, where every module evaluates after its own closure whichever module of it was imported first.
+ */
 export type Closure = Readonly<{
 	hash: ClosureHash
+	cycles: ReadonlyArray<ReadonlyArray<RepoPath>>
 	files: ReadonlyArray<RepoPath>
 	packages: ReadonlyArray<PackageKey>
 	builtins: ReadonlyArray<string>
@@ -1249,6 +1254,24 @@ export const closuresOfWalk = Effect.fn("closuresOfWalk")(function* (walk: Walk)
 		componentHashes.push(hash)
 	}
 	const context = `runtime ${walk.runtime}`
+	const cyclic = Arr.filterMap(components, (members) => {
+		const looped =
+			members.length > 1 ||
+			Arr.some(members, (member) =>
+				Arr.some(
+					Arr.getUnsafe(walked, member).links,
+					(link) => link.kind === "module" && link.index === member
+				)
+			)
+		return looped
+			? Result.succeed(
+					Arr.sort(
+						Arr.map(members, (member) => Arr.getUnsafe(order, member)),
+						Str.Order
+					)
+				)
+			: Result.failVoid
+	})
 	const closures = new Map<RepoPath, Closure>()
 	for (const root of roots) {
 		const path = Arr.getUnsafe(order, root)
@@ -1257,7 +1280,10 @@ export const closuresOfWalk = Effect.fn("closuresOfWalk")(function* (walk: Walk)
 		}
 		const component = Arr.getUnsafe(componentHashes, Arr.getUnsafe(componentOf, root))
 		const hash = yield* linesHashOf([context, component])
-		closures.set(path, { hash: closureHash(hash), ...membersOf(walked, root) })
+		const members = membersOf(walked, root)
+		const held = new Set(members.files)
+		const cycles = Arr.filter(cyclic, (cycle) => Arr.some(cycle, (member) => held.has(member)))
+		closures.set(path, { hash: closureHash(hash), cycles, ...members })
 	}
 	return closures
 })
@@ -1321,7 +1347,10 @@ export const walkHolds = Effect.fn("walkHolds")(function* (walk: Walk, tree: Fil
 })
 
 /** What a root's closure holds: every file it reaches and every leaf they load, each list sorted. */
-const membersOf = (walked: ReadonlyArray<Walked>, root: number): Omit<Closure, "hash"> => {
+const membersOf = (
+	walked: ReadonlyArray<Walked>,
+	root: number
+): Omit<Closure, "hash" | "cycles"> => {
 	const seen: Array<boolean> = Array.from({ length: walked.length }, () => false)
 	const pending: Array<number> = [root]
 	const files: Array<RepoPath> = []
@@ -1374,6 +1403,10 @@ export const jointClosureOf = Effect.fn("jointClosureOf")(function* (
 		Arr.sort(Arr.dedupe(Arr.flatMap(closures, pick)), Str.Order)
 	return {
 		hash: closureHash(hash),
+		cycles: Arr.dedupeWith(
+			Arr.flatMap(closures, (closure) => closure.cycles),
+			Arr.makeEquivalence<RepoPath>(Str.Equivalence)
+		),
 		files: union((closure) => closure.files),
 		packages: union((closure) => closure.packages),
 		builtins: union((closure) => closure.builtins),
