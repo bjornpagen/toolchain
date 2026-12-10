@@ -10,12 +10,13 @@ import {
 	Result,
 	Tracer
 } from "effect"
-import { type Cpu, microsPerMilli, noCpu } from "#cpu.ts"
+import { type Cpu, type Ledger, microsPerMilli, noCpu } from "#cpu.ts"
 import { wrapped } from "#runner/intercept.ts"
 import { stalledShareOfCpu } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import {
 	type Bound,
+	chargedWork,
 	deadlineBound,
 	enterWait,
 	firstWindowOf,
@@ -718,6 +719,14 @@ synchronousStartsWaited()
 export const ownWorkNow: Effect.Effect<TreeWork> = Effect.map(liveMillis, (wall) =>
 	ownWork(wall, ownUsage(), wall, reapedMark())
 )
+
+/**
+ * The work of a group of opens charged to `ledger` (runner/work.ts chargedWork), begun now: what a group's judge reads
+ * (runner/opening.ts judgedGroup), so it counts the slices of the group's fibers and the threads they start, and none of
+ * the runner's own work around them.
+ */
+export const chargedWorkNow = (ledger: Ledger): Effect.Effect<TreeWork> =>
+	Effect.map(liveMillis, (wall) => chargedWork(ledger, wall, reapedMark()))
 
 /**
  * Where a case's work began: the live clock, this process's CPU (ownUsage, both ways) then and the mark its reaped

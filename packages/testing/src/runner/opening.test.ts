@@ -5,7 +5,8 @@
  * that opens alone is judged by its own budget, never the runner's, and is judged as its open ends as well as on its
  * judge's timer, so one that spends over its budget on threads of its own fails, however soon it ends. A need's open
  * that waits past the stall window in a declared wait on another process's work (live.ts waitingOn) opens, and one that
- * waits as long undeclared stalls and fails. A readying is judged by its work alone (cpu.ts Cpu), so load, which spends
+ * waits as long undeclared stalls and fails. A group is charged its opens' own work alone, every fiber they fork and
+ * every thread they start, and none of the process's beside it. A readying is judged by its work alone (cpu.ts Cpu), so load, which spends
  * the kernel's CPU on its tree, never changes its verdict. Oracles are stated per property.
  */
 import { Effect } from "effect"
@@ -13,6 +14,9 @@ import { assert } from "#assert.ts"
 import { boolean, finite } from "#gen.ts"
 import { property } from "#property.ts"
 import {
+	besideds,
+	besideNeed,
+	besideOf,
 	builds,
 	builtOf,
 	cacheOf,
@@ -93,6 +97,64 @@ export const anOpenIsJudgedAsItEnds = property.exhaust(threadeds, {
 			original: "\t\t\t\t\t\toverspentNow(work, bound),\n",
 			replacement: "\t\t\t\t\t\t\t\tEffect.succeedNone,\n",
 			why: "A need's open is judged on its judge's timer alone, first at its beginning plus its budget of wall time, as it was: an open that spends twice its budget on threads of its own, or on a main thread it holds, and ends before then opens; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\tconst ran = started + Math.max(gone, 0)\n",
+			replacement: "\t\tconst ran = started\n",
+			why: "A group is charged only the threads its opens started that are there as it is read: an open spending twice its budget on four threads of its own, which end before its judge reads it, opens; the property fails."
+		}
+	]
+})
+
+/**
+ * A group is charged its opens' own work alone (runner/opening.ts judgedGroup, cpu.ts forkCharged): the work of the
+ * open's fiber and of every fiber it forks, never the process's beside it, another fiber's on the main thread, resumed
+ * inline on the open's own stack, or a thread's that was there before the group began, however much of it falls in the
+ * open's window. So a need's open spending a fifth of its budget opens beside three budgets of the process's work, and
+ * one spending twice it fails, on its own fiber or on one it forks. Counted as the process's CPU less its observers' and
+ * its runtime's threads', the process's work beside an open was the open's: a fresh worker's open of
+ * @bjornpagen/testing/calls callCounting (budget 1 ms), which ran 0.04 ms, was read at 0.4 to 0.9 ms idle, the runner's
+ * plumbing around it and its runtime's threads' unticked CPU, and failed under the cache contention of load 300 to 550,
+ * with every property of its worker that counts calls (lane CALLCOUNT, 2026-12-10).
+ * Oracle: the specification.
+ */
+export const aGroupIsChargedItsOwnWorkAlone = property.exhaust(besideds, {
+	box: "a need's open spending a fifth of its budget or twice it, on its own fiber or on one it forks, beside nothing, three budgets of another fiber's work on the main thread, or three budgets of a thread's that was there before the group, each made while the open waits on it",
+	needs: {},
+	situations: [],
+	check: () => (besided) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const beside = yield* besideOf(besided.beside)
+				const cache = yield* cacheOf(RUNNER_STALL)
+				const opened = yield* Effect.result(cache.opened([besideNeed(besided, beside)]))
+				assert.equal(endingOf(opened), besided.spends === "under" ? "opened" : "over its budget")
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a group is charged its opens' own work, every fiber they fork among it, and none of the process's beside them"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\tconst usage = () => cpuPlus(ledger.spent, started())\n",
+			replacement: "\t\tconst usage = () => cpuPlus(ownUsage(), started())\n",
+			why: "A group is charged the process's CPU less its observers', as it was: three budgets of another fiber's work, or of a thread's there before the group, beside an open spending a fifth of its budget are the open's, and it fails; the property fails."
+		},
+		{
+			file: "packages/testing/src/cpu.ts",
+			original: "\t\t\t\t\tCharged,\n\t\t\t\t\tledger\n",
+			replacement: "\t\t\t\t\tCharged,\n\t\t\t\t\tundefined\n",
+			why: "An open's fiber is charged to no ledger, so its own work is none of its group's: an open spending twice its budget opens; the property fails."
+		},
+		{
+			file: "packages/testing/src/cpu.ts",
+			original: "\t\tpassTo(outer)\n",
+			replacement: "\t\tpassTo(undefined)\n",
+			why: "A slice run inline on another's stack gives the charge back to the process, not to the slice it ran inside: the open's go resumes the other fiber on the open's stack, and the open's own work after it in that slice is charged to no one, so an open spending twice its budget beside it opens; the property fails."
 		}
 	]
 })
@@ -201,12 +263,6 @@ export const aNeedsBudgetCoversNoServicesBuild = property.exhaust(finite(builds)
 	},
 	kept: [],
 	kills: [
-		{
-			file: "packages/testing/src/runner/case.ts",
-			original: "\t\t\t\treturn built.pipe(\n",
-			replacement: "\t\t\t\treturn Effect.andThen(judging, built).pipe(\n",
-			why: "A need's group is judged from before its worker's services build, as at grizzle 2ca87f79: the build's CPU is counted against the need's budget, and a need whose open spends nothing fails over its budget behind a build of twice it; the property fails."
-		},
 		{
 			file: "packages/testing/src/runner/opening.ts",
 			original:

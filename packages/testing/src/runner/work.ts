@@ -4,6 +4,7 @@ import {
 	cpuMinus,
 	cpuOf,
 	cpuPlus,
+	type Ledger,
 	noCpu,
 	observedRead,
 	observingCpu,
@@ -1126,15 +1127,123 @@ export const firstWindowOf = (work: TreeWork): Effect.Effect<StallWindow> =>
  * judge makes it as the open begins, before any of the open's work. Without /proc its own CPU counts alone. A watchdog reads no such work: it judges a held main thread by
  * that thread's own CPU (mainThreadWork).
  */
-export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork => {
-	const begun = (): Readonly<{ since: Option.Option<BootMillis>; began: Effort }> => ({
-		since: bootMillisAgo(now - wall),
-		began: effortOf(
-			{ cpu: cpuPlus(ownThen, reapedSince(mark)), queued: ownQueued(), runtime: ownRuntime() },
+export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork =>
+	legWork(processLeg(ownThen), wall, now, mark)
+
+/**
+ * The work of a group of opens charged to `ledger` (runner/opening.ts judgedGroup), begun now, at `wall` on the live
+ * clock, its reaped children those started from `mark` on: as ownWork reads this process's work, its own leg the CPU of
+ * every slice charged to `ledger` (cpu.ts forkCharged: the opens' fibers and every fiber they fork) and of the threads
+ * this process started since it began (chargedLeg), never the rest of the process's.
+ */
+export const chargedWork = (ledger: Ledger, wall: number, mark: number): TreeWork =>
+	legWork(chargedLeg(ledger), wall, wall, mark)
+
+/**
+ * How a work reads its judged process's own leg, given where the work began on the boot clock: its CPU both ways as the
+ * work began (`begun`) and now (`usage`), and what of it its runtime's threads ran (`runtime`, which effortOf takes out
+ * of it).
+ */
+type OwnLeg = (
+	since: Option.Option<BootMillis>
+) => Readonly<{ begun: Cpu; usage: () => Cpu; runtime: () => Cpu }>
+
+/**
+ * A process's own leg as its cases' guards read it, `ownThen` as the work began: every thread's CPU but its observers'
+ * (ownUsage), less its runtime's.
+ */
+const processLeg =
+	(ownThen: Cpu): OwnLeg =>
+	() => ({ begun: ownThen, usage: ownUsage, runtime: ownRuntime })
+
+/**
+ * A group of opens' own leg (chargedWork): the CPU charged to its ledger, exact to the slice (cpu.ts chargedTo), and all
+ * the threads this process started since the group began ran (threadsStartedSince); nothing of its runtime's threads,
+ * so none is taken out. What runs on the process's threads that were there as it began (its trace reader's, its
+ * runtime's compiles and collections, read only to a clock tick, TICK_MILLIS, ten times the least need's budget) and on
+ * its main thread outside the group's fibers (the runner's own plumbing around each open, every other fiber the process
+ * runs) is none of the group's: counted, as a process's CPU less its observers' and its runtime's, the runner's
+ * plumbing and the runtime's threads' unticked CPU were 0.3 to 0.9 ms of a fresh worker's open of
+ * @bjornpagen/testing/calls callCounting (budget 1 ms), whose own open ran 0.04 ms, and under the machine's cache
+ * contention at load 300 to 550 past its budget, failing every property of the worker that counts calls (lane
+ * CALLCOUNT, 2026-12-10).
+ */
+const chargedLeg =
+	(ledger: Ledger): OwnLeg =>
+	() => {
+		const started = threadsStartedSince(threadsNow())
+		const usage = () => cpuPlus(ledger.spent, started())
+		return { begun: usage(), usage, runtime: () => noCpu }
+	}
+
+/**
+ * All this process's threads but its main thread have run, in milliseconds, to the nanosecond (`others`: its CPU less
+ * its main thread's, process.cpuUsage and process.threadCpuUsage, each user and system time summed, which the kernel
+ * splits from one count of all it ran), and all each thread it has now has run, by its id (`threads`, schedAt). Observed.
+ */
+type ThreadsRan = Readonly<{ others: number; threads: ReadonlyMap<string, number> }>
+
+/** This process's ThreadsRan now. */
+const threadsNow = (): ThreadsRan =>
+	observedRead(() => {
+		const all = cpuOf(process.cpuUsage()).ran
+		const main = cpuOf(process.threadCpuUsage()).ran
+		return {
+			others: all - main,
+			threads: new Map(
+				Arr.getSomes(
+					Arr.map(entriesOf("/proc/self/task"), (thread) =>
+						Option.map(
+							schedAt(`/proc/self/task/${thread}/schedstat`),
+							({ ran }) => [thread, ran] as const
+						)
+					)
+				)
+			)
+		}
+	})
+
+/**
+ * A meter of all the threads this process started since `began` ran (cpu.ts Cpu, both ways: no reading states the
+ * user time of a thread gone, so a thread a group started is counted all it ran), but its runtime's (RUNTIME_THREAD),
+ * to the nanosecond: those it has, all each has run (schedAt), and those gone, what its threads but its main thread ran
+ * since beyond what the threads it has ran since (none, where the readings' order reads it short by a moment). A thread
+ * that was there at `began` and is gone by a reading counts what it ran since, as no reading tells a thread gone from
+ * another: so a group's open that starts threads is charged all they ran, however soon they end, and one beside which
+ * an older thread ends is charged that thread's end, never less than its own.
+ */
+const threadsStartedSince =
+	(began: ThreadsRan): (() => Cpu) =>
+	() => {
+		const now = threadsNow()
+		const runtime = new Set(ownRuntimeThreads())
+		const { gone, started } = Arr.reduce(
+			Arr.fromIterable(now.threads),
+			{ gone: now.others - began.others, started: 0 },
+			(total, [thread, ran]) => {
+				const before = began.threads.get(thread)
+				const isOther = thread !== String(process.pid)
+				return {
+					gone: total.gone - (isOther ? ran - (before ?? 0) : 0),
+					started:
+						total.started + (before === undefined && isOther && !runtime.has(thread) ? ran : 0)
+				}
+			}
+		)
+		const ran = started + Math.max(gone, 0)
+		return { work: ran, ran }
+	}
+
+/** A work (TreeWork) whose judged process's own leg `leg` reads, as ownWork states for this process's. */
+const legWork = (leg: OwnLeg, wall: number, now: number, mark: number): TreeWork => {
+	const since = observedRead(() => bootMillisAgo(now - wall))
+	const own = leg(since)
+	const began = observedRead(() =>
+		effortOf(
+			{ cpu: cpuPlus(own.begun, reapedSince(mark)), queued: ownQueued(), runtime: own.runtime() },
 			[]
 		)
-	})
-	const { since, began } = observedRead(begun)
+	)
 	const backends = keptBackends(since)
 	const helping = keptHelpers()
 	const descendants = (): ReadonlyArray<Proc> =>
@@ -1146,8 +1255,8 @@ export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): 
 	 * is in no reading of the work.
 	 */
 	const pointNow = (): Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }> => {
-		const cpu = cpuPlus(ownUsage(), reapedSince(mark))
-		return observedRead(() => ({ cpu, queued: ownQueued(), runtime: ownRuntime() }))
+		const cpu = cpuPlus(own.usage(), reapedSince(mark))
+		return observedRead(() => ({ cpu, queued: ownQueued(), runtime: own.runtime() }))
 	}
 	/** The work's effort with its own leg `main` (pointNow), the rest of it read now. */
 	const effortAt = (main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>): Effort =>

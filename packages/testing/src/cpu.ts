@@ -1,4 +1,4 @@
-import { Effect, type Fiber } from "effect"
+import { Context, Effect, type Fiber } from "effect"
 
 /**
  * CPU as the testing library reads it, in milliseconds, two ways: `work`, what a thread or process ran in user mode, its
@@ -64,80 +64,155 @@ export const threadUsageNow = (): Cpu => {
 }
 
 /**
- * The CPU (ms, both ways: Cpu) this process has spent observing its work (observedFrom): its guards' readings of /proc
- * and of the backends around it, and the helper it starts to read socket tables, none of them a case's or a need's. One ledger a process,
- * kept whether or not a watchdog runs in it, so a guard of work no watched case holds (a need's open, judged on a fresh
- * worker before its first case starts the watchdog) leaves its own readings out of that work as a case's guard does:
- * kept by the watchdog alone, a fresh worker's judge counted its readings as the open's, 1.8 ms at the median against
- * the 0.3 ms the open of @bjornpagen/testing/calls callCounting (budget 1 ms) spent, 30 of 32 such opens on fresh
- * caches at grizzle b24548b2 failing (lane S-RUNNER, 2026-12-09); kept in two, the backends' readings made inside a
- * guard's reading counted twice, and a work read past its own CPU (work.test.ts anEarlierChildIsNoneOfTheWork).
+ * A ledger of this thread's CPU (ms, both ways: Cpu) charged to one account: the process's observing (observingCpu), or
+ * a group of needs' opens (runner/opening.ts judgedGroup). What this thread runs is charged to one account at a time,
+ * or to none, the process's own (Charging): every slice of a fiber whose context names a ledger (Charged), and every
+ * synchronous read observed (observedRead), to that ledger, each read exactly (threadUsageNow) as the charge passes from
+ * one account to another, so whatever runs inside a charged stretch is charged once, to the innermost.
  */
-type Observing = { spent: Cpu }
+export type Ledger = { spent: Cpu }
+
+/**
+ * The account this thread is charging now, and its CPU when the charge last passed (threadUsageNow): one a thread, kept
+ * on the global object, so every copy of this module a process loads charges alike. None at first: the process's own.
+ */
+type Charging = { ledger: Ledger | undefined; since: Cpu }
 
 declare global {
-	var bjornpagenTestingObserving: Observing | undefined
+	var bjornpagenTestingObserving: Ledger | undefined
+	var bjornpagenTestingCharging: Charging | undefined
 }
 
-/** This process's ledger of observing (Observing), whatever guard made it. */
-const observingOf = (): Observing => {
+/** This process's ledger of observing: its guards' readings (observedRead) and its judges' fibers (forkObserved). */
+const observingOf = (): Ledger => {
 	globalThis.bjornpagenTestingObserving ??= { spent: noCpu }
 	return globalThis.bjornpagenTestingObserving
 }
 
-/** The CPU this process has spent observing its work (Observing). */
-export const observingCpu = (): Cpu => observingOf().spent
+/** This thread's Charging. */
+const chargingOf = (): Charging => {
+	globalThis.bjornpagenTestingCharging ??= { ledger: undefined, since: noCpu }
+	return globalThis.bjornpagenTestingCharging
+}
 
 /**
- * A span of observing begun now on this thread, and its end: all the CPU the thread spends from now to the end is
- * observing (Observing), whatever spans it holds inside it counted once, as the outer span's.
+ * `run`'s answer, all this thread runs in it charged to `ledger` (none: the process's own), and the charge given back to
+ * the account it was charging as `run` began, whatever `run` throws. Two exact readings where the charge passes, none
+ * where `ledger` is the account already charging, so a stretch charged inside one of its own account costs nothing.
  */
-const observedFrom = (): (() => void) => {
-	const ledger = observingOf()
-	const before = { spent: ledger.spent, thread: threadUsageNow() }
-	return () => {
-		ledger.spent = cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))
+const chargedTo = <A>(ledger: Ledger | undefined, run: () => A): A => {
+	const charging = chargingOf()
+	const outer = charging.ledger
+	if (ledger === outer) {
+		return run()
+	}
+	const passTo = (next: Ledger | undefined) => {
+		const now = threadUsageNow()
+		if (charging.ledger !== undefined) {
+			charging.ledger.spent = cpuPlus(charging.ledger.spent, cpuMinus(now, charging.since))
+		}
+		charging.ledger = next
+		charging.since = now
+	}
+	passTo(ledger)
+	try {
+		return run()
+	} finally {
+		passTo(outer)
 	}
 }
 
-/** `read`'s answer, all the CPU this thread spent in it observing (observedFrom). */
-export const observedRead = <A>(read: () => A): A => {
-	const end = observedFrom()
-	const answer = read()
-	end()
-	return answer
-}
+/**
+ * The CPU (ms, both ways: Cpu) this process has spent observing its work: its guards' readings of /proc and of the
+ * backends around it, the helper it starts to read socket tables, and its judges' fibers, none of them a case's or a
+ * need's. One ledger a process, kept whether or not a watchdog runs in it, so a guard of work no watched case holds (a
+ * need's open, judged on a fresh worker before its first case starts the watchdog) leaves its own readings out of that
+ * work as a case's guard does: kept by the watchdog alone, a fresh worker's judge counted its readings as the open's,
+ * 1.8 ms at the median against the 0.3 ms the open of @bjornpagen/testing/calls callCounting (budget 1 ms) spent, 30 of
+ * 32 such opens on fresh caches at grizzle b24548b2 failing (lane S-RUNNER, 2026-12-09); kept in two, the backends'
+ * readings made inside a guard's reading counted twice, and a work read past its own CPU (work.test.ts
+ * anEarlierChildIsNoneOfTheWork).
+ */
+export const observingCpu = (): Cpu => observingOf().spent
 
-/** What of a fiber runs it: one call a slice, from its resumption to its next suspension (Effect's FiberImpl.runLoop). */
-type Slices = { runLoop: (effect: unknown) => unknown }
-
-/** Whether `fiber` runs its slices as Slices states. */
-const slicedBy = (fiber: object): fiber is Slices =>
-	typeof Reflect.get(fiber, "runLoop") === "function"
+/** `read`'s answer, all the CPU this thread spent in it observing (Ledger), once however many reads it holds. */
+export const observedRead = <A>(read: () => A): A => chargedTo(observingOf(), read)
 
 /**
- * `effect` run on a fiber of its own, every slice of which is observing (observedFrom), however it is resumed: a timer's
- * callback, a callback's answer, or a Deferred another fiber completes, which resumes the waiter inline on that fiber's
- * stack (Effect's callback resumes call fiber.evaluate), so a guard that judges work beside it, run here, counts none
- * of its own running as that work's, by construction, where islands of observedRead left the plumbing between them on
- * the work: a fresh worker's judge of @bjornpagen/testing/calls callCounting's open (budget 1 ms), resumed inline as the
- * open began, read its work four times before the open ran, 0.3 to 0.6 ms of each reading outside its islands, and
- * counted 1.1 to 2.5 ms of CPU for an open of 0.1 to 0.4 ms (lane S-RUNNER4, 2026-12-09). Only the slices are: what
- * the fiber's end resumes, its joiners' running, stays theirs. The fiber's first slice ends as it begins, so every
- * slice of `effect` is one the fiber runs observed.
+ * The ledger the slices of a fiber are charged to (Ledger), read off its context, which every fiber it forks inherits:
+ * none, the process's own, unless the fiber was forked charged (forkCharged). Private, so no fiber's charge changes
+ * while it runs: a slice is charged as its fiber's context reads when it begins.
+ */
+const Charged = Context.Reference<Ledger | undefined>("@bjornpagen/testing/cpu/Charged", {
+	defaultValue: () => undefined
+})
+
+/** What of a fiber runs it: one call a slice, from its resumption to its next suspension (Effect's FiberImpl.runLoop). */
+type Slices = { runLoop: (effect: unknown) => unknown; context: Context.Context<never> }
+
+/** The mark of a fibers' prototype whose slices are charged (chargeSlicesOf), so no copy of this module charges twice. */
+const SLICES_CHARGED = Symbol.for("@bjornpagen/testing/cpu slices charged")
+
+/** Whether `prototype`, a fiber's, runs its slices as Slices states. */
+const slicedBy = (prototype: object | null): prototype is Slices =>
+	prototype !== null && typeof Reflect.get(prototype, "runLoop") === "function"
+
+/**
+ * Makes every slice of every fiber of `fiber`'s runtime charged to its fiber's ledger (Charged): its prototype's runLoop,
+ * once a process, wrapped in chargedTo. A slice of a fiber the process charges nothing to, every property's and the
+ * runner's own, reads its context's one reference and runs on; a slice of a charged fiber run inline inside another's,
+ * a waiter resumed on the stack of the fiber that completes what it waits for (Effect's callback resumes call
+ * fiber.evaluate) or a fiber forked to start at once, is charged to its own ledger and its caller's charge resumes after
+ * it, so each slice is charged to its own fiber's account, however it is resumed.
+ */
+const chargeSlicesOf = (fiber: object): Effect.Effect<void> => {
+	const prototype = Reflect.getPrototypeOf(fiber)
+	if (!slicedBy(prototype)) {
+		return Effect.die(new Error("Effect's fibers no longer run their slices by runLoop"))
+	}
+	if (Reflect.has(prototype, SLICES_CHARGED)) {
+		return Effect.void
+	}
+	const run = prototype.runLoop
+	prototype.runLoop = function (this: Slices, effect: unknown) {
+		return chargedTo(Context.get(this.context, Charged), () => run.call(this, effect))
+	}
+	Reflect.set(prototype, SLICES_CHARGED, true)
+	return Effect.void
+}
+
+/**
+ * `effect` run on a fiber of its own, forked now and started at once, every slice of which, and of every fiber it forks,
+ * is charged to `ledger` (Charged), however it is resumed; what its end resumes, its joiners' running, stays theirs.
+ */
+export const forkCharged = <A, E, R>(
+	ledger: Ledger,
+	effect: Effect.Effect<A, E, R>
+): Effect.Effect<Fiber.Fiber<A, E>, never, R> =>
+	Effect.withFiber((fiber) =>
+		fiber.pipe(
+			chargeSlicesOf,
+			Effect.andThen(
+				Effect.provideService(
+					Effect.forkDetach(effect, { startImmediately: true }),
+					Charged,
+					ledger
+				)
+			)
+		)
+	)
+
+/**
+ * `effect` run on a fiber every slice of which is observing (observingCpu), however it is resumed: a timer's callback,
+ * a callback's answer, or a Deferred another fiber completes, which resumes the waiter inline on that fiber's stack, so
+ * a guard that judges work beside it, run here, counts none of its own running as that work's, by construction, where
+ * islands of observedRead left the plumbing between them on the work: a fresh worker's judge of
+ * @bjornpagen/testing/calls callCounting's open (budget 1 ms), resumed inline as the open began, read its work four
+ * times before the open ran, 0.3 to 0.6 ms of each reading outside its islands, and counted 1.1 to 2.5 ms of CPU for an
+ * open of 0.1 to 0.4 ms (lane S-RUNNER4, 2026-12-09).
  */
 export const forkObserved = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<Fiber.Fiber<A, E>> =>
-	Effect.forkDetach(
-		Effect.withFiber((fiber) => {
-			if (!slicedBy(fiber)) {
-				return Effect.die(new Error("Effect's fibers no longer run their slices by runLoop"))
-			}
-			const run = fiber.runLoop
-			fiber.runLoop = (next) => observedRead(() => run.call(fiber, next))
-			return Effect.andThen(Effect.yieldNow, effect)
-		}),
-		{ startImmediately: true }
-	)
+	forkCharged(observingOf(), effect)
 
 /** This thread's work so far (threadUsageNow's `work`): what a budget of the thread's counts. */
 export const threadCpuNow = (): number => threadUsageNow().work

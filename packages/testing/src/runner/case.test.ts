@@ -560,8 +560,8 @@ export const releasedNeedsClose = property.exhaust(
 			{
 				file: "packages/testing/src/runner/case.ts",
 				original:
-					"\t\t\t\t\t\t\t\t\t\t\tScope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(",
-				replacement: "\t\t\t\t\t\t\t\t\t\t\tEffect.void.pipe(",
+					"\t\t\t\t\t\t\t\t\tScope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(",
+				replacement: "\t\t\t\t\t\t\t\t\tEffect.void.pipe(",
 				why: "An open's scope is no part of its entry's hold, so a release ends nothing an open that opened acquired (the side table of scopes the hold replaced, neon tc-runner2.1 #1, lost its entry the same way); this property fails."
 			}
 		]
@@ -591,15 +591,9 @@ export const anOpenEndedEarlyHoldsNothing = property.exhaust(finite(openEnds), {
 		},
 		{
 			file: "packages/testing/src/runner/case.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\t(cause) => Scope.close(scope, Exit.failCause(cause))",
-			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\t() => Effect.void",
-			why: "An open that fails keeps what it acquired before it failed until a release, and forever when no property retires to release it (neon tc-runner2.1 #1); this property fails."
-		},
-		{
-			file: "packages/testing/src/runner/case.ts",
-			original: "onSome: (scope) => Scope.close(scope, Exit.failCause(cause))",
-			replacement: "onSome: () => Effect.void",
-			why: "An open its judge fails as it ends, over its budget, keeps what it acquired until a release, and forever when no property retires to release it: it fails once its open has returned, past the close its open's own failure makes; this property fails."
+			original: "\t\t\t\t\t\t\t\t\t\t\t\t(cause) => Scope.close(scope, Exit.failCause(cause))",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t() => Effect.void",
+			why: "An open that fails, or that its judge fails as it ends over its budget, keeps what it acquired before it failed until a release, and forever when no property retires to release it (neon tc-runner2.1 #1); this property fails."
 		}
 	]
 })

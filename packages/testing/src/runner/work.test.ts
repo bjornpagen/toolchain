@@ -173,9 +173,9 @@ export const anEarlierChildIsNoneOfTheWork = property.exhaust(finite(lateStarts)
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\tsince: bootMillisAgo(now - wall),\n",
+			original: "\tconst since = observedRead(() => bootMillisAgo(now - wall))\n",
 			replacement:
-				'\t\tsince: Option.map(statAt("/proc/self/stat"), (stat) => BootMillis.make(stat.started + (wall - performance.timeOrigin))),\n',
+				'\tconst since = observedRead(() => Option.map(statAt("/proc/self/stat"), (stat) => BootMillis.make(stat.started + (wall - performance.timeOrigin))))\n',
 			why: "The work's beginning placed on the boot clock through the process's time origin lands as early as its Node began late, so a child started before the work counts all of its CPU as the work's; the property fails."
 		}
 	]
@@ -848,9 +848,9 @@ export const aGuardsReadingsAreNoneOfItsWorkWhereNoWatchdogRuns = property.exhau
 			{
 				file: "packages/testing/src/cpu.ts",
 				original:
-					"\t\tledger.spent = cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))\n",
+					"export const observedRead = <A>(read: () => A): A => chargedTo(observingOf(), read)\n",
 				replacement:
-					"\t\tledger.spent = globalThis.bjornpagenTestingWatchdog === undefined ? ledger.spent : cpuPlus(before.spent, cpuMinus(threadUsageNow(), before.thread))\n",
+					"export const observedRead = <A>(read: () => A): A =>\n\tglobalThis.bjornpagenTestingWatchdog === undefined ? read() : chargedTo(observingOf(), read)\n",
 				why: "A guard's readings are left out of its work only where a watchdog runs, as they were; the property fails on both."
 			},
 			{
@@ -861,8 +861,8 @@ export const aGuardsReadingsAreNoneOfItsWorkWhereNoWatchdogRuns = property.exhau
 			},
 			{
 				file: "packages/testing/src/runner/work.ts",
-				original: "\tconst { since, began } = observedRead(begun)\n",
-				replacement: "\tconst { since, began } = begun()\n",
+				original: "\tconst began = observedRead(() =>\n\t\teffortOf(\n",
+				replacement: "\tconst began = ((read: () => Effort) => read())(() =>\n\t\teffortOf(\n",
 				why: "A work's making reads /proc as the work's own, as it did; the property fails on the beginnings."
 			},
 			{
@@ -904,8 +904,8 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: "\t\tconst cpu = cpuPlus(ownUsage(), reapedSince(mark))\n",
-			replacement: "\t\tconst cpu = cpuPlus(ownUsage(), reapedSince(0))\n",
+			original: "\t\tconst cpu = cpuPlus(own.usage(), reapedSince(mark))\n",
+			replacement: "\t\tconst cpu = cpuPlus(own.usage(), reapedSince(0))\n",
 			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
 		},
 		{

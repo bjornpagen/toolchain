@@ -1,6 +1,7 @@
 /**
- * What this process counts as observing its work (cpu.ts Observing): every slice of a fiber run observed (forkObserved),
- * however it is resumed, and none of what its end resumes. Oracles are stated per property.
+ * What this process counts as observing its work (cpu.ts Ledger, observingCpu): every slice of a fiber run observed
+ * (forkObserved), however it is resumed, and none of what its end resumes, each slice charged to its own fiber's ledger
+ * (cpu.ts forkCharged), however it is resumed. Oracles are stated per property.
  */
 import { Effect } from "effect"
 import { assert } from "#assert.ts"
@@ -30,23 +31,15 @@ export const aFiberRunObservedIsObservingInEverySlice = property.exhaust(finite(
 	kills: [
 		{
 			file: "packages/testing/src/cpu.ts",
-			original: "\t\t\tfiber.runLoop = (next) => observedRead(() => run.call(fiber, next))\n",
-			replacement: "\t\t\tfiber.runLoop = run\n",
-			why: "A fiber run observed runs its slices unobserved, as a judge's did, so its slice is none of the ledger's; the property fails on every resumption."
+			original: "\tforkCharged(observingOf(), effect)\n",
+			replacement: "\tEffect.forkDetach(effect, { startImmediately: true })\n",
+			why: "A fiber run observed is charged to no ledger, so its slices run unobserved, as a judge's did; the property fails on every resumption."
 		},
 		{
 			file: "packages/testing/src/cpu.ts",
-			original: "\t\t\treturn Effect.andThen(Effect.yieldNow, effect)\n",
-			replacement: "\t\t\treturn effect\n",
-			why: "A fiber run observed runs on in the slice it was forked in, before its slices are observed, so one that goes on at once spends its slice unobserved; the property fails on it."
-		},
-		{
-			file: "packages/testing/src/cpu.ts",
-			original:
-				"\t\t\tconst run = fiber.runLoop\n\t\t\tfiber.runLoop = (next) => observedRead(() => run.call(fiber, next))\n",
-			replacement:
-				'\t\t\tconst run = Reflect.get(fiber, "evaluate")\n\t\t\tReflect.set(fiber, "evaluate", (next: unknown) => observedRead(() => Reflect.apply(run, fiber, [next])))\n',
-			why: "A fiber run observed observes each resumption whole, its end's among them, so the joiner its end resumes inline runs observed; the property fails on every resumption."
+			original: "\tif (ledger === outer) {\n\t\treturn run()\n\t}\n",
+			replacement: "\tif (ledger !== undefined) {\n\t\treturn run()\n\t}\n",
+			why: "A charged stretch never passes the charge to its ledger, so a fiber run observed charges the observing ledger nothing; the property fails on every resumption."
 		}
 	]
 })

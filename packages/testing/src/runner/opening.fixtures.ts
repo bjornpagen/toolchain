@@ -11,6 +11,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import { boolean, element, finite, type Gen, int } from "#gen.ts"
 import { liveSleep, waitingOn } from "#live.ts"
 import type { Need } from "#property.ts"
@@ -141,7 +142,8 @@ try {
 /**
  * `millis` of CPU spent on this process's main thread, which it holds until they are spent, or on `threads` worker
  * threads, an even share each, started with no arguments of the process's and the main thread held in Atomics.wait
- * until every one has spent its share.
+ * until every one has spent its share and is gone from the process's tasks (a worker thread's task is named
+ * WorkerThread), so its group's judge reads none of them there (runner/work.ts threadsStartedSince's threads gone).
  */
 const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
 	Effect.asVoid(
@@ -155,6 +157,12 @@ const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
 				return spins
 			}
 			const { Worker } = process.getBuiltinModule("node:worker_threads")
+			const fs = process.getBuiltinModule("node:fs")
+			const tasks = () =>
+				Arr.filter(fs.readdirSync("/proc/self/task"), (task) =>
+					Str.startsWith("WorkerThread")(fs.readFileSync(`/proc/self/task/${task}/comm`, "utf8"))
+				).length
+			const before = tasks()
 			const done = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
 			const started = Array.from(
 				{ length: threads },
@@ -167,6 +175,9 @@ const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
 			)
 			for (let seen = Atomics.load(done, 0); seen < threads; seen = Atomics.load(done, 0)) {
 				Atomics.wait(done, 0, seen)
+			}
+			while (tasks() > before) {
+				Atomics.wait(done, 0, threads, 1)
 			}
 			return started.length
 		})
@@ -476,3 +487,145 @@ export const endingOf = (opened: Result.Result<void, NeedFailed>): string =>
 
 /** The runner's stall window, which a group of spending needs never comes near. */
 export const RUNNER_STALL = needStallMillis
+
+/**
+ * Work of the process's beside a group's open, made while the open waits for it: none; another fiber's, on the main
+ * thread, which the open's go resumes inline on the open's own stack; or a thread's, one the process started before the
+ * group began, which the open's go wakes.
+ */
+const BESIDES = [
+	"nothing",
+	"another fiber's work on the main thread",
+	"a thread's work, the thread there before the group"
+] as const
+
+type Beside = (typeof BESIDES)[number]
+
+/** Where a beside need's open spends its own work: on its own fiber, or on a fiber it forks and joins. */
+const ONS = ["its own fiber", "a fiber it forks"] as const
+
+type On = (typeof ONS)[number]
+
+/** A need whose open spends its own work beside the process's work (Beside), under its budget or over it, on `on`. */
+type Besided = Readonly<{ beside: Beside; spends: Spends; on: On }>
+
+/** Every Besided: the process's work beside it, under or over its budget, on its own fiber or one it forks. */
+export const besideds = finite((source): Besided => ({
+	beside: source.draw(element(BESIDES)),
+	spends: source.draw(element(SPENDS)),
+	on: source.draw(element(ONS))
+}))
+
+/** The budget (ms of CPU) a beside need states. */
+const BESIDE_BUDGET = 100
+
+/** The work (ms of CPU) the process does beside a beside need's open: three of its budgets. */
+const BESIDE_MILLIS = 3 * BESIDE_BUDGET
+
+/** What a beside need's open spends of its own (ms of CPU): a fifth of its budget, or twice it. */
+const besideSpentOf = (besided: Besided): number =>
+	(besided.spends === "under" ? 0.2 : 2) * BESIDE_BUDGET
+
+/** Spends `millis` of this thread's CPU, on it, now. */
+const threadSpent = (millis: number): void => {
+	const until = threadCpuNow() + millis
+	let now = threadCpuNow()
+	while (now < until) {
+		now = threadCpuNow()
+	}
+}
+
+/**
+ * The program of the thread there before the group: it waits until the signal's first cell is 1, spends `micros` of its
+ * own CPU, then sets the second cell and wakes whoever waits on it, and lives on until the third cell is set, so it is
+ * there as the group's judge reads it (a thread gone is read by no reading of its own, runner/work.ts
+ * threadsStartedSince). Written without types, since the thread evaluates its text.
+ */
+const BESIDE_THREAD_PROGRAM = `const { workerData } = require("node:worker_threads")
+const signal = new Int32Array(workerData.signal)
+Atomics.wait(signal, 0, 0)
+while (process.threadCpuUsage().user < workerData.micros) {
+	for (let at = 0; at < 100000; at += 1) {}
+}
+Atomics.store(signal, 1, 1)
+Atomics.notify(signal, 1)
+Atomics.wait(signal, 2, 0)`
+
+/**
+ * The process's work beside a group's open (Beside), made now, before the group begins: the effect the open runs to set
+ * it going and wait until it is done. Another fiber's waits on the open's go and spends BESIDE_MILLIS on the main
+ * thread; a thread's, started now and ended with the scope, waits on the go's signal and spends them on its own.
+ */
+export const besideOf = (
+	beside: Beside
+): Effect.Effect<Effect.Effect<void>, never, Scope.Scope> => {
+	switch (beside) {
+		case "nothing":
+			return Effect.succeed(Effect.void)
+		case "another fiber's work on the main thread":
+			return Effect.all([Deferred.make<void>(), Deferred.make<void>()]).pipe(
+				Effect.tap(([go, done]) =>
+					Deferred.await(go).pipe(
+						Effect.andThen(Effect.sync(() => threadSpent(BESIDE_MILLIS))),
+						Effect.andThen(Deferred.succeed(done, undefined)),
+						Effect.forkScoped
+					)
+				),
+				Effect.map(([go, done]) =>
+					go.pipe(Deferred.succeed<void>(undefined), Effect.andThen(Deferred.await(done)))
+				)
+			)
+		case "a thread's work, the thread there before the group": {
+			const signal = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT))
+			const { Worker } = process.getBuiltinModule("node:worker_threads")
+			const finished = Effect.callback<void>((resume) => {
+				const waited = Atomics.waitAsync(signal, 1, 0)
+				if (waited.async) {
+					void waited.value.then(() => resume(Effect.void))
+				} else {
+					resume(Effect.void)
+				}
+			})
+			return Effect.acquireRelease(
+				Effect.sync(
+					() =>
+						new Worker(BESIDE_THREAD_PROGRAM, {
+							eval: true,
+							execArgv: [],
+							workerData: { signal: signal.buffer, micros: BESIDE_MILLIS * 1000 }
+						})
+				),
+				(thread) =>
+					Effect.promise(() => {
+						Atomics.store(signal, 2, 1)
+						Atomics.notify(signal, 2)
+						return thread.terminate()
+					})
+			).pipe(
+				Effect.as(
+					Effect.sync(() => {
+						Atomics.store(signal, 0, 1)
+						Atomics.notify(signal, 0)
+					}).pipe(Effect.andThen(finished))
+				)
+			)
+		}
+	}
+}
+
+/**
+ * A need whose open sets the process's work beside it going (`beside`, besideOf's) and waits until it is done, then
+ * spends its own work (besideSpentOf) on `besided.on`: its own fiber, or a fiber it forks and joins.
+ */
+export const besideNeed = (besided: Besided, beside: Effect.Effect<void>): Need<void> => {
+	const own = Effect.sync(() => threadSpent(besideSpentOf(besided)))
+	return {
+		key: `opening.fixtures.ts beside ${besided.beside}, ${besided.spends} on ${besided.on}`,
+		budget: BESIDE_BUDGET,
+		runNeeds: [],
+		open: Effect.andThen(
+			beside,
+			besided.on === "its own fiber" ? own : own.pipe(Effect.forkChild, Effect.flatMap(Fiber.join))
+		).pipe(Effect.as(Effect.void))
+	}
+}

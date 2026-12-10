@@ -194,75 +194,63 @@ export const needCacheOf = (
 		/**
 		 * A need's open, judged as a member of its group once the services it opens in are built, in a scope of its own
 		 * under the process's: its entry's hold closes it, and it closes at once when the open fails or is stopped, or when
-		 * its judge fails it once it has opened (its group's CPU read as it ends, runner/opening.ts judgedGroup), so what a
-		 * failed open acquired waits for no release.
+		 * its judge fails it as it ends (its group's CPU read then, runner/opening.ts judgedGroup), so what a failed open
+		 * acquired waits for no release. The judge holds the open alone (Judged within), so the scope's making and its
+		 * slot's filling are the runner's, none of the group's work, and a judge's failure as the open ends is the open's
+		 * own, closing its scope where the open's own failure does.
 		 */
 		const openOf = <A>(
 			need: Need<A>,
 			entry: NeedEntry<A>,
 			judging: Effect.Effect<Judged>
 		): Effect.Effect<Taker<A>, NeedFailed> =>
-			Effect.suspend(() => {
-				let opened: Option.Option<Scope.Closeable> = Option.none()
-				return built.pipe(
-					Effect.mapError((failed) =>
-						NeedFailed.make({
-							need: need.key,
-							message: `its worker's services did not build: ${failed.message}`
-						})
-					),
-					Effect.flatMap((context) =>
-						Effect.flatMap(judging, (judged) =>
-							judged.within(
-								need.key,
-								Effect.uninterruptibleMask((restore) =>
-									context.pipe(
-										Context.get(Scope.Scope),
-										Scope.fork,
-										Effect.flatMap((scope) =>
-											Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(
-												Effect.andThen(
-													Effect.onError(
-														restore(
-															Effect.provideContext(
-																need.open,
-																Context.add(context, Scope.Scope, scope)
-															)
-														),
-														(cause) => Scope.close(scope, Exit.failCause(cause))
+			built.pipe(
+				Effect.mapError((failed) =>
+					NeedFailed.make({
+						need: need.key,
+						message: `its worker's services did not build: ${failed.message}`
+					})
+				),
+				Effect.flatMap((context) =>
+					Effect.flatMap(judging, (judged) =>
+						Effect.uninterruptibleMask((restore) =>
+							context.pipe(
+								Context.get(Scope.Scope),
+								Scope.fork,
+								Effect.flatMap((scope) =>
+									Scope.addFinalizer(entry.held, Scope.close(scope, Exit.void)).pipe(
+										Effect.andThen(
+											Effect.onError(
+												restore(
+													judged.within(
+														need.key,
+														Effect.provideContext(
+															need.open,
+															Context.add(context, Scope.Scope, scope)
+														)
 													)
 												),
-												Effect.tap(() =>
-													Effect.sync(() => {
-														opened = Option.some(scope)
-													})
-												)
+												(cause) => Scope.close(scope, Exit.failCause(cause))
 											)
 										)
 									)
 								)
 							)
 						)
-					),
-					Effect.onError((cause) =>
-						Option.match(opened, {
-							onNone: () => Effect.void,
-							onSome: (scope) => Scope.close(scope, Exit.failCause(cause))
-						})
-					),
-					Effect.catchCauseIf(
-						(cause) => !Cause.hasInterruptsOnly(cause),
-						(cause) =>
-							cause.pipe(
-								Cause.findErrorOption,
-								Option.getOrElse(() =>
-									NeedFailed.make({ need: need.key, message: failureText(cause) })
-								),
-								Effect.fail
-							)
 					)
+				),
+				Effect.catchCauseIf(
+					(cause) => !Cause.hasInterruptsOnly(cause),
+					(cause) =>
+						cause.pipe(
+							Cause.findErrorOption,
+							Option.getOrElse(() =>
+								NeedFailed.make({ need: need.key, message: failureText(cause) })
+							),
+							Effect.fail
+						)
 				)
-			})
+			)
 		/** The entry `need` is kept in here, and the open it is owed when this ask makes the entry. */
 		const askOf = <A>(
 			need: Need<A>
