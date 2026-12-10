@@ -19,7 +19,7 @@ import { finite } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { shareOf } from "#mutate/schedule.ts"
 import { property } from "#property.ts"
-import { placesShared } from "#runner/pool.ts"
+import { lanesOf } from "#runner/pool.ts"
 import {
 	affinityOf,
 	cpusOf,
@@ -274,15 +274,18 @@ export const everyWidthIsOneAtLeast = property.explore(
 						if (counts.weights.length > workers) {
 							c.note("more kinds of workers than workers")
 						}
-						const places = placesShared(workers, counts.weights)
+						const lanes = lanesOf(workers, counts.weights, (weight) => weight)
 						const widths = [
 							["the allowance", allowance],
 							["its test workers", workers],
 							["a run's workers", runWorkers(counts.properties)],
 							["a task's threads", threadsPerTask(allowance, widthOf(counts.tasks))],
 							["a trial's share", shareOf(workers, counts.trials)],
-							...Arr.map(places, (one, kind) => [`kind ${kind}'s places`, one.at.length] as const),
-							...Arr.map(places, (one, kind) => [`kind ${kind}'s width`, one.of] as const)
+							...Arr.map(
+								lanes,
+								(one, lane) => [`lane ${lane}'s places`, one.places.at.length] as const
+							),
+							...Arr.map(lanes, (one, lane) => [`lane ${lane}'s width`, one.places.of] as const)
 						] as const
 						assert.deepEqual(
 							Arr.filter(widths, ([, width]) => !(Number.isInteger(width) && width >= 1)),

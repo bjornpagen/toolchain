@@ -205,8 +205,6 @@ type Scheduler<U extends Scheduled> = Readonly<{
 	) => void
 	/** Worker `worker` was replaced by a fresh process: it holds nothing and has readied nothing. */
 	forget: (worker: number) => void
-	/** How many modules each worker holds, by index. */
-	held: () => ReadonlyArray<number>
 }>
 
 /** A running sum: how many, and their milliseconds. */
@@ -857,8 +855,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			importedOn[worker] = new Set()
 			openedOn[worker] = new Set()
 			warmOn[worker] = new Set()
-		},
-		held: () => Arr.map(holds, (modules) => modules.size)
+		}
 	}
 }
 

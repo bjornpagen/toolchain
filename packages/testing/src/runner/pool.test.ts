@@ -12,6 +12,7 @@ import { assert } from "#assert.ts"
 import { countWithin } from "#enumerate.ts"
 import { array, boolean, element, finite, int } from "#gen.ts"
 import { waitingOn } from "#live.ts"
+import { assertThat, setOf } from "#matcher.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
@@ -88,7 +89,7 @@ import {
 	startlessRoot,
 	unreadyRoot
 } from "#runner/pool.fixtures.ts"
-import { placesOf, placesShared, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
+import { lanesOf, placesOf, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 import { unwritten } from "#runner/protocol.ts"
 import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { Seed } from "#runner/seed.ts"
@@ -1374,7 +1375,7 @@ export const kindsShareTheWidth = property.explore(
 	(source): Shared => ({
 		width: source.draw(int(1, 96)),
 		weights: Arr.prepend(
-			source.draw(array(int(1, 500), { min: 0, max: 3 })),
+			source.draw(array(int(1, 500), { min: 0, max: 23 })),
 			source.draw(int(1, 500))
 		)
 	}),
@@ -1399,58 +1400,92 @@ export const kindsShareTheWidth = property.explore(
 							? "kinds as many as the width"
 							: "kinds more than the width"
 				)
-				const places = placesShared(widthOf(shared.width), shared.weights)
-				const taken = Arr.flatMap(places, ({ at }) => at)
+				const lanes = lanesOf(
+					widthOf(shared.width),
+					Arr.map(shared.weights, (weight, kind) => ({ kind, weight })),
+					({ weight }) => weight
+				)
+				const taken = Arr.flatMap(lanes, ({ places }) => places.at)
+				const loads = Arr.map(lanes, ({ kinds: inTurn }) =>
+					Num.sumAll(Arr.map(inTurn, ({ weight }) => weight))
+				)
 				const total = Num.sumAll(shared.weights)
-				const extra = shared.width - kinds
+				const extra = shared.width - lanes.length
+				const heaviest = Arr.max(shared.weights, Num.Order)
+				const lightest = Arr.min(loads, Num.Order)
+				assertThat(
+					Arr.flatMap(lanes, ({ kinds: inTurn }) => Arr.map(inTurn, ({ kind }) => kind)),
+					setOf(Arr.map(shared.weights, (_, kind) => kind))
+				)
 				assert.deepEqual(
 					{
-						kinds: places.length,
-						of: Arr.every(places, (one) => one.of === shared.width),
+						lanes: lanes.length,
+						inOrder: Arr.every(lanes, ({ kinds: inTurn }) =>
+							Arr.every(
+								inTurn,
+								({ kind }, at) => at === 0 || Arr.getUnsafe(inTurn, at - 1).kind < kind
+							)
+						),
+						of: Arr.every(lanes, ({ places }) => places.of === shared.width),
 						within: Arr.every(taken, (place) => place >= 0 && place < shared.width),
-						distinct: kinds > shared.width || new Set(taken).size === taken.length,
-						held: kinds > shared.width ? kinds : taken.length,
-						shares:
-							kinds > shared.width
-								? Arr.map(places, ({ at }) => at.length === 1)
-								: Arr.map(places, ({ at }, kind) => {
-										const quota = (Arr.getUnsafe(shared.weights, kind) * extra) / total
-										return at.length - 1 === Math.floor(quota) || at.length - 1 === Math.ceil(quota)
-									})
+						distinct: new Set(taken).size === taken.length,
+						heldAtOnce: taken.length,
+						balanced: Arr.every(loads, (load) => load - lightest <= heaviest),
+						shares: Arr.map(lanes, ({ places }, lane) => {
+							const quota = (Arr.getUnsafe(loads, lane) * extra) / total
+							return (
+								places.at.length - 1 === Math.floor(quota) ||
+								places.at.length - 1 === Math.ceil(quota)
+							)
+						})
 					},
 					{
-						kinds,
+						lanes: Math.min(kinds, shared.width),
+						inOrder: true,
 						of: true,
 						within: true,
 						distinct: true,
-						held: kinds > shared.width ? kinds : shared.width,
-						shares: Arr.map(places, () => true)
+						heldAtOnce: shared.width,
+						balanced: true,
+						shares: Arr.map(lanes, () => true)
 					}
 				)
 			}),
 		oracle: {
 			kind: "specification",
-			name: "the kinds hold the width between them, at distinct places, at least one each, the rest in proportion to their weights within one place; a machine narrower than its kinds gives each one place"
+			name: "a run holds exactly its width of workers at once however many kinds it has: as many lanes as the fewer of the kinds and the width, every kind in one lane in the run's order, the lanes' weights within the heaviest kind of each other, their places distinct, at least one each, the rest in proportion to their weights within one place"
 		},
 		kept: [],
 		kills: [
 			{
 				file: "packages/testing/src/runner/pool.ts",
-				original: "\t\tconst start = Arr.getUnsafe(starts, kind)",
-				replacement: "\t\tconst start = 0 * Arr.getUnsafe(starts, kind)",
-				why: "Every kind's workers start at the first place, so two kinds' workers take one place (one lease on grizzle's cluster family), as each kind's pool of the whole width did before."
+				original: "		const start = Arr.getUnsafe(starts, lane)",
+				replacement: "		const start = 0 * Arr.getUnsafe(starts, lane)",
+				why: "Every lane's workers start at the first place, so two kinds' workers take one place (one lease on grizzle's cluster family), as each kind's pool of the whole width did before."
 			},
 			{
 				file: "packages/testing/src/runner/pool.ts",
-				original: "1 + floor + (bonus.has(kind) ? 1 : 0)",
+				original: "1 + floor + (bonus.has(lane) ? 1 : 0)",
 				replacement: "1 + floor",
-				why: "The width's remainder after the floors goes to no kind, so the run holds fewer workers than the machine has."
+				why: "The width's remainder after the floors goes to no lane, so the run holds fewer workers than its width."
 			},
 			{
 				file: "packages/testing/src/runner/pool.ts",
-				original: "Num.divide(weight * extra, total)",
-				replacement: "Num.divide(extra, kinds)",
-				why: "The width is split evenly whatever the kinds' weights, so a kind of one property holds as many workers as a kind of a thousand."
+				original: "Num.divide(load * extra, total)",
+				replacement: "Num.divide(extra, filling.length)",
+				why: "The width is split evenly whatever the lanes' weights, so a kind of one property holds as many workers as a kind of a thousand."
+			},
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original: "	const opened = Math.min(kinds.length, width) - 1",
+				replacement: "	const opened = kinds.length - 1",
+				why: "Every kind opens a lane of its own whatever the width, so a run of ten kinds at a width of two holds ten workers at once, as each kind's pool did before (grizzle's runs at 6.25%: 5 to 8 cores on 10 workers)."
+			},
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original: "lane.load < least.load ? lane : least",
+				replacement: "least",
+				why: "Every kind past the openers goes into the first lane, so one lane runs most of the run's kinds in turn while the others idle."
 			}
 		]
 	}

@@ -40,10 +40,10 @@ import {
 	type Observed,
 	type PoolFailed,
 	type PoolSpec,
+	lanesOf,
+	type Places,
 	placesOf,
-	placesShared,
-	poolOf,
-	type WorkerRun
+	poolOf
 } from "#runner/pool.ts"
 import { type Reach, type Verdict, verdictPassed } from "#runner/protocol.ts"
 import { bestSoFarLineOf, failureLines, lineOf } from "#runner/report.ts"
@@ -78,14 +78,14 @@ type PropertyRun = Readonly<{
 }>
 
 /**
- * A whole run: each property's run in discovery order, the run's wall time, each worker's place's run, every pool's
- * (runner/pool.ts WorkerRun: the cases finished there, the test modules the worker there holds), and what the run cost
+ * A whole run: each property's run in discovery order, the run's wall time, the workers it held at once (its width, the
+ * places its lanes share, runner/pool.ts lanesOf; none for a run of no search), and what the run cost
  * in CPU, the parent's and each worker process's (runner/usage.ts).
  */
 export type RunOutcome = Readonly<{
 	properties: ReadonlyArray<PropertyRun>
 	millis: number
-	workers: ReadonlyArray<WorkerRun>
+	width: number
 	usage: RunUsage
 }>
 
@@ -93,7 +93,7 @@ export type RunOutcome = Readonly<{
 export const emptyOutcome: RunOutcome = {
 	properties: [],
 	millis: 0,
-	workers: [],
+	width: 0,
 	usage: { parent: 0, runNeeds: 0, pooled: 0, properties: [], workers: [], children: "stated" }
 }
 
@@ -478,11 +478,13 @@ export const collectedAround =
  * the token judged alone in a fresh process first, runner/alone.ts searchedAlone), with its timeline (runner/usage.ts
  * Timeline), so a run's first failure shows when it lands, never only once the run ends:
  * loads the package's runner config and the test modules the request names, opens once, here, the run needs their
- * needs read (runner/runs.ts), forks the pool (a worker for every two
- * cores, and never more workers than the run has properties, runWorkers, so a run opens no connection it has no work
- * for, under this process's flags, the hardened flags and the config's conditions among them), and gives each
- * property's verdict. The pool is closed before it returns, every worker ended and what its needs held released (a
- * a template's clone, an owner's session), so nothing the caller runs next runs beside idle workers that still hold them.
+ * needs read (runner/runs.ts), forks a pool for each kind of workers, under this process's flags, the hardened flags and
+ * the config's conditions among them, the kinds in lanes sharing the run's width (runner/pool.ts lanesOf: a worker for
+ * every two cores, and never more workers than the run has properties, runWorkers, so a run opens no connection it has
+ * no work for, held at once whatever its kinds), and gives each property's verdict. Each pool is closed before the
+ * kind after it in its lane forks its own and before the run returns, every worker ended and what its needs held
+ * released (a template's clone, an owner's session), so nothing the caller runs next runs beside idle workers that
+ * still hold them.
  */
 export const runPackage = (
 	request: RunRequest
@@ -512,85 +514,100 @@ export const runPackage = (
 					return { index, found, seed, stack, workers: workersOf(stack, found, conduct) }
 				})
 			)
-			const shared = placesShared(
-				runWorkers(rans.length),
-				Arr.map(kinds, ({ runs }) => runs.length)
-			)
+			const width = runWorkers(rans.length)
+			const lanes = lanesOf(width, kinds, ({ runs }) => runs.length)
 			const pooling = yield* Effect.sync(() => process.cpuUsage())
 			/** A kind of workers' pool spec but its places: its pool's in the run, and each that judges a token alone. */
 			const specOf = ([stack, coverage]: Workers): Omit<PoolSpec, "places"> =>
 				poolSpecOf(request.root, config, values, stack, coverage)
-			const pools = yield* Effect.forEach(
-				Arr.zip(kinds, shared),
-				([{ workers, runs }, places]) => {
-					const spec = specOf(workers)
-					return Effect.map(poolOf({ ...spec, places }), (pool) => ({ runs, spec, pool }))
-				},
+			/**
+			 * A kind's runs on a pool of its own at `places`, every search at once, the pool closed (each worker ended) before
+			 * it answers, so the kind after it in its lane forks its workers at places no worker holds.
+			 */
+			const kindRun = ({ workers, runs }: Kind, places: Places) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const spec = specOf(workers)
+						const pool = yield* poolOf({ ...spec, places })
+						const ran = yield* Effect.forEach(
+							runs,
+							({ index, found, seed, stack }) =>
+								Effect.map(
+									Effect.gen(function* () {
+										const label = labelOf(found.id, stack)
+										const [verdict, reruns] = yield* searchedAlone(
+											found.property,
+											{
+												id: label,
+												seed,
+												limits: runnerLimits,
+												evaluator: pool.evaluator,
+												reach: request.reach
+											},
+											spec,
+											pool.retire(label)
+										)
+										const timeline = yield* pool.timeline(label)
+										const observed = yield* pool.observed(label)
+										yield* Console.log(
+											Arr.join(
+												[
+													`${lineOf(label, found.property.oracle, verdict)}; ${timelineText(timeline)}`,
+													...Option.match(observed.unclean, {
+														onNone: () => {
+															const reads = Arr.reduce(
+																observed.traces,
+																0,
+																(sum, one) => sum + one.upTo
+															)
+															return reads > 0
+																? [
+																		`  its verdict is kept with the trace of ${reads} reads its workers made at run time, and answers while they read alike`
+																	]
+																: []
+														},
+														onSome: (observation) => [
+															`  observed past its key, so its verdict is never cached: ${observationText(observation)}`
+														]
+													}),
+													...failureLines(verdict),
+													...Arr.map(reruns, (report) => `  ${report}`)
+												],
+												"\n"
+											)
+										)
+										return {
+											id: found.id,
+											stack,
+											module: found.module,
+											kind: found.property.kind,
+											oracle: found.property.oracle,
+											verdict,
+											timeline,
+											observed
+										}
+									}),
+									(run) => ({ index, run })
+								),
+							{ concurrency: "unbounded" }
+						)
+						const usage = yield* pool.usage
+						return { ran, usage }
+					})
+				)
+			const kindRuns = yield* Effect.forEach(
+				lanes,
+				({ places, kinds: inTurn }) => Effect.forEach(inTurn, (kind) => kindRun(kind, places)),
 				{ concurrency: "unbounded" }
 			)
-			const properties = yield* Effect.forEach(
+			const ended = Arr.flatten(kindRuns)
+			const properties = Arr.map(
 				Arr.sortWith(
-					Arr.flatMap(pools, ({ runs, spec, pool }) =>
-						Arr.map(runs, (run) => ({ ...run, spec, pool }))
-					),
+					Arr.flatMap(ended, ({ ran }) => ran),
 					({ index }) => index,
 					Order.Number
 				),
-				({ found, seed, stack, spec, pool }) =>
-					Effect.gen(function* () {
-						const label = labelOf(found.id, stack)
-						const [verdict, reruns] = yield* searchedAlone(
-							found.property,
-							{
-								id: label,
-								seed,
-								limits: runnerLimits,
-								evaluator: pool.evaluator,
-								reach: request.reach
-							},
-							spec,
-							pool.retire(label)
-						)
-						const timeline = yield* pool.timeline(label)
-						const observed = yield* pool.observed(label)
-						yield* Console.log(
-							Arr.join(
-								[
-									`${lineOf(label, found.property.oracle, verdict)}; ${timelineText(timeline)}`,
-									...Option.match(observed.unclean, {
-										onNone: () => {
-											const reads = Arr.reduce(observed.traces, 0, (sum, one) => sum + one.upTo)
-											return reads > 0
-												? [
-														`  its verdict is kept with the trace of ${reads} reads its workers made at run time, and answers while they read alike`
-													]
-												: []
-										},
-										onSome: (observation) => [
-											`  observed past its key, so its verdict is never cached: ${observationText(observation)}`
-										]
-									}),
-									...failureLines(verdict),
-									...Arr.map(reruns, (report) => `  ${report}`)
-								],
-								"\n"
-							)
-						)
-						return {
-							id: found.id,
-							stack,
-							module: found.module,
-							kind: found.property.kind,
-							oracle: found.property.oracle,
-							verdict,
-							timeline,
-							observed
-						}
-					}),
-				{ concurrency: "unbounded" }
-			)
-			const ended = yield* Effect.forEach(pools, ({ pool }) =>
-				Effect.all({ workers: pool.workers, usage: pool.usage })
+				({ run }) => run
 			)
 			const pooled = yield* Effect.sync(() => process.cpuUsage(pooling))
 			const parent = yield* Effect.sync(() => process.cpuUsage())
@@ -598,14 +615,14 @@ export const runPackage = (
 			return {
 				properties,
 				millis: ran,
-				workers: Arr.flatMap(ended, (pool) => pool.workers),
+				width,
 				usage: {
 					parent: cpuOf(parent).work,
 					runNeeds: cpuOf(opened).work,
 					pooled: cpuOf(pooled).work,
-					properties: Arr.flatMap(ended, (pool) => pool.usage.properties),
-					workers: Arr.flatMap(ended, (pool) => pool.usage.workers),
-					children: Arr.every(ended, (pool) => pool.usage.children === "stated")
+					properties: Arr.flatMap(ended, ({ usage }) => usage.properties),
+					workers: Arr.flatMap(ended, ({ usage }) => usage.workers),
+					children: Arr.every(ended, ({ usage }) => usage.children === "stated")
 						? ("stated" as const)
 						: ("unstated" as const)
 				}

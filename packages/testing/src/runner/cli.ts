@@ -190,7 +190,7 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
 						"",
-						`${counted(discovered.length, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.workers.length, "worker", "workers")}`,
+						`${counted(discovered.length, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.width, "worker", "workers")}`,
 						...(spent.kind === "over" ? spent.lines : [])
 					],
 					"\n"

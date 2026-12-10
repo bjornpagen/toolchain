@@ -226,47 +226,85 @@ const unlisted = "the pool gave back no answer for a list it was sent"
 export type Places = Readonly<{ at: Arr.NonEmptyReadonlyArray<number>; of: Width }>
 
 /**
- * The places of a run whose pools are `weights.length` kinds of workers sharing one width (runner/run.ts: one pool for
- * each stack, coverage mode and conduct): disjoint runs of places, each kind's at least one, the width's rest shared in proportion to
- * the kinds' weights (their properties) by largest remainder, the earlier kind first on a tie, so the run holds
- * `width` workers in all and no two of its workers take one place (a worker's place picks its cluster member). A machine narrower than its kinds gives each kind one place, the kinds sharing them in turn.
+ * A lane of a run (lanesOf): a run of places and the kinds of workers that hold them in turn, in the run's order of
+ * them, each kind's pool opened at the lane's places once the kind before it has closed its own, so the lane's places
+ * are never held by two workers at once.
  */
-export const placesShared = (
+type Lane<Kind> = Readonly<{ places: Places; kinds: Arr.NonEmptyReadonlyArray<Kind> }>
+
+/** A kind of workers by its place in the run's order of them, and its weight, its properties. */
+type Weighed = Readonly<{ kind: number; weight: number }>
+
+/** A lane being filled: the kind that opened it, the kinds put in it since, and their weight. */
+type Filling = { opener: Weighed; more: Array<Weighed>; load: number }
+
+/**
+ * The lanes of a run whose pools are `weights.length` kinds of workers sharing one width (runner/run.ts: one pool for
+ * each stack, coverage mode and conduct), so the run holds `width` workers at once and never more, however many kinds
+ * it has: as many lanes as the fewer of the kinds and the width, each opened by one of the heaviest kinds, every other
+ * kind, heaviest first, put in the lane of least weight so far (the earlier lane on a tie), so a lane holds kinds in
+ * turn only where the kinds outnumber the width; then the width in disjoint runs of places, each lane's at least one,
+ * the rest shared in proportion to the lanes' weights (their kinds' properties) by largest remainder, the earlier lane
+ * first on a tie. No two workers take one place at once (a worker's place picks its cluster member). Each kind's pool
+ * forked a worker of its own whatever the width, so a run of ten kinds at a width of two held ten workers (grizzle's
+ * runs at 6.25% of 64 CPUs: 5 to 8 cores on 10 workers where its allowance was 4 CPUs, 2026-12-10).
+ */
+export const lanesOf = <Kind>(
 	width: Width,
-	weights: Arr.NonEmptyReadonlyArray<number>
-): Arr.NonEmptyReadonlyArray<Places> => {
-	const kinds = weights.length
-	if (kinds > width) {
-		return Arr.map(weights, (_, kind) => ({
-			at: [kind % width],
-			of: width
-		}))
+	kinds: Arr.NonEmptyReadonlyArray<Kind>,
+	weightOf: (kind: Kind) => number
+): Arr.NonEmptyReadonlyArray<Lane<Kind>> => {
+	const [heaviest, ...lighter] = Arr.sort(
+		Arr.map(kinds, (kind, at): Weighed => ({ kind: at, weight: weightOf(kind) })),
+		Order.combine(
+			Order.mapInput(Order.Number, ({ weight }: Weighed) => -weight),
+			Order.mapInput(Order.Number, ({ kind }: Weighed) => kind)
+		)
+	)
+	const opened = Math.min(kinds.length, width) - 1
+	const openers: Arr.NonEmptyReadonlyArray<Weighed> = [heaviest, ...Arr.take(lighter, opened)]
+	const filling = Arr.map(openers, (opener): Filling => ({ opener, more: [], load: opener.weight }))
+	for (const weighed of Arr.drop(lighter, opened)) {
+		const lightest = Arr.reduce(filling, Arr.headNonEmpty(filling), (least, lane) =>
+			lane.load < least.load ? lane : least
+		)
+		lightest.more.push(weighed)
+		lightest.load += weighed.weight
 	}
-	const extra = width - kinds
-	const total = Num.sumAll(weights)
-	const quotas = Arr.map(weights, (weight) =>
-		Num.divide(weight * extra, total).pipe(Option.getOrElse(() => extra / kinds))
+	const extra = width - filling.length
+	const total = Num.sumAll(Arr.map(filling, ({ load }) => load))
+	const quotas = Arr.map(filling, ({ load }) =>
+		Num.divide(load * extra, total).pipe(Option.getOrElse(() => extra / filling.length))
 	)
 	const floors = Arr.map(quotas, Math.floor)
 	const left = extra - Num.sumAll(floors)
 	const ranked = Arr.sort(
-		Arr.map(quotas, (quota, kind) => ({ kind, part: quota - Math.floor(quota) })),
+		Arr.map(quotas, (quota, lane) => ({ lane, part: quota - Math.floor(quota) })),
 		Order.combine(
-			Order.mapInput(Order.Number, ({ part }: Readonly<{ kind: number; part: number }>) => -part),
-			Order.mapInput(Order.Number, ({ kind }: Readonly<{ kind: number; part: number }>) => kind)
+			Order.mapInput(Order.Number, ({ part }: Readonly<{ lane: number; part: number }>) => -part),
+			Order.mapInput(Order.Number, ({ lane }: Readonly<{ lane: number; part: number }>) => lane)
 		)
 	)
-	const bonus = new Set(Arr.map(Arr.take(ranked, left), ({ kind }) => kind))
-	const sizes = Arr.map(floors, (floor, kind) => 1 + floor + (bonus.has(kind) ? 1 : 0))
+	const bonus = new Set(Arr.map(Arr.take(ranked, left), ({ lane }) => lane))
+	const sizes = Arr.map(floors, (floor, lane) => 1 + floor + (bonus.has(lane) ? 1 : 0))
 	const starts = Arr.scan(sizes, 0, (start, size) => start + size)
-	return Arr.map(sizes, (size, kind) => {
-		const start = Arr.getUnsafe(starts, kind)
+	return Arr.map(filling, ({ opener, more }, lane): Lane<Kind> => {
+		const start = Arr.getUnsafe(starts, lane)
 		return {
-			at: Arr.prepend(
-				Array.from({ length: size - 1 }, (_, place) => start + place + 1),
-				start
-			),
-			of: width
+			places: {
+				at: Arr.prepend(
+					Array.from({ length: Arr.getUnsafe(sizes, lane) - 1 }, (_, place) => start + place + 1),
+					start
+				),
+				of: width
+			},
+			kinds: Arr.map(
+				Arr.sort(
+					Arr.prepend(more, opener),
+					Order.mapInput(Order.Number, ({ kind }: Weighed) => kind)
+				),
+				({ kind }) => Arr.getUnsafe(kinds, kind)
+			)
 		}
 	})
 }
@@ -328,20 +366,12 @@ export type PoolSpec = Readonly<{
 type Bounding = "summed" | "per case"
 
 /**
- * One worker's place in a pool as the pool's run stands (Pool workers): how many cases its workers finished there, the
- * one there now and each it replaced, and how many test modules the one there holds (readied a property of). What a
- * worker spent of its CPU is its process's (runner/usage.ts PoolUsage workers, one a process), never its place's.
- */
-export type WorkerRun = Readonly<{ cases: number; held: number }>
-
-/**
  * The pool as a run uses it: the evaluator every search shares; `retire`, which tells every worker a property's search
  * ended and waits until each that ran a case of it has answered or ended, a worker running the first evaluation it ran
  * of the property again warm, so the property's readying there holds what its first case spent cold beyond that
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
  * worker that ended while it ran it again, the workers it tells those ready when it runs, whenever it was built (a run
- * builds it before its search, runner/alone.ts searchedAlone's `ended`); each worker's place's run (WorkerRun), and what
- * its workers measured of their CPU (runner/usage.ts); a property's timeline (runner/usage.ts Timeline) and what it
+ * builds it before its search, runner/alone.ts searchedAlone's `ended`); what its workers measured of their CPU (runner/usage.ts); a property's timeline (runner/usage.ts Timeline) and what it
  * observed (runner/observe.ts), each by its label (Observed);
  * and `cut`, which ends its run's sample (its fuzz budget spent, runner/fuzz.ts): from then on no case of it starts
  * (protocol.ts sampledSeries), as every worker, those forked later too, is told (ToWorker `cut`), so each series of it
@@ -353,7 +383,6 @@ type Pool = Readonly<{
 	evaluator: Evaluator
 	cut: Effect.Effect<void>
 	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>
-	workers: Effect.Effect<ReadonlyArray<WorkerRun>>
 	usage: Effect.Effect<PoolUsage>
 	timeline: (label: string) => Effect.Effect<Timeline>
 	observed: (label: string) => Effect.Effect<Observed>
@@ -584,7 +613,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		)
 		const resolutions = resolutionsPayload()
 		const workers: Array<Worker> = []
-		const counts: Array<number> = Array.from({ length: most }, () => 0)
 		const lateUses = new Map<number, Map<number, Printed>>()
 		const properties = new Map<string, PropertyUsage>()
 		const processes: Array<Worker["usage"]> = []
@@ -928,7 +956,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		const finish = (worker: Worker, unit: Unit, done: Done) => {
 			worker.sent = Arr.filter(worker.sent, (sent) => sent.id !== unit.id)
 			const ran = ranOf(done)
-			counts[worker.index] = (counts[worker.index] ?? 0) + ran.cases
 			scheduler.finished(unit.property, ran.cases, ran.millis)
 			spent(unit.property, { cases: ran.cases, casesCpu: ran.cpu })
 		}
@@ -1610,12 +1637,6 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						(waits) => Effect.map(Effect.forEach(Arr.getSomes(waits), Deferred.await), Arr.getSomes)
 					)
 				),
-			workers: Effect.sync(() =>
-				Arr.take(
-					Arr.zipWith(counts, scheduler.held(), (cases, held): WorkerRun => ({ cases, held })),
-					workers.length
-				)
-			),
 			usage: Effect.sync(usageNow),
 			timeline: (label) => Effect.sync(() => timelineOf(properties.get(label) ?? unused(label))),
 			observed: (label) =>
