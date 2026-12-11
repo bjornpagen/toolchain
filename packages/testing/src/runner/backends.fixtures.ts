@@ -74,7 +74,18 @@ const writeProcess = (root: string, p: SyntheticProcess): void => {
 	})
 }
 
-/** A synthetic /proc holding `processes` and an empty TCP table, removed with the scope. */
+/**
+ * The synthetic machine's server's socket, its path read under the synthetic /proc's root (runner/backends.ts ledgerAt
+ * `files`), and the lock file beside it naming its postmaster.
+ *
+ * @formatConstant PostgreSQL's socket lock file `<dir>/.s.PGSQL.<port>.lock`, the postmaster's pid its first line
+ */
+const SERVER_SOCKET = "/run/postgresql/.s.PGSQL.5432"
+
+/**
+ * A synthetic /proc holding `processes` and an empty TCP table, and under it the lock file of the server's socket
+ * (SERVER_SOCKET) naming the postmaster, removed with the scope.
+ */
 export const procOf = (
 	processes: ReadonlyArray<SyntheticProcess>
 ): Effect.Effect<string, never, Scope.Scope> =>
@@ -89,6 +100,8 @@ export const procOf = (
 				"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 			fs.writeFileSync(path.join(root, "self", "net", "tcp"), header)
 			fs.writeFileSync(path.join(root, "self", "net", "tcp6"), header)
+			fs.mkdirSync(path.join(root, path.dirname(SERVER_SOCKET)), { recursive: true })
+			fs.writeFileSync(path.join(root, `${SERVER_SOCKET}.lock`), `${POSTMASTER}\n/run/postgresql\n`)
 			return root
 		}),
 		(root) => Effect.sync(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -188,7 +201,7 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
 			[
 				CLIENT.peer,
-				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
 			],
 			[foreign.socket, { connected: true, address: "*", peer: foreign.peer }],
 			[foreign.peer, { connected: true, address: "/run/pool/channel", peer: foreign.socket }]
@@ -283,7 +296,7 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
 			[
 				CLIENT.peer,
-				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
 			],
 			[closed.socket, { connected: true, address: "*", peer: "0" }]
 		],
@@ -349,6 +362,34 @@ export const readsOfScan = (
 	return guardReads() - before
 }
 
+/**
+ * How crowded the machine around the case is: zero to two other servers, each a postmaster of three backends each
+ * holding a socket, and zero, ten or twenty processes of no server's.
+ */
+export const crowdsGen: Gen<Readonly<{ servers: number; idle: number }>> = (source) => ({
+	servers: source.draw(int(0, 2)),
+	idle: source.draw(element([0, 10, 20] as const))
+})
+
+/** The synthetic machine (machineOf, no parallel worker) beside `crowd`'s other servers and idle processes (crowdsGen). */
+export const crowdedMachineOf = (
+	crowd: Readonly<{ servers: number; idle: number }>
+): ReadonlyArray<SyntheticProcess> => [
+	...machineOf([]),
+	...Arr.flatMap(Array.from({ length: crowd.servers }, (_, server) => server), (server): ReadonlyArray<SyntheticProcess> => {
+		const postmaster = String(600 + 10 * server)
+		const backends = Arr.makeBy(3, (n) => String(600 + 10 * server + n + 1))
+		return [
+			{ ...plain(postmaster, "postgres", "1"), children: backends },
+			...Arr.map(backends, (pid) => ({
+				...plain(pid, "postgres", postmaster),
+				sockets: [`7${pid}`]
+			}))
+		]
+	}),
+	...Array.from({ length: crowd.idle }, (_, n) => plain(String(1001 + n), "node", "1"))
+]
+
 /** Another tree one ledger watches beside the case's: a sibling worker of a pool, holding a socket to no server. */
 export const SIBLING = "901"
 
@@ -375,12 +416,12 @@ export const twoClientsTables = (): SocketTables => ({
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
 			[
 				CLIENT.peer,
-				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: CLIENT.socket }
+				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
 			],
 			[SIBLING_CLIENT.socket, { connected: true, address: "*", peer: SIBLING_CLIENT.peer }],
 			[
 				SIBLING_CLIENT.peer,
-				{ connected: true, address: "/run/postgresql/.s.PGSQL.5432", peer: SIBLING_CLIENT.socket }
+				{ connected: true, address: SERVER_SOCKET, peer: SIBLING_CLIENT.socket }
 			]
 		],
 		false

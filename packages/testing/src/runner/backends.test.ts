@@ -22,6 +22,8 @@ import {
 	CLOSED,
 	carrierOf,
 	closedTablesOf,
+	crowdedMachineOf,
+	crowdsGen,
 	cutShortProgram,
 	eachItsCarrier,
 	FOREIGN,
@@ -74,7 +76,7 @@ export const aParallelWorkerIsItsLeadersWork = property.exhaust(finite(workersGe
 		Effect.scoped(
 			Effect.gen(function* () {
 				const root = yield* procOf(machineOf(workers))
-				const ledger = ledgerAt(root)
+				const ledger = ledgerAt(root, root)
 				yield* scanned(ledger, [CASE], Effect.succeedSome(tablesOf(FOREIGN)))
 				if (Arr.some(workers, (forTheCase) => forTheCase)) {
 					c.note("a worker of the case's backend")
@@ -122,7 +124,7 @@ export const aReadingReadsTheSocketTablesOnlyForASocketNotClassifiedYet = proper
 			Effect.scoped(
 				Effect.gen(function* () {
 					const root = yield* procOf(machineOf([]))
-					const ledger = ledgerAt(root)
+					const ledger = ledgerAt(root, root)
 					const tables = Effect.succeedSome(tablesOf(FOREIGN))
 					yield* Effect.forEach(
 						Array.from({ length: counts.before }),
@@ -189,7 +191,7 @@ export const eachTreesCarriersStandBesideTheOthers = property.exhaust(finite(tre
 		Effect.scoped(
 			Effect.gen(function* () {
 				const root = yield* procOf(twoClientsMachine())
-				const ledger = ledgerAt(root)
+				const ledger = ledgerAt(root, root)
 				ledger.servers.set(CASE_POSTMASTER, [eachItsCarrier])
 				const tables = Effect.succeedSome(twoClientsTables())
 				yield* Effect.forEach(
@@ -257,7 +259,7 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 		Effect.scoped(
 			Effect.gen(function* () {
 				const root = yield* procOf(firstMachineOf(first))
-				const ledger = ledgerAt(root)
+				const ledger = ledgerAt(root, root)
 				yield* scanned(ledger, [CASE], Effect.succeed(firstTablesOf(first)))
 				assert.deepEqual(
 					backendPids(ledger, [CASE]),
@@ -331,9 +333,9 @@ export const aClientOfNoBackendCostsALaterReadingNoRead = property.exhaust(
 				Effect.scoped(
 					Effect.gen(function* () {
 						const root = yield* procOf(staleMachineOf(stale))
-						const ledger = ledgerAt(root)
+						const ledger = ledgerAt(root, root)
 						const foreignRoot = yield* procOf(foreignCaseMachine())
-						const foreign = ledgerAt(foreignRoot)
+						const foreign = ledgerAt(foreignRoot, foreignRoot)
 						const tables = tablesOf(FOREIGN)
 						yield* scanned(ledger, [CASE], Effect.succeedSome(tables))
 						yield* scanned(foreign, [CASE], Effect.succeedSome(tables))
@@ -379,6 +381,52 @@ export const aClientOfNoBackendCostsALaterReadingNoRead = property.exhaust(
 )
 
 /**
+ * A reading that meets a client of a server reads that server's postmaster and children alone, its postmaster named by
+ * the lock file beside its listener's socket, whatever else the machine runs: the first reading of a case holding one
+ * server's socket reads as many files beside zero to two other servers of three backends each and zero to twenty
+ * processes of no server's as on a machine of the case's server alone, and finds its backend. It read every process of
+ * the machine to find the postmasters (~7,300 files and ~105 ms of CPU at 6,173 processes, load 800, 2026-12-11), and
+ * kept every one it found, whose children each later reading of a served client then read (lane CONTENTION). Oracle:
+ * the specification, over the process's count of the guards' reads (backends.fixtures.ts readsOfScan).
+ */
+export const aReadingReadsTheServersItsTreeReachesAlone = property.exhaust(finite(crowdsGen), {
+	box: "the first reading of a case holding one server's socket, beside zero to two other servers of three backends each and zero, ten or twenty processes of no server's",
+	needs: {},
+	situations: [],
+	check: () => (crowd) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const alone = yield* procOf(machineOf([]))
+				const crowded = yield* procOf(crowdedMachineOf(crowd))
+				const ledger = ledgerAt(crowded, crowded)
+				const tables = tablesOf(FOREIGN)
+				assert.deepEqual(
+					{
+						reads: readsOfScan(ledger, [CASE], tables),
+						backends: backendPids(ledger, [CASE])
+					},
+					{ reads: readsOfScan(ledgerAt(alone, alone), [CASE], tables), backends: [LEADER] },
+					"the reading reads the case's server alone, and finds its backend"
+				)
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a reading reads the postmasters its tree's sockets reach, named by their sockets' lock files, and their children, never the machine's other processes"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original:
+				"\tconst joined = Arr.filter(Arr.dedupe(named), (postmaster) => !ledger.postmasters.includes(postmaster))\n",
+			replacement: "\tconst joined = postmastersAt(ledger.root)\n",
+			why: "The postmasters are the machine's, every process read to find them, as they were: a reading beside other servers or idle processes reads each of them, and every later reading of a served client every server's children; the property fails on any crowd."
+		}
+	]
+})
+
+/**
  * A socket whose peer has closed is foreign once two readings in a row meet it so, and no reading reads the tables for
  * it again: a case holding the server's socket and a connected socket whose peer is stated as none, with no PostgreSQL
  * socket's accept queue holding a connection, read one to three times, reads the tables at its first two readings
@@ -396,7 +444,7 @@ export const aSocketWhosePeerClosedIsReadTwice = property.exhaust(finite(int(1, 
 		Effect.scoped(
 			Effect.gen(function* () {
 				const root = yield* procOf(machineOf([]))
-				const ledger = ledgerAt(root)
+				const ledger = ledgerAt(root, root)
 				opens(root, CASE, CLOSED.socket)
 				const tables = Effect.succeedSome(closedTablesOf(CLOSED))
 				yield* Effect.forEach(

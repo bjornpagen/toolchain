@@ -18,7 +18,11 @@ import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
  *
  * - A Unix-domain socket's peer is read off the kernel's socket table (`ss -x`, sock_diag, never `-p`), which a helper
  *   process reads for the process, started once and never reaped, so neither its CPU nor `ss`'s is any work's
- *   (observerPids). A socket whose peer is bound to a PostgreSQL socket (`.s.PGSQL.<port>`, the path an accepted socket
+ *   (observerPids). The kernel states a Unix socket's peer to sock_diag alone (not /proc/net/unix, not fdinfo), and
+ *   Node opens no netlink socket, so a process of its own reads it; one that is the process's child and reaped (an
+ *   `ss` spawned per reading) would put its CPU in the process's waited-for children (/proc/self/stat), which a worker
+ *   counts as its case's (runner/usage.ts childrenCpuNow). The helper sleeps in read(2) between readings, and each
+ *   reading is one walk of the table (`state connected state listening`), never one per state. A socket whose peer is bound to a PostgreSQL socket (`.s.PGSQL.<port>`, the path an accepted socket
  *   holds as its own address) is a server's client, held by its backend once the postmaster forks it; every other
  *   (a worker's channel to its pool, a listener, an unconnected socket) is foreign. A connected socket whose peer no
  *   process has accepted yet states its peer's inode as 0 (sock_diag reads a peer with no file yet, the connect's own
@@ -31,14 +35,20 @@ import { guardSockets, type OwnSockets, unwatched } from "#runner/observe.ts"
  *   of this process's network whose ends are its own swapped (/proc/self/net/tcp, tcp6). A peer not accepted yet (inode
  *   0), or held by a postmaster itself between its accept and its fork, or a connect not established yet, is classified
  *   at a later reading; every socket to another port, or to a remote host, is foreign.
- * - A peer socket's owner is a child of a postmaster (a process named postgres whose parent is not), its fds read once
- *   for each backend and kept while it lives, and found once, at the reading that tells the socket (servedFound): a
+ * - A peer socket's owner is a child of a postmaster, its fds read once for each backend and kept while it lives, and
+ *   found once, at the reading that tells the socket (servedFound). The postmasters read are the servers the tree's
+ *   sockets reach, never the machine's: a Unix peer's by the lock file its listener's path holds
+ *   (`<address>.lock`, the postmaster's pid its first line, PostgreSQL's), so a reading reads its own cluster's
+ *   children and no other's; a TCP socket's by the machine's processes (postmastersAt), since a port names no file. A
  *   client whose peer no backend this process can read holds (another user's server, a listener of another kind at a
  *   PostgreSQL socket's path), or whose backend has ended since, is foreign from then on, so no later reading reads the
- *   machine's processes for it. Each reading of a tree holding one read the servers' children again and, its peer no
+ *   servers' children for it. Each reading of a tree holding one read the servers' children again and, its peer no
  *   backend's, every process of the machine, so a worker one of whose earlier properties left such a client open read
  *   hundreds of files at each yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16 cases in
- *   runner/case.test.ts aCaseReadsNoneOfItsDescriptors, the count following the machine).
+ *   runner/case.test.ts aCaseReadsNoneOfItsDescriptors, the count following the machine). A Unix client's first
+ *   reading read every process of the machine too (~7,300 files and ~105 ms of CPU at 6,173 processes, load 800,
+ *   2026-12-11), and kept every postmaster it found, ~100, whose children every later reading of a served client then
+ *   read (lane CONTENTION).
  * - A backend's parallel workers are the postmaster's children titled `parallel worker for PID <leader>`, the title
  *   init_ps_display sets at a worker's start whatever update_process_title says, read once for each child: their work
  *   is the leader's, so the tree's, from their start. A worker that starts and ends between two readings goes unseen; its
@@ -90,7 +100,8 @@ export const guardReads = (): number => readCount.now()
  * 4th (`01` established, `0A` listening, `02` a connect sent), its owner's uid the 8th and its inode the 10th (0 for a
  * connection no process accepted yet). ss(8) -x -H -n prints a Unix socket a line: its kind, its state (`ESTAB` for a
  * connected one), its queues, then its address and inode, and its peer's address and inode (0 for none, or for a peer
- * no process accepted yet). PostgreSQL's Unix socket is `<dir>/.s.PGSQL.<port>`, and its
+ * no process accepted yet). PostgreSQL's Unix socket is `<dir>/.s.PGSQL.<port>`, the postmaster's pid the first line
+ * of the lock file beside it (`<dir>/.s.PGSQL.<port>.lock`), and its
  * parallel worker's title ends `parallel worker for PID <leader>` (access/transam/parallel.c).
  */
 const FORMAT = {
@@ -256,7 +267,7 @@ export const unixTableOf = (
 	return { get: (inode) => byInode.get(inode), accepting }
 }
 
-/** A line of the helper's table (`ss -x -H -n`, then `ss -x -l -H -n`) as a Unix socket, and its inode; none for a line of fewer fields. */
+/** A line of the helper's table (`ss -x -H -n state connected state listening`) as a Unix socket, and its inode; none for a line of fewer fields. */
 const unixLineOf = (line: string): Option.Option<readonly [string, UnixSocket]> => {
 	const fields = Arr.filter(Str.split(" ")(Str.trim(line)), Str.isNonEmpty)
 	const state = fields[FORMAT.ssState]
@@ -269,8 +280,8 @@ const unixLineOf = (line: string): Option.Option<readonly [string, UnixSocket]> 
 }
 
 /**
- * The Unix sockets of the helper's table, the connected ones (`ss -x -H -n`) and the listening ones (`ss -x -l -H -n`,
- * each listener's Recv-Q its accept queue's length), read for the inodes a scan asks of it alone: each found by its text in the
+ * The Unix sockets of the helper's table, the connected ones and the listening ones (each listener's Recv-Q its accept
+ * queue's length), read for the inodes a scan asks of it alone: each found by its text in the
  * table and its line parsed, the table never parsed whole. A reading asks one or two of thousands (the machine's whole
  * table, about 3,000 sockets and 400 KB on cassowary), and a parse of every line made garbage whose collection ran on
  * the main thread outside every observed bracket, read as the case's own CPU: an idle case's guard re-reading the
@@ -357,8 +368,8 @@ type Servers = Readonly<{ ports: ReadonlySet<string>; holds: (inode: string) => 
 
 /**
  * Whether the socket `inode` is stated as connected to no peer while no PostgreSQL socket's accept queue holds a
- * connection (UnixLookup accepting): its peer closed, or accepted between the table's two dumps (`ss -x`, then
- * `ss -x -l`), so the next reading states it with its peer. A socket so stated at two readings in a row is foreign
+ * connection (UnixLookup accepting): its peer closed, or accepted while the table was walked (sock_diag's dump is no
+ * snapshot: it met the socket before its accept and the listener after), so the next reading states it with its peer. A socket so stated at two readings in a row is foreign
  * (scanned): its peer has closed.
  */
 const peerClosedIn = (inode: string, tables: SocketTables): boolean =>
@@ -474,6 +485,7 @@ export type Carriers = (
  */
 export type BackendLedger = {
 	readonly root: string
+	readonly files: string
 	helper: Option.Option<Helper>
 	postmasters: ReadonlyArray<string>
 	clients: Map<string, Client>
@@ -487,9 +499,13 @@ export type BackendLedger = {
 	scans: number
 }
 
-/** A ledger of nothing yet over the /proc at `root`. */
-export const ledgerAt = (root: string): BackendLedger => ({
+/**
+ * A ledger of nothing yet over the /proc at `root`, the files a socket's path names read under `files` (a prefix of
+ * every path: "" for the machine's own).
+ */
+export const ledgerAt = (root: string, files: string): BackendLedger => ({
 	root,
+	files,
 	helper: Option.none(),
 	postmasters: [],
 	clients: new Map(),
@@ -509,7 +525,7 @@ declare global {
 
 /** The process's own ledger, over the machine's /proc. */
 const ledgerOf = (): BackendLedger => {
-	globalThis.bjornpagenTestingBackends ??= ledgerAt("/proc")
+	globalThis.bjornpagenTestingBackends ??= ledgerAt("/proc", "")
 	return globalThis.bjornpagenTestingBackends
 }
 
@@ -631,11 +647,32 @@ const readServed = (ledger: BackendLedger): void => {
 }
 
 /**
+ * The postmaster of the server a Unix peer `peer` is an end of: the pid its listener's lock file names
+ * (`<address>.lock`, read under the ledger's `files`), where `tables` state the peer at a PostgreSQL socket's path;
+ * none for a TCP peer, or a lock file this process cannot read (another user's server, whose backends' fds it could not
+ * read either).
+ */
+const postmasterOfPeer = (
+	ledger: BackendLedger,
+	tables: SocketTables,
+	peer: string
+): Option.Option<string> =>
+	Option.fromUndefinedOr(tables.unix.get(peer)).pipe(
+		Option.filter((socket) => FORMAT.pgSocket.test(socket.address)),
+		Option.flatMap((socket) => textOf(`${ledger.files}${socket.address}.lock`)),
+		Option.flatMap((text) => Arr.head(Str.split("\n")(text))),
+		Option.map(Str.trim),
+		Option.filter(Str.isNonEmpty)
+	)
+
+/**
  * The backends holding `peers` found, where the ledger holds none for some: the servers' children read again
- * (readServed), and the machine's postmasters too where a peer is still no backend's, so a backend forked since and a
- * server started since are found. Read for the sockets a reading tells, once each, never for a socket classified.
- * Gives the servers as `tables` show them once the postmasters stand so (Servers): `servers`, or, where the postmasters
- * were read again, those the postmasters read show, so a peer a server started since holds is held.
+ * (readServed), and, where a peer is still no backend's, the postmasters its listener's lock file names
+ * (postmasterOfPeer) joined to the ledger's (those of its postmasters that have ended let go, so a pid used again is
+ * never read as one), so a backend forked since and a server started since are found, and no process of the machine
+ * but the servers the tree reaches is read. Read for the sockets a reading tells, once each, never
+ * for a socket classified. Gives the servers as `tables` show them once the postmasters stand so (Servers): `servers`,
+ * or, where postmasters were joined, those the postmasters read show, so a peer a server started since holds is held.
  */
 const servedFound = (
 	ledger: BackendLedger,
@@ -643,15 +680,24 @@ const servedFound = (
 	servers: Servers,
 	peers: ReadonlyArray<string>
 ): Servers => {
-	const unserved = () => Arr.some(peers, (peer) => !ledger.served.has(peer))
-	if (!unserved()) {
+	const unserved = () => Arr.filter(peers, (peer) => !ledger.served.has(peer))
+	if (!Arr.isReadonlyArrayNonEmpty(unserved())) {
 		return servers
 	}
 	readServed(ledger)
-	if (!unserved()) {
+	const named = Arr.flatMap(unserved(), (peer) =>
+		Option.toArray(postmasterOfPeer(ledger, tables, peer))
+	)
+	const joined = Arr.filter(Arr.dedupe(named), (postmaster) => !ledger.postmasters.includes(postmaster))
+	if (!Arr.isReadonlyArrayNonEmpty(joined)) {
 		return servers
 	}
-	ledger.postmasters = postmastersAt(ledger.root)
+	ledger.postmasters = [
+		...Arr.filter(ledger.postmasters, (postmaster) =>
+			Option.exists(commandAt(ledger.root, postmaster), (process) => process.command === FORMAT.postgres)
+		),
+		...joined
+	]
 	readServed(ledger)
 	return serversOf(ledger, tables)
 }
@@ -919,7 +965,7 @@ const helperOf = (ledger: BackendLedger): Helper =>
 		observedRead(() => {
 			const child = spawn(
 				"sh",
-				["-c", "while read -r _; do ss -x -H -n; ss -x -l -H -n; echo .; done"],
+				["-c", "while read -r _; do ss -x -H -n state connected state listening; echo .; done"],
 				{
 					stdio: ["pipe", "pipe", "ignore"]
 				}
