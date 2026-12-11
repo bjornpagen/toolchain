@@ -25,7 +25,7 @@ import { loadWorkers, nodePoolFlag } from "#workers.ts"
 /**
  * `toolchain-test load`, the cheap check that every test module of a package loads, for a repository's `pnpm check`
  * and its push gate: a module that throws as it loads (a const read in its temporal dead zone, an initializer that
- * throws, an export that is no property) fails every full run and every `pnpm mutate` before anything runs, and the
+ * throws, an export that is no property) fails every full run and every `toolchain-test mutate` before anything runs, and the
  * check names it with what it threw, where only a run that loads every module met it. Whether a module loads is a
  * function of its closure alone and never of which module a process loaded before it: the modules are loaded one after
  * another in a few processes (load-child.ts), each a share of them in their order, as many at once as the run's

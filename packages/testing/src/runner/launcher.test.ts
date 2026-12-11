@@ -1,16 +1,20 @@
 /**
+ * The launchers (scripts/toolchain-test.sh, scripts/toolchain-pg.sh) run their command as itself or as a turbo run's
+ * task, and refuse one pnpm starts otherwise, naming the command to run, so no pnpm waits idle through a run.
+ *
  * The launcher (scripts/toolchain-test.sh) starts the runner's command under every hardened flag the runner requires
  * (runner/config.ts HARDENED_FLAGS), so cli.ts never starts a second node to add them (main's measure: about 1.2 CPU-s
  * and 0.85 s of wall an invocation). The script lists them in shell, so this property holds the list to the runner's.
  * Oracle: stated in the property.
  */
-import { Array as Arr, Effect, FileSystem, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Path, Stream, String as Str } from "effect"
+import { ChildProcess } from "effect/process"
 import { assert } from "#assert.ts"
 import { finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
-import { launcherFlagsOf } from "#runner/launcher.fixtures.ts"
+import { LAUNCHERS, launcherFlagsOf, STARTERS } from "#runner/launcher.fixtures.ts"
 
 export const launcherHardened = property.exhaust(finite(int(0, HARDENED_FLAGS.length - 1)), {
 	box: "every hardened flag the runner requires",
@@ -39,3 +43,80 @@ export const launcherHardened = property.exhaust(finite(int(0, HARDENED_FLAGS.le
 		}
 	]
 })
+
+export const launcherRefusesAWaitingPnpm = property.exhaust(
+	finite(int(0, LAUNCHERS.length * STARTERS.length - 1)),
+	{
+		box: "each launcher started as itself, by `pnpm exec`, by a package script run by hand, or as a turbo run's task",
+		needs: { checkout: Checkout.dir },
+		situations: [],
+		check:
+			({ checkout }) =>
+			(at) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const launcher = Arr.getUnsafe(LAUNCHERS, at % LAUNCHERS.length)
+						const starter = Arr.getUnsafe(STARTERS, Math.floor(at / LAUNCHERS.length))
+						const fs = yield* FileSystem.FileSystem
+						const path = yield* Path.Path
+						const bin = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-launcher-test-" })
+						yield* fs.writeFileString(path.join(bin, "node"), "#!/bin/sh\necho started\n")
+						yield* fs.chmod(path.join(bin, "node"), 0o755)
+						const handle = yield* ChildProcess.make(
+							"sh",
+							[`${yield* checkout}/scripts/${launcher}.sh`, "run", "a.test.ts"],
+							{
+								env: { PATH: `${bin}:/usr/bin:/bin`, ...starter.env },
+								extendEnv: false,
+								stdin: "ignore"
+							}
+						)
+						const [printed, failure, code] = yield* Effect.all(
+							[
+								handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+								handle.stderr.pipe(Stream.decodeText, Stream.mkString),
+								handle.exitCode
+							],
+							{ concurrency: "unbounded" }
+						)
+						assert.deepEqual(
+							{
+								code: Number(code),
+								started: Str.trim(printed) === "started",
+								named: Str.includes(
+									`run it as itself: node_modules/.bin/${launcher} run a.test.ts`
+								)(failure)
+							},
+							starter.waitsOnPnpm
+								? { code: 2, started: false, named: true }
+								: { code: 0, started: true, named: false }
+						)
+					})
+				),
+		oracle: {
+			kind: "specification",
+			name: "a launcher started by pnpm outside a turbo task is refused, naming its command; otherwise it runs"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/scripts/toolchain-test.sh",
+				original: 'if [ -z "$',
+				replacement: 'if false && [ -z "$',
+				why: "toolchain-test runs under `pnpm exec`, as before, its pnpm waiting idle through the run; this property fails."
+			},
+			{
+				file: "packages/testing/scripts/toolchain-pg.sh",
+				original: 'if [ -z "$',
+				replacement: 'if false && [ -z "$',
+				why: "toolchain-pg runs under `pnpm exec`, as before, its pnpm waiting idle through the run; this property fails."
+			},
+			{
+				file: "packages/testing/scripts/toolchain-test.sh",
+				original: 'if [ -z "$',
+				replacement: 'if true || [ -z "$',
+				why: "toolchain-test refuses a turbo run's task, so `pnpm check` and `pnpm test` fail; this property fails."
+			}
+		]
+	}
+)

@@ -1567,7 +1567,7 @@ commands.ts's pick of a command and its stop; swarm.ts's gates and choices) reco
 recorded a unit of its options' total. A kept token written before it names another case, or none, wherever its weighted
 decision took a unit past an option's first: grizzle found 74 of its 164 unit and type tokens stale.
 
-- At the bump past 71eb30f, run `pnpm exec toolchain-test kept migrate` from each package with kept tokens (or
+- At the bump past 71eb30f, run `node_modules/.bin/toolchain-test kept migrate` from each package with kept tokens (or
   `kept migrate <paths | property ids>`), then commit the rewritten modules. Each kept token's case runs on its values
   read as they were meant (a weighted decision's unit as the option that owns it, a pick among commands over their
   weights' greatest common divisor, every other value as it is), its new tape is the token as written now, and the new
@@ -1647,9 +1647,9 @@ Before you move `vendor/toolchain` past this section, in the same commit:
    there by hand.
 3. **Delete the push lock's file** (`~/.cache/toolchain-land/<repository>.lock`, or wherever `lock` named it) and any
    flock(1) taker of it (grizzle's `~/.cache/grizzle-release/pushlock/push.sh`).
-4. **The root package.json states `trunk`**, the whole gate: `pnpm check`, then `pnpm exec toolchain-pg settle` in the
+4. **The root package.json states `trunk`**, the whole gate: `pnpm check`, then `node_modules/.bin/toolchain-pg settle` in the
    directory that holds pg.config.ts where the repository has one, then its test scripts, every tier in full (grizzle's:
-   `pnpm check && pnpm exec toolchain-pg settle && pnpm test && pnpm test:network`). A repository whose generated files
+   `pnpm check && node_modules/.bin/toolchain-pg settle && node_modules/.bin/toolchain-test run`). A repository whose generated files
    a lane must keep consistent states `land:generated`, the command that fails when they are not.
 5. Every lane's `node_modules/.bin/oxfmt` is the repository's formatter, which `jj fix` (the account's fixer, the
    workbench's jj part) runs from the workspace's root on each file a landing changes (`--stdin-filepath`), keeping what
@@ -1691,7 +1691,7 @@ Leases, `scripts/hold.pl`, the family queue and its tickets, `RunLease`, the clu
    `Platform | WorkerIndex`, worker i on member i mod the members' count. `PgMember` is `{ name, socket, port, owner,
    password, passwordFile, tls }`, `tls` being `{ kind: "socket" }` or `{ kind: "tls", ca, caFile, wrongCa }`. The
    bootstrap superuser is the account (`bootstrapSuperuser()`), over `member.socket`, never `postgres`.
-3. **Settle once a spec changes**: `pnpm exec toolchain-pg settle` from the package with pg.config.ts. A script that
+3. **Settle once a spec changes**: `node_modules/.bin/toolchain-pg settle` from the package with pg.config.ts. A script that
    called `clusterUp`, `stopCluster` or `doctor` calls `settled(spec)` or runs `toolchain-pg settle | check | psql |
    admin | env`; no script stops a member: a member runs only while a process holds its family, and the workbench
    starts none unheld (beefy da1e9fc).

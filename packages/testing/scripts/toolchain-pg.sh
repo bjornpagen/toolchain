@@ -5,6 +5,19 @@
 # imports a load hook, from a data: URL, that strips the types of every TypeScript module under node_modules as Node
 # would anywhere else (as toolchain-test does).
 set -eu
+# pnpm waits for every command it starts, a process of 64 runtime threads and ~100 MB doing nothing for the command's
+# whole life (120 waiting on runs of hours held ~10,000 idle threads on a 64-core machine, 2026-12-10), and gives the
+# command nothing it lacks run as itself. So toolchain-pg runs only as itself, or as a task of a turbo run (TURBO_HASH),
+# whose pnpm is turbo's way of starting a task: started by pnpm otherwise (`pnpm exec toolchain-pg`, `pnpm toolchain-pg`, a
+# package script run by hand), it is refused, naming the command to run.
+case "${npm_config_user_agent-}" in
+pnpm/*)
+	if [ -z "${TURBO_HASH-}" ]; then
+		printf 'toolchain-pg: started by pnpm, which would wait idle for the whole run; run it as itself: node_modules/.bin/toolchain-pg %s\n' "$*" >&2
+		exit 2
+	fi
+	;;
+esac
 here=$(dirname -- "$(realpath -- "$0")")
 strip='import { readFileSync } from "node:fs"; import { registerHooks, stripTypeScriptTypes } from "node:module"; registerHooks({ load: (url, context, nextLoad) => url.includes("/node_modules/") && url.endsWith(".ts") ? { format: "module", source: stripTypeScriptTypes(readFileSync(new URL(url), "utf8")), shortCircuit: true } : nextLoad(url, context) });'
 exec node --disable-warning=ExperimentalWarning --import "data:text/javascript,$strip" "$here/../src/pg/cli.ts" "$@"

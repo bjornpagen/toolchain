@@ -651,7 +651,7 @@ const unsettledOf =
 	(why: string): ClusterFailed =>
 		failed(
 			step,
-			`${why}: run \`pnpm exec toolchain-pg settle\` (as a unit) in ${family.checkout} to give its family its spec`
+			`${why}: run \`node_modules/.bin/toolchain-pg settle\` (as a unit) in ${family.checkout} to give its family its spec`
 		)
 
 /** `family`'s state as its reads and its members' settles take it (FamilyState). */

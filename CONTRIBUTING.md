@@ -239,8 +239,8 @@ the wrong directory) keys nothing: `run` runs every property and keeps nothing, 
 The testing library's database resources (`@bjornpagen/testing/resources`) are proven against a real PostgreSQL:
 `packages/testing/test.config.ts`'s layer provides their cluster (`resources.fixtures.ts`), the testing package's own
 local cluster (`packages/testing/pg.config.ts`), as units of the workbench's PostgreSQL (`src/pg`). A run's workers
-hold it and bring up its member on their first need, and it stops once the run ends; `pnpm pg check` reads what runs as
-a run does, and `pnpm pg psql` holds it for its session.
+hold it and bring up its member on their first need, and it stops once the run ends; `node_modules/.bin/toolchain-pg check` reads what runs as
+a run does, and `node_modules/.bin/toolchain-pg psql` holds it for its session.
 
 The properties make databases only under the prefix `tc_` (templates `tc_tpl_<digest>`, clones `tc_c_<owner>_<n>`)
 and, for the property about collection, a prefix of each case's own (`tcs<hex>_`); each case drops what it made, and

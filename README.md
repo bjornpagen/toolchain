@@ -87,6 +87,10 @@ Enforces repository-wide TypeScript, Effect, SQL, and stylesheet rules with **no
 | `superstyle`                             | `@bjornpagen/devtools` | Stylesheet layer and token contract verifier                                                       |
 | `toolchain-turbo` / `-oxfmt` / `-fallow` | `@bjornpagen/devtools` | Standardized wrappers for Turborepo, formatting, and dead-code analysis                            |
 
+`toolchain-test` and `toolchain-pg` run as themselves (`node_modules/.bin/toolchain-test run ...`) or as a turbo run's task:
+pnpm would wait idle for the whole run, so started by pnpm otherwise (`pnpm exec`, a package script run by hand) each
+is refused, naming the command to run.
+
 ---
 
 ## Using in a repository

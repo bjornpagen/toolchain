@@ -31,7 +31,7 @@ import { allowanceOf, cpuFactsAt, testWorkers } from "#workers.ts"
  * case's replay token, judged alone in a fresh process first (runner/alone.ts searchedAlone).
  *
  * The schedule is the consumer's: its own scheduler (a crontab line, a CI schedule) runs the command in each package
- * root that has a test.config.ts, for example nightly `cd <package> && pnpm exec toolchain-test fuzz 1h`. The toolchain
+ * root that has a test.config.ts, for example nightly `cd <package> && node_modules/.bin/toolchain-test fuzz 1h`. The toolchain
  * adds no scheduler.
  */
 

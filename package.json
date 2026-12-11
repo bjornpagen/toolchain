@@ -28,7 +28,7 @@
 		"dedupe": "pnpm dedupe --check",
 		"fuzz": "node packages/testing/scripts/fuzz.ts",
 		"land": "sh packages/devtools/bin/land.sh",
-		"trunk": "pnpm check && pnpm --dir packages/testing exec toolchain-pg settle && pnpm test",
+		"trunk": "pnpm check && (cd packages/testing && exec node_modules/.bin/toolchain-pg settle) && pnpm test",
 		"test": "toolchain-turbo run test"
 	},
 	"devDependencies": {

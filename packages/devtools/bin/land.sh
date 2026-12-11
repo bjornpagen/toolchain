@@ -93,7 +93,7 @@ while :; do
 		done
 		printf 'toolchain-land: toolchain-test run in %s:%s\n' "$package" "$files" >&2
 		# shellcheck disable=SC2086
-		(cd "$package" && pnpm exec toolchain-test run $files)
+		(cd "$package" && exec node_modules/.bin/toolchain-test run $files)
 	done
 	unset IFS
 	set +f
