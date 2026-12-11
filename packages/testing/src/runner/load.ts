@@ -164,8 +164,11 @@ export const requiredFlagsAt = (root: string) =>
 		})
 	])
 
-/** One property a test module exports: its identity, its module's path from the package root, and the property. */
-export type Discovered = Readonly<{ id: PropertyId; module: string; property: Property }>
+/** One property a test module exports, as a command names it: its identity, and its module's path from the package root. */
+export type Named = Readonly<{ id: PropertyId; module: string }>
+
+/** One property a test module exports, loaded: its identity and module (Named), and the property. */
+export type Discovered = Named & Readonly<{ property: Property }>
 
 /**
  * The properties of one test module, each export a Property or a Family, a family's members each its own property
@@ -292,15 +295,13 @@ export const discover = (
 	)
 
 /**
- * The load's refusal of these properties' sampled searches over spaces an exhaustion states better (property.ts
- * Exhaustible), every one of them named in one failure, so a module's load lists all it must restate; none when no
- * property is one. A run never counts a space: only `toolchain-test load` asks, once per module and closure.
+ * The load's refusals of these properties' sampled searches over spaces an exhaustion states better (property.ts
+ * Exhaustible), one line each, so a module's load lists all it must restate; none when no property is one. A run never
+ * counts a space: only a module's load in a load's process asks (load-child.ts), once per module and closure, and only
+ * `toolchain-test load` fails on them; a command that names properties reads its identities whatever they are.
  */
-export const exhaustibleRefusals = (
-	path: string,
-	discovered: ReadonlyArray<Discovered>
-): Effect.Effect<void, LoadFailed> => {
-	const refused = Arr.flatMap(discovered, ({ id, property }) =>
+export const exhaustibleRefusals = (discovered: ReadonlyArray<Discovered>): ReadonlyArray<string> =>
+	Arr.flatMap(discovered, ({ id, property }) =>
 		Option.match(property.exhaustible(), {
 			onNone: () => [],
 			onSome: ({ cases, least }) => [
@@ -308,10 +309,6 @@ export const exhaustibleRefusals = (
 			]
 		})
 	)
-	return Arr.isReadonlyArrayNonEmpty(refused)
-		? Effect.fail(LoadFailed.make({ path, message: Arr.join(refused, "\n") }))
-		: Effect.void
-}
 
 /** Where a property identity points: its module, its export, and a family's key. */
 export type Pointed = Readonly<{ module: string; name: string; key: Option.Option<string> }>

@@ -5,9 +5,9 @@
  * of the two failing and named, so no failure hides another's, and a module that reads a global only a module loaded
  * before it in the same process sets, which fails as it fails alone), naming each with what it threw, and on one
  * sampling a space of fewer cases than its fewest run (property.ts Exhaustible), naming the property and its count; the
- * second loads only the modules with no cached load, the failing ones again, and a module whose fixture was changed to
- * throw since, which then fails, its closure new though its path is the same; every other module is cached and loads
- * nothing. Each case writes its consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it)
+ * second loads only the modules with no cached discovery, the ones that threw again, and a module whose fixture was
+ * changed to throw since, which then fails, its closure new though its path is the same; every other module is cached
+ * and loads nothing, the sampling one failing again from the refusal its discovery holds. Each case writes its consumer from the checkout's own library (Checkout.dir, so a kill's mutant is in it)
  * and runs the command's own entry in a child process. Oracle: the specification, stated per case (loads.fixtures.ts
  * expectedOf).
  *
@@ -77,10 +77,10 @@ export const loadsOnce = property.exhaust(packages, {
 		{
 			file: "packages/testing/src/runner/cache.ts",
 			original:
-				"\tpassCacheAt((key: LoadKey) =>\n\t\tencodeLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap((record) => placedOf(directory, key.module, record))",
+				"\t\t\tencodeDiscoveryKey(key).pipe(\n\t\t\t\tEffect.orDie,\n\t\t\t\tEffect.flatMap((record) => placedOf(directory, key.module, record)),",
 			replacement:
-				"\tpassCacheAt((key: LoadKey) =>\n\t\tencodeLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap(() => placedOf(directory, key.module, key.module))",
-			why: "A load is cached by its module's path, not its closure, so a module whose fixture was changed to throw is taken as loading and its failure is never seen; the property fails."
+				"\t\t\tencodeDiscoveryKey(key).pipe(\n\t\t\t\tEffect.orDie,\n\t\t\t\tEffect.flatMap(() => placedOf(directory, key.module, key.module)),",
+			why: "A discovery is cached by its module's path, not its key, so a module whose fixture was changed to throw is taken as loading and its failure is never seen; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/load.ts",
@@ -92,8 +92,8 @@ export const loadsOnce = property.exhaust(packages, {
 		},
 		{
 			file: "packages/testing/src/runner/load-child.ts",
-			original: "\t\texhaustibleRefusals(module, discovered)\n",
-			replacement: "\t\tEffect.void\n",
+			original: "\t\t\t\tconst refusals = exhaustibleRefusals(discovered)\n",
+			replacement: "\t\t\t\tconst refusals: ReadonlyArray<string> = []\n",
 			why: "The load counts no space, so a module sampling a space of 100 cases, which an exhaustion runs once each, loads; the property fails."
 		},
 		{
@@ -105,7 +105,8 @@ export const loadsOnce = property.exhaust(packages, {
 		{
 			file: "packages/testing/src/runner/loads.ts",
 			original: `\t\t\tonNone: () => ({\n\t\t\t\tmodule,\n\t\t\t\tkind: "failed",\n\t\t\t\tmessage: Str.trim(\`its process ended before it reported, having printed: \${ran.printed}\`)\n\t\t\t}),\n`,
-			replacement: '\t\t\tonNone: () => ({ module, kind: "loads" }),\n',
+			replacement:
+				'\t\t\tonNone: () => ({ module, kind: "loads", ids: [], refusals: [], seen: { kind: "traced", trace: { reads: [], upTo: 0 } } }),\n',
 			why: "A process that ended before it reported is taken as loading, as the exit status 0 of a module's own process.exit was; the property fails on the module exiting as it loads."
 		},
 		{
@@ -113,12 +114,6 @@ export const loadsOnce = property.exhaust(packages, {
 			original: '\t\t\tyield* Effect.ignore(handle.kill({ killSignal: "SIGKILL" }))\n',
 			replacement: "",
 			why: "The load waits for each process to end on its own, so a module that left a handle open holds its process, and the load, forever; the property's case on it never ends."
-		},
-		{
-			file: "packages/testing/src/runner/loads.ts",
-			original: 'outcome.kind === "loads" ? "passed" : "failed"',
-			replacement: '"passed"',
-			why: "A module that failed to load is recorded as loading, so the next run takes it as cached and passes; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/load-child.ts",
@@ -192,7 +187,7 @@ export const loadsByText = property.exhaust(edits, {
 		},
 		{
 			file: "packages/testing/src/runner/loads.ts",
-			original: "\t\t...checked.cached,\n",
+			original: "\t\t\t\t...Arr.map(checked.cached, (one) => one.module),\n",
 			replacement: "",
 			why: "A load by closure keeps by text only the modules it loaded, not those it took as cached, so after its cache of loads by text is removed the next load by text loads every module again; the property's cases kept by a load by closure fail."
 		},
@@ -205,8 +200,8 @@ export const loadsByText = property.exhaust(edits, {
 		},
 		{
 			file: "packages/testing/src/runner/load-child.ts",
-			original: "\t\texhaustibleRefusals(module, discovered)\n",
-			replacement: "\t\tEffect.void\n",
+			original: "\t\t\t\tconst refusals = exhaustibleRefusals(discovered)\n",
+			replacement: "\t\t\t\tconst refusals: ReadonlyArray<string> = []\n",
 			why: "The load counts no space, so a module sampling a space of 100 cases loads by text as by closure; the property's cases with that module fail."
 		}
 	]

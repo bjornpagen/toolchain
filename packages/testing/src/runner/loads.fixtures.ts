@@ -287,10 +287,23 @@ type Compared = Readonly<{
 }>
 
 /**
+ * Of the failing modules `failing` of a package whose fault is `fault`, those that threw as they loaded: all but the
+ * fault's module where it samples a space an exhaustion states, which loads and whose discovery keeps its refusal.
+ */
+const thrownOf = <A extends readonly [module: string, says: string]>(
+	fault: Fault,
+	failing: ReadonlyArray<A>
+): ReadonlyArray<A> =>
+	fault === "a sample of a space an exhaustion states"
+		? Arr.filter(failing, ([module]) => module !== FAULT)
+		: failing
+
+/**
  * What `toolchain-test load` must say of `drawn`'s package, by the specification: its first run loads every module, none
  * cached, and fails each faulty one, in path order, naming it with what it threw; its second loads only what has no
- * cached load, the faulty modules again (a failure records nothing) and the fixtured module when its fixture now
- * throws, failing each, and takes every other as cached. Each fails the run, exit 1.
+ * cached discovery, the modules that threw again (a failure records nothing) and the fixtured module when its fixture
+ * now throws, failing each, and takes every other as cached, a module sampling a space an exhaustion states among them,
+ * whose discovery holds its refusal, so it fails again unloaded. Each fails the run, exit 1.
  */
 export const expectedOf = (drawn: Package, run: "first" | "second"): Compared => {
 	const modules = 2 + faultModules(drawn.fault)
@@ -298,7 +311,7 @@ export const expectedOf = (drawn: Package, run: "first" | "second"): Compared =>
 		...faultsOf(drawn),
 		...(run === "second" && drawn.fixtureThrows ? [FIXTURED] : [])
 	]
-	const loaded = run === "first" ? modules : failing.length
+	const loaded = run === "first" ? modules : thrownOf(drawn.fault, failing).length
 	return {
 		exitCode: failing.length > 0 ? 1 : 0,
 		failed: Arr.map(failing, ([module]) => [module, true] as const),
@@ -417,8 +430,8 @@ export const loadedByText = (directory: string, library: string, drawn: Edited) 
 
 /**
  * What the compared runs of loadsByText must say of `drawn`, by the specification. The first: a load by text loads
- * every module; a load by closure run again with the cache of loads by text removed loads only the failing module (a
- * failure records nothing) and takes every other as cached. Each fails a module sampling a space an exhaustion states.
+ * every module; a load by closure run again with the cache of loads by text removed loads only a module that threw (a
+ * failure records nothing) and takes every other as cached, a sampling module's refusal standing in its discovery. Each fails a module sampling a space an exhaustion states.
  * The second, a load by text, loads the modules whose key by text holds no pass, every pass the first kept standing
  * whichever command kept it: the failing module again; the plain module once it samples, which it refuses; every module
  * once the config changed, unless a load by closure kept them by the new text first; and the module whose fixture
@@ -428,7 +441,7 @@ export const expectedByText = (drawn: Edited, run: "first" | "second"): Compared
 	const faults = faultsOf({ fault: drawn.fault, fixtureThrows: false })
 	const modules = 2 + faultModules(drawn.fault)
 	if (run === "first") {
-		const loaded = drawn.first === "load" ? faults.length : modules
+		const loaded = drawn.first === "load" ? thrownOf(drawn.fault, faults).length : modules
 		return {
 			exitCode: faults.length > 0 ? 1 : 0,
 			failed: Arr.map(faults, ([module]) => [module, true] as const),

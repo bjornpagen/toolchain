@@ -67,13 +67,13 @@ export const verdictsAreWhatWasLastRecorded = property.explore(aimedPrograms, {
 		},
 		{
 			file: "packages/testing/src/runner/cache.ts",
-			original: "yield* Effect.mapError(fs.remove(file, { force: true }), unusable(file))",
-			replacement: "yield* Effect.void",
+			original: "\t\t\t\t\t\t\t\tfs.remove(placedKey.file, { force: true }),\n",
+			replacement: "\t\t\t\t\t\t\t\tEffect.void,\n",
 			why: "a failure that leaves the pass its key held: the failure is read as a pass"
 		},
 		{
 			file: "packages/testing/src/runner/cache.ts",
-			original: "if (stored !== record) {",
+			original: "if (stored.value !== record) {",
 			replacement: "if (false) {",
 			why: "a record whose text is not its key read as a pass"
 		},

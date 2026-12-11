@@ -32,6 +32,7 @@ import {
 	discover,
 	LoadFailed,
 	matchedBy,
+	type Named,
 	type Pointed,
 	pointedOf
 } from "#runner/load.ts"
@@ -261,7 +262,7 @@ const reaches = (argument: Argument, module: string): boolean =>
 		: module === argument.pointed.module
 
 /** Whether an argument names a property: every property of a module it reaches, or the one its identity names. */
-const names = (argument: Argument, found: Discovered): boolean =>
+const names = (argument: Argument, found: Named): boolean =>
 	argument.kind === "modules"
 		? reaches(argument, found.module)
 		: found.id === argument.text || Str.startsWith(`${argument.text}/`)(found.id)
@@ -274,15 +275,15 @@ const exportOf = (pointed: Pointed): string =>
 	})
 
 /**
- * Why `argument` names none of the `discovered` properties of the modules it reaches among the `included`: no included
+ * Why `argument` names none of the `found` properties of the modules it reaches among the `included`: no included
  * module is one it reaches, or the modules it reaches export none it names; none when it names one.
  */
 const unnamedOf = (
 	argument: Argument,
 	included: ReadonlyArray<string>,
-	discovered: ReadonlyArray<Discovered>
+	found: ReadonlyArray<Named>
 ): Option.Option<string> =>
-	Arr.some(discovered, (found) => names(argument, found))
+	Arr.some(found, (one) => names(argument, one))
 		? Option.none()
 		: Option.some(
 				!Arr.some(included, (module) => reaches(argument, module))
@@ -293,20 +294,32 @@ const unnamedOf = (
 			)
 
 /**
- * The properties `named` names among the `included` test modules under `root`, in discovery order: only the modules an
- * argument reaches are imported. An argument that names none fails the load, naming it and why, so a run of a module
- * left out of the include, or of a property its module does not export, is refused, never a pass of no property.
+ * The properties `selected` names (every property when it names none) among the `included` test modules, as `found`
+ * finds the properties of the modules it is given, in discovery order, one at least, with what the finding carried
+ * (`C`): only the modules an argument reaches are given it. An argument that names none fails, naming it and why, so a run of a module left out of the
+ * include, or of a property its module does not export, is refused, never a pass of no property; and a selection of no
+ * property fails too, whatever the config includes: every command answers for the properties it names, so a run, a
+ * gate or a census of none would verify nothing and exit as if it had (the false green of edullm's gate, 2026-11-24,
+ * whose run executed no test and passed).
  */
-const namedIn = (
+const selectedIn = <A extends Named, C, E, R>(
 	root: string,
 	included: ReadonlyArray<string>,
-	named: Arr.NonEmptyReadonlyArray<Argument>
-): Effect.Effect<ReadonlyArray<Discovered>, LoadFailed, Path.Path> =>
+	selected: ReadonlyArray<string>,
+	found: (
+		modules: ReadonlyArray<string>
+	) => Effect.Effect<Readonly<{ found: ReadonlyArray<A>; carried: C }>, E, R>
+): Effect.Effect<
+	Readonly<{ chosen: Arr.NonEmptyReadonlyArray<A>; carried: C }>,
+	LoadFailed | E,
+	R
+> =>
 	Effect.gen(function* () {
-		const loaded = yield* discover(
-			root,
-			Arr.filter(included, (module) => Arr.some(named, (argument) => reaches(argument, module)))
-		)
+		const named = Arr.map(selected, argumentOf)
+		const reached = Arr.isReadonlyArrayNonEmpty(named)
+			? Arr.filter(included, (module) => Arr.some(named, (argument) => reaches(argument, module)))
+			: included
+		const { found: loaded, carried } = yield* found(reached)
 		const unnamed = Arr.flatMap(named, (argument) =>
 			unnamedOf(argument, included, loaded).pipe(
 				Option.map((why) => ({ argument, why })),
@@ -325,7 +338,17 @@ const namedIn = (
 				)}`
 			})
 		}
-		return Arr.filter(loaded, (found) => Arr.some(named, (argument) => names(argument, found)))
+		const chosen = Arr.isReadonlyArrayNonEmpty(named)
+			? Arr.filter(loaded, (one) => Arr.some(named, (argument) => names(argument, one)))
+			: loaded
+		if (!Arr.isReadonlyArrayNonEmpty(chosen)) {
+			return yield* LoadFailed.make({
+				path: `${root}/test.config.ts`,
+				message:
+					"the runner config's include holds no property, so a run of it would verify nothing: a load of no property is refused"
+			})
+		}
+		return { chosen, carried }
 	})
 
 /**
@@ -340,11 +363,9 @@ type Loaded = Readonly<{
 }>
 
 /**
- * Loads a package's runner config and the properties `selected` names (every property when it names none): only the
- * test modules an argument reaches are imported, and an argument that names no property fails the load (namedIn). A
- * load of no property fails too, whatever the config includes: every command answers for the properties it loads, so a
- * run, a gate or a census of none would verify nothing and exit as if it had (the false green of edullm's gate,
- * 2026-11-24, whose run executed no test and passed).
+ * Loads a package's runner config and the properties `selected` names (every property when it names none), importing
+ * here the test modules an argument reaches (selectedIn), for a command that runs or reads the properties themselves:
+ * their needs, kills, kinds and searches.
  */
 export const loadPackage = (
 	root: string,
@@ -355,22 +376,60 @@ export const loadPackage = (
 		const modules = yield* matchedBy(root, config.include)
 		const smallModules = yield* matchedBy(root, config.smallStack)
 		const small = new Set(smallModules)
-		const named = Arr.map(selected, argumentOf)
-		const discovered = yield* Arr.isReadonlyArrayNonEmpty(named)
-			? namedIn(root, modules, named)
-			: discover(root, modules)
-		if (!Arr.isReadonlyArrayNonEmpty(discovered)) {
-			return yield* LoadFailed.make({
-				path: `${root}/test.config.ts`,
-				message:
-					"the runner config's include holds no property, so a run of it would verify nothing: a load of no property is refused"
-			})
-		}
+		const { chosen: discovered } = yield* selectedIn(root, modules, selected, (reached) =>
+			Effect.map(discover(root, reached), (found) => ({ found, carried: reached }))
+		)
 		return {
 			config,
 			stackOf: (found) => (small.has(found.module) ? "small" : "default"),
 			discovered
 		}
+	})
+
+/**
+ * The identities of a package's test modules, each module's in discovery order, as a command that only names properties
+ * finds them (affected.ts namedSearchesOf): given the runner config and the modules a selection reaches, their
+ * identities (loads.ts discoveredBy, from the discovery cache or a load's processes, so no module is imported here), and
+ * what the finding made that its command reads again (`carried`: the modules' weighed closures).
+ */
+type Identified<C, E, R> = (
+	config: RunnerConfig,
+	modules: ReadonlyArray<string>
+) => Effect.Effect<
+	Readonly<{
+		found: ReadonlyArray<Readonly<{ module: string; ids: ReadonlyArray<PropertyId> }>>
+		carried: C
+	}>,
+	E,
+	R
+>
+
+/**
+ * A package's runner config and the properties `selected` names (every property when it names none), named as
+ * loadPackage names them (selectedIn), each by its identity and module alone, as `idsOf` finds them (Identified), with
+ * what it carried: what weighing a property's verdict key reads, which imports no test module.
+ */
+export const namePackage = <C, E, R>(
+	root: string,
+	selected: ReadonlyArray<string>,
+	idsOf: Identified<C, E, R>
+): Effect.Effect<
+	Readonly<{ config: RunnerConfig; named: Arr.NonEmptyReadonlyArray<Named>; carried: C }>,
+	LoadFailed | E,
+	FileSystem.FileSystem | Path.Path | R
+> =>
+	Effect.gen(function* () {
+		const config = yield* configOf(root)
+		const modules = yield* matchedBy(root, config.include)
+		const { chosen, carried } = yield* selectedIn(root, modules, selected, (reached) =>
+			Effect.map(idsOf(config, reached), ({ found, carried: made }) => ({
+				found: Arr.flatMap(found, ({ module, ids }) =>
+					Arr.map(ids, (id): Named => ({ id, module }))
+				),
+				carried: made
+			}))
+		)
+		return { config, named: chosen, carried }
 	})
 
 /**

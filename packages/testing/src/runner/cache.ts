@@ -1,6 +1,6 @@
 import { Array as Arr, Brand, Effect, FileSystem, Option, Schema, String as Str } from "effect"
 import { Digest } from "effect/crypto"
-import type { PropertyId } from "#property.ts"
+import { type PropertyId, PropertyId as PropertyIdOf } from "#property.ts"
 import type { ClosureHash } from "#runner/closure-hash.ts"
 import { type ContentHash, contentHashOf, repoPathOf, specifiersOf } from "#runner/closure.ts"
 
@@ -23,8 +23,9 @@ import { type ContentHash, contentHashOf, repoPathOf, specifiersOf } from "#runn
  * produce any more is the only kind a collection may remove. A record is safe to delete at any time; its property runs
  * again.
  *
- * The load cache (`toolchain-test load`, loadCacheAt) keeps its passes alike, one implementation (passCacheAt): a test
- * module's load, keyed by the module and its joint closure, its records beside the verdicts'.
+ * The discovery cache (`toolchain-test load` and every command that names properties, discoveryCacheAt) keeps its
+ * records alike (writtenAt): a test module's property identities, keyed by the module, its joint closure, the toolchain
+ * and its load's environment, each with its trace, its records beside the verdicts'.
  *
  * Layout: `<directory>/<SHA-256 of the property id, or the module>/<SHA-256 of the key>.json`, each file the key itself
  * as JSON. A write
@@ -103,7 +104,7 @@ export class VerdictCacheUnusable extends Schema.TaggedError<
 >()("VerdictCacheUnusable", { path: Schema.String, cause: Schema.Defect() }) {}
 
 /** A record's text is not the key its name is the hash of: the file was written by something other than the cache. */
-class VerdictCorrupt extends Schema.TaggedError<
+export class VerdictCorrupt extends Schema.TaggedError<
 	VerdictCorrupt,
 	{ readonly brand: unique symbol }
 >()("VerdictCorrupt", { path: Schema.String }) {}
@@ -118,9 +119,6 @@ export type PassCache<K> = Readonly<{
 
 /** The cache of one repository's verdicts. */
 export type VerdictCache = PassCache<VerdictKey>
-
-/** The cache of one repository's loads. */
-export type LoadCache = PassCache<LoadKey>
 
 /** A key as its record stores it, its edit null where it has none. */
 const KeyRecord = Schema.fromJsonString(
@@ -177,6 +175,36 @@ const placedOf = Effect.fn("placedOf")(function* (
 export const verdictFileOf = (directory: string, key: VerdictKey) =>
 	Effect.flatMap(recordOf(key), (record) => placedOf(directory, key.property, record))
 
+/** The refusal of the cache's file or directory at `path`, by how the file system failed there. */
+const unusableAt = (path: string) => (cause: unknown) => VerdictCacheUnusable.make({ path, cause })
+
+/** A record's text written at its place, renamed into place from a temporary file in its subject's directory. */
+const writtenAt = (fs: FileSystem.FileSystem, { shard, file }: Placed, text: string) =>
+	Effect.gen(function* () {
+		yield* Effect.mapError(fs.makeDirectory(shard, { recursive: true }), unusableAt(shard))
+		yield* Effect.scoped(
+			Effect.gen(function* () {
+				const temporary = yield* Effect.mapError(
+					fs.makeTempFileScoped({ directory: shard, prefix: ".verdict-" }),
+					unusableAt(shard)
+				)
+				yield* Effect.mapError(fs.writeFileString(temporary, text), unusableAt(temporary))
+				yield* Effect.mapError(fs.rename(temporary, file), unusableAt(file))
+			})
+		)
+	})
+
+/** The text of the record at `file`, none where there is none. */
+const storedAt = (fs: FileSystem.FileSystem, file: string) =>
+	Effect.gen(function* () {
+		const exists = yield* fs.exists(file)
+		if (!exists) {
+			return Option.none<string>()
+		}
+		const text = yield* fs.readFileString(file)
+		return Option.some(text)
+	}).pipe(Effect.mapError(unusableAt(file)))
+
 /**
  * A cache of passes, each record placed by `placed`: whether a key holds a pass (its record there, its text the key's),
  * and a pass stored or a failure's removed, every write renamed into place from a temporary file beside it.
@@ -188,42 +216,30 @@ const passCacheAt = <K>(
 		const fs = yield* FileSystem.FileSystem
 		const digest = yield* Digest.Digest
 		const place = (key: K) => placed(key).pipe(Effect.provideService(Digest.Digest, digest))
-		const unusable = (path: string) => (cause: unknown) =>
-			VerdictCacheUnusable.make({ path, cause })
 		return {
 			passed: (key) =>
 				Effect.gen(function* () {
 					const { file, record } = yield* place(key)
-					const exists = yield* Effect.mapError(fs.exists(file), unusable(file))
-					if (!exists) {
+					const stored = yield* storedAt(fs, file)
+					if (Option.isNone(stored)) {
 						return false
 					}
-					const stored = yield* Effect.mapError(fs.readFileString(file), unusable(file))
-					if (stored !== record) {
+					if (stored.value !== record) {
 						return yield* VerdictCorrupt.make({ path: file })
 					}
 					return true
 				}),
 			record: (key, verdict) =>
 				Effect.gen(function* () {
-					const { shard, file, record } = yield* place(key)
+					const placedKey = yield* place(key)
 					switch (verdict) {
 						case "passed":
-							yield* Effect.mapError(fs.makeDirectory(shard, { recursive: true }), unusable(shard))
-							yield* Effect.scoped(
-								Effect.gen(function* () {
-									const temporary = yield* Effect.mapError(
-										fs.makeTempFileScoped({ directory: shard, prefix: ".verdict-" }),
-										unusable(shard)
-									)
-									yield* Effect.mapError(fs.writeFileString(temporary, record), unusable(temporary))
-									yield* Effect.mapError(fs.rename(temporary, file), unusable(file))
-								})
-							)
-							return
+							return yield* writtenAt(fs, placedKey, placedKey.record)
 						case "failed":
-							yield* Effect.mapError(fs.remove(file, { force: true }), unusable(file))
-							return
+							return yield* Effect.mapError(
+								fs.remove(placedKey.file, { force: true }),
+								unusableAt(placedKey.file)
+							)
 					}
 				})
 		}
@@ -236,36 +252,123 @@ export const verdictCacheAt = (
 	passCacheAt((key: VerdictKey) => verdictFileOf(directory, key))
 
 /**
- * What a cached load answers for (`toolchain-test load`, runner/loads.ts): a test module, by its path from the package
- * root, and the joint closure of it, the package's runner config and the runner's own entry modules (affected.ts
- * loadKeyingAt), so a module loads again exactly when something it can load changed.
+ * What a module's discovery answers for (`toolchain-test load`, and every command that names properties, runner/loads.ts):
+ * a test module, by its path from the package root; the joint closure of it, the package's runner config, its
+ * pg.config.ts and the runner's own entry modules (affected.ts loadKeyingAt), so a module loads again exactly when
+ * something it can load changed; the toolchain that loads it (the digest of the runner's package, every file of it, its
+ * load process's own modules among them, which no entry module imports); and the environment its load process is
+ * given, its workers' (runner/environment.ts). What its top level reads that nothing imports is its record's trace
+ * (runner/traces.ts), checked whenever the record is read.
  */
-export type LoadKey = Readonly<{ module: string; closure: ClosureHash }>
+export type DiscoveryKey = Readonly<{
+	module: string
+	closure: ClosureHash
+	toolchain: ContentHash
+	environment: ContentHash
+}>
 
-/** A load key as its record stores it. */
-const LoadRecord = Schema.fromJsonString(
-	Schema.Struct({ module: Schema.String, closure: Schema.String })
+/** A discovery key as its record's first line states it. */
+const DiscoveryKeyRecord = Schema.fromJsonString(
+	Schema.Struct({
+		module: Schema.String,
+		closure: Schema.String,
+		toolchain: Schema.String,
+		environment: Schema.String
+	})
 )
 
-const encodeLoadRecord = Schema.encodeEffect(LoadRecord)
+const encodeDiscoveryKey = Schema.encodeEffect(DiscoveryKeyRecord)
 
-/** The cache of loads whose records are under `directory`, as the verdict cache keeps its passes. */
-export const loadCacheAt = (
+/** What a discovery found, as its record's second line states it (Found). */
+const FoundRecord = Schema.fromJsonString(
+	Schema.Struct({ ids: Schema.Array(Schema.String), refusals: Schema.Array(Schema.String) })
+)
+
+const encodeFound = Schema.encodeEffect(FoundRecord)
+
+const decodeFound = Schema.decodeUnknownEffect(FoundRecord)
+
+/**
+ * What a module's discovery found: its property identities in discovery order (load.ts propertiesOf), and its load's
+ * refusals of its sampled searches an exhaustion states better (load.ts exhaustibleRefusals), which only
+ * `toolchain-test load` fails on.
+ */
+export type Found = Readonly<{
+	ids: ReadonlyArray<PropertyId>
+	refusals: ReadonlyArray<string>
+}>
+
+/** A module's discovery as its record holds it: what it found (Found), and the record's file, beside which its traces lie. */
+type Discovery = Found & Readonly<{ file: string }>
+
+/**
+ * The cache of one repository's discoveries: the record a key holds, none where it holds none; what a module's
+ * discovery found kept under its key; a key's record removed. A record is two lines, its key and what it found, so one
+ * whose first line is not its key's, or whose second states nothing found, is refused (VerdictCorrupt).
+ */
+export type DiscoveryCache = Readonly<{
+	held: (
+		key: DiscoveryKey
+	) => Effect.Effect<Option.Option<Discovery>, VerdictCacheUnusable | VerdictCorrupt>
+	fileOf: (key: DiscoveryKey) => Effect.Effect<string>
+	kept: (key: DiscoveryKey, found: Found) => Effect.Effect<void, VerdictCacheUnusable>
+	removed: (key: DiscoveryKey) => Effect.Effect<void, VerdictCacheUnusable>
+}>
+
+/** The cache of discoveries whose records are under `directory`, as the verdict cache keeps its passes. */
+export const discoveryCacheAt = (
 	directory: string
-): Effect.Effect<LoadCache, never, FileSystem.FileSystem | Digest.Digest> =>
-	passCacheAt((key: LoadKey) =>
-		encodeLoadRecord(key).pipe(
-			Effect.orDie,
-			Effect.flatMap((record) => placedOf(directory, key.module, record))
-		)
-	)
+): Effect.Effect<DiscoveryCache, never, FileSystem.FileSystem | Digest.Digest> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const digest = yield* Digest.Digest
+		const place = (key: DiscoveryKey) =>
+			encodeDiscoveryKey(key).pipe(
+				Effect.orDie,
+				Effect.flatMap((record) => placedOf(directory, key.module, record)),
+				Effect.provideService(Digest.Digest, digest)
+			)
+		return {
+			held: (key) =>
+				Effect.gen(function* () {
+					const { file, record } = yield* place(key)
+					const stored = yield* storedAt(fs, file)
+					if (Option.isNone(stored)) {
+						return Option.none()
+					}
+					const [first, second] = Str.split("\n")(stored.value)
+					if (first !== record || second === undefined) {
+						return yield* VerdictCorrupt.make({ path: file })
+					}
+					const found = yield* Effect.mapError(decodeFound(second), () =>
+						VerdictCorrupt.make({ path: file })
+					)
+					return Option.some({
+						file,
+						ids: Arr.map(found.ids, PropertyIdOf),
+						refusals: found.refusals
+					})
+				}),
+			fileOf: (key) => Effect.map(place(key), ({ file }) => file),
+			kept: (key, found) =>
+				Effect.gen(function* () {
+					const placed = yield* place(key)
+					const listed = yield* Effect.orDie(encodeFound(found))
+					yield* writtenAt(fs, placed, `${placed.record}\n${listed}`)
+				}),
+			removed: (key) =>
+				Effect.flatMap(place(key), ({ file }) =>
+					Effect.mapError(fs.remove(file, { force: true }), unusableAt(file))
+				)
+		}
+	})
 
 /**
  * What a load of a module by its text answers for (`toolchain-test load-edited`, runner/loads.ts): a test module, by its
  * path from the package root; the hash of its own text; the hash of the package's runner config's text; and the fewest
  * cases a full sampled run runs (property.ts leastOf over the runner's floor), the bound its load's refusal of a sampled
  * space an exhaustion states (load.ts exhaustibleRefusals) reads. It is no closure: a module whose text stands while a
- * module it imports changes keeps its pass, which `toolchain-test load`, keyed by the closure (LoadKey), judges again.
+ * module it imports changes keeps its pass, which `toolchain-test load`, keyed by the closure (DiscoveryKey), judges again.
  */
 export type TextLoadKey = Readonly<{
 	module: string

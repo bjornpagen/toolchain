@@ -142,7 +142,11 @@ observed past its key (below), a failure otherwise, which removes the pass its k
 it never runs again while its key stands. So fifteen lanes that run main's full tiers on trees where most properties'
 code is main's run only what their trees changed. The report says each property's fate: `<id>: CACHED: …` for each
 answered, a verdict line for each run (with what it observed past its key, if it did), and a summary of how many were
-cached, run, observed and failed. `affected <ref>` is gone: `run` is the one cached run.
+cached, run, observed and failed. `affected <ref>` is gone: `run` is the one cached run. A run names the properties by
+their modules' discoveries (`runner/loads.ts` discoveredBy): each module's property identities, kept under its closure,
+the toolchain and its load's environment with the trace of what its top level read (`runner/cache.ts` DiscoveryKey),
+found in `toolchain-test load`'s processes where none stands, so a run imports in its own process only the modules of
+the properties it runs.
 
 A property's key (`runner/cache.ts` VerdictKey) holds everything its verdict can observe that a digest can state:
 

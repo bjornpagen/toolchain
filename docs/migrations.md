@@ -2,6 +2,24 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a run names properties by their modules' discoveries (2026-12-11)
+
+`toolchain-test run`, `verified` and the count and budget a run reports named a package's properties by importing every
+test module in the runner's own process, in turn, before any property ran: grizzle's 1,759 modules compute fixtures at
+their top level, so a run whose every pass stood spent 80 s to 8 minutes there. Now a module's property identities are
+its discovery, kept in the repository's discovery cache (`<repository key>/discoveries`, replacing `loads`) under its
+joint closure, the toolchain's digest and its load's environment, with the trace of every read its top level made
+that no closure holds (a data file a family's members come from among them), and found in `toolchain-test load`'s
+processes, under the guard a pool's worker runs, where none stands. A module whose load observes past every key (a
+file's status, a connection, a thread) keeps no discovery and loads again each run, in a process of its own; the
+modules after it in its process load together afresh. `toolchain-test load` fills and reads the same records, and a
+module's refusal of a sampled search an exhaustion states is kept in its discovery, so it fails `load` again without
+loading. A run imports in its own process only the modules of the properties it runs.
+
+Before you move `vendor/toolchain` past this section: nothing. The first run or load loads every test module once in
+load processes; a test module that reads at its top level what changes on every run (its own output, a clock-named
+file) loads again whenever it changed.
+
 ## Consumer migration: a sampled search over a small space fails at the typecheck (2026-12-11)
 
 A `property.explore` or `property.batched` over a space of no more cases than its fewest full run runs (221 at the

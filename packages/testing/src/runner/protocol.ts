@@ -904,7 +904,7 @@ const ChildrenCpu = Schema.Union([
 export type ChildrenCpu = typeof ChildrenCpu.Type
 
 /** A keyable read as it crosses from a worker to its parent (runner/strace.ts KeyedRead). */
-const TraceWire = Schema.Union([
+export const TraceWire = Schema.Union([
 	KeyedReadSchema,
 	Schema.Struct({
 		kind: Schema.Literal("postgres"),

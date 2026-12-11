@@ -93,9 +93,9 @@ export const consumersRunInEveryLayout = property.exhaust(layouts, {
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original:
-				"(searched) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.result\n",
+				"({ searched }) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.result\n",
 			replacement:
-				"(searched) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.map(Result.succeed)\n",
+				"({ searched }) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.map(Result.succeed)\n",
 			why: "a package with no lockfile, or in no git repository, fails its run, where it records nothing and says why"
 		},
 		{
@@ -157,13 +157,5 @@ export const aRunReadsNoKillsFile = property.exhaust(sealings, {
 		name: "a run keys and records its properties whatever file its kills name, reading none of them"
 	},
 	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/runner/affected.ts",
-			original: "\t\t\tArr.map(discovered, (found) => found.module),\n\t\t\t[]\n\t\t)\n",
-			replacement:
-				"\t\t\tArr.map(discovered, (found) => found.module),\n\t\t\tArr.getSomes(Arr.flatMap(discovered, (found) => Arr.map(found.property.kills, (kill) => repoPathOf(kill.file))))\n\t\t)\n",
-			why: "A run weighs every file its properties' kills name as edited, as every run read each kill's file before (affected.ts weighingOf, editOfKill): a consumer whose kill names a file the run cannot read runs unkeyed, recording no verdict; the property fails."
-		}
-	]
+	kills: []
 })

@@ -25,7 +25,7 @@ import { toolchainTestCache } from "#runner/cache-home.ts"
 import {
 	type Edit,
 	editOf,
-	loadCacheAt,
+	discoveryCacheAt,
 	recordOf,
 	repositoryKeyOf,
 	verdictFileOf,
@@ -54,15 +54,20 @@ import { counted } from "#runner/counted.ts"
 import { type KeyGrounds, keyGroundsOf, postgresSeen } from "#runner/grounds.ts"
 import { CONFIG_FILE } from "#runner/include.ts"
 import { runnerLimits } from "#runner/limits.ts"
-import { type Discovered, runnersAt } from "#runner/load.ts"
-import type { LoadKeying } from "#runner/loads.ts"
+import { type Discovered, type Named, runnersAt } from "#runner/load.ts"
+import {
+	type DiscoveryTraces,
+	discoveredBy,
+	type LoadKeying,
+	type NamingKeying
+} from "#runner/loads.ts"
 import { observationText, type ReadBy } from "#runner/observe.ts"
 import type { Observed } from "#runner/pool.ts"
 import {
 	answersForItsKey,
 	type Conduct,
 	type Due,
-	loadPackage,
+	namePackage,
 	type RunOutcome,
 	WORKER_ENTRY
 } from "#runner/run.ts"
@@ -314,7 +319,7 @@ const killKeyOf = (kill: Kill): KillKey =>
  * and the seed of its rotating stream in it.
  */
 type Weighed = Readonly<{
-	found: Discovered
+	found: Named
 	closure: Closure
 	key: VerdictKey
 	seed: number
@@ -609,6 +614,9 @@ const modulesWeighedOf = (
 		}
 	})
 
+/** A package's test modules as modulesWeighedOf weighs them: each module's joint closure, and each edited file's. */
+type ModulesWeighed = Effect.Success<ReturnType<typeof modulesWeighedOf>>
+
 /**
  * The key of a property's search of the program as it stands: its identity and joint closure, the run's grounds (its
  * toolchain and its workers' environment), and its seeds, TEST_SEED's or derived from the rest of the key (Seeding).
@@ -663,33 +671,56 @@ export const editKeyOf = (
 })
 
 /**
- * The properties `discovered` of the package at `packageRoot` as their searches' verdicts are keyed (Weighed), in
- * `weighing`'s repository: each one's joint closure (modulesWeighedOf, no edited file among them), the grounds of the
+ * The properties `named` as their searches' verdicts are keyed (Weighed), their modules weighed (`modules`,
+ * modulesWeighedOf, no edited file among them), in `weighing`'s repository: each one's joint closure, the grounds of the
  * package's runner config, and its key and seed under `seeding` (searchKeyOf).
  */
 const searchesOf = (
 	weighing: Weighing,
-	packageRoot: string,
+	modules: ModulesWeighed,
 	config: RunnerConfig,
-	discovered: ReadonlyArray<Discovered>,
+	named: ReadonlyArray<Named>,
 	seeding: Seeding
 ) =>
 	Effect.gen(function* () {
-		const modules = yield* modulesWeighedOf(
-			weighing,
-			packageRoot,
-			config,
-			Arr.map(discovered, (found) => found.module),
-			[]
-		)
 		const grounds = yield* weighing.groundsUnder(config)
-		return yield* Effect.forEach(discovered, (found) =>
+		return yield* Effect.forEach(named, (found) =>
 			Effect.gen(function* () {
 				const closure = yield* modules.jointOf(found.module)
 				const { key, seed } = yield* searchKeyOf(found.id, closure, grounds, seeding)
 				return { found, closure, key, seed } satisfies Weighed
 			})
 		)
+	})
+
+/**
+ * The properties `selected` names in the package at `packageRoot` (run.ts namePackage), as their searches' verdicts are
+ * keyed (searchesOf) in `weighing`'s repository: the modules the selection reaches keyed by text and weighed once
+ * (textKeysOf, then modulesWeighedOf), their identities found by their discoveries (loads.ts discoveredBy, from the
+ * discovery cache or a load's processes, keyed by closure from the same weighing: closureKeyingOf), so no test module
+ * is imported here, and each named property's key read off its module's weighed closure. With the runner config.
+ */
+const namedSearchesOf = (
+	weighing: Weighing,
+	packageRoot: string,
+	selected: ReadonlyArray<string>,
+	seeding: Seeding
+) =>
+	Effect.gen(function* () {
+		const { config, named, carried } = yield* namePackage(
+			packageRoot,
+			selected,
+			(runner, modules) =>
+				Effect.gen(function* () {
+					const texts = yield* textKeysOf(weighing.repository, packageRoot, modules)
+					const weighed = yield* modulesWeighedOf(weighing, packageRoot, runner, modules, [])
+					const keying = yield* closureKeyingOf(weighing, runner, texts, weighed)
+					const found = yield* discoveredBy(packageRoot, runner, modules, keying)
+					return { found, carried: weighed }
+				})
+		)
+		const searched = yield* searchesOf(weighing, carried, config, named, seeding)
+		return { config, searched }
 	})
 
 /**
@@ -847,9 +878,37 @@ const textKeysOf = (repository: string, packageRoot: string, modules: ReadonlyAr
 	})
 
 /**
- * How `toolchain-test load` keys the test modules `modules` of the package at `root` (runner/loads.ts LoadKeying, by
- * closure): each module's load key, its joint closure (modulesWeighedOf), in the repository's load cache
- * (`<repository key>/loads`), whether that closure holds no import cycle, and its key by text (textKeysOf, read before
+ * What stands of the PostgreSQL a load's reads are weighed against at keep (runner/traces.ts tracesWritten): none
+ * serves a load (its process registers no server with its guard, so a connection is an observation), so no read of one
+ * stands.
+ */
+const NO_POSTGRES = "no PostgreSQL serves a load"
+
+/**
+ * The traces of the discovery records under `directory` in `repository` (runner/loads.ts DiscoveryTraces), weighed
+ * under the command's Digest through one lookup, so each read is weighed once a command however many records hold it.
+ */
+const discoveryTracesAt = (repository: string, directory: string) =>
+	Effect.map(Digest.Digest, (digest): DiscoveryTraces => {
+		const lookup = traceLookupOf(repository, directory)
+		return {
+			stands: (file) => Effect.provideService(traceStands(lookup, file), Digest.Digest, digest),
+			written: (kept) =>
+				Effect.provideService(
+					tracesWritten(repository, directory, NO_POSTGRES, kept),
+					Digest.Digest,
+					digest
+				),
+			removed: tracesRemoved
+		}
+	})
+
+/**
+ * How `toolchain-test load`, and every command that names a package's properties, keys the test modules `modules` of
+ * the package at `root` (runner/loads.ts LoadKeying, by closure): each module's discovery key (cache.ts DiscoveryKey:
+ * its joint closure, modulesWeighedOf, the toolchain's digest and its load's environment's, grounds.ts keyGroundsOf) in
+ * the repository's discovery cache (`<repository key>/discoveries`, its traces there too), whether that closure holds
+ * no import cycle, and its key by text (textKeysOf, read before
  * the closures, so a module edited while they are hashed keeps its pass by text only under the text it had then, which
  * a load by text no longer meets) in the repository's cache of loads by text (`<repository key>/loads-by-text`); or,
  * where no key can be made (no git repository, a closure that will not hash: a lockfile missing, a package undeclared),
@@ -860,7 +919,7 @@ export const loadKeyingAt = (
 	config: RunnerConfig,
 	modules: ReadonlyArray<string>
 ): Effect.Effect<
-	LoadKeying,
+	NamingKeying,
 	never,
 	FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > =>
@@ -870,17 +929,7 @@ export const loadKeyingAt = (
 		const texts = yield* textKeysOf(repository, grounds.packageRoot, modules)
 		const weighing = yield* weighingOf(repository)
 		const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
-		const keys = yield* Effect.forEach(texts, ({ module, text }) =>
-			Effect.map(weighed.jointOf(module), (closure) => ({
-				module,
-				key: { module, closure: closure.hash },
-				text,
-				acyclic: Arr.isReadonlyArrayEmpty(closure.cycles)
-			}))
-		)
-		const cache = yield* loadCacheAt(`${weighing.home}/loads`)
-		const textCache = yield* textLoadCacheAt(`${weighing.home}/loads-by-text`)
-		return { kind: "closure", cache, texts: textCache, keys } satisfies LoadKeying
+		return yield* closureKeyingOf(weighing, config, texts, weighed)
 	}).pipe(
 		withNodeDigest,
 		Effect.catch((unkeyed) =>
@@ -888,9 +937,48 @@ export const loadKeyingAt = (
 				kind: "unkeyed",
 				by: "closure",
 				why: Inspectable.toStringUnknown(unkeyed, 0)
-			} satisfies LoadKeying)
+			} satisfies NamingKeying)
 		)
 	)
+
+/**
+ * The keying by closure (runner/loads.ts LoadKeying) of the modules `texts` keys by text (textKeysOf, read before
+ * `weighed` hashed their closures), in `weighing`'s repository under `config`: each module's discovery key (cache.ts
+ * DiscoveryKey: its joint closure, `weighed`'s, and the grounds of `config`), whether its closure holds no import cycle,
+ * and its key by text; the repository's discovery cache, its cache of loads by text, and the discoveries' traces.
+ */
+const closureKeyingOf = (
+	weighing: Weighing,
+	config: RunnerConfig,
+	texts: ReadonlyArray<Readonly<{ module: string; text: TextLoadKey }>>,
+	weighed: ModulesWeighed
+) =>
+	Effect.gen(function* () {
+		const keyGrounds = yield* weighing.groundsUnder(config)
+		const keys = yield* Effect.forEach(texts, ({ module, text }) =>
+			Effect.map(weighed.jointOf(module), (closure) => ({
+				module,
+				key: {
+					module,
+					closure: closure.hash,
+					toolchain: keyGrounds.toolchain,
+					environment: keyGrounds.environment
+				},
+				text,
+				acyclic: Arr.isReadonlyArrayEmpty(closure.cycles)
+			}))
+		)
+		const directory = `${weighing.home}/discoveries`
+		const cache = yield* discoveryCacheAt(directory)
+		const textCache = yield* textLoadCacheAt(`${weighing.home}/loads-by-text`)
+		return {
+			kind: "closure",
+			cache,
+			texts: textCache,
+			keys,
+			traces: yield* discoveryTracesAt(weighing.repository, directory)
+		} satisfies NamingKeying
+	})
 
 /**
  * How `toolchain-test load-edited` keys the test modules `modules` of the package at `root` (runner/loads.ts
@@ -1318,19 +1406,21 @@ export type RunKeying =
 export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seeding: Seeding) =>
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
-		const { config, discovered } = yield* loadPackage(root, selected)
 		const weighing = yield* repositoryIn(root, grounds).pipe(
 			Effect.flatMap((repository) =>
 				Effect.flatMap(weighingOf(repository), (weighed) =>
 					Effect.map(
-						searchesOf(weighed, grounds.packageRoot, config, discovered, seeding),
-						(searched) => ({ weighed, searched })
+						namedSearchesOf(weighed, grounds.packageRoot, selected, seeding),
+						({ searched }) => ({ weighed, searched })
 					)
 				)
 			),
 			Effect.result
 		)
 		if (Result.isFailure(weighing)) {
+			if (weighing.failure._tag === "LoadFailed") {
+				return yield* weighing.failure
+			}
 			return {
 				kind: "unkeyed",
 				why: Inspectable.toStringUnknown(weighing.failure, 0)
@@ -1406,8 +1496,9 @@ export const verified = (root: string, args: ReadonlyArray<string>) =>
 			const changed = yield* changedSince(repository, base)
 			const weighing = yield* weighingOf(repository)
 			const searchedAt = (runnerRoot: string) =>
-				Effect.flatMap(loadPackage(runnerRoot, []), ({ config, discovered }) =>
-					searchesOf(weighing, runnerRoot, config, discovered, { kind: "derived" })
+				Effect.map(
+					namedSearchesOf(weighing, runnerRoot, [], { kind: "derived" }),
+					({ searched }) => searched
 				)
 			const own = yield* searchedAt(grounds.packageRoot)
 			const runners = yield* runnersAt(grounds.packageRoot)

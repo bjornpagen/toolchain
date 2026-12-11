@@ -312,7 +312,8 @@ const databaseProperty = (child: "none" | "the member's socket directory"): stri
  * @owner the testing library's fixtures
  * @unit milliseconds of CPU, the run's parent's outside its run needs' opens and its cases', their children's and
  *   backends' among it (runner/usage.ts UsageReport run)
- * @scope each `toolchain-test run` of the reuse property's plain consumer
+ * @scope each `toolchain-test run` of the reuse property's plain consumer, and of the discovery property's
+ *   (discovery.fixtures.ts), whose modules import as its does
  * @evidence ~/.cache/metis/METIS-DBOPT/runs/budget/3b/dbopt-3b-measure.jsonl in lane METIS-DBOPT's tree: one line per
  *   runPackage of any runner config during a whole run of the testing package (instrument3b.patch.py over runner/run.ts,
  *   read by budget-measure3b.py, beside it), each with its config's placeholder budget and its report's parts
@@ -325,7 +326,7 @@ const databaseProperty = (child: "none" | "the member's socket directory"): stri
  * @decision twice the most, 10,177 ms, rounded up to the millisecond
  * @revalidate a change to the consumer's property or template, to the runner's own work in a run, or another machine
  */
-const REUSE_PLAIN_RUN_BUDGET = 10_177
+export const REUSE_PLAIN_RUN_BUDGET = 10_177
 
 /**
  * The most modules one import of a property's module may load on a worker of a run of the plain consumer
@@ -334,7 +335,8 @@ const REUSE_PLAIN_RUN_BUDGET = 10_177
  * @owner the testing library's fixtures
  * @unit modules, a test module's import on a worker: itself and every module it reaches but Node's builtins
  *   (runner/usage.ts PropertyUsage modules, runner/resolutions.ts modulesLoadedBy)
- * @scope each import of a test module on a worker of the reuse property's plain consumer
+ * @scope each import of a test module on a worker of the reuse property's plain consumer, and of the discovery
+ *   property's (discovery.fixtures.ts)
  * @evidence ~/.cache/toolchain/N-TC-RUNNER-tmp/modules-2026-12-09.jsonl in lane N-TC-RUNNER's tree: one line per package or
  *   consumer, what measure.mjs beside it printed, every test module its config includes imported in one Node process
  *   under runner/resolutions.ts's hooks and the modules each import loads (modulesLoadedBy) counted; the consumer's test
@@ -347,7 +349,7 @@ const REUSE_PLAIN_RUN_BUDGET = 10_177
  * @decision twice it, 612
  * @revalidate a change to the consumer's test modules, or to what the library's entries they import import
  */
-const REUSE_PLAIN_IMPORT_BUDGET = 612
+export const REUSE_PLAIN_IMPORT_BUDGET = 612
 
 /**
  * The CPU a run of the database consumer (DATABASE_CONFIG) may spend beyond its workers' starts and readyings, its
