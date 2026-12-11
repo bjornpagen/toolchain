@@ -5,24 +5,23 @@
  * over the tasks the run executes at once (the fewer of turbo's concurrency and the tasks its dry run plans that run a
  * script), rounded down and one at least, by the tool's own flag (oxlint's and oxfmt's `--threads=N`, fallow's
  * `--threads N`) and by RAYON_NUM_THREADS always, tsrs by RAYON_NUM_THREADS alone with one checker (`--checkers 1`, a
- * checker no thread but a universe of types, shared/threads.ts ONE_CHECKER), and passes the caller's arguments on; and a
- * test task takes the same share, its test pool half of it (testWorkers) and the V8 pool of each Node process it starts
- * all of it (nodePoolFlag), so the tasks' pools sum to the run's allowance at most: so a narrow run's tools use the
- * machine (six tasks at every processor, a sixth each, where the concurrency alone would hand each one thread) and a
- * wide run's sum to the machine's CPUs at most, where every tool took the whole machine (GATETHREADS, 2026-11-20: 64
- * threads in each of 32 oxlint tasks, one live gate's oxlint at about 5,400% CPU). A load alone (loadWorkers) takes half
- * the run's allowance, not of its share: it is the check's long tail, and held to its share of a check of 24 tasks it
- * ran one process for 1h50m while the CPUs its siblings left stood idle (main's ruling, 2026-11-26, lane LOADFAST). So
- * the invariant that holds is: the run's tasks hold their shares, the allowance at most, and a load among them holds
+ * checker no thread but a universe of types, shared/threads.ts ONE_CHECKER), and passes the caller's arguments on; and
+ * a test task takes the same share, its test pool half of it (testWorkers) and the V8 pool of each Node process it
+ * starts all of it (nodePoolFlag), so the tasks' pools sum to the run's allowance at most: so a narrow run's tools use
+ * the machine (six tasks at every processor, a sixth each, where the concurrency alone would hand each one thread) and
+ * a wide run's sum to the machine's CPUs at most, where every tool took the whole machine (GATETHREADS, 2026-11-20: 64
+ * threads in each of 32 oxlint tasks, one live gate's oxlint at about 5,400% CPU). A load alone (loadWorkers) takes
+ * half the run's allowance, not of its share: it is the check's long tail, and held to its share of a check of 24 tasks
+ * it ran one process for 1h50m while the CPUs its siblings left stood idle (main's ruling, 2026-11-26, lane LOADFAST).
+ * So the invariant that holds is: the run's tasks hold their shares, the allowance at most, and a load among them holds
  * half the allowance where it would hold its share, so the run holds at most one and a half times its allowance while
- * its tasks run beside its load, and half of it once only the load runs.
- * A TURBO_CONCURRENCY of `N%` that toolchain-turbo is started under names its allowance alone, N% of the kernel's CPUs:
- * its tasks at once are turbo's configured concurrency on that allowance, never the share again, which ran a unit's
- * independent tasks one after another (GATE-PARALLEL, 2026-12-10).
- * Each case runs toolchain-turbo from the checkout, turbo a stub on the PATH answering its configuration and dry run as
- * a turbo of the case's shape would and running the case's wrapper as its task, the wrapper's tool a stub that writes
- * down what it was handed. Oracle: the specification, threadsPerTask's JSDoc and turbo's documented concurrency (a whole
- * number of tasks, or a share of the processors).
+ * its tasks run beside its load, and half of it once only the load runs. A TURBO_CONCURRENCY of `N%` that
+ * toolchain-turbo is started under names its allowance alone, N% of the kernel's CPUs: its tasks at once are turbo's
+ * configured concurrency on that allowance, never the share again, which ran a unit's independent tasks one after
+ * another (GATE-PARALLEL, 2026-12-10). Each case runs toolchain-turbo from the checkout, turbo a stub in its root's
+ * node_modules/.bin answering its configuration and dry run as a turbo of the case's shape would and running the case's
+ * wrapper as its task, the wrapper's tool a stub that writes down what it was handed. Oracle: the specification,
+ * threadsPerTask's JSDoc and turbo's documented concurrency (a whole number of tasks, or a share of the processors).
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"

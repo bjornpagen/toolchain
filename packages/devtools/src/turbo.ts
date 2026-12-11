@@ -8,7 +8,7 @@ import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
 import { SUBMODULE_KEY, submoduleKeyUnder } from "#shared/submodule-key.ts"
-import { runWidth, type TurboRun } from "#shared/threads.ts"
+import { rootCommand, runWidth, type TurboRun } from "#shared/threads.ts"
 
 /**
  * toolchain-turbo: `turbo run` with the arguments it is given, at the width it executes at (shared/threads.ts
@@ -103,10 +103,11 @@ const main = Effect.gen(function* () {
 		Effect.mapError(failureFrom("the compile cache's directory could not be read"))
 	)
 	const key = yield* submoduleKeyUnder(root)
+	const turbo = yield* rootCommand("turbo")
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 	return yield* spawner
 		.exitCode(
-			ChildProcess.make("turbo", [...run.own, ...run.passed], {
+			ChildProcess.make(turbo, [...run.own, ...run.passed], {
 				env: {
 					TURBO_CONCURRENCY: `${width}`,
 					[runAllowanceVariable]: `${processors}`,

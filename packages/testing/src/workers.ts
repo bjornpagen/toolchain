@@ -222,6 +222,38 @@ const tasksOn = (concurrency: Concurrency, processors: Width): Width => {
 	}
 }
 
+/** A command an install links, by its path (installedCommand): the one form a toolchain process starts such a tool by. */
+export type InstalledCommand = string & Brand.Brand<"InstalledCommand">
+
+const InstalledCommand = Brand.nominal<InstalledCommand>()
+
+/**
+ * The command `program` an install links for `directory`: the nearest node_modules/.bin at or above it that holds one,
+ * the order of the directories a package manager puts on a script's PATH, read by its path, never by a search of the
+ * caller's PATH, so a process started as itself (`node_modules/.bin/toolchain-test`, with no package manager to put
+ * node_modules/.bin on its PATH) runs the tool a package script runs. Where none holds it, it throws, naming the
+ * command, the directory and the fix, before anything starts.
+ */
+export const installedCommand = (directory: string, program: string): InstalledCommand => {
+	const fs = process.getBuiltinModule("node:fs")
+	const path = process.getBuiltinModule("node:path")
+	const above = (at: string): Option.Option<InstalledCommand> => {
+		const command = path.join(at, "node_modules", ".bin", program)
+		if (fs.statSync(command, { throwIfNoEntry: false }) !== undefined) {
+			return Option.some(InstalledCommand(command))
+		}
+		const parent = path.dirname(at)
+		return parent === at ? Option.none() : above(parent)
+	}
+	return Option.getOrThrowWith(
+		above(path.resolve(directory)),
+		() =>
+			new Error(
+				`no node_modules/.bin/${program} at or above ${directory}: the toolchain runs ${program} as the repository's install links it. List the package that provides it in the root's package.json and install.`
+			)
+	)
+}
+
 /** What `turbo config` reports that a width reads: the concurrency its configuration resolves to, null for none. */
 const TurboConfig = Schema.fromJsonString(
 	Schema.Struct({ concurrency: Schema.NullOr(Schema.String) })
@@ -229,14 +261,15 @@ const TurboConfig = Schema.fromJsonString(
 
 /**
  * The concurrency turbo's configuration (turbo.json's `concurrency`) resolves to in this process's directory, as `turbo
- * config` reports it run without the TURBO_CONCURRENCY this process holds, which turbo would report over its
- * configuration's: its concurrency, or turbo's default where it names none.
+ * config` reports it, turbo the one installed for the directory (installedCommand), run without the TURBO_CONCURRENCY
+ * this process holds, which turbo would report over its configuration's: its concurrency, or turbo's default where it
+ * names none.
  */
 const configuredConcurrency = (): Concurrency => {
 	const { TURBO_CONCURRENCY: _held, ...environment } = process.env
 	const reported = process
 		.getBuiltinModule("node:child_process")
-		.execFileSync("turbo", ["config"], {
+		.execFileSync(installedCommand(process.cwd(), "turbo"), ["config"], {
 			encoding: "utf8",
 			env: environment,
 			stdio: ["ignore", "pipe", "ignore"]

@@ -60,11 +60,11 @@ export const rootsCacheIn = (cacheHome: string, root: string): string => {
 
 /**
  * Runs `toolchain-turbo run task` of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev
- * tools is what the case runs), in a repository of one package under `directory` (turbo.fixtures.ts repositoryAt),
- * from its root or from its package as the case starts, with only PATH (turbo the stub, in `directory`),
- * HOME, TMPDIR and XDG_CACHE_HOME in its environment, the last two under `directory`, and, when the case's caller names
- * one, a NODE_COMPILE_CACHE under that TMPDIR; and reads the directory the task's compile cache took, beside the
- * repository's root and the two directories it may lie under.
+ * tools is what the case runs), in a repository of one package under `directory` (turbo.fixtures.ts repositoryAt), from
+ * its root or from its package as the case starts, turbo a stub in the root's node_modules/.bin (threads.ts
+ * rootCommand), with only PATH (holding no turbo), HOME, TMPDIR and XDG_CACHE_HOME in its environment, the last two
+ * under `directory`, and, when the case's caller names one, a NODE_COMPILE_CACHE under that TMPDIR; and reads the
+ * directory the task's compile cache took, beside the repository's root and the two directories it may lie under.
  */
 export const compileCacheOf = (packageRoot: string, directory: string, cached: Cached) =>
 	Effect.gen(function* () {
@@ -74,14 +74,15 @@ export const compileCacheOf = (packageRoot: string, directory: string, cached: C
 		const cache = `${directory}/cache`
 		yield* fs.makeDirectory(tmp, { recursive: true })
 		const root = yield* repositoryAt(`${directory}/repo`)
-		yield* fs.writeFileString(`${directory}/turbo`, stubTurbo)
-		yield* fs.chmod(`${directory}/turbo`, 0o755)
+		yield* fs.makeDirectory(`${root}/node_modules/.bin`, { recursive: true })
+		yield* fs.writeFileString(`${root}/node_modules/.bin/turbo`, stubTurbo)
+		yield* fs.chmod(`${root}/node_modules/.bin/turbo`, 0o755)
 		const seen = `${directory}/seen.txt`
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, "run", "task"], {
 				cwd: cached.start === "root" ? root : `${root}/packages/a`,
 				env: {
-					PATH: `${directory}:/usr/bin:/bin`,
+					PATH: "/usr/bin:/bin",
 					HOME: directory,
 					TMPDIR: tmp,
 					XDG_CACHE_HOME: cache,

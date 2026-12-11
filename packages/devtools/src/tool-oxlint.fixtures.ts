@@ -17,11 +17,18 @@ import { repositoryAt } from "#turbo.fixtures.ts"
  */
 const ELSEWHERE = ["variable", "package", "path", "nowhere"] as const
 
-/** A case: whether the repository's root holds tsrs-lint, and where another linter lies. */
-type Linted = Readonly<{ rootHolds: boolean; elsewhere: (typeof ELSEWHERE)[number] }>
+/** A case: whether the repository's root holds oxlint and tsrs-lint, and where another linter lies. */
+type Linted = Readonly<{
+	rootOxlint: boolean
+	rootHolds: boolean
+	elsewhere: (typeof ELSEWHERE)[number]
+}>
 
-/** Every case: a root holding tsrs-lint and one holding none, each beside a linter in every other place or none. */
+/**
+ * Every case: a root holding oxlint or none, and tsrs-lint or none, each beside a linter in every other place or none.
+ */
 export const lintings = finite((source): Linted => ({
+	rootOxlint: source.draw(element([false, true] as const)),
 	rootHolds: source.draw(element([false, true] as const)),
 	elsewhere: source.draw(element(ELSEWHERE))
 }))
@@ -55,9 +62,11 @@ const stubAt = (file: string, name: string) =>
 /**
  * Runs toolchain-oxlint of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev tools is
  * what the case runs), with `--type-aware` over the package's file of a repository under `directory`, in the package's
- * directory, with only PATH (the checkout's oxlint alone, in `directory`, then the PATH's linter when the case puts one
- * there, then node's directory), HOME and XDG_CACHE_HOME in its environment, and the variable naming a linter when the
- * case leaves one there; and reads its exit status and the names of the linters that ran.
+ * directory, the checkout's oxlint in the root's node_modules/.bin when the case holds it there, as an install links
+ * it, a stub oxlint and tsrs-lint in the package's own node_modules/.bin beside its tsgolint, with only PATH (first a
+ * stub oxlint that writes down its name, so a wrapper that searched the PATH for oxlint runs it, then the PATH's linter
+ * when the case puts one there, then node's directory), HOME and XDG_CACHE_HOME in its environment, and the variable
+ * naming a linter when the case leaves one there; and reads its exit status and the names of the linters that ran.
  */
 export const linterRun = (packageRoot: string, directory: string, linted: Linted) =>
 	Effect.gen(function* () {
@@ -82,8 +91,18 @@ export const linterRun = (packageRoot: string, directory: string, linted: Linted
 		if (linted.elsewhere !== "nowhere") {
 			yield* stubAt(elsewhere[linted.elsewhere], linted.elsewhere)
 		}
-		yield* fs.makeDirectory(`${directory}/bin`, { recursive: true })
-		yield* fs.symlink(`${packageRoot}/../../node_modules/.bin/oxlint`, `${directory}/bin/oxlint`)
+		if (linted.elsewhere === "package") {
+			yield* stubAt(`${linting}/node_modules/.bin/oxlint`, "package-oxlint")
+			yield* stubAt(`${linting}/node_modules/.bin/tsrs-lint`, "package-tsrs-lint")
+		}
+		yield* fs.makeDirectory(`${root}/node_modules/.bin`, { recursive: true })
+		if (linted.rootOxlint) {
+			yield* fs.symlink(
+				`${packageRoot}/../../node_modules/.bin/oxlint`,
+				`${root}/node_modules/.bin/oxlint`
+			)
+		}
+		yield* stubAt(`${directory}/bin/oxlint`, "path-oxlint")
 		const ran = `${directory}/ran.txt`
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(

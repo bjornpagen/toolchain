@@ -16,6 +16,7 @@ import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import type { ForeignTree } from "#shared/git.ts"
 import { jsoncValueOf } from "#shared/jsonc.ts"
 import { relativeTo } from "#shared/repository.ts"
+import { commandAt } from "#shared/threads.ts"
 import { pluginFileOf, STATED, STATED_MODULE } from "#workspace/core-lint-stated.ts"
 import type { WorkspaceFinding } from "#workspace/rules.ts"
 
@@ -366,13 +367,15 @@ const statedFileOf = (configuration: LintConfiguration, file: string, directory:
 		return stated
 	})
 
-/** `file`, an oxlint configuration, as oxlint resolves it (`--print-config`, run at the repository's root). */
+/** `file`, an oxlint configuration, as oxlint resolves it (`--print-config`, run at the repository's root, the oxlint
+ * installed for it: commandAt). */
 const resolutionOf = (root: string, file: string, of: string) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const oxlint = yield* commandAt(root, "oxlint")
 		const printed = yield* spawner
 			.string(
-				ChildProcess.make("oxlint", ["-c", file, "--print-config"], { cwd: root, stderr: "ignore" })
+				ChildProcess.make(oxlint, ["-c", file, "--print-config"], { cwd: root, stderr: "ignore" })
 			)
 			.pipe(Effect.mapError(failureFrom(`oxlint could not resolve ${of}`)))
 		return yield* Schema.decodeEffect(Resolution)(printed).pipe(

@@ -3,12 +3,13 @@ import { allowanceOf, allowanceVariable, cpuFactsHere } from "@bjornpagen/testin
 import { Array as Arr, Effect, FileSystem, Option, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CHECK_FLAGS } from "#shared/typecheck-flags.ts"
+import { repositoryAt } from "#turbo.fixtures.ts"
 
 /**
  * What the threads property (threads.test.ts) draws and runs: each wrapper of the gate's tools as a task of a turbo run
- * that toolchain-turbo starts, the run a shape of tasks at a concurrency, turbo a stub on the PATH that answers its
- * configuration and its dry run as a real turbo of that shape would and runs the wrapper as its task, and the wrapper's
- * tool a stub that writes down what it was handed: the value of RAYON_NUM_THREADS and its arguments.
+ * that toolchain-turbo starts, the run a shape of tasks at a concurrency, turbo a stub in its root's node_modules/.bin
+ * that answers its configuration and its dry run as a real turbo of that shape would and runs the wrapper as its task,
+ * and the wrapper's tool a stub that writes down what it was handed: the value of RAYON_NUM_THREADS and its arguments.
  */
 
 /**
@@ -238,18 +239,16 @@ const flagOf = (
 	}
 }
 
-/**
- * The load toolchain-typecheck runs once its projects pass in a package that states a runner config, as the dev tools'
- * directory does (`toolchain-test load-edited`), a stub that loads nothing and passes: the case reads what the wrapper's
- * own tool was handed.
- */
-const PASSING_LOAD = "#!/bin/sh\nexit 0\n"
+/** The type-aware linter toolchain-oxlint names to oxlint from the root (threads.ts typeAwareLinter), which the stub
+ * oxlint never starts. */
+const NAMED_LINTER = "#!/bin/sh\nexit 3\n"
 
 /**
  * Runs `toolchain-turbo run task` from the dev tools' directory in the checkout, `packageRoot` (Checkout.dir, so a
- * mutant of the dev tools or the testing library in a worker tree is what the case runs), turbo a stub of the case's
- * shape on the PATH in `directory` that runs the case's task, a wrapper whose tool is a stub too or a test task, beside
- * a passing load (PASSING_LOAD), and reads what the task was handed. The run's environment is the case's alone
+ * mutant of the dev tools or the testing library in a worker tree is what the case runs), in the package of a
+ * repository under `directory` whose root's node_modules/.bin holds turbo, a stub of the case's shape that runs the
+ * case's task, a wrapper whose tool is a stub too or a test task, where the wrappers take them (threads.ts
+ * rootCommand), the PATH holding none, and reads what the task was handed. The run's environment is the case's alone
  * (extendEnv false): a run started as a task of a turbo run inherits its TURBO_CONCURRENCY, which toolchain-turbo reads
  * as turbo's concurrency, so the case would measure the host's run, not its shape (trunk@toolchain at 7c9d754: a tool
  * handed 32 threads, the machine over the outer run's two tasks, where the case's six tasks at every processor hand it
@@ -263,27 +262,32 @@ export const handedTo = (packageRoot: string, directory: string, threaded: Threa
 			threaded.wrapped.kind === "tool"
 				? `${packageRoot}/src/${threaded.wrapped.entry}`
 				: `${directory}/test-task.ts`
+		if (threaded.wrapped.kind === "test") {
+			yield* fs.writeFileString(task, testTask(`${packageRoot}/../testing/src/workers.ts`))
+		}
 		const stubs: ReadonlyArray<readonly [string, string]> = [
-			...(threaded.wrapped.kind === "tool"
-				? [[threaded.wrapped.program, STUB_TOOL] as const]
-				: [["test-task.ts", testTask(`${packageRoot}/../testing/src/workers.ts`)] as const]),
+			...(threaded.wrapped.kind === "tool" ? [[threaded.wrapped.program, STUB_TOOL] as const] : []),
 			["turbo", stubTurbo(threaded.shape, task, threaded.wrapped.argument)],
-			["toolchain-test", PASSING_LOAD]
+			["tsrs-lint", NAMED_LINTER]
 		]
+		const repository = yield* repositoryAt(`${directory}/repo`)
+		const commands = `${repository}/node_modules/.bin`
+		yield* fs.makeDirectory(commands, { recursive: true })
 		yield* Effect.forEach(
 			stubs,
 			([name, text]) =>
 				Effect.andThen(
-					fs.writeFileString(`${directory}/${name}`, text),
-					fs.chmod(`${directory}/${name}`, 0o755)
+					fs.writeFileString(`${commands}/${name}`, text),
+					fs.chmod(`${commands}/${name}`, 0o755)
 				),
 			{ discard: true }
 		)
 		const seen = `${directory}/seen.txt`
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, "run", "task"], {
+				cwd: `${repository}/packages/a`,
 				env: {
-					PATH: `${directory}:/usr/bin:/bin`,
+					PATH: "/usr/bin:/bin",
 					HOME: directory,
 					XDG_CACHE_HOME: `${directory}/cache`,
 					[SEEN]: seen,

@@ -1,5 +1,12 @@
-import { processors, startedTasksAtOnce, type Width, widthOf } from "@bjornpagen/testing/workers"
-import { Array as Arr, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import {
+	type InstalledCommand,
+	installedCommand,
+	processors,
+	startedTasksAtOnce,
+	type Width,
+	widthOf
+} from "@bjornpagen/testing/workers"
+import { Array as Arr, Effect, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure, failureFrom } from "#shared/devtool.ts"
 import { Repository } from "#shared/repository.ts"
@@ -54,8 +61,9 @@ export type TurboRun = Readonly<{
 const tasksOfRun = (run: TurboRun) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const turbo = yield* rootCommand("turbo")
 		const planned = yield* spawner
-			.string(ChildProcess.make("turbo", [...run.own, "--dry=json"], { stderr: "ignore" }))
+			.string(ChildProcess.make(turbo, [...run.own, "--dry=json"], { stderr: "ignore" }))
 			.pipe(Effect.mapError(failureFrom("turbo's dry run could not be run")))
 		const plan = yield* Schema.decodeEffect(DryRun)(planned).pipe(
 			Effect.mapError(failureFrom("turbo's dry run reported no tasks this reads"))
@@ -79,18 +87,15 @@ export const runWidth = (run: TurboRun) =>
 	})
 
 /** The variables a tool is started with beside its threads, read once before it starts. */
-type Environment = Effect.Effect<
-	Readonly<Record<string, string>>,
-	DevtoolFailure,
-	FileSystem.FileSystem | Repository
->
+type Environment = Effect.Effect<Readonly<Record<string, string>>, DevtoolFailure, Repository>
 
 /**
- * A tool of the gate as its wrapper runs it: the program and the arguments that name the tool, the arguments that
- * hand it a count of threads, which go before the caller's, none for a tool whose pool reads no flag, and the
- * variables it is started with; every tool is handed the count as RAYON_NUM_THREADS too, the variable each one's
- * thread pool reads when no flag sizes it (tsrs's, which reads no flag; oxlint's `tsrs-lint`, the child its type-aware
- * rules run in; the pools of fallow's that its flag leaves to Rayon).
+ * A tool of the gate as its wrapper runs it: the program, a command of the packages the repository's root lists
+ * (rootCommand), and the arguments that name the tool, the arguments that hand it a count of threads, which go before
+ * the caller's, none for a tool whose pool reads no flag, and the variables it is started with; every tool is handed
+ * the count as RAYON_NUM_THREADS too, the variable each one's thread pool reads when no flag sizes it (tsrs's, which
+ * reads no flag; oxlint's `tsrs-lint`, the child its type-aware rules run in; the pools of fallow's that its flag
+ * leaves to Rayon).
  */
 type Tool = Readonly<{
 	program: string
@@ -112,24 +117,33 @@ const NO_VARIABLES: Environment = Effect.succeed({})
 const LINTER_VARIABLE = "OXLINT_TSGOLINT_PATH"
 
 /**
- * oxlint's type-aware linter, named to it (LINTER_VARIABLE): the `tsrs-lint` of the tsrs package the repository's root
- * lists, tsrs's port of the TypeScript the typecheck reads, whatever directory oxlint runs in and whatever its
- * caller's environment names; a repository whose root holds none fails before oxlint starts.
+ * The command `program` an install links for `directory` (testing's installedCommand: the nearest node_modules/.bin at
+ * or above it that holds one), by its path, never by a search of the caller's PATH, or the failure naming it missing
+ * and the fix, before anything starts, exit 2.
  */
-const typeAwareLinter: Environment = Effect.gen(function* () {
-	const fs = yield* FileSystem.FileSystem
-	const { root } = yield* Repository
-	const linter = `${root}/node_modules/.bin/tsrs-lint`
-	const present = yield* fs
-		.exists(linter)
-		.pipe(Effect.mapError(failureFrom(`${linter} could not be read`)))
-	if (!present) {
-		return yield* DevtoolFailure.make({
-			detail: `${linter} is missing: oxlint's type-aware rules run in the tsrs-lint of the tsrs package the repository's root lists. List tsrs in the root's package.json and install.`
-		})
-	}
-	return { [LINTER_VARIABLE]: linter }
-})
+export const commandAt = (directory: string, program: string) =>
+	Effect.try({
+		try: () => installedCommand(directory, program),
+		catch: failureFrom(`${program} is not installed for ${directory}`)
+	})
+
+/**
+ * The command `program` of a package the repository's root lists (commandAt the root): a wrapper started as itself
+ * (`node_modules/.bin/toolchain-oxlint`, as a test or a lane runs it, with no package manager to put that directory on
+ * the PATH) runs the same tool as one a package script starts, where a search of the PATH failed as a spawn's NotFound
+ * or ran whatever the PATH held.
+ */
+export const rootCommand = (program: string) =>
+	Effect.flatMap(Repository, ({ root }) => commandAt(root, program))
+
+/**
+ * oxlint's type-aware linter, named to it (LINTER_VARIABLE): the `tsrs-lint` of the tsrs package the repository's root
+ * lists (rootCommand), tsrs's port of the TypeScript the typecheck reads, whatever directory oxlint runs in and
+ * whatever its caller's environment names.
+ */
+const typeAwareLinter: Environment = Effect.map(rootCommand("tsrs-lint"), (linter) => ({
+	[LINTER_VARIABLE]: linter
+}))
 
 /**
  * The one type checker tsrs checks a program with (`--checkers 1`, TypeScript's own option): a checker is no thread
@@ -191,10 +205,12 @@ export const TOOLS = {
 type Output = "inherit" | "pipe"
 
 /**
- * The command that runs `tool` with `args` in `cwd` (this process's own working directory when none), handed
- * `threads`, by its flag and as RAYON_NUM_THREADS, and its `variables` (its environment's, read), its output `output`.
+ * The command that runs `tool`, its program at `command` (rootCommand), with `args` in `cwd` (this process's own
+ * working directory when none), handed `threads`, by its flag and as RAYON_NUM_THREADS, and its `variables` (its
+ * environment's, read), its output `output`.
  */
 const toolCommand = (
+	command: InstalledCommand,
 	tool: Tool,
 	args: ReadonlyArray<string>,
 	cwd: Option.Option<string>,
@@ -202,7 +218,7 @@ const toolCommand = (
 	variables: Readonly<Record<string, string>>,
 	output: Output
 ) =>
-	ChildProcess.make(tool.program, [...tool.leading, ...tool.threadArguments(threads), ...args], {
+	ChildProcess.make(command, [...tool.leading, ...tool.threadArguments(threads), ...args], {
 		...Option.match(cwd, {
 			onNone: () => ({}),
 			onSome: (directory) => ({ cwd: directory })
@@ -222,9 +238,10 @@ const toolCommand = (
 export const toolRun = (tool: Tool, args: ReadonlyArray<string>, cwd: Option.Option<string>) =>
 	Effect.gen(function* () {
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+		const command = yield* rootCommand(tool.program)
 		const variables = yield* tool.environment
 		return yield* spawner
-			.exitCode(toolCommand(tool, args, cwd, processors, variables, "inherit"))
+			.exitCode(toolCommand(command, tool, args, cwd, processors, variables, "inherit"))
 			.pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
 	})
 
@@ -237,21 +254,24 @@ type ToolOutput = Readonly<{ status: number; stdout: string; stderr: string }>
  * side by side never interleave.
  */
 export const toolOutput = (tool: Tool, args: ReadonlyArray<string>, threads: Width) =>
-	Effect.scoped(
-		Effect.gen(function* () {
-			const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-			const variables = yield* tool.environment
-			const handle = yield* spawner.spawn(
-				toolCommand(tool, args, Option.none(), threads, variables, "pipe")
-			)
-			const [stdout, stderr, status] = yield* Effect.all(
-				[
-					handle.stdout.pipe(Stream.decodeText, Stream.mkString),
-					handle.stderr.pipe(Stream.decodeText, Stream.mkString),
-					handle.exitCode
-				],
-				{ concurrency: "unbounded" }
-			)
-			return { status: Number(status), stdout, stderr } satisfies ToolOutput
-		})
-	).pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
+	Effect.gen(function* () {
+		const command = yield* rootCommand(tool.program)
+		const variables = yield* tool.environment
+		return yield* Effect.scoped(
+			Effect.gen(function* () {
+				const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+				const handle = yield* spawner.spawn(
+					toolCommand(command, tool, args, Option.none(), threads, variables, "pipe")
+				)
+				const [stdout, stderr, status] = yield* Effect.all(
+					[
+						handle.stdout.pipe(Stream.decodeText, Stream.mkString),
+						handle.stderr.pipe(Stream.decodeText, Stream.mkString),
+						handle.exitCode
+					],
+					{ concurrency: "unbounded" }
+				)
+				return { status: Number(status), stdout, stderr } satisfies ToolOutput
+			})
+		).pipe(Effect.mapError(failureFrom(`${tool.program} could not be run`)))
+	})

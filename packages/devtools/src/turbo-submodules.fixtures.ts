@@ -8,8 +8,8 @@ import { SUBMODULE_KEY } from "#shared/submodule-key.ts"
  * What the submodules' key property (turbo-submodules.test.ts) runs: toolchain-turbo from the checkout, `run task`, at
  * the root of a workspace in a fresh directory that is no repository, a repository of no submodule, one vendoring a
  * toolchain checked out, or a workspace a directory below its repository's root vendoring the toolchain beneath it,
- * turbo a stub on the PATH that answers its configuration and its dry run as a run of one task and writes down the
- * TOOLCHAIN_SUBMODULES its run is handed. And the key the contract gives each.
+ * turbo a stub in its root's node_modules/.bin that answers its configuration and its dry run as a run of one task and
+ * writes down the TOOLCHAIN_SUBMODULES its run is handed. And the key the contract gives each.
  */
 
 /** Where a case's workspace lies and what its repository vendors. */
@@ -94,23 +94,25 @@ const keyedAt = Effect.fn("keyedAt")(function* (path: string) {
 
 /**
  * Runs toolchain-turbo of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev tools is
- * what the case runs), as `run task`, at the root of the workspace of `layout` under `directory`, with only PATH (turbo
- * the stub, in `directory`, and git), HOME and XDG_CACHE_HOME in its environment; and reads its exit status, the
- * TOOLCHAIN_SUBMODULES turbo's run was handed, where it ran, and the key the contract gives the layout.
+ * what the case runs), as `run task`, at the root of the workspace of `layout` under `directory`, turbo a stub in its
+ * node_modules/.bin (threads.ts rootCommand), with only PATH (git, and no turbo), HOME and XDG_CACHE_HOME in its
+ * environment; and reads its exit status, the TOOLCHAIN_SUBMODULES turbo's run was handed, where it ran, and the key
+ * the contract gives the layout.
  */
 export const keyHandedIn = (packageRoot: string, directory: string, layout: Layout) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 		const { root, expected } = yield* layoutAt(directory, layout)
-		yield* fs.writeFileString(`${directory}/turbo`, STUB_TURBO)
-		yield* fs.chmod(`${directory}/turbo`, 0o755)
+		yield* fs.makeDirectory(`${root}/node_modules/.bin`, { recursive: true })
+		yield* fs.writeFileString(`${root}/node_modules/.bin/turbo`, STUB_TURBO)
+		yield* fs.chmod(`${root}/node_modules/.bin/turbo`, 0o755)
 		const keyed = `${directory}/keyed.txt`
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, "run", "task"], {
 				cwd: root,
 				env: {
-					PATH: `${directory}:/usr/bin:/bin`,
+					PATH: "/usr/bin:/bin",
 					HOME: directory,
 					XDG_CACHE_HOME: `${directory}/cache`,
 					[KEYED]: keyed

@@ -90,8 +90,9 @@ type Checked = Readonly<{ status: number; printed: string }>
 
 /**
  * Runs toolchain-typecheck from the checkout `packageRoot` (Checkout.dir, so a mutant of the dev tools in a worker
- * tree is what the case runs) in `directory` with `args` and the variables `env` beside this process's, its tool,
- * effect-tsgo, from the checkout's root, and the node that runs this process on the PATH for the tool's own `env node`.
+ * tree is what the case runs) in `directory`, a workspace's root, with `args` and the variables `env` beside this
+ * process's, its tool, effect-tsgo, the checkout's linked into the workspace's node_modules/.bin as an install links it
+ * (threads.ts rootCommand), and only the node that runs this process on the PATH, for the tool's own `env node`.
  */
 const typechecked = (
 	packageRoot: string,
@@ -101,7 +102,16 @@ const typechecked = (
 ) =>
 	Effect.scoped(
 		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
 			const path = yield* Path.Path
+			const commands = `${directory}/node_modules/.bin`
+			if (!(yield* fs.exists(`${commands}/effect-tsgo`))) {
+				yield* fs.makeDirectory(commands, { recursive: true })
+				yield* fs.symlink(
+					`${packageRoot}/../../node_modules/.bin/effect-tsgo`,
+					`${commands}/effect-tsgo`
+				)
+			}
 			const handle = yield* ChildProcess.make(
 				process.execPath,
 				[`${packageRoot}/src/tool-typecheck.ts`, ...args],
@@ -109,7 +119,7 @@ const typechecked = (
 					cwd: directory,
 					env: {
 						...env,
-						PATH: `${packageRoot}/../../node_modules/.bin:${path.dirname(process.execPath)}:/usr/bin:/bin`
+						PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`
 					},
 					extendEnv: true,
 					stdin: "ignore",
@@ -130,8 +140,8 @@ const typechecked = (
 	)
 
 /**
- * `project` in a workspace under `directory`, checked by toolchain-typecheck as its package's typecheck checks it, at its
- * first version and then its second, in that directory, and in build mode last: what each run answered.
+ * `project` in a workspace under `directory`, checked by toolchain-typecheck as its package's typecheck checks it, at
+ * its first version and then its second, in that directory, and in build mode last: what each run answered.
  */
 export const checkedTwice = (packageRoot: string, directory: string, project: Project) =>
 	Effect.gen(function* () {

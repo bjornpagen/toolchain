@@ -4,8 +4,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
 /**
  * What the arguments property (turbo.test.ts) runs: toolchain-turbo from the checkout, given a case's arguments, in a
- * repository of one package, turbo a stub on the PATH that answers its configuration and its dry run as a run of one
- * task and writes down the arguments of each run it is started for.
+ * repository of one package, turbo a stub in its root's node_modules/.bin that answers its configuration and its dry
+ * run as a run of one task and writes down the arguments of each run it is started for.
  */
 
 /** What turbo's own arguments hold beside `run`: nothing, or a task and a flag of turbo's own. */
@@ -112,8 +112,9 @@ const linesOf = (file: string) =>
 
 /**
  * Runs toolchain-turbo of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev tools is
- * what the case runs), with the case's arguments, at the root of a repository under `directory`, with only PATH (turbo
- * the stub, in `directory`), HOME and XDG_CACHE_HOME in its environment; and reads its exit status, whether turbo was
+ * what the case runs), with the case's arguments, at the root of a repository under `directory` whose root's
+ * node_modules/.bin holds turbo, the stub (threads.ts rootCommand), with only PATH (holding no turbo), HOME and
+ * XDG_CACHE_HOME in its environment; and reads its exit status, whether turbo was
  * started at all, and the arguments of turbo's dry run and of its run, when each was started.
  */
 export const turboGiven = (packageRoot: string, directory: string, given: Given) =>
@@ -121,8 +122,9 @@ export const turboGiven = (packageRoot: string, directory: string, given: Given)
 		const fs = yield* FileSystem.FileSystem
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 		const repository = yield* repositoryAt(`${directory}/repo`)
-		yield* fs.writeFileString(`${directory}/turbo`, STUB_TURBO)
-		yield* fs.chmod(`${directory}/turbo`, 0o755)
+		yield* fs.makeDirectory(`${repository}/node_modules/.bin`, { recursive: true })
+		yield* fs.writeFileString(`${repository}/node_modules/.bin/turbo`, STUB_TURBO)
+		yield* fs.chmod(`${repository}/node_modules/.bin/turbo`, 0o755)
 		const files = {
 			calls: `${directory}/calls.txt`,
 			planned: `${directory}/planned.txt`,
@@ -132,7 +134,7 @@ export const turboGiven = (packageRoot: string, directory: string, given: Given)
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, ...argumentsOf(given)], {
 				cwd: repository,
 				env: {
-					PATH: `${directory}:/usr/bin:/bin`,
+					PATH: "/usr/bin:/bin",
 					HOME: directory,
 					XDG_CACHE_HOME: `${directory}/cache`,
 					[CALLS]: files.calls,

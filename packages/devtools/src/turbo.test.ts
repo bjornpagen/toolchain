@@ -4,15 +4,14 @@
  * `--concurrency` (its width, which it hands turbo and every task alike as TURBO_CONCURRENCY) or `--cwd` (its
  * directory, whose repository's root keys the compile cache) or `--root-turbo-json` (its configuration, the root's
  * turbo.json the workspace gate checks, where turbo would run one the gate never read; neon-r2 gate-model#7), in either
- * spelling; what follows `--` is the tasks', the
- * wrapper's flags among it passed on untouched. A run it refuses exits 2 and starts no turbo; one it takes runs turbo
- * with every argument it was given, in order, and plans its width by a dry run of turbo's own arguments alone. Where it
- * handed turbo every argument unread, a `--concurrency=1` ran turbo one task at a time while each task divided the
- * machine by the wider TURBO_CONCURRENCY the wrapper had set (metis's gate-tests.sh), and a bare `run` reached turbo.
- * Each case runs toolchain-turbo from the checkout in a repository of one package, turbo a stub on the PATH that
- * answers its configuration and dry run as a run of one task and writes down each run's arguments. Oracle: the
- * specification, turbo.ts's usage (`toolchain-turbo run <turbo run's tasks and flags> [-- <the tasks' arguments>]`)
- * and its refusal of the flags it decides.
+ * spelling; what follows `--` is the tasks', the wrapper's flags among it passed on untouched. A run it refuses exits 2
+ * and starts no turbo; one it takes runs turbo with every argument it was given, in order, and plans its width by a dry
+ * run of turbo's own arguments alone. Where it handed turbo every argument unread, a `--concurrency=1` ran turbo one
+ * task at a time while each task divided the machine by the wider TURBO_CONCURRENCY the wrapper had set (metis's
+ * gate-tests.sh), and a bare `run` reached turbo. Each case runs toolchain-turbo from the checkout in a repository of
+ * one package, turbo a stub in its root's node_modules/.bin that answers its configuration and dry run as a run of one
+ * task and writes down each run's arguments. Oracle: the specification, turbo.ts's usage (`toolchain-turbo run <turbo
+ * run's tasks and flags> [-- <the tasks' arguments>]`) and its refusal of the flags it decides.
  */
 import { assert } from "@bjornpagen/testing/assert"
 import { Checkout } from "@bjornpagen/testing/checkout"

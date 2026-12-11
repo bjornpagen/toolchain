@@ -1,10 +1,11 @@
 /**
- * toolchain-turbo hands every task the root's submodules' key as TOOLCHAIN_SUBMODULES (turbo.ts, shared/submodule-key.ts
- * submoduleKeyUnder), whichever repository the workspace lies in: `{}` where no repository holds it, where git finds
- * none from its root, and where its repository's index records no submodule; each submodule by its path from the
- * workspace's root and its checkout's commit where it vendors one, at the repository's root or a directory below it.
- * Each case runs toolchain-turbo from the checkout as `run task` at the workspace's root, turbo a stub on the PATH that
- * answers its configuration and dry run as a run of one task and writes down the key its run is handed.
+ * toolchain-turbo hands every task the root's submodules' key as TOOLCHAIN_SUBMODULES (turbo.ts,
+ * shared/submodule-key.ts submoduleKeyUnder), whichever repository the workspace lies in: `{}` where no repository
+ * holds it, where git finds none from its root, and where its repository's index records no submodule; each submodule
+ * by its path from the workspace's root and its checkout's commit where it vendors one, at the repository's root or a
+ * directory below it. Each case runs toolchain-turbo from the checkout as `run task` at the workspace's root, turbo a
+ * stub in its root's node_modules/.bin that answers its configuration and dry run as a run of one task and writes down
+ * the key its run is handed.
  *
  * Oracle: the specification, turbo.ts's JSDoc of the key it sets and submoduleKeyUnder's of the key itself.
  */
