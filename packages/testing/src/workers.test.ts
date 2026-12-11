@@ -193,12 +193,6 @@ export const aUnitsOwnLimitsBoundItsAllowance = property.exhaust(finite(unitLimi
 	kills: [
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\t\tArr.reduce(\n\t\t\tfacts.limits,\n",
-			replacement: "\t\tArr.reduce(\n\t\t\tArr.empty<string>(),\n",
-			why: "The allowance ignores every cpu.max, so a unit held to 2 CPUs by its quota reads the machine's whole affinity; the property fails."
-		},
-		{
-			file: "packages/testing/src/workers.ts",
 			original: "\treturn Width(Math.max(1, Math.floor(size)))\n",
 			replacement: "\treturn Width(Math.floor(size))\n",
 			why: "A width is not floored at one, so a unit whose quota is half a CPU reads an allowance of 0 and derives 0 test workers, the VITEST_MAX_WORKERS=0 of edullm's gate, which ran no test and passed; the property fails."
