@@ -3,13 +3,15 @@ import { Array as Arr, Effect, FileSystem, Option } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { git, repositoryAt, submoduleAdded } from "#shared/git.fixtures.ts"
 import { SUBMODULE_KEY } from "#shared/submodule-key.ts"
+import { PNPM_WORKSPACE } from "#workspace/pass-through.ts"
 
 /**
- * What the submodules' key property (turbo-submodules.test.ts) runs: toolchain-turbo from the checkout, `run task`, at
- * the root of a workspace in a fresh directory that is no repository, a repository of no submodule, one vendoring a
- * toolchain checked out, or a workspace a directory below its repository's root vendoring the toolchain beneath it,
- * turbo a stub in its root's node_modules/.bin that answers its configuration and its dry run as a run of one task and
- * writes down the TOOLCHAIN_SUBMODULES its run is handed. And the key the contract gives each.
+ * What the submodules' key property (turbo-submodules.test.ts) and the pnpm workspace property (turbo-workspace.test.ts)
+ * run: toolchain-turbo from the checkout, `run task`, at the root of a workspace in a fresh directory that is no
+ * repository, a repository of no submodule, one vendoring a toolchain checked out, or a workspace a directory below its
+ * repository's root vendoring the toolchain beneath it, turbo a stub in its root's node_modules/.bin that answers its
+ * configuration and its dry run as a run of one task and writes down the TOOLCHAIN_SUBMODULES and the
+ * pnpm_config_workspace_dir its run is handed. And what the contract gives each: the key, and the workspace's root.
  */
 
 /** Where a case's workspace lies and what its repository vendors. */
@@ -25,18 +27,20 @@ type Layout = (typeof LAYOUTS)[number]
 /** Every layout. */
 export const wrappedLayouts = finite((source): Layout => source.draw(element(LAYOUTS)))
 
-/** The variable naming the file the stub writes its run's TOOLCHAIN_SUBMODULES to. */
+/** The variable naming the directory the stub writes what its run is handed to, a file each variable. */
 const KEYED = "TOOLCHAIN_TURBO_KEYED"
 
 /** A stub turbo: it answers its configuration and its dry run as a run of one task, and runs nothing but writes down
- * the TOOLCHAIN_SUBMODULES it is handed. */
+ * the TOOLCHAIN_SUBMODULES and the pnpm_config_workspace_dir it is handed, each to a file of its name, and nothing for
+ * a variable it is not handed. */
 const STUB_TURBO = Arr.join(
 	[
 		"#!/bin/sh",
 		'case " $* " in',
 		`*" --dry=json "*) printf '%s\\n' '{"tasks":[{"command":"node script.ts"}]}' ;;`,
 		`" config ") printf '%s\\n' '{"concurrency":"1"}' ;;`,
-		`*) printf '%s' "$${SUBMODULE_KEY}" > "$${KEYED}" ;;`,
+		`*) printf '%s' "$${SUBMODULE_KEY}" > "$${KEYED}/${SUBMODULE_KEY}"`,
+		`   if [ -n "\${${PNPM_WORKSPACE}+set}" ]; then printf '%s' "$${PNPM_WORKSPACE}" > "$${KEYED}/${PNPM_WORKSPACE}"; fi ;;`,
 		"esac",
 		""
 	],
@@ -81,7 +85,7 @@ const layoutAt = Effect.fn("layoutAt")(function* (directory: string, layout: Lay
 	}
 })
 
-/** What the stub wrote to `path`, the TOOLCHAIN_SUBMODULES its run was handed, or none where no run wrote it. */
+/** What the stub wrote to `path`, a variable its run was handed, or none where it was not handed it or no run wrote it. */
 const keyedAt = Effect.fn("keyedAt")(function* (path: string) {
 	const fs = yield* FileSystem.FileSystem
 	const written = yield* fs.exists(path)
@@ -96,10 +100,10 @@ const keyedAt = Effect.fn("keyedAt")(function* (path: string) {
  * Runs toolchain-turbo of the dev tools in the checkout, `packageRoot` (Checkout.dir, so a mutant of the dev tools is
  * what the case runs), as `run task`, at the root of the workspace of `layout` under `directory`, turbo a stub in its
  * node_modules/.bin (threads.ts rootCommand), with only PATH (git, and no turbo), HOME and XDG_CACHE_HOME in its
- * environment; and reads its exit status, the TOOLCHAIN_SUBMODULES turbo's run was handed, where it ran, and the key
- * the contract gives the layout.
+ * environment; and reads its exit status, the TOOLCHAIN_SUBMODULES and the pnpm_config_workspace_dir turbo's run was
+ * handed, where it ran, and what the contract gives the layout: its key, and the workspace's root by its real path.
  */
-export const keyHandedIn = (packageRoot: string, directory: string, layout: Layout) =>
+const handedIn = (packageRoot: string, directory: string, layout: Layout) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -107,7 +111,8 @@ export const keyHandedIn = (packageRoot: string, directory: string, layout: Layo
 		yield* fs.makeDirectory(`${root}/node_modules/.bin`, { recursive: true })
 		yield* fs.writeFileString(`${root}/node_modules/.bin/turbo`, STUB_TURBO)
 		yield* fs.chmod(`${root}/node_modules/.bin/turbo`, 0o755)
-		const keyed = `${directory}/keyed.txt`
+		const keyed = `${directory}/keyed`
+		yield* fs.makeDirectory(keyed)
 		const status = yield* spawner.exitCode(
 			ChildProcess.make(process.execPath, [`${packageRoot}/src/turbo.ts`, "run", "task"], {
 				cwd: root,
@@ -123,9 +128,27 @@ export const keyHandedIn = (packageRoot: string, directory: string, layout: Layo
 				stderr: "ignore"
 			})
 		)
-		const handed = yield* keyedAt(keyed)
 		return {
-			run: { status: Number(status), handed },
-			expected: { status: 0, handed: Option.some(expected) }
+			status: Number(status),
+			key: yield* keyedAt(`${keyed}/${SUBMODULE_KEY}`),
+			workspace: yield* keyedAt(`${keyed}/${PNPM_WORKSPACE}`),
+			expectedKey: expected,
+			root: yield* fs.realPath(root)
 		}
 	})
+
+/** The exit status and TOOLCHAIN_SUBMODULES of toolchain-turbo's run in the workspace of `layout` (handedIn), and the
+ * contract's: 0, and the layout's key. */
+export const keyHandedIn = (packageRoot: string, directory: string, layout: Layout) =>
+	Effect.map(handedIn(packageRoot, directory, layout), (handed) => ({
+		run: { status: handed.status, handed: handed.key },
+		expected: { status: 0, handed: Option.some(handed.expectedKey) }
+	}))
+
+/** The exit status and pnpm_config_workspace_dir of toolchain-turbo's run in the workspace of `layout` (handedIn), and
+ * the contract's: 0, and the workspace's root. */
+export const workspaceHandedIn = (packageRoot: string, directory: string, layout: Layout) =>
+	Effect.map(handedIn(packageRoot, directory, layout), (handed) => ({
+		run: { status: handed.status, handed: handed.workspace },
+		expected: { status: 0, handed: Option.some(handed.root) }
+	}))

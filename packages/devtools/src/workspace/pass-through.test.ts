@@ -1,8 +1,8 @@
 /**
- * The workspace gate's pass-through rules (src/workspace/pass-through.ts: turbo-compile-cache, turbo-pnpm-verified),
+ * The workspace gate's pass-through rules (src/workspace/pass-through.ts: turbo-compile-cache, turbo-pnpm-workspace),
  * exhausted over the turbo.json shapes their contract tells apart (pass-through.fixtures.ts): none, one with no
  * globalPassThroughEnv, and one whose globalPassThroughEnv names any subset of the toolchain's own (TMPDIR, NODE_OPTIONS,
- * NODE_COMPILE_CACHE, pnpm_config_verify_deps_before_run). They must report exactly each variable of PASSED a turbo.json
+ * NODE_COMPILE_CACHE, pnpm_config_workspace_dir). They must report exactly each variable of PASSED a turbo.json
  * does not pass, at its globalPassThroughEnv key where it has one and its first line where it has none, and nothing
  * else. Oracle: the specification, the rules' JSDoc read over the names their module exports.
  */
@@ -38,9 +38,9 @@ export const everyVariableATaskNeedsIsPassed = property.exhaust(turbos, {
 		},
 		{
 			file: "packages/devtools/src/workspace/pass-through.ts",
-			original: "\t\tvariable: PNPM_VERIFIED,\n",
+			original: "\t\tvariable: PNPM_WORKSPACE,\n",
 			replacement: "\t\tvariable: COMPILE_CACHE,\n",
-			why: "A turbo.json that drops pnpm_config_verify_deps_before_run passes the gate, so a vendored toolchain package's tasks verify the install of a workspace its consumer never installs and fail (grizzle's census 8, 2026-11-30); the property fails for every turbo.json without it."
+			why: "A turbo.json that drops pnpm_config_workspace_dir passes the gate, so a vendored toolchain package's tasks read the pnpm workspace nearest them, one its consumer never installs, and fail with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN (grizzle's census 8, 2026-11-30); the property fails for every turbo.json without it."
 		}
 	]
 })

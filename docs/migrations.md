@@ -2,6 +2,21 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: every task's pnpm reads the root's workspace (2026-12-11)
+
+A task's `pnpm run` takes the pnpm-workspace.yaml nearest its package as its workspace. A vendored toolchain package's
+is the toolchain's own (`verifyDepsBeforeRun: error`), whose install no consumer makes, so in a run no pnpm run started
+(`scripts/land-push.sh`, a forced typecheck run by hand) every task of `vendor/toolchain/packages/*` failed with
+ERR_PNPM_VERIFY_DEPS_BEFORE_RUN, and passed only on turbo's cache hits; under `pnpm check` it passed only because the
+outer pnpm handed `pnpm_config_verify_deps_before_run=false`. Now toolchain-turbo hands every task
+`pnpm_config_workspace_dir`, the workspace's root, so each task's pnpm reads the root's settings and install whatever
+started the run. The workspace gate's turbo-pnpm-verified is now turbo-pnpm-workspace, and requires that variable in
+place of `pnpm_config_verify_deps_before_run`, which turbo passes through itself.
+
+Before you move `vendor/toolchain` past this section: in turbo.json's `globalPassThroughEnv`, replace
+`"pnpm_config_verify_deps_before_run"` with `"pnpm_config_workspace_dir"` (add it where you had neither), and rename any
+workspace-gate exception naming `turbo-pnpm-verified` to `turbo-pnpm-workspace`.
+
 ## Consumer migration: concurrent runs share their verdicts (2026-12-11)
 
 Two runs of one property at one verdict key (lanes gating trees that share a module's closure, under one environment,

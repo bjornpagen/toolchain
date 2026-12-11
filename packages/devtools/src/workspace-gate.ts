@@ -49,8 +49,8 @@ import { vendoringFindings } from "#workspace/vendoring.ts"
  * turbo task to a root task turbo.json registers, so no `turbo run` passes over the root's own files (root-tasks),
  * turbo.json, the one configuration of turbo's at the root, no turbo.jsonc beside or instead of it (turbo-config),
  * to passing NODE_COMPILE_CACHE to every task, so no task keeps Node's compile cache in a tmpfs
- * (turbo-compile-cache), and pnpm's verified install, so no task's pnpm run verifies a vendored package's own workspace
- * (turbo-pnpm-verified, workspace/pass-through.ts), every TypeScript file under no workspace package to a path the root
+ * (turbo-compile-cache), and pnpm's workspace, the root's, so no task's pnpm run reads a vendored package's own workspace
+ * (turbo-pnpm-workspace, workspace/pass-through.ts), every TypeScript file under no workspace package to a path the root
  * tsconfig's include names, which the root's typecheck and its lint (`toolchain-oxlint-root`) both read, and the root's
  * oxlint script to that lint (root-files), and the test system's gates (workspace/test-system.ts): no worker flag in a
  * script and no plant, and, in a repository that runs the properties pack, no Vitest configuration, by its name or a

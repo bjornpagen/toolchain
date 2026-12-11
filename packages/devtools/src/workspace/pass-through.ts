@@ -13,13 +13,12 @@ import type { PassThroughRule, WorkspaceFinding } from "#workspace/rules.ts"
  *   and alchemy's commands) keeps it there, where Node keeps a file a module under os.tmpdir(), a tmpfs of bounded inodes
  *   on a machine like cassowary (main, 2026-11-20: /tmp at 1,048,460 of its 1,048,576 inodes, 435,000 of them
  *   node-compile-cache entries from an edullm clone's tasks, every lane's shell failing with ENOSPC).
- * - pnpm_config_verify_deps_before_run (turbo-pnpm-verified): the pnpm run that starts turbo verifies its own
- *   workspace's install, as that workspace's settings say, and hands its scripts this variable at false, so a pnpm run
- *   inside one is its step and verifies nothing again. Dropped, each task's `pnpm run` verifies the workspace of the
- *   pnpm-workspace.yaml nearest its package: a vendored toolchain package's is the toolchain's own (verifyDepsBeforeRun:
- *   error), a workspace its consumer never installs, so every task of it failed with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN on
- *   a fresh tree of the consumer's (grizzle's census 8, 2026-11-30, passing before only on turbo's cache hits), and in
- *   the toolchain's own tree each task verified the install its run had verified.
+ * - pnpm_config_workspace_dir (turbo-pnpm-workspace): toolchain-turbo sets it to the workspace's root (turbo.ts), so
+ *   each task's `pnpm run` reads the workspace turbo runs, its settings and its install. Dropped, pnpm takes the
+ *   pnpm-workspace.yaml nearest the task's package: a vendored toolchain package's is the toolchain's own
+ *   (verifyDepsBeforeRun: error), a workspace its consumer never installs, so every task of it failed with
+ *   ERR_PNPM_VERIFY_DEPS_BEFORE_RUN (grizzle's census 8, 2026-11-30; a run no pnpm run started, 2026-12-11), passing
+ *   only on turbo's cache hits.
  */
 
 /** turbo.json's key for the variables every task gets as they are, outside its hash. */
@@ -28,8 +27,8 @@ export const PASS_THROUGH = "globalPassThroughEnv"
 /** The compile cache's directory toolchain-turbo hands every task. */
 export const COMPILE_CACHE = "NODE_COMPILE_CACHE"
 
-/** What a pnpm run hands its scripts to say it verified its workspace's install. */
-export const PNPM_VERIFIED = "pnpm_config_verify_deps_before_run"
+/** The workspace a task's pnpm reads, which toolchain-turbo sets to the root. */
+export const PNPM_WORKSPACE = "pnpm_config_workspace_dir"
 
 /** A variable turbo.json must pass through, the rule that holds it there and what its finding says. */
 type Passed = Readonly<{ variable: string; rule: PassThroughRule; message: string }>
@@ -42,9 +41,9 @@ const PASSED: ReadonlyArray<Passed> = [
 		message: `turbo.json passes no ${COMPILE_CACHE} to its tasks, so a tool a task runs that enables Node's compile cache naming no directory keeps it under os.tmpdir(), a tmpfs of bounded inodes, where toolchain-turbo hands every task the toolchain's compile cache on disk.`
 	},
 	{
-		variable: PNPM_VERIFIED,
-		rule: "turbo-pnpm-verified",
-		message: `turbo.json passes no ${PNPM_VERIFIED} to its tasks, so each task's pnpm run verifies the install of the workspace nearest its package again, a vendored package's the workspace its consumer never installs, where the pnpm run that started turbo verified its own.`
+		variable: PNPM_WORKSPACE,
+		rule: "turbo-pnpm-workspace",
+		message: `turbo.json passes no ${PNPM_WORKSPACE} to its tasks, so each task's pnpm run reads the workspace nearest its package, a vendored package's the workspace its consumer never installs, where toolchain-turbo hands every task the root's.`
 	}
 ]
 

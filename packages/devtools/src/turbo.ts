@@ -9,6 +9,7 @@ import { Repository } from "#shared/repository.ts"
 import { runDevtool } from "#shared/run.ts"
 import { SUBMODULE_KEY, submoduleKeyUnder } from "#shared/submodule-key.ts"
 import { rootCommand, runWidth, type TurboRun } from "#shared/threads.ts"
+import { PNPM_WORKSPACE } from "#workspace/pass-through.ts"
 
 /**
  * toolchain-turbo: `turbo run` with the arguments it is given, at the width it executes at (shared/threads.ts
@@ -36,8 +37,14 @@ import { rootCommand, runWidth, type TurboRun } from "#shared/threads.ts"
  * changes from it), which turbo hashes into every task (turbo.json's globalEnv, which the workspace gate holds a
  * repository with a submodule to: workspace/turbo-key.ts), so a task whose tool or configuration lives in a submodule
  * runs again when the submodule's checkout or files change, where turbo, hashing a task by its package's files alone,
- * replayed the pass another commit of the toolchain had given. A repository's scripts run their turbo through it. Its
- * arguments are parsed once, before anything runs (turboRunOf): the width and the directory are the wrapper's, so a
+ * replayed the pass another commit of the toolchain had given. It sets pnpm_config_workspace_dir to the root
+ * (turbo.json's globalPassThroughEnv, which the workspace gate holds a repository to: workspace/pass-through.ts), so
+ * each task's `pnpm run` reads the workspace turbo runs, the root's settings and install, where pnpm takes the nearest
+ * pnpm-workspace.yaml above the task's package: a vendored toolchain package's is the toolchain's own
+ * (verifyDepsBeforeRun: error), whose install no consumer makes, so every task of it failed with
+ * ERR_PNPM_VERIFY_DEPS_BEFORE_RUN in a run no pnpm run started (scripts/land-push.sh, a forced typecheck; grizzle
+ * 2026-12-11), passing only on turbo's cache hits. A repository's scripts run their turbo through it. Its arguments are
+ * parsed once, before anything runs (turboRunOf): the width and the directory are the wrapper's, so a
  * `--concurrency` (which turbo would run at, over the TURBO_CONCURRENCY its every task divides the machine by) or a
  * `--cwd` (another directory than the one whose repository keys the cache) or a `--root-turbo-json` (a configuration
  * other than the root's turbo.json, which the workspace gate checks) among turbo's own arguments is refused; a
@@ -112,7 +119,8 @@ const main = Effect.gen(function* () {
 					TURBO_CONCURRENCY: `${width}`,
 					[runAllowanceVariable]: `${processors}`,
 					NODE_COMPILE_CACHE: compiled,
-					[SUBMODULE_KEY]: key
+					[SUBMODULE_KEY]: key,
+					[PNPM_WORKSPACE]: root
 				},
 				extendEnv: true,
 				stdin: "inherit",

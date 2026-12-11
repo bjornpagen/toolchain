@@ -31,7 +31,7 @@ export type TsconfigRule = (typeof TSCONFIG_RULES)[number]
 
 /** turbo.json's pass-through rules (workspace/pass-through.ts): the compile cache and pnpm's verified install, each a
  * variable every task gets as it is. */
-const PASS_THROUGH_RULES = ["turbo-compile-cache", "turbo-pnpm-verified"] as const
+const PASS_THROUGH_RULES = ["turbo-compile-cache", "turbo-pnpm-workspace"] as const
 
 export type PassThroughRule = (typeof PASS_THROUGH_RULES)[number]
 

@@ -38,7 +38,7 @@ export const submoduleKeyHanded = property.exhaust(wrappedLayouts, {
 	kills: [
 		{
 			file: "packages/devtools/src/turbo.ts",
-			original: "\t\t\t\t\t[SUBMODULE_KEY]: key\n",
+			original: "\t\t\t\t\t[SUBMODULE_KEY]: key,\n",
 			replacement: "",
 			why: "toolchain-turbo hands its tasks no key, as before, so turbo.json's globalEnv hashes TOOLCHAIN_SUBMODULES as unset in every run and a task whose tool lives in vendor/toolchain replays its pass across every bump; every case fails."
 		},
