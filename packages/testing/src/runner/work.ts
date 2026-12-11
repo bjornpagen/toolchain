@@ -182,20 +182,51 @@ const SCHEDSTAT = {
 } as const
 
 /**
- * What one process a work counts has done as a guard reads it apart (Effort moving), both counts only growing over its
- * life: `ran`, the CPU (ms) it ran, its threads' to the nanosecond off their schedstats and its waited-for children's;
- * and `queued`, the milliseconds its first thread waited on a runqueue while runnable, the machine's delay of work that
- * wants to run. A process blocked on something that does not come (a lock, a pipe, a stop) moves both by its wake-ups'
- * little runs and waits alone.
+ * What one process a work counts has done as a guard reads it apart (Effort moving), only growing over its life: `ran`,
+ * the CPU (ms) it ran, its threads' to the nanosecond off their schedstats and its waited-for children's. A process
+ * blocked on something that does not come (a lock, a pipe, a stop) moves it by its wake-ups' little runs alone.
  */
-export type Moving = Readonly<{ ran: number; queued: number }>
+export type Moving = Readonly<{ ran: number }>
+
+/**
+ * A thread as a reading reads it for the time the machine held it (Held threads): all it ran and all it waited on a
+ * runqueue (ms, schedAt), whether it was runnable as read (running or waiting to run), and the times it has slept (its
+ * voluntary switches, STATUS), each count only growing.
+ */
+export type ThreadSign = Readonly<{ ran: number; queued: number; runnable: boolean; slept: number }>
+
+/**
+ * The signs a work reads of the time the machine held it from running (Effort held): `threads`, every thread of each
+ * process it counts (ThreadSign), keyed by the process's key and the thread's id (schedOf), so a main thread blocked on a
+ * sibling the machine starves (a collector's helper, the trace reader, a worker thread it waits on in Atomics.wait) is
+ * held by its sibling's wait, where one read of the first thread alone read none of it; and `stalls`, its judged
+ * process's cgroup's stalls on memory and on IO (ms, pressureOf), keyed by the file and the cgroup, which no runqueue
+ * states: a task reclaiming pages under its
+ * cgroup's memory.high, or waiting on a device behind other work, is not runnable, and its wait to run reads nothing. A
+ * hang verdict at 1 in ~975,000 cases of metis's mastery-qti under load 290 to 1,060 read "0.0 ms it waited to run" of a
+ * synchronous in-memory case whose first thread was not runnable, its slice over memory.high 1.48 million times (lane
+ * HANG-JUDGE, 2026-12-11).
+ */
+type Held = Readonly<{
+	threads: ReadonlyMap<string, ThreadSign>
+	stalls: ReadonlyMap<string, number>
+}>
+
+/** No signs read. */
+const noHeld: Held = { threads: new Map(), stalls: new Map() }
+
+/** The signs of works whose sources are their own, each read by one of them, as one (Held). */
+const heldOf = (works: ReadonlyArray<Held>): Held => ({
+	threads: new Map(Arr.flatMap(works, (held) => Arr.fromIterable(held.threads))),
+	stalls: new Map(Arr.flatMap(works, (held) => Arr.fromIterable(held.stalls)))
+})
 
 /**
  * A task's schedstat at `path` (SCHEDSTAT), in milliseconds, to the nanosecond, where its stat states whole clock ticks,
- * each rounded down: a thread that ran a moment read a tick, or none, by where the tick fell. None for a task gone or a
- * system without /proc.
+ * each rounded down: a thread that ran a moment read a tick, or none, by where the tick fell: all it ran, and all it
+ * waited on a runqueue while runnable. None for a task gone or a system without /proc.
  */
-const schedAt = (path: string): Option.Option<Moving> =>
+const schedAt = (path: string): Option.Option<Readonly<{ ran: number; queued: number }>> =>
 	Option.flatMap(textOf(path), (text) => {
 		const fields = Str.split(" ")(Str.trim(text))
 		const millisAt = (field: number): Option.Option<number> =>
@@ -204,36 +235,135 @@ const schedAt = (path: string): Option.Option<Moving> =>
 	})
 
 /**
+ * @formatConstant Linux's /proc/<pid>/task/<tid>/status (proc(5)): `name:\tvalue` lines, `State` its state's letter
+ * first (R running or runnable) and `voluntary_ctxt_switches` the times it gave up its CPU to wait, which a thread does
+ * whenever it stops being runnable (kernel/sched/core.c __schedule counts a blocking switch in nvcsw), so a thread
+ * runnable at two readings whose count stands was runnable all the time between.
+ */
+const STATUS = { state: "State:", runnable: "R", slept: "voluntary_ctxt_switches:" } as const
+
+/** The value of the `name:` line of a status text (STATUS), trimmed; none where it has none. */
+const statusField = (text: string, name: string): Option.Option<string> =>
+	Arr.findFirst(Str.split("\n")(text), Str.startsWith(name)).pipe(
+		Option.map((line) => Str.trim(Str.slice(name.length)(line)))
+	)
+
+/** A thread's sign (ThreadSign), off its schedstat and its status; none for a thread gone or a system without /proc. */
+const threadSignAt = (task: string): Option.Option<ThreadSign> =>
+	Option.flatMap(schedAt(`${task}/schedstat`), (sched) =>
+		Option.flatMap(textOf(`${task}/status`), (status) =>
+			Option.all({
+				state: statusField(status, STATUS.state),
+				slept: statusField(status, STATUS.slept).pipe(
+					Option.map(Number),
+					Option.filter(Number.isFinite)
+				)
+			}).pipe(
+				Option.map(({ state, slept }) => ({
+					ran: sched.ran,
+					queued: sched.queued,
+					runnable: Str.startsWith(STATUS.runnable)(state),
+					slept
+				}))
+			)
+		)
+	)
+
+/** All a process's threads ran (ms) and each one's sign (Held threads), as one pass over them reads them. */
+type Sched = Readonly<{ ran: number; threads: ReadonlyArray<readonly [string, ThreadSign]> }>
+
+/** The sign of each thread of process `pid` (threadSignAt), keyed under `key` and the thread's id, and all they ran. */
+const threadsSchedOf = (pid: string, key: string): Sched => {
+	const threads = Arr.getSomes(
+		Arr.map(entriesOf(`/proc/${pid}/task`), (thread) =>
+			Option.map(threadSignAt(`/proc/${pid}/task/${thread}`), (sign) => ({ thread, sign }))
+		)
+	)
+	return {
+		ran: Arr.reduce(threads, 0, (total, { sign }) => total + sign.ran),
+		threads: Arr.map(threads, ({ thread, sign }) => [`${key}/${thread}`, sign] as const)
+	}
+}
+
+/**
  * What a process has done as a guard reads it (Moving), in one pass over its threads: all its threads ran, to the
  * nanosecond (schedAt), and its waited-for children's (its stat's, in ticks), where a tick a process's stat crossed by a
  * moment's work read as one: of forty idle event loops, three moved a tick between two readings eight seconds apart,
  * past the progress of a two-second window, each having run a fraction of a millisecond (lane TEARDOWN, 2026-11-29);
- * and the waits to run of its first thread, the one its pid names. A thread gone runs nothing.
+ * and the waits to run of every thread of it (Held), keyed under `key`. A thread gone runs nothing.
  */
-const schedOf = (proc: Proc): Moving => {
-	const threads = Arr.getSomes(
-		Arr.map(entriesOf(`/proc/${proc.pid}/task`), (thread) =>
-			Option.map(schedAt(`/proc/${proc.pid}/task/${thread}/schedstat`), (sched) => ({
-				thread,
-				sched
-			}))
-		)
-	)
-	return {
-		ran: Arr.reduce(threads, reapedOf(proc.stat), (total, { sched }) => total + sched.ran),
-		queued: Option.match(
-			Arr.findFirst(threads, ({ thread }) => thread === proc.pid),
-			{ onNone: () => 0, onSome: ({ sched }) => sched.queued }
-		)
-	}
+const schedOf = (proc: Proc, key: string): Sched => {
+	const threads = threadsSchedOf(proc.pid, key)
+	return { ran: reapedOf(proc.stat) + threads.ran, threads: threads.threads }
 }
 
-/** The milliseconds this process's first thread waited on a runqueue while runnable (Moving `queued`); none without /proc. */
-const ownQueued = (): number =>
-	Option.match(schedAt("/proc/self/schedstat"), {
-		onNone: () => 0,
-		onSome: (sched) => sched.queued
-	})
+/**
+ * @formatConstant cgroup v2's /proc/<pid>/cgroup (cgroups(7): one line `0::<path>`, the path under /sys/fs/cgroup) and
+ * its pressure stall files (Documentation/accounting/psi.rst): `some avg10=… avg60=… avg300=… total=<µs>`, the time at
+ * least one task of the cgroup stalled on the resource, in microseconds, only growing. Unprivileged to read, where the
+ * delay accounting of a single task's memory and IO stalls is off on this machine's kernel (kernel.task_delayacct 0)
+ * and only root may turn it on.
+ */
+const PRESSURE = {
+	membership: "0::",
+	root: "/sys/fs/cgroup",
+	files: ["memory.pressure", "io.pressure"],
+	some: "some ",
+	total: "total=",
+	microsPerMilli: 1000
+} as const
+
+/** The cgroup directory process `pid` is in (PRESSURE), none without cgroup v2 or /proc. */
+const cgroupOf = (pid: string): Option.Option<string> =>
+	Option.flatMap(textOf(`/proc/${pid}/cgroup`), (text) =>
+		Arr.findFirst(Str.split("\n")(text), Str.startsWith(PRESSURE.membership)).pipe(
+			Option.map((line) => `${PRESSURE.root}${Str.slice(PRESSURE.membership.length)(line)}`)
+		)
+	)
+
+/**
+ * The stalls on memory and on IO of cgroup `cgroup` so far (PRESSURE: each file's `some` total), in milliseconds, keyed
+ * by the file and the cgroup (Held); none for a file absent or unreadable.
+ */
+const pressureOf = (cgroup: string): ReadonlyArray<readonly [string, number]> =>
+	Arr.getSomes(
+		Arr.map(PRESSURE.files, (file) =>
+			Option.flatMap(textOf(`${cgroup}/${file}`), (text) =>
+				Arr.findFirst(Str.split("\n")(text), Str.startsWith(PRESSURE.some)).pipe(
+					Option.flatMap((line) =>
+						Arr.findFirst(Str.split(" ")(line), Str.startsWith(PRESSURE.total))
+					),
+					Option.map((field) => Number(Str.slice(PRESSURE.total.length)(field))),
+					Option.filter(Number.isFinite),
+					Option.map((micros) => [`${file} ${cgroup}`, micros / PRESSURE.microsPerMilli] as const)
+				)
+			)
+		)
+	)
+
+/**
+ * This process's cgroup (cgroupOf), named once for its life: a worker is started in its run's cgroup and stays there,
+ * so the path read the first time holds for good, and a reading of its stalls reads only their files.
+ */
+const ownCgroup: () => Option.Option<string> = (() => {
+	let named: Option.Option<Option.Option<string>> = Option.none()
+	return () =>
+		Option.getOrElse(named, () => {
+			const cgroup = cgroupOf("self")
+			named = Option.some(cgroup)
+			return cgroup
+		})
+})()
+
+/**
+ * The signs this process reads of the time the machine held it from running (Held), now: every thread's waits to run,
+ * under JUDGED, and its cgroup's stalls on memory and IO. Its observers' threads among them, which wait to run as any
+ * thread does and spend nothing a case is judged by.
+ */
+const ownHeld = (): Held => ({
+	threads: new Map(threadsSchedOf("self", JUDGED).threads),
+	stalls: new Map(Option.match(ownCgroup(), { onNone: () => [], onSome: pressureOf }))
+})
 
 /** The bytes process `pid` caused to be written to storage (SCHEDSTAT `written`); none for a process gone or without /proc. */
 const writtenOf = (pid: string): number =>
@@ -415,9 +545,9 @@ const helpersLive = (): ReadonlyArray<Proc> =>
  * each one's own and its waited-for children's, what its budget counts; `written`, the bytes its processes but its
  * judged one caused to be written to storage, work a process does with next to no CPU (wroteBetween); `carried`, the
  * CPU of the processes carrying its backends' waits and of its needs' helpers, which spends none of its budget;
- * `moving`, what each process it counts has done as counted (Moving: all it ran, and its waits to run), its judged
- * process under JUDGED, every other by its pid and its start, so a guard reads which one moved and which one the
- * machine kept from running, never only their sum; and `members`, the processes it counts at this reading by the same
+ * `moving`, what each process it counts has done as counted (Moving: all it ran), its judged process under JUDGED,
+ * every other by its pid and its start, so a guard reads which one moved, never only their sum; `held`, the signs of
+ * the time the machine held it from running (Held), each source apart, so a guard reads the longest of them; and `members`, the processes it counts at this reading by the same
  * keys, its tree's, its backends', the carriers of their waits and its helpers', so a guard sees one first counted or no
  * longer counted: a start or an end of its tree's, and for any process it counts, work over the window that no reading
  * read, before its first count or after its last. All read in one walk of the tree, each process's stat once (Proc), so
@@ -428,6 +558,7 @@ export type Effort = Readonly<{
 	written: number
 	carried: number
 	moving: ReadonlyMap<string, Moving>
+	held: Held
 	members: ReadonlySet<string>
 }>
 
@@ -445,17 +576,14 @@ const movingPlus = (
 	const both = new Map(one)
 	for (const [key, moving] of other) {
 		const seen = both.get(key) ?? moving
-		both.set(key, {
-			ran: Math.max(seen.ran, moving.ran),
-			queued: Math.max(seen.queued, moving.queued)
-		})
+		both.set(key, { ran: Math.max(seen.ran, moving.ran) })
 	}
 	return both
 }
 
 /**
  * The effort of a work's live descendants (ownWork, processWork, mainThreadWork) at a reading, each one's whole: their
- * work summed (workOf), their writes summed (writtenOf), each one's run and waits apart (schedOf) and which they are
+ * work summed (workOf), their writes summed (writtenOf), each one's run apart, its threads' waits to run (schedOf) and which they are
  * (members), all keyed by one read of each one's stat. A descendant that ended leaves all of it with it, and no count
  * of a window that spans its end is read, its end a change of members (membersChanged): so a window in which a busy
  * child ended never reads its tree's waits to run or its writes as having run back, where a tree summed over its live
@@ -464,46 +592,41 @@ const movingPlus = (
  * processes having "waited -416238.3 ms" and "-216388.2 ms", trunk@metis at a53810cd, 2026-11-22).
  */
 const effortOfTree = (procs: ReadonlyArray<Proc>): Effort => {
-	const read = Arr.map(procs, (proc) => ({
-		proc,
-		key: keyOf(proc.pid, proc.stat.started),
-		moving: schedOf(proc)
-	}))
+	const read = Arr.map(procs, (proc) => {
+		const key = keyOf(proc.pid, proc.stat.started)
+		return { proc, key, sched: schedOf(proc, key) }
+	})
 	return {
 		cpu: Arr.reduce(read, 0, (total, { proc }) => total + workOf(proc.stat)),
 		written: Arr.reduce(read, 0, (total, { proc }) => total + writtenOf(proc.pid)),
 		carried: 0,
-		moving: new Map(Arr.map(read, ({ key, moving }) => [key, moving] as const)),
+		moving: new Map(Arr.map(read, ({ key, sched }) => [key, { ran: sched.ran }] as const)),
+		held: { threads: new Map(Arr.flatMap(read, ({ sched }) => sched.threads)), stalls: new Map() },
 		members: new Set(Arr.map(read, ({ key }) => key))
 	}
 }
 
 /**
  * What a guard reads of one process it counts beside its tree, at once: its work (workOf), the bytes it wrote
- * (writtenOf), and all it ran and waited to run (schedOf), each only growing over its life.
+ * (writtenOf), and all it ran (schedOf), each only growing over its life.
  */
-type Counters = Readonly<{ work: number; written: number; ran: number; queued: number }>
+type Counters = Readonly<{ work: number; written: number; ran: number }>
 
 /** No counters: a process's, counted from its start. */
-const noCounters: Counters = { work: 0, written: 0, ran: 0, queued: 0 }
+const noCounters: Counters = { work: 0, written: 0, ran: 0 }
 
-/** A process's counters now (Counters). */
-const countersOf = (proc: Proc): Counters => {
-	const sched = schedOf(proc)
-	return {
-		work: workOf(proc.stat),
-		written: writtenOf(proc.pid),
-		ran: sched.ran,
-		queued: sched.queued
-	}
-}
+/** A process's counters now (Counters), from its threads' reading `sched` (schedOf). */
+const countersOf = (proc: Proc, sched: Sched): Counters => ({
+	work: workOf(proc.stat),
+	written: writtenOf(proc.pid),
+	ran: sched.ran
+})
 
 /** Two readings of one process's counters as one: each counter's larger, since a counter of a process never runs back. */
 const countersMax = (one: Counters, other: Counters): Counters => ({
 	work: Math.max(one.work, other.work),
 	written: Math.max(one.written, other.written),
-	ran: Math.max(one.ran, other.ran),
-	queued: Math.max(one.queued, other.queued)
+	ran: Math.max(one.ran, other.ran)
 })
 
 /**
@@ -511,7 +634,8 @@ const countersMax = (one: Counters, other: Counters): Counters => ({
  * each from the reading or the refresh it was first seen at, or all of its effort where it started since the work began
  * (`since`, BootMillis; none, for a set that counts each from its first sight alone), and frozen at its last reading
  * once it leaves the set, so a pooled connection's backend counts only what it did for this work, and the total only
- * grows; each one's count apart (moving), and the set it was handed now (members), so a process that leaves it, its
+ * grows; each one's count apart (moving), each of its threads' waits to run now (held: a wait is read between two
+ * readings, so none needs a base), and the set it was handed now (members), so a process that leaves it, its
  * work since its last reading read by nothing, is seen to leave. Each counter of a process is the largest it was read at
  * (countersMax), so a process that ends between its stat's reading and its other files', which then read as nothing,
  * stays at what it last did, where it read as having run back to none and took its whole count out of the work's. A
@@ -522,9 +646,14 @@ const keptServed = (
 ): ((members: ReadonlyArray<Proc>) => Omit<Effort, "carried">) => {
 	const counted = new Map<string, Readonly<{ base: Counters; last: Counters }>>()
 	return (members) => {
+		const threads: Array<readonly [string, ThreadSign]> = []
 		for (const member of members) {
 			const key = keyOf(member.pid, member.stat.started)
-			const now = countersOf(member)
+			const sched = schedOf(member, key)
+			for (const entry of sched.threads) {
+				threads.push(entry)
+			}
+			const now = countersOf(member, sched)
 			const seen = counted.get(key)
 			const fresh = Option.exists(since, (at) => startedSince(member.stat.started, at))
 			counted.set(
@@ -543,12 +672,9 @@ const keptServed = (
 				(total, [, { base, last }]) => total + last.written - base.written
 			),
 			moving: new Map(
-				Arr.map(
-					kept,
-					([key, { base, last }]) =>
-						[key, { ran: last.ran - base.ran, queued: last.queued - base.queued }] as const
-				)
+				Arr.map(kept, ([key, { base, last }]) => [key, { ran: last.ran - base.ran }] as const)
 			),
+			held: { threads: new Map(threads), stalls: new Map() },
 			members: new Set(Arr.map(members, (member) => keyOf(member.pid, member.stat.started)))
 		}
 	}
@@ -594,6 +720,7 @@ const keptBackends = (
 			written: own.written,
 			carried: carrying.cpu,
 			moving: movingPlus(own.moving, carrying.moving),
+			held: heldOf([own.held, carrying.held]),
 			members: new Set([...own.members, ...carrying.members])
 		}
 	}
@@ -620,6 +747,7 @@ const keptHelpers = (): ((helpers: ReadonlyArray<Proc>) => Effort) => {
 			written: theirs.written + backends.written,
 			carried: theirs.cpu + backends.cpu + backends.carried,
 			moving: movingPlus(theirs.moving, backends.moving),
+			held: heldOf([theirs.held, backends.held]),
 			members: new Set([...theirs.members, ...backends.members])
 		}
 	}
@@ -634,9 +762,12 @@ const helpersApart = (
 	return Arr.filter(helpers, (helper) => !own.has(helper.pid))
 }
 
+/** A judged process's own leg of a reading (effortOf `main`): its CPU, the signs of its time held, its runtime's CPU. */
+export type JudgedLeg = Readonly<{ cpu: Cpu; held: Held; runtime: Cpu }>
+
 /**
- * A work's effort at a reading, of its judged process (`main`: the CPU it spent both ways, cpu.ts Cpu, its waits to run,
- * and its runtime's threads' CPU both ways, runtimeOf) and of the others it counts (`others`: its descendants', its
+ * A work's effort at a reading, of its judged process (`main`, JudgedLeg: the CPU it spent both ways, cpu.ts Cpu, the
+ * signs of its time held from running, Held, and its runtime's threads' CPU both ways, runtimeOf) and of the others it counts (`others`: its descendants', its
  * backends', its helpers'). Its judged process counts less its runtime's threads, once, each leg its own unit of them:
  * its work (what the budget counts) less theirs, all it ran (what the stall leg reads, under JUDGED) less all they ran,
  * so no leg reads its runtime's compiles and collections and none takes out what it never counted. Its writes are
@@ -646,19 +777,15 @@ const helpersApart = (
  * (toolchain 182542c0, 2026-11-28), which read as a move in every window, so a case blocked for good was never judged.
  * Every other's CPU, writes, carried CPU, counts and keys join it as they are.
  */
-export const effortOf = (
-	main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>,
-	others: ReadonlyArray<Effort>
-): Effort => {
+export const effortOf = (main: JudgedLeg, others: ReadonlyArray<Effort>): Effort => {
 	const own = cpuMinus(main.cpu, main.runtime)
-	const judgedMoving: ReadonlyMap<string, Moving> = new Map([
-		[JUDGED, { ran: own.ran, queued: main.queued }]
-	])
+	const judgedMoving: ReadonlyMap<string, Moving> = new Map([[JUDGED, { ran: own.ran }]])
 	return {
 		cpu: Arr.reduce(others, own.work, (total, other) => total + other.cpu),
 		written: Arr.reduce(others, 0, (total, other) => total + other.written),
 		carried: Arr.reduce(others, 0, (total, other) => total + other.carried),
 		moving: Arr.reduce(others, judgedMoving, (moving, other) => movingPlus(moving, other.moving)),
+		held: heldOf([main.held, ...Arr.map(others, (other) => other.held)]),
 		members: new Set([JUDGED, ...Arr.flatMap(others, (other) => Arr.fromIterable(other.members))])
 	}
 }
@@ -1240,7 +1367,7 @@ const legWork = (leg: OwnLeg, wall: number, now: number, mark: number): TreeWork
 	const own = leg(since)
 	const began = observedRead(() =>
 		effortOf(
-			{ cpu: cpuPlus(own.begun, reapedSince(mark)), queued: ownQueued(), runtime: own.runtime() },
+			{ cpu: cpuPlus(own.begun, reapedSince(mark)), held: ownHeld(), runtime: own.runtime() },
 			[]
 		)
 	)
@@ -1250,16 +1377,16 @@ const legWork = (leg: OwnLeg, wall: number, now: number, mark: number): TreeWork
 		Option.match(since, { onNone: () => [], onSome: (at) => descendantsOf("self", at) })
 	const treeOf = (procs: ReadonlyArray<Proc>): ReadonlyArray<string> => ["self", ...pidsOf(procs)]
 	/**
-	 * The judged process's own leg of a reading, read as the reading's first act: its CPU, then, observed, its waits to
-	 * run and its runtime's threads' CPU, so what the reading does after it, its refresh's work and its waits among it,
+	 * The judged process's own leg of a reading, read as the reading's first act: its CPU, then, observed, the signs of
+	 * its time held from running (ownHeld) and its runtime's threads' CPU, so what the reading does after it, its refresh's work and its waits among it,
 	 * is in no reading of the work.
 	 */
-	const pointNow = (): Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }> => {
+	const pointNow = (): JudgedLeg => {
 		const cpu = cpuPlus(own.usage(), reapedSince(mark))
-		return observedRead(() => ({ cpu, queued: ownQueued(), runtime: own.runtime() }))
+		return observedRead(() => ({ cpu, held: ownHeld(), runtime: own.runtime() }))
 	}
 	/** The work's effort with its own leg `main` (pointNow), the rest of it read now. */
-	const effortAt = (main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>): Effort =>
+	const effortAt = (main: JudgedLeg): Effort =>
 		observedRead(() => {
 			const procs = descendants()
 			const tree = treeOf(procs)
@@ -1300,12 +1427,14 @@ const legWork = (leg: OwnLeg, wall: number, now: number, mark: number): TreeWork
  * boot clock's now less the live clock's time since `wall`. The watchdog acts only on a case that holds the main thread
  * without yielding: one that spends its CPU there is a runaway, one whose thread and descendants do not move (blocked in
  * Atomics.wait, a read that never returns) is stalled, and one blocked on a child that works is working
- * (blocking.test.ts#watchdog's body that blocks on a storing child). Its thread's waits to run are not read, so a held
- * thread the machine starves for a whole window, its descendants idle, reads as stalled: one that holds the main thread
- * past its deadline and the watchdog's grace is hung either way.
+ * (blocking.test.ts#watchdog's body that blocks on a storing child). Its process's signs of being held (Held: its
+ * threads' waits to run, its cgroup's stalls) are not read, since reading them as each case begins is a walk of its
+ * threads for every case: so a held thread the machine starves for a whole window, its descendants idle, reads as
+ * stalled, and one that holds the main thread past its deadline and the watchdog's grace is hung either way; a case
+ * that yields is its guard's, which reads them (ownWork).
  */
 export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork => {
-	const thread = (cpu: Cpu) => ({ cpu, queued: 0, runtime: noCpu })
+	const thread = (cpu: Cpu): JudgedLeg => ({ cpu, held: noHeld, runtime: noCpu })
 	const began = effortOf(thread(threadUsageNow()), [])
 	const since = (() => {
 		let placed: Option.Option<Option.Option<BootMillis>> = Option.none()
@@ -1369,17 +1498,21 @@ export const processWork = (
 			helpers: [...lineage.helpers, ...helpersLive()]
 		}
 	}
-	const worker = (): Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }> => {
+	const cgroup = Option.flatMap(pid, (id) => cgroupOf(String(id)))
+	const worker = (): JudgedLeg => {
 		const observed = observers()
 		return pid.pipe(
 			Option.flatMap((id) => procOf(String(id))),
 			Option.match({
-				onNone: () => ({ cpu: cpuMinus(noCpu, observed), queued: 0, runtime: noCpu }),
+				onNone: () => ({ cpu: cpuMinus(noCpu, observed), held: noHeld, runtime: noCpu }),
 				onSome: (proc) => {
-					const sched = schedOf(proc)
+					const sched = schedOf(proc, JUDGED)
 					return {
 						cpu: cpuMinus({ work: workOf(proc.stat), ran: sched.ran }, observed),
-						queued: sched.queued,
+						held: {
+							threads: new Map(sched.threads),
+							stalls: new Map(Option.match(cgroup, { onNone: () => [], onSome: pressureOf }))
+						},
 						runtime: runtimeOf(proc.pid)
 					}
 				}
@@ -1387,7 +1520,7 @@ export const processWork = (
 		)
 	}
 	/** The work's effort with the worker's own leg `main` (worker), the rest of it read now. */
-	const effortAt = (main: Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>): Effort =>
+	const effortAt = (main: JudgedLeg): Effort =>
 		observedRead(() => {
 			const { tree, descendants, helpers } = read()
 			const spawned = effortOfTree(descendants)
@@ -1486,9 +1619,9 @@ export type Reading = Effort &
  * A guard's stall window, carried from reading to reading: the reading it began at (`from`, which every sign of
  * progress is read against), the last reading it took in (`last`), and the wall time between them split, reading by
  * reading, three ways, each part of each step at least none and the three its whole: `waited`, its part in declared
- * waits on work; `queued`, its part beside them that the work's longest-waiting process waited to run (queuedBetween);
+ * waits on work; `held`, its part beside them the machine held the work from running by its longest sign (heldBetween);
  * and `over`, the rest, the time the work could have run, which makes the window whole once it reaches a stall window.
- * So a window is never less than empty, however its processes' waits to run add up or overlap a declared wait, and the
+ * So a window is never less than empty, however its signs of being held add up or overlap a declared wait, and the
  * next reading is never further than a stall window off, where a tree's waits to run summed, and taken from its wall
  * time beside its declared waits, left a window of less than no time a tree of many waking processes never filled,
  * read again past its stall window (tc-runner1.2, 2026-12-08).
@@ -1498,7 +1631,7 @@ export type StallWindow = Readonly<{
 	last: Reading
 	over: number
 	waited: number
-	queued: number
+	held: number
 }>
 
 /** A stall window begun at `reading`: none of its time passed. */
@@ -1507,24 +1640,24 @@ export const freshWindow = (reading: Reading): StallWindow => ({
 	last: reading,
 	over: 0,
 	waited: 0,
-	queued: 0
+	held: 0
 })
 
 /**
  * `window` carried to `now`: the wall time since its last reading split three ways (StallWindow), its declared waits'
- * part first, the part its longest-waiting process waited to run of what is left next, and the rest the time the work
- * could have run.
+ * part first, the part the machine held the work from running of what is left next (heldBetween), and the rest the
+ * time the work could have run.
  */
 const windowAfter = (window: StallWindow, now: Reading): StallWindow => {
 	const wall = Math.max(0, now.wall - window.last.wall)
 	const waited = Num.clamp(now.waited - window.last.waited, { minimum: 0, maximum: wall })
-	const queued = Math.min(wall - waited, queuedBetween(window.last, now))
+	const held = Math.min(wall - waited, heldBetween(window.last, now))
 	return {
 		from: window.from,
 		last: now,
-		over: window.over + wall - waited - queued,
+		over: window.over + wall - waited - held,
 		waited: window.waited + waited,
-		queued: window.queued + queued
+		held: window.held + held
 	}
 }
 
@@ -1541,8 +1674,8 @@ export type Standing =
  * Which of a guard's legs a piece of work is over its bound by, with what it measured: `spent`, its tree's CPU since it
  * began (`spent`, ms) at its CPU budget (`budget`, ms), a runaway; `stalled`, the busiest of the processes it counts
  * moved `moved` ms of CPU over a window of `over` ms of time it could have run, a whole stall window (`window`, ms), less
- * than the CPU that shows progress there (progressOver of `window`), with `queued` ms of its wall time its
- * longest-waiting process waited to run and `waited` ms in declared waits on work besides, which the leg counts none of
+ * than the CPU that shows progress there (progressOver of `window`), with `held` ms of its wall time the machine held
+ * it from running (heldBetween) and `waited` ms in declared waits on work besides, which the leg counts none of
  * (StallWindow), while no process it counts was first counted or left, none of its tree started or ended
  * (membersChanged), and none wrote to storage (wroteBetween), so it waited on something that did not come; `waited`, the
  * wall time its declared waits on work held it since it began (`waited`, ms) at its bound (`bound`, ms), with what the
@@ -1560,7 +1693,7 @@ export const Overrun = Schema.Union([
 	Schema.Struct({
 		kind: Schema.Literal("stalled"),
 		moved: Schema.Finite,
-		queued: Schema.Finite,
+		held: Schema.Finite,
 		over: Schema.Finite,
 		waited: Schema.Finite,
 		window: Schema.Finite
@@ -1602,13 +1735,17 @@ export const overrunText = (overrun: Overrun): string => {
 		case "waited":
 			return `its declared waits on work held it ${seconds(overrun.waited)} of wall time in all, its bound ${seconds(overrun.bound)}${Arr.match(overrun.on, { onEmpty: () => "", onNonEmpty: (on) => `, waiting on ${Arr.join(on, "; ")}` })}`
 		case "stalled":
-			return `the busiest process of its tree moved ${overrun.moved.toFixed(0)} ms of CPU over ${seconds(overrun.over)} it could have run (its wall time outside declared waits on work, ${seconds(overrun.waited)} in them besides, less ${overrun.queued.toFixed(1)} ms it waited to run, between each two readings its longest-waiting process's), under the ${progressOver(overrun.window).toFixed(0)} ms that shows progress over its stall window of ${seconds(overrun.window)}, no process of its tree started or ended, and none wrote to storage`
+			return `the busiest process of its tree moved ${overrun.moved.toFixed(0)} ms of CPU over ${seconds(overrun.over)} it could have run (its wall time outside declared waits on work, ${seconds(overrun.waited)} in them besides, less ${overrun.held.toFixed(1)} ms the machine held it from running, between each two readings its longest sign of it: a thread's wait to run, or its cgroup's stall on memory or IO), under the ${progressOver(overrun.window).toFixed(0)} ms that shows progress over its stall window of ${seconds(overrun.window)}, no process of its tree started or ended, and none wrote to storage`
 	}
 }
 
 /**
- * How long a work's longest-waiting process waited on a runqueue between two readings, in milliseconds (Effort moving):
- * time it was runnable and the machine gave it no CPU, which is time the work could not run, so a window takes it out of
+ * How long the machine held a work from running between two readings, in milliseconds, by its longest sign of it (Effort
+ * held, heldBy): the longest any one thread of a process it counts was runnable and given no CPU, or its judged
+ * process's cgroup stalled on memory or on IO. Each is time the work may have been unable to run: its main thread
+ * blocked on a sibling the machine starves (a collector's helper, a worker thread it waits on in Atomics.wait) is not
+ * runnable itself and waits nothing to run, and a task reclaiming pages or waiting on a device neither; so a window takes
+ * it out of
  * its wall time (StallWindow) and standingOf never counts it as progress. A tree the machine starves for a whole window
  * has no time it could have run, however long the window, and is never stalled; a thread that only waits wakes now and
  * then and waits a little to run each time (a timer, a heartbeat, a wait of a second at a time in Atomics.wait), so
@@ -1617,14 +1754,46 @@ export const overrunText = (overrun: Overrun): string => {
  * working at every answer under trunk@toolchain's load and was never ended (blocking.test.ts#watchdog, floor case 2 of
  * seed 0xa5b59f36, its worker lost to the pool's stall window at e7f90259 and 86060d1d, 2026-11-22; 192 such runs 48 at
  * a time on cassowary ended after one to four extra watchdog cycles, ~/.cache/metis/SLOP-FIXER-2-scratch/watchdog/
- * probe3.log). One process decides, never their sum, as one decides the CPU a window moved (busiestBetween): forty
+ * probe3.log). One sign decides, never their sum, as one process decides the CPU a window moved (busiestBetween): forty
  * deadlocked processes each waiting to run a thirtieth of their wall time summed past it, and their window was never
- * whole (tc-runner1.2, 2026-12-08).
+ * whole (tc-runner1.2, 2026-12-08); and the signs overlap, a thread starved while its cgroup stalls. A thread first read
+ * since the earlier reading started since it, so all it waited is the window's.
  */
-const queuedBetween = (before: Reading, after: Reading): number =>
-	Arr.reduce(Arr.fromIterable(after.moving), 0, (most, [key, moving]) =>
-		Math.max(most, moving.queued - (before.moving.get(key)?.queued ?? 0))
+const heldBetween = (before: Reading, after: Reading): number =>
+	Math.max(
+		Arr.reduce(Arr.fromIterable(after.held.threads), 0, (most, [thread, sign]) =>
+			Math.max(
+				most,
+				threadHeld(
+					Option.fromUndefinedOr(before.held.threads.get(thread)),
+					sign,
+					after.wall - before.wall
+				)
+			)
+		),
+		Arr.reduce(Arr.fromIterable(after.held.stalls), 0, (most, [cgroup, total]) =>
+			Math.max(most, total - (before.held.stalls.get(cgroup) ?? 0))
+		)
 	)
+
+/**
+ * How long a thread was held between a reading that read it as `before` (none for a thread started since) and one that
+ * reads it as `after`, `wall` ms apart (ThreadSign): its waits to run as its schedstat counts them, which Linux adds only as the thread next runs (kernel/sched/stats.h sched_info_arrive), so a
+ * thread the machine starves reads none of its wait until it runs, and its wait that has not ended yet reads nothing:
+ * of a busy thread pinned beside two busy processes at SCHED_IDLE, the wait read over 2 s was 0, 386, 561, 775 and
+ * 1,857 ms (lane HANG-JUDGE, 2026-12-11). So a thread runnable at both readings that slept none between (STATUS) was
+ * runnable all that time, and held all of it it did not run: the larger of the two.
+ */
+const threadHeld = (before: Option.Option<ThreadSign>, after: ThreadSign, wall: number): number =>
+	Option.match(before, {
+		onNone: () => after.queued,
+		onSome: (was) => {
+			const queued = after.queued - was.queued
+			return was.runnable && after.runnable && was.slept === after.slept
+				? Math.max(queued, wall - (after.ran - was.ran))
+				: queued
+		}
+	})
 
 /**
  * Whether a work's processes wrote to storage between two readings, by any amount: a process that writes spends next to
@@ -1727,7 +1896,7 @@ export const standingOf = (
 		return judged({
 			kind: "stalled",
 			moved,
-			queued: next.queued,
+			held: next.held,
 			over: next.over,
 			waited: next.waited,
 			window: bound.stall

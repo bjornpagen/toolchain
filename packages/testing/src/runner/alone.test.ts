@@ -141,12 +141,13 @@ export const anUnreproducedFailureStatesWhatItsTokenDidAlone = property.exhaust(
 		check: () => (alone) =>
 			Effect.sync(() => {
 				const lines = findingLines(unreproducedOf(alone))
-				const at = lines.indexOf("its token, which does not reproduce it: 't0'")
-				assert.deepEqual(at === -1 ? lines : lines.slice(at + 1, -1), aloneStatedOf(alone))
+				const tokenLine = `its token ${alone === "passes" ? "passes alone" : "does not reproduce it alone"}: toolchain-test replay 't0'`
+				const at = lines.indexOf(tokenLine)
+				assert.deepEqual(at === -1 ? lines : lines.slice(at + 1), aloneStatedOf(alone))
 			}),
 		oracle: {
 			kind: "specification",
-			name: "below its token's line, an unreproduced failure states what the token did alone past its headline: the report of the worker it lost, its other failure, its need's failure"
+			name: "an unreproduced failure states its token's replay command and whether it passes alone, then what the token did alone past its headline: the report of the worker it lost, its other failure, its need's failure; and, its shrink holding no case that fails so alone, nothing more"
 		},
 		kept: [],
 		kills: [
@@ -161,6 +162,19 @@ export const anUnreproducedFailureStatesWhatItsTokenDidAlone = property.exhaust(
 				original: `\t\t\treturn [\`judged alone: \${finding.failure}\`]\n`,
 				replacement: "\t\t\treturn []\n",
 				why: "A hung failure whose token fails alone otherwise states no word of how it failed; the property fails."
+			},
+			{
+				file: "packages/testing/src/runner/report.ts",
+				original: "\t\t\t\t\tonNone: () => [],\n",
+				replacement:
+					'\t\t\t\t\tonNone: () => ["no failing case its search held fails so alone, so the failure has no replay token"],\n',
+				why: "A failure whose shrink held no case that fails so alone says it has no replay token, as it did, beside the token it prints: metis's mastery-qti hang under load read as having no case to replay, its token passing alone (lane HANG-JUDGE, 2026-12-11); the property fails on every failure."
+			},
+			{
+				file: "packages/testing/src/runner/report.ts",
+				original: `\t\t\t\t\`its token \${finding.alone.kind === "failed" ? "does not reproduce it alone" : "passes alone"}: \${replayCommandOf(finding.token)}\`,\n`,
+				replacement: `\t\t\t\t\`its token, which does not reproduce it: '\${finding.token}'\`,\n`,
+				why: "The token is stated as no replay, as it was, never as the command that replays it nor whether it passes alone; the property fails on every failure."
 			}
 		]
 	}

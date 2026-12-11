@@ -100,7 +100,10 @@ const shrinkingText = (shrinking: Shrinking): string => {
 }
 
 /** The command that replays a token. */
-const replayText = (token: string): string => `replay: toolchain-test replay '${token}'`
+const replayText = (token: string): string => `replay: ${replayCommandOf(token)}`
+
+/** The command that replays the case `token` names alone. */
+const replayCommandOf = (token: string): string => `toolchain-test replay '${token}'`
 
 /**
  * The line a search prints as its shrink holds a failing case as the smallest so far (protocol.ts SearchRun bestSoFar):
@@ -217,8 +220,11 @@ const replayLineOf = (finding: Replayable): string => {
 
 /**
  * A finding's lines below its headline: the case as it ran, the failure, the shrink and the replay token; for one its
- * tape does not reproduce, its token named as no replay, what the token did alone (aloneLines), and the smallest case
- * its shrink held that fails so alone.
+ * tape does not reproduce, its token's replay and whether it passes alone (a failure the machine's load or the run's
+ * earlier cases brought about, which the token replays to a pass), what the token did alone otherwise (aloneLines), and
+ * the smallest case its shrink held that fails so alone, where one does. Where none does, nothing more: the token's
+ * replay is the case, stated, where a line that the failure "has no replay token" read as though no case could be
+ * replayed (metis's mastery-qti hang under load, its token printed and passing alone, lane HANG-JUDGE, 2026-12-11).
  */
 export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 	switch (finding.kind) {
@@ -230,13 +236,13 @@ export const findingLines = (finding: Finding): ReadonlyArray<string> => {
 		case "unreproduced":
 			return [
 				...caseLines(finding.finding),
-				`its token, which does not reproduce it: '${finding.token}'`,
+				`its token ${finding.alone.kind === "failed" ? "does not reproduce it alone" : "passes alone"}: ${replayCommandOf(finding.token)}`,
 				...aloneLines(finding.alone),
-				Option.match(finding.closest, {
-					onNone: () =>
-						"no failing case its search held fails so alone, so the failure has no replay token",
-					onSome: (token) =>
+				...Option.match(finding.closest, {
+					onNone: () => [],
+					onSome: (token) => [
 						`the smallest case its shrink held that fails so alone: ${replayText(token)}`
+					]
 				})
 			]
 		case "rejected":

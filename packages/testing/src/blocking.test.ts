@@ -160,7 +160,7 @@ export const watchdog = property.explore(aimed(settlingRuns, bodyAims), {
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original:
-				'\t\treturn judged({\n\t\t\tkind: "stalled",\n\t\t\tmoved,\n\t\t\tqueued: next.queued,\n\t\t\tover: next.over,\n\t\t\twaited: next.waited,\n\t\t\twindow: bound.stall\n\t\t})\n',
+				'\t\treturn judged({\n\t\t\tkind: "stalled",\n\t\t\tmoved,\n\t\t\theld: next.held,\n\t\t\tover: next.over,\n\t\t\twaited: next.waited,\n\t\t\twindow: bound.stall\n\t\t})\n',
 			replacement: '\t\treturn judged({ kind: "spent", spent: moved, budget: bound.cpu })\n',
 			why: "A case that stood still is reported as one that spent its deadline, so a wait on something that never comes reads as a CPU blow-up; the property fails on the body that waits."
 		}

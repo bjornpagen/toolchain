@@ -8,6 +8,7 @@ import {
 	Number as Num,
 	Option,
 	Order,
+	pipe,
 	Schema,
 	String as Str
 } from "effect"
@@ -40,7 +41,10 @@ import {
 	freshWindow,
 	helpersStated,
 	JUDGED,
+	judgeOf,
+	type JudgedLeg,
 	type Moving,
+	type ThreadSign,
 	ownCpu,
 	ownWork,
 	progressOver,
@@ -448,7 +452,7 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
 
 /**
  * What a work's processes did in a window beside its judged process's CPU, which spent nothing (runner/work.ts
- * queuedBetween, wroteBetween, busiestBetween, membersChanged, effortOf): nothing, so the window is stalled; a child
+ * heldBetween, wroteBetween, busiestBetween, membersChanged, effortOf): nothing, so the window is stalled; a child
  * woke and waited to run a little, by the least a counter moves, a stall still; a thread waited to run for the window's
  * whole progress and slept the rest, the waits of its wake-ups under load, a stall still, since a wait to run is time it
  * could not run and never a move; a child waited to run for all the window's wall time, the machine starving it, so the
@@ -459,7 +463,11 @@ export const innerRun = (id: string, seed: number, deadline: number): InnerRun =
  * threads ran in the kernel while its case spent its budget in user time, spent, since its budget is its user time
  * less theirs; each of its forty processes moved a tick short of progress, their sum far past it, a stall, since the
  * busiest decides; a child moved progress, working; a child started or one ended, working; a process first named
- * carrying its backend's wait, whose CPU before its naming nothing read, working.
+ * carrying its backend's wait, whose CPU before its naming nothing read, working; a sibling of its judged thread waited
+ * to run all the window, the machine starving the thread its main thread waits on, or was runnable at both readings and
+ * slept none between, never run, its wait not yet counted (runner/work.ts threadHeld), or its cgroup stalled on memory
+ * or on IO all of it, so the window holds no time it could have run, working; a sibling runnable at both readings that
+ * slept between, its waits counted none, a stall.
  */
 type OtherMove =
 	| "none"
@@ -478,6 +486,11 @@ type OtherMove =
 	| "a child started"
 	| "a child ended"
 	| "a carrier of its backend's wait was first named"
+	| "a sibling of its judged thread waited to run all the window"
+	| "a sibling of its judged thread was runnable all the window, its wait not yet counted"
+	| "a sibling of its judged thread was runnable at both readings and slept between"
+	| "its cgroup stalled on memory all the window"
+	| "its cgroup stalled on IO all the window"
 
 /** Every move, one case each. */
 export const otherMoves: Gen<OtherMove> = (source) =>
@@ -498,7 +511,12 @@ export const otherMoves: Gen<OtherMove> = (source) =>
 			"a child moved progress",
 			"a child started",
 			"a child ended",
-			"a carrier of its backend's wait was first named"
+			"a carrier of its backend's wait was first named",
+			"a sibling of its judged thread waited to run all the window",
+			"a sibling of its judged thread was runnable all the window, its wait not yet counted",
+			"a sibling of its judged thread was runnable at both readings and slept between",
+			"its cgroup stalled on memory all the window",
+			"its cgroup stalled on IO all the window"
 		] as const)
 	)
 
@@ -512,11 +530,51 @@ const WINDOW_PROGRESS = 10
 /** A drawn window's wall time: two deadlines, so a window that waited to run a little still holds a whole deadline. */
 const WINDOW_WALL = 2 * WINDOW_DEADLINE
 
-/** A work's judged process as a reading reads it (runner/work.ts effortOf): its CPU, its waits to run, its runtime's. */
-type Judged = Readonly<{ cpu: Cpu; queued: number; runtime: Cpu }>
+/**
+ * The sources of a drawn window's judged process's signs of being held (runner/work.ts Held): its main thread's wait to
+ * run, a sibling thread's, and its cgroup's stalls on memory and on IO.
+ */
+const MAIN_THREAD = `${JUDGED}/100`
+const SIBLING_THREAD = `${JUDGED}/101`
+const MEMORY_STALL = "memory.pressure /sys/fs/cgroup/run.scope"
+const IO_STALL = "io.pressure /sys/fs/cgroup/run.scope"
 
-/** A drawn window's judged process at its first reading: a little CPU and a little wait to run, its runtime's none. */
-const QUIET_JUDGED: Judged = { cpu: { work: 5, ran: 5 }, queued: 10, runtime: noCpu }
+/** A thread asleep as read (ThreadSign), having waited `queued` ms to run, run 1 ms and slept once. */
+const asleep = (queued: number): ThreadSign => ({ ran: 1, queued, runnable: false, slept: 1 })
+
+/** A drawn window's judged process at its first reading: a little CPU, each sign of it held a little, its runtime's none. */
+const QUIET_JUDGED: JudgedLeg = {
+	cpu: { work: 5, ran: 5 },
+	held: {
+		threads: new Map([
+			[MAIN_THREAD, asleep(10)],
+			[SIBLING_THREAD, asleep(10)]
+		]),
+		stalls: new Map([
+			[MEMORY_STALL, 10],
+			[IO_STALL, 10]
+		])
+	},
+	runtime: noCpu
+}
+
+/** QUIET_JUDGED with its thread `thread` read as `sign` at the window's end, and as `was` at its start. */
+const judgedThread = (thread: string, sign: ThreadSign): JudgedLeg => ({
+	...QUIET_JUDGED,
+	held: { ...QUIET_JUDGED.held, threads: new Map([...QUIET_JUDGED.held.threads, [thread, sign]]) }
+})
+
+/** QUIET_JUDGED with its cgroup's stall `stall` grown `by` milliseconds. */
+const judgedStalled = (stall: string, by: number): JudgedLeg => ({
+	...QUIET_JUDGED,
+	held: {
+		...QUIET_JUDGED.held,
+		stalls: new Map([
+			...QUIET_JUDGED.held.stalls,
+			[stall, (QUIET_JUDGED.held.stalls.get(stall) ?? 0) + by]
+		])
+	}
+})
 
 /**
  * The keys of a drawn window's processes beside its judged one: a child, a holder carrying its wait, a child started, a
@@ -531,7 +589,13 @@ const NAMED = "301@20"
 const MANY: ReadonlyArray<string> = Array.from({ length: 40 }, (_, at) => `${String(400 + at)}@10`)
 
 /** No move of one process (runner/work.ts Moving). */
-const still: Moving = { ran: 0, queued: 0 }
+const still: Moving = { ran: 0 }
+
+/** The key of the first thread of the process keyed `key` (runner/work.ts Held). */
+const firstThreadOf = (key: string): string => `${key}/${Arr.headNonEmpty(Str.split("@")(key))}`
+
+/** How a drawn window's other process moved: all it ran, and the wait to run of its first thread. */
+type Step = Readonly<{ ran: number; queued: number }>
 
 /**
  * A drawn window's other processes at its first reading (Effort): a child, a holder carrying its backend's wait and
@@ -543,14 +607,20 @@ const QUIET_OTHERS: Effort = {
 	carried: 3,
 	moving: new Map([
 		[CHILD, still],
-		[HOLDER, { ran: 3, queued: 0 }],
+		[HOLDER, { ran: 3 }],
 		...Arr.map(MANY, (key) => [key, still] as const)
 	]),
+	held: {
+		threads: new Map(
+			Arr.map([CHILD, HOLDER, ...MANY], (key) => [firstThreadOf(key), asleep(0)] as const)
+		),
+		stalls: new Map()
+	},
 	members: new Set([CHILD, HOLDER, ...MANY])
 }
 
 /** A reading at `wall` of a work whose judged process and other processes read `judged` and `others`. */
-const windowReading = (wall: number, judged: Judged, others: Effort): Reading => ({
+const windowReading = (wall: number, judged: JudgedLeg, others: Effort): Reading => ({
 	...effortOf(judged, [others]),
 	wall,
 	waited: 0,
@@ -558,18 +628,29 @@ const windowReading = (wall: number, judged: Judged, others: Effort): Reading =>
 })
 
 /**
- * The quiet other processes (QUIET_OTHERS) with each of `keys` having moved by `by` (Moving) since the window's first
+ * The quiet other processes (QUIET_OTHERS) with each of `keys` having moved by `by` (Step) since the window's first
  * reading.
  */
-const othersMoved = (keys: ReadonlyArray<string>, by: Moving): Effort => ({
+const othersMoved = (keys: ReadonlyArray<string>, by: Step): Effort => ({
 	...QUIET_OTHERS,
 	moving: new Map([
 		...QUIET_OTHERS.moving,
-		...Arr.map(keys, (key) => {
-			const was = QUIET_OTHERS.moving.get(key) ?? still
-			return [key, { ran: was.ran + by.ran, queued: was.queued + by.queued }] as const
-		})
-	])
+		...Arr.map(
+			keys,
+			(key) => [key, { ran: (QUIET_OTHERS.moving.get(key) ?? still).ran + by.ran }] as const
+		)
+	]),
+	held: {
+		...QUIET_OTHERS.held,
+		threads: new Map([
+			...QUIET_OTHERS.held.threads,
+			...Arr.map(keys, (key) => {
+				const thread = firstThreadOf(key)
+				const was = QUIET_OTHERS.held.threads.get(thread) ?? asleep(0)
+				return [thread, { ...was, queued: was.queued + by.queued, slept: was.slept + 1 }] as const
+			})
+		])
+	}
 })
 
 /**
@@ -580,19 +661,29 @@ export const windowOf = (
 	move: OtherMove
 ): Readonly<{ began: Reading; window: StallWindow; now: Reading; bound: Bound }> => {
 	const began = windowReading(0, QUIET_JUDGED, QUIET_OTHERS)
-	const judgedAt = (judged: Judged, others: Effort) => ({
+	const judgedAt = (judged: JudgedLeg, others: Effort) => ({
 		began,
 		window: freshWindow(began),
 		now: windowReading(WINDOW_WALL, judged, others),
 		bound: deadlineBound(WINDOW_DEADLINE)
 	})
 	const at = (others: Effort) => judgedAt(QUIET_JUDGED, others)
-	const ran = (caseWork: number, runtime: Cpu): Judged => ({
+	/** A window whose judged process's sibling thread read `was` at its start and `sign` at its end, nothing else moving. */
+	const runnableSibling = (was: ThreadSign, sign: ThreadSign) => {
+		const first = windowReading(0, judgedThread(SIBLING_THREAD, was), QUIET_OTHERS)
+		return {
+			began: first,
+			window: freshWindow(first),
+			now: windowReading(WINDOW_WALL, judgedThread(SIBLING_THREAD, sign), QUIET_OTHERS),
+			bound: deadlineBound(WINDOW_DEADLINE)
+		}
+	}
+	const ran = (caseWork: number, runtime: Cpu): JudgedLeg => ({
 		cpu: {
 			work: QUIET_JUDGED.cpu.work + caseWork + runtime.work,
 			ran: QUIET_JUDGED.cpu.ran + caseWork + runtime.ran
 		},
-		queued: QUIET_JUDGED.queued,
+		held: QUIET_JUDGED.held,
 		runtime
 	})
 	switch (move) {
@@ -601,10 +692,7 @@ export const windowOf = (
 		case "a child woke and waited a little":
 			return at(othersMoved([CHILD], { ran: 0, queued: 1 }))
 		case "a thread waited to run for progress and slept the rest":
-			return judgedAt(
-				{ ...QUIET_JUDGED, queued: QUIET_JUDGED.queued + WINDOW_PROGRESS },
-				QUIET_OTHERS
-			)
+			return judgedAt(judgedThread(MAIN_THREAD, asleep(10 + WINDOW_PROGRESS)), QUIET_OTHERS)
 		case "a child waited to run all the window":
 			return at(othersMoved([CHILD], { ran: 0, queued: WINDOW_WALL }))
 		case "each of its many processes waited to run a little":
@@ -657,6 +745,20 @@ export const windowOf = (
 				moving: new Map([...QUIET_OTHERS.moving, [NAMED, still]]),
 				members: new Set([...QUIET_OTHERS.members, NAMED])
 			})
+		case "a sibling of its judged thread waited to run all the window":
+			return judgedAt(judgedThread(SIBLING_THREAD, asleep(10 + WINDOW_WALL)), QUIET_OTHERS)
+		case "a sibling of its judged thread was runnable all the window, its wait not yet counted": {
+			const runnable: ThreadSign = { ...asleep(10), runnable: true }
+			return runnableSibling(runnable, runnable)
+		}
+		case "a sibling of its judged thread was runnable at both readings and slept between": {
+			const runnable: ThreadSign = { ...asleep(10), runnable: true }
+			return runnableSibling(runnable, { ...runnable, slept: runnable.slept + 1 })
+		}
+		case "its cgroup stalled on memory all the window":
+			return judgedAt(judgedStalled(MEMORY_STALL, WINDOW_WALL), QUIET_OTHERS)
+		case "its cgroup stalled on IO all the window":
+			return judgedAt(judgedStalled(IO_STALL, WINDOW_WALL), QUIET_OTHERS)
 	}
 }
 
@@ -693,12 +795,13 @@ export const storyJudged = (story: WindowStory): ReadonlyArray<string> => {
 	const bound = boundOver(1_000_000, WINDOW_DEADLINE)
 	const reading = (
 		wall: number,
-		over: Partial<Pick<Reading, "waited" | "moving" | "members">>
+		over: Partial<Pick<Reading, "waited" | "moving" | "held" | "members">>
 	): Reading => ({
 		cpu: 0,
 		written: 0,
 		carried: 0,
 		moving: new Map([[JUDGED, still]]),
+		held: { threads: new Map([[MAIN_THREAD, asleep(0)]]), stalls: new Map() },
 		members: new Set([JUDGED]),
 		wall,
 		waited: 0,
@@ -720,7 +823,7 @@ export const storyJudged = (story: WindowStory): ReadonlyArray<string> => {
 					reading(1.5 * WINDOW_DEADLINE, {})
 				]
 			case "it moved, then stood still": {
-				const moved = new Map([[JUDGED, { ran: 5 * WINDOW_PROGRESS, queued: 0 }]])
+				const moved = new Map([[JUDGED, { ran: 5 * WINDOW_PROGRESS }]])
 				return [
 					reading(WINDOW_DEADLINE / 2, { moving: moved }),
 					reading(WINDOW_DEADLINE, { moving: moved }),
@@ -731,7 +834,10 @@ export const storyJudged = (story: WindowStory): ReadonlyArray<string> => {
 				return [
 					reading(WINDOW_DEADLINE / 2, {
 						waited: WINDOW_DEADLINE / 2,
-						moving: new Map([[JUDGED, { ran: 0, queued: WINDOW_DEADLINE / 2 }]])
+						held: {
+							threads: new Map([[MAIN_THREAD, asleep(WINDOW_DEADLINE / 2)]]),
+							stalls: new Map()
+						}
 					})
 				]
 		}
@@ -803,7 +909,8 @@ export const waitingWindowOf = (
 		holding: [],
 		written: 4,
 		carried: 0,
-		moving: new Map([[JUDGED, { ran: 7, queued: 3 }]]),
+		moving: new Map([[JUDGED, { ran: 7 }]]),
+		held: { threads: new Map([[MAIN_THREAD, asleep(3)]]), stalls: new Map() },
 		members: new Set([JUDGED])
 	}
 	return {
@@ -814,7 +921,11 @@ export const waitingWindowOf = (
 			wall: thread.wall,
 			cpu: began.cpu + thread.moved,
 			waited: thread.waited,
-			moving: new Map([[JUDGED, { ran: 7 + thread.moved, queued: 3 + thread.queued }]])
+			moving: new Map([[JUDGED, { ran: 7 + thread.moved }]]),
+			held: {
+				threads: new Map([[MAIN_THREAD, { ...asleep(3 + thread.queued), slept: 2 }]]),
+				stalls: new Map()
+			}
 		},
 		bound: deadlineBound(thread.deadline)
 	}
@@ -865,6 +976,118 @@ process.stdout.write("stored\\n")
 process.stdin.resume()
 process.stdin.on("end", () => process.exit(0))`
 
+/**
+ * The program of a child whose main thread waits in Atomics.wait, for good, on a worker thread of its own: the worker
+ * says its thread id on a line once it starts, waits for its stdin's first line, then computes for good (`starved`, a
+ * thread that always wants a CPU) or waits in Atomics.wait for good too (`asleep`).
+ */
+const SIBLING_PROGRAM = `const { Worker } = process.getBuiltinModule("node:worker_threads")
+const flags = new Int32Array(new SharedArrayBuffer(8))
+const worker = new Worker(
+	\`const { workerData, parentPort } = process.getBuiltinModule("node:worker_threads")
+const flags = new Int32Array(workerData.buffer)
+parentPort.postMessage(process.getBuiltinModule("node:fs").readlinkSync("/proc/thread-self").split("/").pop())
+Atomics.wait(flags, 0, 0)
+if (workerData.sibling === "starved") { for (;;) {} }
+Atomics.wait(flags, 1, 0)\`,
+	{ eval: true, workerData: { buffer: flags.buffer, sibling: process.argv[1] } }
+)
+worker.on("message", (thread) => {
+	process.stdout.write(thread + "\\n")
+	process.stdin.once("data", () => {
+		Atomics.store(flags, 0, 1)
+		Atomics.notify(flags, 0)
+		Atomics.wait(flags, 1, 0)
+	})
+})`
+
+/**
+ * The sibling a main thread waits on (siblingJudged): one the machine starves, which always wants a CPU, or one asleep
+ * too, the main thread and it both waiting on what never comes.
+ */
+type Sibling = "starved" | "asleep"
+
+/** Every Sibling, one case each. */
+export const siblings: Gen<Sibling> = (source) =>
+	source.draw(element(["starved", "asleep"] as const))
+
+/** The stall window over which siblingJudged judges its child, and how long it reads it after its work begins. */
+const SIBLING_WINDOW = 1000
+const SIBLING_READ_AFTER = 2.5 * SIBLING_WINDOW
+
+/** How many busy processes a starved sibling shares its one CPU with (siblingJudged). */
+const SIBLING_RIVALS = 2
+
+/**
+ * The CPU a starved sibling is held to (siblingJudged): the last this process may run on, off its status's
+ * Cpus_allowed_list (proc(5): ranges and single CPUs, comma-separated).
+ */
+const lastAllowedCpu = (): string =>
+	pipe(
+		Str.split("\n")(unwatched.readFileSync("/proc/self/status", "utf8")),
+		Arr.findFirst(Str.startsWith("Cpus_allowed_list:")),
+		Option.getOrElse(() => "Cpus_allowed_list:\t0"),
+		Str.split(":"),
+		Arr.lastNonEmpty,
+		Str.trim,
+		Str.split(","),
+		Arr.lastNonEmpty,
+		Str.split("-"),
+		Arr.lastNonEmpty
+	)
+
+/**
+ * A child whose main thread waits in Atomics.wait on its worker thread (SIBLING_PROGRAM), as the pool watches a worker
+ * (live.ts processWorkNow), judged under a stall window of SIBLING_WINDOW once SIBLING_READ_AFTER has passed: the
+ * standing's kind, `working` where the judge found it within its bound. A `starved` sibling is held to one CPU with
+ * SIBLING_RIVALS busy processes of this one's, none of the child's tree, at SCHED_IDLE (sched(7): a thread may lower its
+ * own policy to it unprivileged, and its owner may set its affinity), so it always wants a CPU and is given next to
+ * none: its CPU short of progress, its wait to run read only as it next runs (runner/work.ts threadHeld).
+ */
+export const siblingJudged = (sibling: Sibling): Effect.Effect<string> =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const started = (command: string, args: ReadonlyArray<string>) =>
+				Effect.acquireRelease(
+					Effect.sync(() =>
+						unwatched.spawn(command, [...args], { stdio: ["pipe", "pipe", "ignore"] })
+					),
+					(child) =>
+						Effect.sync(() => {
+							child.kill("SIGKILL")
+						})
+				)
+			const child = yield* started(process.execPath, ["-e", SIBLING_PROGRAM, sibling])
+			const thread = yield* Effect.callback<string>((resume) => {
+				let said = ""
+				child.stdout.on("data", (chunk: Buffer) => {
+					said += chunk.toString("utf8")
+					if (Str.includes("\n")(said)) {
+						resume(Effect.succeed(Str.trim(said)))
+					}
+				})
+			})
+			if (sibling === "starved") {
+				const cpu = lastAllowedCpu()
+				const run = process.getBuiltinModule("node:child_process").execFileSync
+				run("taskset", ["-p", "-c", cpu, thread], { stdio: "ignore" })
+				run("chrt", ["--idle", "-p", "0", thread], { stdio: "ignore" })
+				for (let rival = 0; rival < SIBLING_RIVALS; rival += 1) {
+					yield* started("taskset", ["-c", cpu, process.execPath, "-e", "for (;;) {}"])
+				}
+			}
+			child.stdin.write("go\n")
+			const work = yield* processWorkNow(Option.fromUndefinedOr(child.pid), toldLedger())
+			const judge = judgeOf(work, deadlineBound(SIBLING_WINDOW))
+			yield* liveSleep(Duration.millis(SIBLING_READ_AFTER))
+			const now = yield* liveNow
+			return Option.match(judge(now), {
+				onNone: () => "working",
+				onSome: (verdict) => verdict.kind
+			})
+		})
+	)
+
 /** How many bytes the storing child writes and syncs: a quarter of a mebibyte or a whole one. */
 export const storedSizes: Gen<number> = map(int(0, 1), (step) => (1 << 18) << (2 * step))
 
@@ -889,10 +1112,15 @@ export const storageDirectory = Effect.gen(function* () {
 
 /**
  * What a guard of this process's work read of a child that stored its bytes, while it lived: the bytes its tree wrote to
- * storage (Effort written), and each count it keeps under the child's pid, the child's alone, by the milliseconds the
- * child waited to run (Effort moving).
+ * storage (Effort written); the threads whose waits to run it keeps under the child's key (Effort held), by their ids,
+ * and whether each is a count of milliseconds; and the child's threads as /proc lists them just after.
  */
-type ChildCounted = Readonly<{ written: number; queued: ReadonlyArray<number> }>
+type ChildCounted = Readonly<{
+	written: number
+	read: ReadonlyArray<string>
+	waits: boolean
+	threads: ReadonlyArray<string>
+}>
 
 /**
  * Starts a child that stores `bytes` in a file under `directory` and syncs them, and once it says so, while it is alive,
@@ -917,13 +1145,20 @@ export const childCounted = (directory: string, bytes: number): Effect.Effect<Ch
 					return
 				}
 				const effort = work.effort()
+				const threads = unwatched.readdirSync(`/proc/${String(child.pid)}/task`)
 				child.stdin.end()
+				const held = Arr.filter(Arr.fromIterable(effort.held.threads), ([source]) =>
+					Str.startsWith(`${String(child.pid)}@`)(source)
+				)
 				resume(
 					Effect.succeed({
 						written: effort.written,
-						queued: Arr.flatMap(Arr.fromIterable(effort.moving), ([key, moving]) =>
-							Str.startsWith(`${String(child.pid)}@`)(key) ? [moving.queued] : []
-						)
+						read: Arr.sort(
+							Arr.map(held, ([source]) => Arr.lastNonEmpty(Str.split("/")(source))),
+							Order.String
+						),
+						waits: Arr.every(held, ([, sign]) => Number.isFinite(sign.queued) && sign.queued >= 0),
+						threads: Arr.sort(threads, Order.String)
 					})
 				)
 			})
@@ -1476,16 +1711,14 @@ export const manyLoopsJudged = (
 				since((moving) => moving.ran),
 				Order.flip(Order.Number)
 			)
-			const queued = Arr.reduce(
-				since((moving) => moving.queued),
-				0,
-				(most, wait) => Math.max(most, wait)
+			const held = Arr.reduce(Arr.fromIterable(now.held.threads), 0, (most, [thread, sign]) =>
+				Math.max(most, sign.queued - (first.held.threads.get(thread)?.queued ?? 0))
 			)
 			const started = Arr.filter(Arr.fromIterable(now.members), (key) => !first.members.has(key))
 			const ended = Arr.filter(Arr.fromIterable(first.members), (key) => !now.members.has(key))
 			return {
 				standing: standing.kind,
-				measured: `wall ${String(now.wall - first.wall)} ms, its longest-waiting process queued ${queued.toFixed(1)} ms, written ${String(now.written - first.written)} bytes, busiest ${Arr.join(
+				measured: `wall ${String(now.wall - first.wall)} ms, its longest sign of being held ${held.toFixed(1)} ms, written ${String(now.written - first.written)} bytes, busiest ${Arr.join(
 					Arr.map(Arr.take(moves, 3), (move) => move.toFixed(1)),
 					" "
 				)} ms, summed ${Num.sumAll(moves).toFixed(1)} ms, ${String(started.length)} started, ${String(ended.length)} ended, ${String(now.members.size)} members`

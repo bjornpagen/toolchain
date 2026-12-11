@@ -137,7 +137,7 @@ export const refused = Object.freeze([
 	{
 		kind: "stalled",
 		moved: 0,
-		queued: 0,
+		held: 0,
 		over: 2_000,
 		waited: 0,
 		window: 2_000,
