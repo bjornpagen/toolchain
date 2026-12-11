@@ -474,7 +474,6 @@ type Ran = Readonly<{
  * further up than the scratch directory.
  */
 export const consumerRun = Effect.fn("consumerRun")(function* (directory: string, cache: string) {
-	const fs = yield* FileSystem.FileSystem
 	const [exitCode, stdout, stderr] = yield* ran(
 		directory,
 		process.execPath,
@@ -490,8 +489,7 @@ export const consumerRun = Effect.fn("consumerRun")(function* (directory: string
 		Effect.flatMap(decodeSummary),
 		Effect.option
 	)
-	const exists = yield* fs.exists(cache)
-	const records = exists ? yield* recordsUnder(cache) : 0
+	const records = yield* verdictRecordsUnder(cache)
 	return {
 		exitCode,
 		summary,
@@ -500,6 +498,30 @@ export const consumerRun = Effect.fn("consumerRun")(function* (directory: string
 		stderr
 	} satisfies Ran
 })
+
+/**
+ * How many verdict records a consumer's run left in its cache `cache`: the records under each repository's verdicts
+ * directory, `<cache>/toolchain-test/<key>/verdicts` (cache.ts repositoryKeyOf), and nothing else the cache holds (the
+ * specifier store's entries, a run's report).
+ */
+const verdictRecordsUnder = (
+	cache: string
+): Effect.Effect<number, PlatformError.PlatformError, FileSystem.FileSystem> =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const home = `${cache}/toolchain-test`
+		if (!(yield* fs.exists(home))) {
+			return 0
+		}
+		let count = 0
+		for (const key of yield* fs.readDirectory(home)) {
+			const verdicts = `${home}/${key}/verdicts`
+			if (yield* fs.exists(verdicts)) {
+				count += yield* recordsUnder(verdicts)
+			}
+		}
+		return count
+	})
 
 /** How many verdict records lie under a directory. */
 const recordsUnder = (
