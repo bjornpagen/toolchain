@@ -11,7 +11,7 @@ export const launcherFlagsOf = (script: string): string =>
 export const LAUNCHERS = ["toolchain-test", "toolchain-pg"] as const
 
 /** How a launcher is started, by the environment its starter gives it, and whether pnpm started it and waits for it. */
-export type Starter = Readonly<{ env: Readonly<Record<string, string>>; waitsOnPnpm: boolean }>
+type Starter = Readonly<{ env: Readonly<Record<string, string>>; waitsOnPnpm: boolean }>
 
 /** pnpm's agent as pnpm 12 states it to what it starts. */
 const PNPM = "pnpm/12.28.0 npm/? node/? linux arm64"

@@ -19,8 +19,16 @@ import {
 import { Digest } from "effect/crypto"
 import { Yaml } from "effect/encoding"
 import * as ts from "typescript/ast"
+import { toolchainTestCache } from "#runner/cache-home.ts"
 import type { ClosureHash } from "#runner/closure-hash.ts"
-import { type SyntaxUnread, syntaxOf } from "#syntax.ts"
+import { asInfrastructure } from "#runner/infrastructure.ts"
+import {
+	specifierKeyOf,
+	specifierStoreIn,
+	storedSpecifiers,
+	storeSpecifiers
+} from "#runner/specifier-store.ts"
+import { SyntaxUnread, syntaxOf } from "#syntax.ts"
 
 /**
  * A module's import closure as one content hash: the module's own bytes, and those of every module it loads, as Node
@@ -229,12 +237,28 @@ const runtimeSpecifierOf = (node: ts.Node): Option.Option<string> => {
 	return Option.none()
 }
 
+/** Reads the specifiers of a module's text: the parse ModuleSyntax falls back on where neither process nor store holds them. */
+type SpecifiersParse = (
+	module: RepoPath,
+	text: string
+) => Effect.Effect<ReadonlyArray<string>, SyntaxUnread>
+
+/** The library's syntax door's parse (syntax.ts): the runtime specifiers its tree's imports name, in order. */
+const parsedSpecifiers: SpecifiersParse = (module, text) =>
+	syntaxOf(`/${module}`, text, (tree) => Arr.getSomes(Arr.map(tree.imports, runtimeSpecifierOf)))
+
 /**
  * What each module's text loads, read through the library's syntax door (syntax.ts) from the text the closure hashed,
  * so its bytes and its imports are read from the same text, and each read kept by the module's path and content for
- * the process's life, so a text is parsed once however many closures read it.
+ * the process's life, so a text is parsed once however many closures read it; and kept on disk in `store`
+ * (specifier-store.ts) by the parser's identity and the text's kind and content, where a later process takes it, so a
+ * text is parsed once however many processes read it, and a process whose every text is stored starts no parser.
  */
-const specifiersRead = (): Context.Service.Shape<typeof ModuleSyntax> => {
+export const specifiersRead = (
+	store: string,
+	parser: string,
+	parse: SpecifiersParse
+): Context.Service.Shape<typeof ModuleSyntax> => {
 	const parsed = new Map<RepoPath, Map<ContentHash, ReadonlyArray<string>>>()
 	return ModuleSyntax.of({
 		runtimeSpecifiers: (module, content, text) =>
@@ -245,16 +269,22 @@ const specifiersRead = (): Context.Service.Shape<typeof ModuleSyntax> => {
 				if (held !== undefined) {
 					return Effect.succeed(held)
 				}
-				return Effect.map(
-					syntaxOf(`/${module}`, text, (tree) =>
-						Arr.getSomes(Arr.map(tree.imports, runtimeSpecifierOf))
-					),
-					(specifiers) => {
-						texts.set(content, specifiers)
-						return specifiers
-					}
+				const key = specifierKeyOf(parser, module, content)
+				return Effect.flatMap(
+					storedSpecifiers(store, key),
+					Option.match({
+						onSome: (specifiers) => {
+							texts.set(content, specifiers)
+							return Effect.succeed(specifiers)
+						},
+						onNone: () =>
+							Effect.tap(parse(module, text), (specifiers) => {
+								texts.set(content, specifiers)
+								return storeSpecifiers(store, key, specifiers)
+							})
+					})
 				)
-			})
+			}).pipe(asInfrastructure)
 	})
 }
 
@@ -262,15 +292,45 @@ declare global {
 	var bjornpagenTestingSyntax: Context.Service.Shape<typeof ModuleSyntax> | undefined
 }
 
+/** What the parser's identity reads of its package's manifest. */
+const ParserManifest = Schema.fromJsonString(
+	Schema.Struct({ name: Schema.String, version: Schema.String })
+)
+
 /**
- * ModuleSyntax for this process (`specifiersRead`), made at the first closure the process hashes, so every pool of a
- * run, each kill trial's included, parses a module's text once (runner/module-closure.ts), where each pool's own
- * parser parsed its whole closure again, the parent's one thread blocked in each parse.
+ * The parser's identity as the store keys it: TypeScript's package and version, read from the manifest beside the
+ * module the library loads it from (typescript/ast). A manifest that does not read is a defect: the parser loaded.
  */
-export const moduleSyntax: Layer.Layer<ModuleSyntax> = Layer.sync(ModuleSyntax, () => {
-	globalThis.bjornpagenTestingSyntax ??= specifiersRead()
-	return globalThis.bjornpagenTestingSyntax
-})
+const parserIdentity = Effect.try({
+	try: () =>
+		process
+			.getBuiltinModule("node:fs")
+			.readFileSync(new URL("../../package.json", import.meta.resolve("typescript/ast")), "utf8"),
+	catch: (cause) => SyntaxUnread.make({ file: Option.none(), cause })
+}).pipe(
+	Effect.flatMap(Schema.decodeEffect(ParserManifest)),
+	Effect.map(({ name, version }) => `${name}@${version}`),
+	Effect.orDie
+)
+
+/**
+ * ModuleSyntax for this process (`specifiersRead` over toolchain-test's store), made at the first closure the process
+ * hashes, so every pool of a run, each kill trial's included, parses a module's text once (runner/module-closure.ts),
+ * where each pool's own parser parsed its whole closure again, the parent's one thread blocked in each parse.
+ */
+export const moduleSyntax: Layer.Layer<ModuleSyntax> = Layer.effect(
+	ModuleSyntax,
+	Effect.gen(function* () {
+		const cache = yield* Effect.orDie(toolchainTestCache)
+		const parser = yield* parserIdentity
+		globalThis.bjornpagenTestingSyntax ??= specifiersRead(
+			specifierStoreIn(cache),
+			parser,
+			parsedSpecifiers
+		)
+		return globalThis.bjornpagenTestingSyntax
+	})
+)
 
 /** What an `imports` or `exports` key maps to, as Node reads it. */
 type Target =

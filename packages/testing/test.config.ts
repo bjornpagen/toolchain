@@ -123,6 +123,7 @@ export default defineRunner({
 		"src/runner/nested.test.ts",
 		"src/runner/session-backends.test.ts",
 		"src/runner/launcher.test.ts",
+		"src/runner/specifier-store.test.ts",
 		"src/runner/resolutions.test.ts",
 		"src/runner/schedule.test.ts",
 		"src/runner/opening.test.ts",
