@@ -100,7 +100,7 @@ export const aSearchCutBeforeItStartsRunsNoSample = property.exhaust(finite(cutB
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original:
-				'\t\t\t\t\tif (worker.ready) {\n\t\t\t\t\t\tsend(worker, { kind: "cut" })\n\t\t\t\t\t}\n',
+				'\t\t\t\t\tif (worker.stage === "live") {\n\t\t\t\t\t\tsend(worker, { kind: "cut" })\n\t\t\t\t\t}\n',
 			replacement: "",
 			why: "A worker ready as its run's sample is cut is never told, so it runs the rotating stream's series whole; this property fails."
 		},

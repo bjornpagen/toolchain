@@ -74,15 +74,19 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 				return 0
 			}
 			const cpuSince = yield* cpuMeter
-			const spec: Omit<PoolSpec, "places"> = {
+			const spec: Omit<PoolSpec<"fuzzed">, "places"> = {
 				entry: WORKER_ENTRY,
 				root,
 				cwd: root,
 				env: workerEnvironmentOf(config.environment, process.env),
 				compile: sharedStore,
-				execArgv: process.execArgv,
+				kinds: {
+					fuzzed: {
+						execArgv: process.execArgv,
+						coverage: servingOf(Arr.map(sampled, (found) => found.property.coverage))
+					}
+				},
 				served: Option.none(),
-				coverage: servingOf(Arr.map(sampled, (found) => found.property.coverage)),
 				runs: yield* openedRuns(
 					runNeedsOf(Arr.map(sampled, (found) => found.property.needs)),
 					root,
@@ -112,10 +116,11 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 									id: found.id,
 									seed,
 									limits: runnerLimits,
-									evaluator: pool.evaluator,
+									evaluator: pool.evaluatorOf("fuzzed"),
 									reach: "rotating"
 								},
 								spec,
+								"fuzzed",
 								Effect.void
 							),
 							([verdict]) => ({ found, verdict })

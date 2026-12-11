@@ -36,6 +36,13 @@
  *   start and import, the chain's two rounds that measure it and one message, whenever the chain's rounds outlast a
  *   further worker's start and import.
  *
+ * - A pool's places follow its queued work whatever kind of worker it wants: over workloads of one to four kinds on
+ *   one to eight places, no worker ever runs or steals a unit of another kind, every case runs once, and no time passes
+ *   in which a kind's queue wants a further worker while a place is vacant or holds a live worker that takes work and
+ *   whose own kind's queue wants none (runner/schedule.ts placingOf, as runner/pool.ts asks it after every event).
+ * - A kind that holds no place takes one from the next worker of a kind holding two or more that answers a unit and is
+ *   sent nothing more, unless an idle worker no queue wants gives it one first; a kind's last place is never taken so.
+ *
  * Oracles are stated per property.
  */
 import { Array as Arr, Effect } from "effect"
@@ -47,7 +54,11 @@ import {
 	chainsBeside,
 	cheap,
 	coldCheap,
+	crowdedPlacing,
+	crowdedPools,
 	FORKINGS,
+	kindedWorkloads,
+	kindsIn,
 	likeModules,
 	messageStates,
 	messageTaken,
@@ -212,8 +223,8 @@ export const cheapReadiedOnce = property.explore(cheap, {
 		{
 			file: "packages/testing/src/runner/schedule.ts",
 			original:
-				"(candidate) =>\n\t\t\t\t\tsoonerThanHolders(candidate, view, (opened) =>\n\t\t\t\t\t\treadyingOf(candidate, opened, Option.some(worker))\n\t\t\t\t\t)\n",
-			replacement: "() =>\n\t\t\t\t\ttrue\n",
+				"\t\t\t\t\t\tfits(worker, candidate, view) &&\n\t\t\t\t\t\tsoonerThanHolders(candidate, view, (opened) =>\n\t\t\t\t\t\t\treadyingOf(candidate, opened, Option.some(worker))\n\t\t\t\t\t\t)\n",
+			replacement: "\t\t\t\t\t\tfits(worker, candidate, view)\n",
 			why: "An idle worker takes the most critical queued unit whoever holds its module, as the pool did before it kept to its modules: every idle worker imports and readies a module whose work it cannot pay for (GZ-UNIT-A's runner at about twice Vitest's CPU); a cheap module is readied by more than one worker, and this property fails."
 		},
 		{
@@ -528,9 +539,8 @@ export const sizedToWork = property.explore(cheap, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/schedule.ts",
-			original:
-				"\t\t? Num.clamp(scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting, {\n",
-			replacement: "\t\t? Num.clamp(pool.most, {\n",
+			original: "\t\t\tdeficit: Math.max(0, wanted.workers - (own.get(kind) ?? 0)),\n",
+			replacement: "\t\t\tdeficit: pool.places.length,\n",
 			why: "The pool forks every worker it may have as soon as it can, whatever its queue wants, so a run of one small module starts one worker a core (PERF: a one-kill run spent 139 of its 180 CPU-s booting workers); this property fails."
 		}
 	]
@@ -685,3 +695,150 @@ export const chainKeepsPace = property.explore(
 		]
 	}
 )
+
+export const aPlaceIdlesOnlyWhileNoKindWantsIt = property.explore(kindedWorkloads, {
+	needs: {},
+	situations: [
+		"one kind",
+		"kinds fewer than the places",
+		"kinds as many as the places or more",
+		"a worker ended for another kind"
+	],
+	check: (_resources, c) => (workload) =>
+		Effect.sync(() => {
+			const kinds = kindsIn(workload)
+			c.note(
+				kinds === 1
+					? "one kind"
+					: kinds < workload.workers
+						? "kinds fewer than the places"
+						: "kinds as many as the places or more"
+			)
+			const ran = simulate(workload, "lazily")
+			if (ran.evicted > 0) {
+				c.note("a worker ended for another kind")
+			}
+			assert.deepEqual(
+				{
+					finished: ran.finished,
+					units: ran.runs.size,
+					crossed: ran.crossed,
+					idleBeside: ran.idleBeside
+				},
+				{ finished: true, units: ran.units, crossed: false, idleBeside: 0 }
+			)
+			assertThat(
+				Arr.dedupe(Arr.fromIterable(ran.runs.values())),
+				setOf(ran.units > 0 ? [1] : []),
+				"every case ran exactly once"
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a pool of mixed kinds runs every case once on a worker of its own kind, and never leaves a place vacant or holding an idle worker no queue wants while some kind's queue wants a further worker"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original:
+				"\tfor (const { place } of idle) {\n\t\tif (left <= 0) {\n\t\t\tbreak\n\t\t}\n\t\tevictions.push(place)\n",
+			replacement:
+				"\tfor (const { place } of idle) {\n\t\tif (left <= 0 || place >= 0) {\n\t\t\tbreak\n\t\t}\n\t\tevictions.push(place)\n",
+			why: "No idle worker is ended for another kind, as each kind's pool kept its fixed places before: a kind whose queue drained holds its places while another kind's units wait (the F-SLICE run: 60 pg properties on one place for 3.9 h while three small-stack workers idled); the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\tconst next = firstWaiting(waiting)\n\t\tif (Option.isNone(next)) {\n",
+			replacement:
+				"\t\tconst next = firstWaiting(waiting)\n\t\tif (Option.isNone(next) || forks.length > 0) {\n",
+			why: "The placing forks one worker at a time however many places are vacant and wanted, as a pool held to fewer workers than its places (runWorkers: one worker for a run of one property); a vacant place stands beside queued work and the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\t\t\t\tfits(worker, candidate, view) &&\n",
+			replacement: "",
+			why: "An idle worker takes queued work of another kind's module, which its process cannot run (another stack, another coverage mode, another conduct); the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original:
+				"\t\tif (first === undefined || !Option.contains(view.kindOf(thief), first.kind)) {",
+			replacement: "\t\tif (first === undefined) {",
+			why: "An idle worker steals another kind's unstarted units; the property fails."
+		}
+	]
+})
+
+export const anUnservedKindTakesThePlaceOfAFinishingWorker = property.explore(crowdedPools, {
+	needs: {},
+	situations: [
+		"one place",
+		"an idle worker no queue wants beside the finishing one",
+		"every other worker busy",
+		"its own kind's queue holds a unit",
+		"its own kind can start no further worker"
+	],
+	check: (_resources, c) => (crowded) =>
+		Effect.sync(() => {
+			const others = Arr.filter(
+				Array.from({ length: crowded.places }, (_, place) => place),
+				(place) => place !== crowded.finishing && !crowded.aQueued && (crowded.idle[place] ?? false)
+			)
+			if (crowded.places === 1) {
+				c.note("one place")
+			} else if (Arr.isReadonlyArrayNonEmpty(others)) {
+				c.note("an idle worker no queue wants beside the finishing one")
+			} else {
+				c.note("every other worker busy")
+			}
+			if (crowded.aQueued) {
+				c.note("its own kind's queue holds a unit")
+			}
+			if (crowded.aUnstartable) {
+				c.note("its own kind can start no further worker")
+			}
+			const placing = crowdedPlacing(crowded)
+			assert.deepEqual(placing, {
+				forks: [],
+				evictions: crowded.aUnstartable
+					? []
+					: Arr.isReadonlyArrayNonEmpty(others)
+						? [Arr.headNonEmpty(others)]
+						: crowded.places >= 2
+							? [crowded.finishing]
+							: []
+			})
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a kind holding no place, its unit queued, takes the place of the first idle worker no queue wants, else of the worker of a kind holding two or more that has just answered its unit and is sent nothing more, else none: a kind's last place is never taken so, and no place of a kind that can start no further worker is ever taken"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\tconst replaceable = (kind: string) => !pool.unstartable.has(kind)\n",
+			replacement: "\tconst replaceable = (kind: string) => kind.length >= 0\n",
+			why: "An idle worker of a kind that can start no further worker is ended for another kind: its kind's units, queued later, are given back lost though a worker of it ran them (one of its workers failed before it was ready, the others alive); the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\t(held.get(state.of) ?? 0) >= 2 &&\n",
+			replacement: "",
+			why: "A finishing worker gives its place to a kind holding none even when it is its own kind's last, so two kinds take one place from each other in turn; the property fails at one place."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\tunserved > evicting + evictions.length\n",
+			replacement: "\t\t\tfalse\n",
+			why: "No finishing worker gives its place to a kind holding none: a kind that holds every place keeps it while its queue lasts, and another kind's units wait on it whole (a run's rotating stream past its plan, whose worker no search keeps); the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original: "\t\t\tunserved > evicting + evictions.length\n",
+			replacement: "\t\t\tunserved > evicting\n",
+			why: "A finishing worker is ended too when an idle worker's place already serves the waiting kind, so two places pass for one; the property fails."
+		}
+	]
+})

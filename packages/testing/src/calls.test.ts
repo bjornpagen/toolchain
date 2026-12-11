@@ -114,9 +114,10 @@ export const aPropertyCountsCallsOnWorkersThatCountThem = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/runner/run.ts",
-				original: "\t\t\t\t\t\tconst spec = specOf(workers)\n",
-				replacement: "\t\t\t\t\t\tconst spec = specOf(Arr.lastNonEmpty(kinds).workers)\n",
-				why: "Every kind's pool is the pool of the run's last kind of workers, not its own kind's, so the counting property, its module discovered first, runs beside a plain or a guided module on workers that count no call, its need refused; the counting property fails."
+				original: "\t\t\t\t\t\t\tconst evaluator = pool.evaluatorOf(kind)\n",
+				replacement:
+					"\t\t\t\t\t\t\tconst evaluator = pool.evaluatorOf(labelOfWorkers(Arr.lastNonEmpty(planned).workers))\n",
+				why: "Every property's cases go to the run's last kind of workers, not its own kind's, so the counting property, its module discovered first, runs beside a plain or a guided module on workers that count no call, its need refused; the counting property fails."
 			},
 			{
 				file: "packages/testing/src/property.ts",

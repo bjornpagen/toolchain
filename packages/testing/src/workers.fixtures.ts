@@ -190,7 +190,6 @@ const UnitWidthsJson = Schema.fromJsonString(
 	Schema.Struct({
 		processors: Schema.Finite,
 		testWorkers: Schema.Finite,
-		runOfNone: Schema.Finite,
 		threadsAmongMore: Schema.Finite
 	})
 )
@@ -231,7 +230,7 @@ export const unitWidths = (checkout: CheckoutDir, limits: UnitLimits) =>
 					"--disable-warning=ExperimentalWarning",
 					"--input-type=module",
 					"--eval",
-					`import { processors, runWorkers, testWorkers, threadsPerTask, widthOf } from "${workers}"\nconsole.log(JSON.stringify({ processors, testWorkers, runOfNone: runWorkers(0), threadsAmongMore: threadsPerTask(processors, widthOf(processors + 1)) }))`
+					`import { processors, testWorkers, threadsPerTask, widthOf } from "${workers}"\nconsole.log(JSON.stringify({ processors, testWorkers, threadsAmongMore: threadsPerTask(processors, widthOf(processors + 1)) }))`
 				])
 			)
 		)
@@ -239,26 +238,19 @@ export const unitWidths = (checkout: CheckoutDir, limits: UnitLimits) =>
 	})
 
 /**
- * A count a run's widths are derived beside: the properties a run holds, the tasks a turbo run executes at once, the
- * trials of a mutation run, and the weights (properties) of a run's kinds of workers, none of them bounded below.
+ * A count a run's widths are derived beside: the tasks a turbo run executes at once and the trials of a mutation run,
+ * neither bounded below.
  */
 type Counts = Readonly<{
-	properties: number
 	tasks: number
 	trials: number
-	weights: Arr.NonEmptyReadonlyArray<number>
 }>
 
 /** Every count a case draws beside its tree: each from none to past any allowance the trees state. */
-export const widthCounts: Gen<Counts> = (source) => {
-	const weights = source.draw(array(int(0, 12), { min: 1, max: 4 }))
-	return {
-		properties: source.draw(int(0, 40)),
-		tasks: source.draw(int(0, 400)),
-		trials: source.draw(int(0, 40)),
-		weights: Arr.isReadonlyArrayNonEmpty(weights) ? weights : [0]
-	}
-}
+export const widthCounts: Gen<Counts> = (source) => ({
+	tasks: source.draw(int(0, 400)),
+	trials: source.draw(int(0, 40))
+})
 
 /** A concurrency as turbo reads one (TURBO_CONCURRENCY): a count of tasks, or a share of the processors in percent. */
 type Concurrency =

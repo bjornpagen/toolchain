@@ -83,11 +83,12 @@ export const judgedAlone = <E, R>(
 
 /**
  * How a run judges a token alone in a fresh process: the case it names, run on a pool of one worker forked for it beside
- * the run's own, from the run's spec (its flags, environment and run needs' values), as `toolchain-test replay` runs it
+ * the run's own, from the run's spec (its kind `kind` of worker, environment and run needs' values), as `toolchain-test
+ * replay` runs it
  * (runner/run.ts replayToken), the pool closed once it answers.
  */
 const aloneOn =
-	(spec: Omit<PoolSpec, "places">, property: Property, id: string) =>
+	<K extends string>(spec: Omit<PoolSpec<K>, "places">, kind: K, property: Property, id: string) =>
 	(token: string): Effect.Effect<Verdict, PoolFailed> =>
 		poolOf({ ...spec, places: placesOf(widthOf(1)) }).pipe(
 			Effect.flatMap((pool) =>
@@ -96,7 +97,7 @@ const aloneOn =
 						id,
 						seed: 0,
 						limits: runnerLimits,
-						evaluator: pool.evaluator,
+						evaluator: pool.evaluatorOf(kind),
 						reach: "full",
 						bestSoFar: unwritten
 					},
@@ -110,13 +111,14 @@ const aloneOn =
  * A property's search as a run reports it, a run's (runner/run.ts runPackage) and a fuzz round's (runner/fuzz.ts) alike:
  * run as `run` says, printing each case its shrink holds as the smallest so far as it holds it (report.ts
  * bestSoFarLineOf) and holding its token, then `ended` (a run's pool told the search ended, runner/pool.ts Pool
- * retire), then its verdict judged alone (judgedAlone) over the tokens it held, each on a worker forked from `spec`
- * (aloneOn): the verdict and what `ended` gave.
+ * retire), then its verdict judged alone (judgedAlone) over the tokens it held, each on a worker of kind `kind`
+ * forked from `spec` (aloneOn): the verdict and what `ended` gave.
  */
-export const searchedAlone = <A, E, R>(
+export const searchedAlone = <A, E, R, K extends string>(
 	property: Property,
 	run: Omit<SearchRun, "bestSoFar">,
-	spec: Omit<PoolSpec, "places">,
+	spec: Omit<PoolSpec<K>, "places">,
+	kind: K,
 	ended: Effect.Effect<A, E, R>
 ): Effect.Effect<readonly [verdict: Verdict, ended: A], E | PoolFailed, R> =>
 	Effect.gen(function* () {
@@ -131,6 +133,6 @@ export const searchedAlone = <A, E, R>(
 		})
 		const after = yield* ended
 		const tokens = yield* Ref.get(held)
-		const verdict = yield* judgedAlone(searched, tokens, aloneOn(spec, property, run.id))
+		const verdict = yield* judgedAlone(searched, tokens, aloneOn(spec, kind, property, run.id))
 		return [verdict, after] as const
 	})

@@ -6,10 +6,9 @@ import {
 	Effect,
 	Fiber,
 	Inspectable,
-	Number as Num,
 	Option,
-	Order,
 	Queue,
+	Record as Rec,
 	Result,
 	Schema,
 	Scope,
@@ -66,7 +65,8 @@ import {
 	afterQueued,
 	type Choice,
 	feedAll as feedIdle,
-	forksOf,
+	type PlaceState,
+	placingOf,
 	moduleOfLabel,
 	schedulerOf,
 	type View
@@ -117,12 +117,13 @@ import { type Width, widthOf, workerPoolFlag } from "#workers.ts"
  */
 
 /**
- * One unit of work: a batch of one property's orders or a series of its cases, the property and the module it is
- * declared in, how many cases it holds (a series, those its source names), how many dependent rounds its search's plan
+ * One unit of work: a batch of one property's orders or a series of its cases, the kind of worker that runs it, the
+ * property and the module it is declared in (its key naming its kind, kindModule), how many cases it holds (a series, those its source names), how many dependent rounds its search's plan
  * holds after its round (protocol.ts Evaluator), and where what it gives back goes.
  */
 type Unit = Readonly<{
 	id: number
+	kind: string
 	work: Work
 	property: string
 	module: string
@@ -184,10 +185,17 @@ type Retiring = Readonly<{
 /** A retire a worker was sent and runs, under the watch of its silence. */
 type Rerunning = Readonly<{ retiring: Retiring; silence: Fiber.Fiber<void> }>
 
+/**
+ * Where a worker stands at its place: forked and not yet ready (`starting`), ready (`live`), or ended by the placing for
+ * another kind and not yet exited (`evicting`, runner/schedule.ts placingOf), its place still its own until it exits.
+ */
+type Stage = "starting" | "live" | "evicting"
+
 type Worker = {
 	readonly index: number
+	readonly of: string
 	child: ChildProcess
-	ready: boolean
+	stage: Stage
 	sent: Array<Unit>
 	running: Option.Option<Running>
 	starting: Option.Option<Fiber.Fiber<void>>
@@ -225,90 +233,6 @@ const unlisted = "the pool gave back no answer for a list it was sent"
  */
 export type Places = Readonly<{ at: Arr.NonEmptyReadonlyArray<number>; of: Width }>
 
-/**
- * A lane of a run (lanesOf): a run of places and the kinds of workers that hold them in turn, in the run's order of
- * them, each kind's pool opened at the lane's places once the kind before it has closed its own, so the lane's places
- * are never held by two workers at once.
- */
-type Lane<Kind> = Readonly<{ places: Places; kinds: Arr.NonEmptyReadonlyArray<Kind> }>
-
-/** A kind of workers by its place in the run's order of them, and its weight, its properties. */
-type Weighed = Readonly<{ kind: number; weight: number }>
-
-/** A lane being filled: the kind that opened it, the kinds put in it since, and their weight. */
-type Filling = { opener: Weighed; more: Array<Weighed>; load: number }
-
-/**
- * The lanes of a run whose pools are `weights.length` kinds of workers sharing one width (runner/run.ts: one pool for
- * each stack, coverage mode and conduct), so the run holds `width` workers at once and never more, however many kinds
- * it has: as many lanes as the fewer of the kinds and the width, each opened by one of the heaviest kinds, every other
- * kind, heaviest first, put in the lane of least weight so far (the earlier lane on a tie), so a lane holds kinds in
- * turn only where the kinds outnumber the width; then the width in disjoint runs of places, each lane's at least one,
- * the rest shared in proportion to the lanes' weights (their kinds' properties) by largest remainder, the earlier lane
- * first on a tie. No two workers take one place at once (a worker's place picks its cluster member). Each kind's pool
- * forked a worker of its own whatever the width, so a run of ten kinds at a width of two held ten workers (grizzle's
- * runs at 6.25% of 64 CPUs: 5 to 8 cores on 10 workers where its allowance was 4 CPUs, 2026-12-10).
- */
-export const lanesOf = <Kind>(
-	width: Width,
-	kinds: Arr.NonEmptyReadonlyArray<Kind>,
-	weightOf: (kind: Kind) => number
-): Arr.NonEmptyReadonlyArray<Lane<Kind>> => {
-	const [heaviest, ...lighter] = Arr.sort(
-		Arr.map(kinds, (kind, at): Weighed => ({ kind: at, weight: weightOf(kind) })),
-		Order.combine(
-			Order.mapInput(Order.Number, ({ weight }: Weighed) => -weight),
-			Order.mapInput(Order.Number, ({ kind }: Weighed) => kind)
-		)
-	)
-	const opened = Math.min(kinds.length, width) - 1
-	const openers: Arr.NonEmptyReadonlyArray<Weighed> = [heaviest, ...Arr.take(lighter, opened)]
-	const filling = Arr.map(openers, (opener): Filling => ({ opener, more: [], load: opener.weight }))
-	for (const weighed of Arr.drop(lighter, opened)) {
-		const lightest = Arr.reduce(filling, Arr.headNonEmpty(filling), (least, lane) =>
-			lane.load < least.load ? lane : least
-		)
-		lightest.more.push(weighed)
-		lightest.load += weighed.weight
-	}
-	const extra = width - filling.length
-	const total = Num.sumAll(Arr.map(filling, ({ load }) => load))
-	const quotas = Arr.map(filling, ({ load }) =>
-		Num.divide(load * extra, total).pipe(Option.getOrElse(() => extra / filling.length))
-	)
-	const floors = Arr.map(quotas, Math.floor)
-	const left = extra - Num.sumAll(floors)
-	const ranked = Arr.sort(
-		Arr.map(quotas, (quota, lane) => ({ lane, part: quota - Math.floor(quota) })),
-		Order.combine(
-			Order.mapInput(Order.Number, ({ part }: Readonly<{ lane: number; part: number }>) => -part),
-			Order.mapInput(Order.Number, ({ lane }: Readonly<{ lane: number; part: number }>) => lane)
-		)
-	)
-	const bonus = new Set(Arr.map(Arr.take(ranked, left), ({ lane }) => lane))
-	const sizes = Arr.map(floors, (floor, lane) => 1 + floor + (bonus.has(lane) ? 1 : 0))
-	const starts = Arr.scan(sizes, 0, (start, size) => start + size)
-	return Arr.map(filling, ({ opener, more }, lane): Lane<Kind> => {
-		const start = Arr.getUnsafe(starts, lane)
-		return {
-			places: {
-				at: Arr.prepend(
-					Array.from({ length: Arr.getUnsafe(sizes, lane) - 1 }, (_, place) => start + place + 1),
-					start
-				),
-				of: width
-			},
-			kinds: Arr.map(
-				Arr.sort(
-					Arr.prepend(more, opener),
-					Order.mapInput(Order.Number, ({ kind }: Weighed) => kind)
-				),
-				({ kind }) => Arr.getUnsafe(kinds, kind)
-			)
-		}
-	})
-}
-
 /** Every place of `workers` processes, a pool's own, the first worker at the first. */
 export const placesOf = (workers: Width): Places => ({
 	at: Arr.prepend(
@@ -337,20 +261,33 @@ export const placesOf = (workers: Width): Places => ({
  * moving over a whole window), never over the live clock, or it is ended as one that cannot start. `bounding` is how it bounds a unit's evaluation
  * (Bounding): summed for a run's pool, per case for the mutator's leases.
  */
-export type PoolSpec = Readonly<{
+export type PoolSpec<K extends string> = Readonly<{
 	entry: string
 	root: string
 	cwd: string
 	env: Readonly<Record<string, string>>
 	compile: CompileStore
 	places: Places
-	execArgv: ReadonlyArray<string>
+	kinds: Readonly<Record<K, WorkerKind>>
 	served: Option.Option<Served>
-	coverage: CoverageMode
 	runs: ReadonlyArray<RunValue>
 	stall: number
 	bounding: Bounding
 }>
+
+/**
+ * A kind of worker a pool forks: the Node flags its process starts with (a stack size among them) and the mode its
+ * coverage starts in, before any of its modules loads (coverage.ts CoverageMode). Neither changes in a live process, so
+ * a worker runs units of its own kind alone; a pool's kinds share its places (runner/schedule.ts placingOf), and a run
+ * keys its kinds by what segregates its properties' workers beside these (runner/run.ts: stack, coverage and conduct).
+ */
+export type WorkerKind = Readonly<{ execArgv: ReadonlyArray<string>; coverage: CoverageMode }>
+
+/**
+ * A module's key in a pool's scheduling: the module, of a kind, so what a worker holds, imports and opens is of its own
+ * kind (runner/schedule.ts Scheduled).
+ */
+const kindModule = (kind: string, module: string): string => `${kind}\u0000${module}`
 
 /**
  * How a pool bounds a unit's evaluation, the cases it runs (boundOf). `summed`, a run's: each leg by its cases'
@@ -366,7 +303,7 @@ export type PoolSpec = Readonly<{
 type Bounding = "summed" | "per case"
 
 /**
- * The pool as a run uses it: the evaluator every search shares; `retire`, which tells every worker a property's search
+ * The pool as a run uses it: the evaluator of each kind, which every search of the kind shares; `retire`, which tells every worker a property's search
  * ended and waits until each that ran a case of it has answered or ended, a worker running the first evaluation it ran
  * of the property again warm, so the property's readying there holds what its first case spent cold beyond that
  * (protocol.ts Rerun), and each worker releasing the needs only that property held there, giving the report of each
@@ -379,8 +316,8 @@ type Bounding = "summed" | "per case"
  * started is answered unstarted (protocol.ts unsampled), its property not readied for it; nothing else stops, so every
  * finished case's verdict and any failure stand, and a search's next round reads the cut (Evaluator `sampling`).
  */
-type Pool = Readonly<{
-	evaluator: Evaluator
+type Pool<K extends string> = Readonly<{
+	evaluatorOf: (kind: K) => Evaluator
 	cut: Effect.Effect<void>
 	retire: (property: string) => Effect.Effect<ReadonlyArray<string>>
 	usage: Effect.Effect<PoolUsage>
@@ -451,8 +388,9 @@ const endGroup = (child: ChildProcess): Effect.Effect<void> =>
 
 /** What happens to a worker, as the pool's one fiber handles it, in order: it was forked, or is still not ready past
  * a load's bound and the grace; units sent to it, a message, its exit, its silence past a phase of a unit's bound and
- * grace, or an error of its process or channel (its IPC channel failing as it reads, a message it could not be sent),
- * which ends it, the error kept in what it last wrote, so its exit reports its unit lost with it. */
+ * grace, an error of its process or channel (its IPC channel failing as it reads, a message it could not be sent),
+ * which ends it, the error kept in what it last wrote, so its exit reports its unit lost with it; a retire waiting for
+ * it; or its eviction for another kind (evict), whose close the pool then waits on. */
 type Event =
 	| Readonly<{ kind: "forked"; worker: Worker }>
 	| Readonly<{ kind: "unready"; worker: Worker; overrun: Overrun }>
@@ -462,6 +400,7 @@ type Event =
 	| Readonly<{ kind: "error"; worker: Worker; error: string }>
 	| Readonly<{ kind: "silent"; worker: Worker; watched: Watched; overrun: Overrun }>
 	| Readonly<{ kind: "retiring"; worker: Worker }>
+	| Readonly<{ kind: "evicting"; worker: Worker }>
 
 /** What a watch of a worker watches: a phase of one of its units, or its retire of a property (Rerunning). */
 type Watched =
@@ -578,15 +517,15 @@ const lostIn = (phase: Phase, stall: number): string => {
 }
 
 /**
- * A worker's compile cache (runner/compile-cache.ts childCompileCacheOf): its root's directory in the pool's store, for
- * workers that read no block coverage (their coverage counts no blocks and neither their image nor this process
+ * A worker's compile cache (runner/compile-cache.ts childCompileCacheOf), by its kind: its root's directory in the pool's
+ * store, for workers that read no block coverage (their coverage counts no blocks and neither their image nor this process
  * names NODE_V8_COVERAGE), and none for the others.
  */
-const compilingOf = (spec: PoolSpec) =>
+const compilingOf = <K extends string>(spec: PoolSpec<K>, kind: WorkerKind) =>
 	childCompileCacheOf(
 		spec.compile,
 		spec.root,
-		spec.coverage === "blocks" || "NODE_V8_COVERAGE" in spec.env
+		kind.coverage === "blocks" || "NODE_V8_COVERAGE" in spec.env
 	)
 
 /**
@@ -596,7 +535,9 @@ const compilingOf = (spec: PoolSpec) =>
  * group (endGroup), which kills whatever the worker left running. A worker that ends while the pool is open, however it
  * ends, has its group ended too.
  */
-export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Scope> =>
+export const poolOf = <K extends string>(
+	spec: PoolSpec<K>
+): Effect.Effect<Pool<K>, PoolFailed, Scope.Scope> =>
 	Effect.gen(function* () {
 		const scope = yield* Scope.Scope
 		const closures = yield* moduleClosureAt(
@@ -608,11 +549,31 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		const scheduler = schedulerOf<Unit>(most)
 		const clock = yield* stopwatch
 		let now = 0
-		const compiling = yield* Effect.mapError(compilingOf(spec), (missing) =>
-			PoolFailed.make({ message: `the compile cache has no directory: ${missing.message}` })
+		const kinds: ReadonlyArray<readonly [string, WorkerKind]> = Rec.toEntries(spec.kinds)
+		const caches = yield* Effect.forEach(kinds, ([kind, worker]) =>
+			Effect.mapBoth(compilingOf(spec, worker), {
+				onFailure: (missing) =>
+					PoolFailed.make({ message: `the compile cache has no directory: ${missing.message}` }),
+				onSuccess: (cache) => [kind, cache] as const
+			})
 		)
+		const compiling = new Map(caches)
+		const byName = new Map(kinds)
+		/** Kind `of` of the pool, which every unit and worker of it names: a kind of its spec. */
+		const kindOf = (of: string): WorkerKind =>
+			Option.getOrThrowWith(
+				Option.fromUndefinedOr(byName.get(of)),
+				() => new Error(`the pool has no kind of worker ${of}`)
+			)
+		/** The compile cache of a worker of kind `of` (compilingOf). */
+		const compilingFor = (of: string) =>
+			Option.getOrThrowWith(
+				Option.fromUndefinedOr(compiling.get(of)),
+				() => new Error(`the pool has no kind of worker ${of}`)
+			)
 		const resolutions = resolutionsPayload()
-		const workers: Array<Worker> = []
+		/** The worker at each place a worker holds, by its index among the pool's places; a place absent is vacant. */
+		const workers = new Map<number, Worker>()
 		const lateUses = new Map<number, Map<number, Printed>>()
 		const properties = new Map<string, PropertyUsage>()
 		const processes: Array<Worker["usage"]> = []
@@ -676,15 +637,28 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					return 0
 			}
 		}
-		const broken = new Set<number>()
 		/**
-		 * Where a unit queued at the pool goes: into its queue, for a worker to take, while a worker the pool forked may
-		 * still start; once none can (breaks), straight back to its search, lost with the report of the last worker that
-		 * could not start. So a unit queued at a pool with no worker, then or later, is answered as it is queued, never
-		 * left waiting for a worker the pool will not fork.
+		 * Each kind of which a worker could not start (breaks), with the report of that worker and who ended it: the pool
+		 * forks no further worker of it.
 		 */
-		let intake = (unit: Unit): void => {
-			scheduler.enqueue(unit)
+		const unstartable = new Map<string, Readonly<{ report: string; lostBy: LostBy }>>()
+		/**
+		 * Each kind whose units go straight back to their search, lost with the report of the worker of it that could not
+		 * start (stranded): a kind none of whose workers can start and none of which is live.
+		 */
+		const lostKinds = new Map<string, Readonly<{ report: string; lostBy: LostBy }>>()
+		/**
+		 * Where a unit queued at the pool goes: into its queue, for a worker of its kind to take, while a worker of the kind
+		 * runs or may still start; once none can (stranded), straight back to its search, lost with the report of the last
+		 * worker of the kind that could not start. So a unit queued at a pool with no worker of its kind, then or later, is
+		 * answered as it is queued, never left waiting for a worker the pool will not fork.
+		 */
+		const intake = (unit: Unit): void => {
+			Option.match(Option.fromUndefinedOr(lostKinds.get(unit.kind)), {
+				onNone: () => scheduler.enqueue(unit),
+				onSome: ({ report, lostBy }) =>
+					answer(unit, doneWith(unit.work, lostResult(report, lostBy)))
+			})
 		}
 		/** Whether the pool still starts its run's sample's cases: until it is cut (Pool `cut`). */
 		let sampling = true
@@ -763,7 +737,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 
 		/** Whether a worker holds no unit and no retire: ready, sent none, waiting for no revocation, running no retire. */
 		const free = (worker: Worker) =>
-			worker.ready &&
+			worker.stage === "live" &&
 			worker.sent.length === 0 &&
 			Option.isNone(worker.awaiting) &&
 			Option.isNone(worker.rerunning)
@@ -838,24 +812,24 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				})
 			)
 
-		/** The workers as the scheduling reads them, on demand, by index: as many as are forked so far. */
+		/** The workers as the scheduling reads them, on demand, by place: every place of the pool, vacant or held. */
 		const view: View<Unit> = {
-			get workers() {
-				return workers.length
-			},
-			sentOf: (index) => workers[index]?.sent ?? [],
+			workers: most,
+			sentOf: (index) => workers.get(index)?.sent ?? [],
 			unstartedOf: (index) => {
-				const worker = workers[index]
+				const worker = workers.get(index)
 				return worker === undefined ? [] : unstartedOf(worker)
 			},
 			stealable: (index) => {
-				const worker = workers[index]
-				return worker !== undefined && worker.ready && Option.isNone(worker.revokingFor)
+				const worker = workers.get(index)
+				return worker?.stage === "live" && Option.isNone(worker.revokingFor)
 			},
 			idle: (index) => {
-				const worker = workers[index]
+				const worker = workers.get(index)
 				return !closing && worker !== undefined && idle(worker)
-			}
+			},
+			kindOf: (index) =>
+				Option.map(Option.fromUndefinedOr(workers.get(index)), (worker) => worker.of)
 		}
 
 		/**
@@ -877,7 +851,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		 * revoked from it for this worker, which waits for it.
 		 */
 		const apply = (index: number, choice: Choice<Unit>) =>
-			Option.map(Option.fromUndefinedOr(workers[index]), (worker) => {
+			Option.map(Option.fromUndefinedOr(workers.get(index)), (worker) => {
 				switch (choice.kind) {
 					case "wait":
 						return
@@ -885,7 +859,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						give(worker, choice.units)
 						return
 					case "steal":
-						Option.map(Option.fromUndefinedOr(workers[choice.victim]), (victim) => {
+						Option.map(Option.fromUndefinedOr(workers.get(choice.victim)), (victim) => {
 							victim.revokingFor = Option.some(worker)
 							worker.awaiting = Option.some(victim)
 							send(victim, { kind: "revoke", units: Arr.map(choice.units, (unit) => unit.id) })
@@ -894,30 +868,68 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				}
 			})
 
-		/** How long a worker took to start, as the workers measured it, by count and milliseconds. */
-		const starts = { count: 0, millis: 0 }
+		/** How long a worker of each kind took to start, as the workers measured it, by count and milliseconds. */
+		const starts = new Map<string, { count: number; millis: number }>()
 
 		/**
-		 * Forks the workers the queue wants and no worker that takes work or is starting will take: one for each queued
-		 * module no worker holds, and one for each queued case its holders would not yet have started once a new worker is
-		 * started (its measured start) and readied for it (Scheduler.wanted), so a pool is as wide as its work (a module's
-		 * cases on one worker, a run of one small module on one process) and never wider than one worker a core. A worker
-		 * that could not start stops the forking.
+		 * Ends an idle worker for another kind (runner/schedule.ts placingOf): its place is still its own (evicting) until
+		 * its process exits, as it does once disconnected and its finalizers have run (Event `evicting`: workerClosed,
+		 * which ends a close that stalls), its needs released with it. Its scheduling state is forgotten now, so no unit is
+		 * given it and no module counts it a holder; what it measured and its usage stay the pool's.
 		 */
-		const grow = () => {
-			if (closing || broken.size > 0) {
+		const evict = (worker: Worker) => {
+			worker.stage = "evicting"
+			scheduler.forget(worker.index)
+			Queue.offerUnsafe(events, { kind: "evicting", worker })
+		}
+
+		/** Each place as the placing reads it (runner/schedule.ts PlaceState). */
+		const placeStates = (): ReadonlyArray<PlaceState> =>
+			Array.from({ length: most }, (_, index): PlaceState => {
+				const worker = workers.get(index)
+				if (worker === undefined) {
+					return { kind: "vacant" }
+				}
+				switch (worker.stage) {
+					case "starting":
+						return { kind: "starting", of: worker.of }
+					case "evicting":
+						return { kind: "evicting", of: worker.of }
+					case "live":
+						return { kind: "live", of: worker.of, taking: scheduler.takes(index, view) }
+				}
+			})
+
+		/**
+		 * Places the pool's workers as its queue wants them (runner/schedule.ts placingOf): forks a worker of the kind each
+		 * vacant place is given, and ends each worker the placing names (evict), `finishing` the worker that has just
+		 * answered a unit, before it is fed again; so a pool is as wide as its work (a module's cases on one worker, a run of
+		 * one small module on one process), never wider than its places, and no place stays idle while another kind's
+		 * queue wants a worker. Nothing is placed while the pool closes.
+		 */
+		const place = (finishing: Option.Option<number>) => {
+			if (closing) {
 				return
 			}
-			const forks = forksOf(scheduler, view, {
-				starting: Arr.filter(workers, (worker) => !worker.ready).length,
-				most,
-				started:
-					starts.count === 0 ? Option.none() : Option.some({ millis: starts.millis / starts.count })
+			const placing = placingOf(scheduler, view, {
+				places: placeStates(),
+				started: (kind) =>
+					Option.map(Option.fromUndefinedOr(starts.get(kind)), ({ count, millis }) => ({
+						millis: millis / count
+					})),
+				unstartable: new Set(unstartable.keys()),
+				finishing
 			})
-			for (let more = forks; more > 0; more -= 1) {
-				workers.push(spawn(workers.length))
+			for (const index of placing.evictions) {
+				Option.map(Option.fromUndefinedOr(workers.get(index)), evict)
+			}
+			for (const fork of placing.forks) {
+				workers.set(fork.place, spawn(fork.place, fork.of))
 			}
 		}
+
+		/** Forks the workers the queue wants, and ends the idle ones another kind wants the places of (place). */
+		const grow = () => place(Option.none())
 
 		/** Re-decides every idle worker, then forks the workers the queue still wants. */
 		const feedAll = () => {
@@ -933,7 +945,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			const thief = Option.filter(
 				victim.revokingFor,
 				(waiting) =>
-					workers[waiting.index] === waiting &&
+					workers.get(waiting.index) === waiting &&
 					Option.exists(waiting.awaiting, (awaited) => awaited === victim)
 			)
 			victim.revokingFor = Option.none()
@@ -945,7 +957,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					give(waiting, given)
 				}
 			})
-			for (const waiting of workers) {
+			for (const waiting of workers.values()) {
 				if (Option.exists(waiting.awaiting, (awaited) => awaited === victim)) {
 					waiting.awaiting = Option.none()
 				}
@@ -1001,20 +1013,22 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			Deferred.doneUnsafe(unit.done, Effect.succeed(done))
 		}
 
-		const spawn = (index: number): Worker => {
+		/** A worker of kind `of` forked at place `index`, a vacant one. */
+		const spawn = (index: number, of: string): Worker => {
+			const kind = kindOf(of)
 			const launch = workerLaunchOf(process.execPath, [
-				...spec.execArgv,
+				...kind.execArgv,
 				workerPoolFlag(spec.places.of),
 				...servedArgv(spec.served),
 				spec.entry,
 				spec.root,
 				String(Arr.get(spec.places.at, index).pipe(Option.getOrElse(() => index))),
 				String(spec.places.of),
-				spec.coverage
+				kind.coverage
 			])
 			const child = childProcesses.spawn(launch.command, launch.args, {
 				cwd: spec.cwd,
-				env: childEnvironmentOf(spec.env, compiling),
+				env: childEnvironmentOf(spec.env, compilingFor(of)),
 				serialization: "advanced",
 				stdio: ["pipe", "pipe", "pipe", "ipc", "pipe"],
 				detached: true
@@ -1027,8 +1041,9 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			)
 			const worker: Worker = {
 				index,
+				of,
 				child,
-				ready: false,
+				stage: "starting",
 				sent: [],
 				running: Option.none(),
 				starting: Option.none(),
@@ -1116,27 +1131,40 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			})
 
 		/**
-		 * A worker that cannot start (it failed before it was ready, or ended before it was): it is not forked again, and
-		 * the pool forks no further worker. Once every worker forked is so, the pool cannot run a case: its intake gives
-		 * every unit queued at it back lost with the last worker's report, those queued or sent by then first, and each
-		 * queued later as it is queued (a search isolating a lost case queues its series' list, or its cases one at a
-		 * time, runner/search.ts witnessOf), so no evaluator waits on a pool with no worker. The intake is the lost one
-		 * before any unit is answered, since an answer resumes its search at once, which may queue its next round.
+		 * Strands kind `kind` once it can run nothing: none of its workers can start (unstartable) and none of them is live
+		 * or starting. Its intake then gives every unit of it back lost with the report of its last worker that could not
+		 * start, those queued by then first, and each queued later as it is queued (a search isolating a lost case queues
+		 * its series' list, or its cases one at a time, runner/search.ts witnessOf), so no evaluator waits on a kind no
+		 * worker will run. The intake is the lost one before any unit is answered, since an answer resumes its search at
+		 * once, which may queue its next round.
+		 */
+		const strandedIf = (kind: string) =>
+			Option.map(Option.fromUndefinedOr(unstartable.get(kind)), (failure) => {
+				if (
+					lostKinds.has(kind) ||
+					Arr.some(
+						Arr.fromIterable(workers.values()),
+						(other) => other.of === kind && other.stage !== "evicting"
+					)
+				) {
+					return
+				}
+				lostKinds.set(kind, failure)
+				for (const unit of scheduler.drain(kind)) {
+					answer(unit, doneWith(unit.work, lostResult(failure.report, failure.lostBy)))
+				}
+			})
+
+		/**
+		 * A worker that cannot start (it failed before it was ready, or ended before it was): the pool forks no further
+		 * worker of its kind (unstartable), and once no worker of the kind is live or starting the kind is stranded
+		 * (strandedIf), its place given to the other kinds as it exits. The first failure of a kind is its report: a
+		 * worker that said why it fails, or was not ready within a load's bound, then exits, and its exit says less.
 		 */
 		const breaks = (worker: Worker, report: string, lostBy: LostBy) =>
 			Effect.sync(() => {
-				broken.add(worker.index)
-				if (broken.size < workers.length) {
-					return
-				}
-				const lost = (unit: Unit) => answer(unit, doneWith(unit.work, lostResult(report, lostBy)))
-				intake = lost
-				const stranded = [...scheduler.drain(), ...Arr.flatMap(workers, (other) => other.sent)]
-				for (const other of workers) {
-					other.sent = []
-				}
-				for (const unit of stranded) {
-					lost(unit)
+				if (!unstartable.has(worker.of)) {
+					unstartable.set(worker.of, { report, lostBy })
 				}
 			})
 
@@ -1155,6 +1183,41 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				})
 			)
 
+		/**
+		 * A worker's close as the pool's own close makes it: the worker disconnected and waited for, as it exits on its own
+		 * once its finalizers have run (its services released, a coverage dump written), judged meanwhile as a load is
+		 * (loadBoundOf): a close that keeps working is waited for however long it takes, and one whose process tree does
+		 * not move over a whole stall window is ended, its stall said with what it last wrote. No clock ends a worker: a
+		 * fixed grace (SILENCE_GRACE_MILLIS) ended every worker still closing at it by SIGKILL, mid-finalizer whenever its
+		 * release took longer than the grace (lane TEARDOWN, 2026-11-28).
+		 */
+		const workerClosed = (worker: Worker): Effect.Effect<void> =>
+			Effect.raceFirst(
+				Effect.callback<void>((resume) => {
+					if (worker.child.exitCode !== null || worker.child.signalCode !== null) {
+						resume(Effect.void)
+						return
+					}
+					worker.child.once("exit", () => resume(Effect.void))
+					if (worker.child.connected) {
+						worker.child.disconnect()
+					}
+				}),
+				watchedWork(worker).pipe(
+					Effect.flatMap((work) => overrun(work, loadBoundOf(spec.stall))),
+					Effect.flatMap((verdict) =>
+						Console.error(
+							`toolchain-test: worker ${String(worker.index)} did not end as its pool closed, its close stalled, so it is ended: ${overrunText(verdict)}; what it last wrote:\n${worker.output}`
+						)
+					)
+				)
+			)
+		/**
+		 * Handles one event of a worker, in the pool's one fiber. A worker's exit vacates its place and forgets its
+		 * scheduling first, before it answers a unit, a retire or a revocation, each of which may resume a search that
+		 * queues at once: so nothing queued then is given to the exited worker, and the place is forked for whatever the
+		 * queue wants (place).
+		 */
 		const handle = (event: Event): Effect.Effect<void> =>
 			Effect.gen(function* () {
 				now = yield* clock.elapsed
@@ -1173,7 +1236,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 						return
 					}
 					case "unready":
-						if (!worker.ready && workers[worker.index] === worker) {
+						if (worker.stage === "starting" && workers.get(worker.index) === worker) {
 							yield* breaks(
 								worker,
 								`a worker was not ready within a load's bound of ${formatted(loadBoundOf(spec.stall).cpu)} of CPU and the stall window of ${formatted(loadBoundOf(spec.stall).stall)}, and the grace (its runner config's load never ended, or its services never came), so it is ended and not forked again: ${overrunText(event.overrun)}; what it last wrote:\n${worker.output}`,
@@ -1200,10 +1263,16 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					case "retiring":
 						yield* rerunNext(worker)
 						return
+					case "evicting":
+						yield* workerClosed(worker).pipe(
+							Effect.andThen(endGroup(worker.child)),
+							Effect.forkIn(scope)
+						)
+						return
 					case "exit": {
 						yield* startJudged(worker)
 						yield* endGroup(worker.child)
-						const wasReady = worker.ready
+						const wasReady = worker.stage !== "starting"
 						const lost = yield* settle(worker)
 						const requeued = Arr.filter(worker.sent, (unit) =>
 							Option.match(lost, {
@@ -1212,7 +1281,18 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							})
 						)
 						worker.sent = []
-						worker.ready = false
+						if (workers.get(worker.index) === worker) {
+							workers.delete(worker.index)
+						}
+						scheduler.forget(worker.index)
+						if (!wasReady) {
+							yield* breaks(
+								worker,
+								`a worker ended (${event.signal ?? `exit ${event.code}`}) before it was ready, so it is not forked again; what it last wrote:\n${worker.output}`,
+								lostOtherwise
+							)
+						}
+						scheduler.requeue(requeued)
 						const how = event.signal ?? `exit ${event.code}`
 						yield* unwatchRerun(
 							worker,
@@ -1232,19 +1312,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							answer(unit, done)
 						})
 						handBack(worker, [])
-						scheduler.requeue(requeued)
-						scheduler.forget(worker.index)
-						if (!wasReady) {
-							yield* breaks(
-								worker,
-								`a worker ended (${event.signal ?? `exit ${event.code}`}) before it was ready, so it is not forked again; what it last wrote:\n${worker.output}`,
-								lostOtherwise
-							)
-						}
-						if (!closing && !broken.has(worker.index)) {
-							const replacement = spawn(worker.index)
-							workers[worker.index] = replacement
-						}
+						strandedIf(worker.of)
 						feedAll()
 						return
 					}
@@ -1264,9 +1332,11 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 							case "ready":
 								worker.usage.started = received.cpu
 								worker.usage.reported = received.cpu
-								starts.count += 1
-								starts.millis += received.millis
-								worker.ready = true
+								starts.set(worker.of, {
+									count: (starts.get(worker.of)?.count ?? 0) + 1,
+									millis: (starts.get(worker.of)?.millis ?? 0) + received.millis
+								})
+								worker.stage = "live"
 								yield* startJudged(worker)
 								if (!sampling) {
 									send(worker, { kind: "cut" })
@@ -1275,7 +1345,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 								return
 							case "failed":
 								worker.output = Str.slice(-OUTPUT_TAIL)(`${worker.output}${received.message}\n`)
-								if (!worker.ready) {
+								if (worker.stage === "starting") {
 									yield* breaks(worker, received.message, lostOtherwise)
 								}
 								return
@@ -1326,6 +1396,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 									spent(unit.value.property, { casesWall: held })
 									finish(worker, unit.value, done)
 									scheduler.ran(worker.index, unit.value, view)
+									place(Option.some(worker.index))
 									afterFinished(scheduler, view, apply, worker.index, unit.value.module)
 									grow()
 									answer(unit.value, done)
@@ -1411,61 +1482,36 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 
 		yield* Queue.take(events).pipe(
 			Effect.flatMap((event) =>
-				Effect.andThen(handle(event), Effect.forEach(workers, rerunNext, { discard: true }))
+				Effect.andThen(
+					handle(event),
+					Effect.forEach(Arr.fromIterable(workers.values()), rerunNext, { discard: true })
+				)
 			),
 			Effect.forever,
 			Effect.forkIn(scope)
 		)
-		/**
-		 * A worker's close as the pool's own close makes it: the worker disconnected and waited for, as it exits on its own
-		 * once its finalizers have run (its services released, a coverage dump written), judged meanwhile as a load is
-		 * (loadBoundOf): a close that keeps working is waited for however long it takes, and one whose process tree does
-		 * not move over a whole stall window is ended, its stall said with what it last wrote. No clock ends a worker: a
-		 * fixed grace (SILENCE_GRACE_MILLIS) ended every worker still closing at it by SIGKILL, mid-finalizer whenever its
-		 * release took longer than the grace (lane TEARDOWN, 2026-11-28).
-		 */
-		const workerClosed = (worker: Worker): Effect.Effect<void> =>
-			Effect.raceFirst(
-				Effect.callback<void>((resume) => {
-					if (worker.child.exitCode !== null || worker.child.signalCode !== null) {
-						resume(Effect.void)
-						return
-					}
-					worker.child.once("exit", () => resume(Effect.void))
-					if (worker.child.connected) {
-						worker.child.disconnect()
-					}
-				}),
-				watchedWork(worker).pipe(
-					Effect.flatMap((work) => overrun(work, loadBoundOf(spec.stall))),
-					Effect.flatMap((verdict) =>
-						Console.error(
-							`toolchain-test: worker ${String(worker.index)} did not end as its pool closed, its close stalled, so it is ended: ${overrunText(verdict)}; what it last wrote:\n${worker.output}`
-						)
-					)
-				)
-			)
 		yield* Effect.addFinalizer(() =>
 			Effect.andThen(
 				Effect.sync(() => {
 					closing = true
 				}),
 				Effect.forEach(
-					workers,
+					Arr.fromIterable(workers.values()),
 					(worker) => Effect.andThen(workerClosed(worker), endGroup(worker.child)),
 					{ concurrency: "unbounded", discard: true }
 				)
 			).pipe(Effect.uninterruptible)
 		)
 
-		const enqueue = (work: Work, ahead: number): Unit => {
+		const enqueue = (kind: string, work: Work, ahead: number): Unit => {
 			unitIds += 1
 			const { property, cases } = workOf(work)
 			const unit: Unit = {
 				id: unitIds,
+				kind,
 				work,
 				property,
-				module: moduleOfLabel(property),
+				module: kindModule(kind, moduleOfLabel(property)),
 				cases,
 				ahead,
 				done: Deferred.makeUnsafe<Done>()
@@ -1483,6 +1529,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		 * last unit read, to its time queued.
 		 */
 		const ranInOrder = <A>(
+			kind: string,
 			works: ReadonlyArray<Work>,
 			ahead: number,
 			read: (done: Done) => A,
@@ -1490,7 +1537,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 		): Effect.Effect<ReadonlyArray<readonly [Unit, A]>> =>
 			Effect.gen(function* () {
 				now = yield* clock.elapsed
-				const units = Arr.map(works, (work) => enqueue(work, ahead))
+				const units = Arr.map(works, (work) => enqueue(kind, work, ahead))
 				Option.map(Arr.head(units), (first) => roundOpened(first.property))
 				for (const module of new Set(Arr.map(units, (unit) => unit.module))) {
 					afterQueued(scheduler, view, apply, module)
@@ -1528,10 +1575,15 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				)
 			})
 
-		const evaluator: Evaluator = {
+		/**
+		 * The evaluator of kind `kind`: its units run on workers of the kind alone. `width` counts the kind's idle workers
+		 * less its queued units; `workers` is every place of the pool, which a worker of any kind may come to hold.
+		 */
+		const evaluatorFor = (kind: string): Evaluator => ({
 			evaluate: (batches, stop, ahead) =>
 				Effect.map(
 					ranInOrder(
+						kind,
 						Arr.map(batches, (batch): Work => ({ kind: "cases", batch })),
 						ahead,
 						resultsOf,
@@ -1555,6 +1607,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			series: (orders, ahead) =>
 				Effect.map(
 					ranInOrder(
+						kind,
 						Arr.map(orders, (series): Work => ({ kind: "series", series })),
 						ahead,
 						seriesRanOf,
@@ -1564,7 +1617,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				),
 			count: (order, ahead) =>
 				Effect.map(
-					ranInOrder([{ kind: "count", count: order }], ahead, countAnswerOf, () => false),
+					ranInOrder(kind, [{ kind: "count", count: order }], ahead, countAnswerOf, () => false),
 					(given): CountAnswer =>
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(uncounted, lostOtherwise) }),
@@ -1573,14 +1626,21 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				),
 			list: (series, ahead) =>
 				Effect.map(
-					ranInOrder([{ kind: "list", list: series }], ahead, listedOf, () => false),
+					ranInOrder(kind, [{ kind: "list", list: series }], ahead, listedOf, () => false),
 					(given): Listed =>
 						Option.match(Arr.head(given), {
 							onNone: () => ({ kind: "stopped", result: lostResult(unlisted, lostOtherwise) }),
 							onSome: ([, listed]) => listed
 						})
 				),
-			width: Effect.sync(() => widthOf(Arr.filter(workers, idle).length - scheduler.queued())),
+			width: Effect.sync(() =>
+				widthOf(
+					Arr.filter(
+						Arr.fromIterable(workers.values()),
+						(worker) => worker.of === kind && idle(worker)
+					).length - scheduler.queuedOf(kind)
+				)
+			),
 			workers: most,
 			ended: (property) =>
 				Effect.flatMap(clock.elapsed, (elapsed) =>
@@ -1591,7 +1651,7 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 					})
 				),
 			sampling: Effect.sync(() => sampling)
-		}
+		})
 		/**
 		 * The pool's usage as it stands (Pool usage): its properties', and a copy of each worker process's. Named, so a
 		 * count of this process's calls (calls.ts) tells its reads apart (runner/run.test.ts aRunLooksEachTimelineUpOnce).
@@ -1602,11 +1662,11 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 			children: childrenStated
 		})
 		return {
-			evaluator,
+			evaluatorOf: evaluatorFor,
 			cut: Effect.sync(() => {
 				sampling = false
-				for (const worker of workers) {
-					if (worker.ready) {
+				for (const worker of workers.values()) {
+					if (worker.stage === "live") {
 						send(worker, { kind: "cut" })
 					}
 				}
@@ -1615,7 +1675,10 @@ export const poolOf = (spec: PoolSpec): Effect.Effect<Pool, PoolFailed, Scope.Sc
 				Effect.suspend(() =>
 					Effect.flatMap(
 						Effect.forEach(
-							Arr.filter(workers, (worker) => worker.ready && worker.child.connected),
+							Arr.filter(
+								Arr.fromIterable(workers.values()),
+								(worker) => worker.stage === "live" && worker.child.connected
+							),
 							(worker) =>
 								Option.match(Option.fromUndefinedOr(worker.ran.get(property)), {
 									onNone: () =>

@@ -290,21 +290,20 @@ export const cutSearchFound = (root: string, cut: CutBefore) =>
 				env: workerEnvironmentOf([], process.env),
 				compile: sharedStore,
 				places: placesOf(widthOf(1)),
-				execArgv: process.execArgv,
+				kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 				served: Option.none(),
-				coverage: "none",
 				runs: [],
 				stall: needStallMillis,
 				bounding: "summed"
 			})
-			yield* beforeTheCut(cut.when, pool.evaluator)
+			yield* beforeTheCut(cut.when, pool.evaluatorOf("only"))
 			yield* pool.cut
 			const { id, planted, reach } = plantedOf(cut.search)
 			const verdict = yield* planted.search({
 				id,
 				seed: 1,
 				limits: runnerLimits,
-				evaluator: pool.evaluator,
+				evaluator: pool.evaluatorOf("only"),
 				reach,
 				bestSoFar: unwritten
 			})

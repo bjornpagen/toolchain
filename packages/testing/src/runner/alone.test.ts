@@ -118,7 +118,7 @@ export const aRunNamesNoReplayThatPassesAlone = property.exhaust(finite(plantedS
 		{
 			file: "packages/testing/src/runner/alone.ts",
 			original:
-				"\t\tconst verdict = yield* judgedAlone(searched, tokens, aloneOn(spec, property, run.id))\n",
+				"\t\tconst verdict = yield* judgedAlone(searched, tokens, aloneOn(spec, kind, property, run.id))\n",
 			replacement: "\t\tconst verdict = searched\n",
 			why: "A run prints its search's verdict unjudged: the carried property's failure names its shrunk token as its replay, which passes replayed; the property fails."
 		},

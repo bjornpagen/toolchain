@@ -1,11 +1,13 @@
-import { Array as Arr, Number as Num, Option } from "effect"
+import { Array as Arr, Number as Num, Option, String as Str } from "effect"
 import { array, boolean, element, finite, type Gen, int } from "#gen.ts"
 import {
 	afterFinished,
 	afterQueued,
 	type Apply,
 	feedAll,
-	forksOf,
+	type Placing,
+	type PlaceState,
+	placingOf,
 	type Scheduled,
 	schedulerOf,
 	type Start,
@@ -36,17 +38,25 @@ type DrawnProperty = Readonly<{
 	stops: Option.Option<Readonly<{ window: number; after: number }>>
 }>
 
-/** A module of a drawn workload: what a worker spends importing it, once, and its properties. */
-type DrawnModule = Readonly<{ importing: number; properties: ReadonlyArray<DrawnProperty> }>
+/**
+ * A module of a drawn workload: the kind of worker that runs it (runner/pool.ts WorkerKind), what a worker spends
+ * importing it, once, and its properties.
+ */
+type DrawnModule = Readonly<{
+	kind: string
+	importing: number
+	properties: ReadonlyArray<DrawnProperty>
+}>
 
 /**
- * A drawn workload: the pool's width at most, how long a worker takes to start, how long each unit holds its worker
- * beyond its case (its round trip), and its modules.
+ * A drawn workload: the pool's places, how long a worker takes to start, how long each unit holds its worker beyond its
+ * case (its round trip), how long a worker the placing ends takes to exit, and its modules.
  */
 type Workload = Readonly<{
 	workers: number
 	starting: number
 	trip: number
+	ending: number
 	modules: ReadonlyArray<DrawnModule>
 }>
 
@@ -60,6 +70,7 @@ const properties: Gen<DrawnProperty> = (source) => ({
 })
 
 const modules: Gen<DrawnModule> = (source) => ({
+	kind: "k",
 	importing: source.draw(int(1, 60)),
 	properties: source.draw(array(properties, { min: 1, max: 3 }))
 })
@@ -69,8 +80,33 @@ export const workloads: Gen<Workload> = (source) => ({
 	workers: source.draw(int(1, 8)),
 	starting: source.draw(int(1, 30)),
 	trip: source.draw(int(0, 5)),
+	ending: 0,
 	modules: source.draw(array(modules, { min: 1, max: 5 }))
 })
+
+/**
+ * Workloads of one to four kinds of worker (runner/pool.ts WorkerKind) sharing one to eight places, each module of a
+ * kind drawn among them, a worker the placing ends exiting within nothing to twenty.
+ */
+export const kindedWorkloads: Gen<Workload> = (source) => {
+	const kinds = source.draw(int(1, 4))
+	return {
+		workers: source.draw(int(1, 8)),
+		starting: source.draw(int(1, 30)),
+		trip: source.draw(int(0, 5)),
+		ending: source.draw(int(0, 20)),
+		modules: source.draw(
+			array((inner) => ({ ...inner.draw(modules), kind: `k${inner.draw(int(0, kinds - 1))}` }), {
+				min: 1,
+				max: 6
+			})
+		)
+	}
+}
+
+/** How many kinds of worker a workload's modules are of. */
+export const kindsIn = (workload: Workload): number =>
+	new Set(Arr.map(workload.modules, (module) => module.kind)).size
 
 /** A drawn property's work: every case of every window of it at its case time. */
 const workOfProperty = (drawn: DrawnProperty): number =>
@@ -87,6 +123,7 @@ export const cheap: Gen<Workload> = (source) => {
 		workers: source.draw(int(1, 8)),
 		starting: source.draw(int(1, 30)),
 		trip: 0,
+		ending: 0,
 		modules: [{ ...module, importing: workOfModule(module) + source.draw(int(0, 60)) }]
 	}
 }
@@ -105,8 +142,10 @@ export const coldCheap: Gen<Workload> = (source) => {
 		workers: source.draw(int(2, 8)),
 		starting,
 		trip: 0,
+		ending: 0,
 		modules: [
 			{
+				kind: "k",
 				importing,
 				properties: [
 					{
@@ -133,9 +172,11 @@ export const outgrowing: Gen<Workload> = (source) => {
 	return {
 		starting: source.draw(int(1, 10)),
 		trip: 0,
+		ending: 0,
 		workers,
 		modules: [
 			{
+				kind: "k",
 				importing: readying,
 				properties: [
 					{
@@ -164,9 +205,11 @@ export const tripBound: Gen<Workload> = (source) => {
 	return {
 		starting: source.draw(int(1, 10)),
 		trip: source.draw(int(readying, 3 * readying)),
+		ending: 0,
 		workers,
 		modules: [
 			{
+				kind: "k",
 				importing: readying,
 				properties: [
 					{
@@ -220,8 +263,10 @@ export const workloadOfChain = (chain: ChainBeside): Workload => ({
 	workers: 2,
 	starting: chain.starting,
 	trip: 0,
+	ending: 0,
 	modules: [
 		{
+			kind: "k",
 			importing: chain.importing,
 			properties: [
 				{
@@ -305,12 +350,13 @@ export const workloadOfStopping = (stopping: Stopping): Workload => {
 		workers: stopping.workers,
 		starting: 5,
 		trip: 0,
+		ending: 0,
 		modules:
 			stopping.beside === "its module"
-				? [{ importing: 5, properties: [stops, beside] }]
+				? [{ kind: "k", importing: 5, properties: [stops, beside] }]
 				: [
-						{ importing: 5, properties: [stops] },
-						{ importing: 5, properties: [beside] }
+						{ kind: "k", importing: 5, properties: [stops] },
+						{ kind: "k", importing: 5, properties: [beside] }
 					]
 	}
 }
@@ -320,12 +366,14 @@ type SimUnit = Scheduled &
 	Readonly<{ caseMillis: number; importing: number; opening: number; coldMillis: number }>
 
 /**
- * A simulated worker: what it was sent, which modules it imported and which properties it opened, the readying under
- * way of its running unit, if any, and when that readying or its running unit ends.
+ * A simulated worker: its place and kind, where it stands (starting, live, or evicting: ended by the placing, not yet
+ * exited), what it was sent, which modules it imported and which properties it opened, the readying under way of its
+ * running unit, if any, and when its start, its exit, that readying or its running unit ends.
  */
 type SimWorker = {
 	readonly index: number
-	ready: boolean
+	readonly of: string
+	stage: "starting" | "live" | "evicting"
 	sent: Array<SimUnit>
 	imported: Set<string>
 	opened: Set<string>
@@ -336,9 +384,14 @@ type SimWorker = {
 }
 
 /**
- * What a simulated run did: each module's workers that imported it and each property's that opened it, each case's runs
- * by unit id, when each property's last case ended, how many units its searches queued and how many of them a search a
- * failure stopped dropped unrun (`dropped`), and its end.
+ * What a simulated run did: each module's places whose workers imported it and each property's that opened it, each
+ * case's runs by unit id, when each property's last case ended, how many units its searches queued and how many of them
+ * a search a failure stopped dropped unrun (`dropped`), how many workers it forked and ended for another kind, whether
+ * every search finished, its end; and over its span, the time its places held a busy worker (sent a unit), summed over
+ * the places (`busy`), and the time the kinds' queues wanted more further workers than the places already passing to
+ * them (evicting) while a place was vacant or held a live worker that took work and whose kind's queue wanted none
+ * (`idleBeside`, each such stretch counted once), every worker
+ * of every kind of its units, and whether a worker ever ran a unit of another kind.
  */
 type Ran = Readonly<{
 	readiedBy: ReadonlyMap<string, ReadonlySet<number>>
@@ -348,44 +401,59 @@ type Ran = Readonly<{
 	units: number
 	dropped: number
 	forked: number
+	evicted: number
 	finished: boolean
 	end: number
+	busy: number
+	idleBeside: number
+	crossed: boolean
 }>
 
 /**
- * How a simulated pool gets its workers: lazily, as runner/pool.ts forks them (one to start, more as the queue wants
- * them), or whole, every worker ready at the start, which isolates the scheduler's choices from the forking.
+ * How a simulated pool gets its workers: lazily, as runner/pool.ts forks them (as the queue wants them, its placing,
+ * placingOf), or whole, every place holding a ready worker of the first module's kind at the start, which isolates the
+ * scheduler's choices from the forking.
  */
 export const FORKINGS = ["lazily", "whole"] as const
 
 type Forking = (typeof FORKINGS)[number]
 
 /**
- * Runs a workload on a simulated pool in virtual time, as runner/pool.ts drives the scheduler: the pool starts with one
- * worker and forks more as the queue wants them (forksOf), each starting for the workload's start time; every
- * property's search queues its first window at once and each next window when the last's every case has finished,
- * and ends once its last window has (Scheduler.ended, every idle worker fed again, as the pool's evaluator does), or,
- * stopped by a failure (DrawnProperty `stops`), once its window's stopping case has, its queued units of the window
- * dropped and those sent running on, read by no search; an idle worker is given what the scheduler chooses (a steal's
- * tail handed to it at once), as the pool's events decide (feedAll, afterQueued, afterFinished), a finished unit read
- * (Scheduler.ran) and its worker given its next units before its search queues the next window, as the pool's are (a
- * search reads its round's results after the pool has answered them); a worker runs its units in order, its first unit
- * of a property cold by the property's cold time, every unit's time told as the pool tells it, readying a module the
- * first time it runs a unit of it (the module's import and the property's opening, reported to the scheduler once done,
- * as a worker reports its readying to the pool, and re-decided as the pool's "readied" is), then the case. The run ends
- * when every search has ended and every unit it sent has run, or, with work left and no worker running, stalled.
+ * Runs a workload on a simulated pool in virtual time, as runner/pool.ts drives the scheduler and its placing: the pool
+ * forks workers as its placing (placingOf) gives vacant places to the kinds its queue wants, each starting for the
+ * workload's start time, and ends the idle workers it names, each exiting after the workload's ending time, its place
+ * vacant then; every property's search queues its first window at once and each next window when the last's every case
+ * has finished, and ends once its last window has (Scheduler.ended, every idle worker fed again, as the pool's evaluator
+ * does), or, stopped by a failure (DrawnProperty `stops`), once its window's stopping case has, its queued units of the
+ * window dropped and those sent running on, read by no search; an idle worker is given what the scheduler chooses (a
+ * steal's tail handed to it at once), as the pool's events decide (feedAll, afterQueued, afterFinished), a finished unit
+ * read (Scheduler.ran), the placing asked with its worker finishing, and its worker given its next units before its
+ * search queues the next window, as the pool's are (a search reads its round's results after the pool has answered
+ * them); a worker runs its units in order, its first unit of a property cold by the property's cold time, every unit's
+ * time told as the pool tells it, readying a module the first time it runs a unit of it (the module's import and the
+ * property's opening, reported to the scheduler once done, as a worker reports its readying to the pool, and re-decided
+ * as the pool's "readied" is), then the case. The run ends when every search has ended and every unit it sent has run,
+ * or, with work left and no worker running, stalled.
  */
+/** A simulated module's name, `m<i>`, from its key in the scheduling, which names its kind first. */
+const moduleNamed = (key: string): string => Arr.lastNonEmpty(Str.split(key, "\u0000"))
+
 export const simulate = (workload: Workload, forking: Forking): Ran => {
 	const scheduler = schedulerOf<SimUnit>(workload.workers)
-	const workers: Array<SimWorker> = []
-	let started = false
+	const places: Array<Option.Option<SimWorker>> = Array.from({ length: workload.workers }, () =>
+		Option.none()
+	)
+	const workerAt = (index: number): Option.Option<SimWorker> => places[index] ?? Option.none()
+	const workers = (): ReadonlyArray<SimWorker> => Arr.getSomes(places)
+	const startedKinds = new Set<string>()
 	const readiedBy = new Map<string, Set<number>>()
 	const openedBy = new Map<string, Set<number>>()
 	const runs = new Map<number, number>()
 	const ended = new Map<string, number>()
 	const searches = Arr.flatMap(workload.modules, (module, moduleAt) =>
 		Arr.map(module.properties, (drawn, propertyAt) => ({
-			module: `m${moduleAt}`,
+			kind: module.kind,
+			module: `${module.kind}\u0000m${moduleAt}`,
 			property: `m${moduleAt}#p${propertyAt}`,
 			importing: module.importing,
 			opening: drawn.opening,
@@ -405,6 +473,12 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 	let now = 0
 	let units = 0
 	let dropped = 0
+	let forked = 0
+	let evicted = 0
+	let busy = 0
+	let idleBeside = 0
+	let crossed = false
+	let measuredTo = 0
 
 	const queueNext = (search: (typeof searches)[number]) => {
 		Option.map(Arr.get(search.windows, search.next), (cases) => {
@@ -418,6 +492,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 				search.window.add(ids)
 				scheduler.enqueue({
 					id: ids,
+					kind: search.kind,
 					property: search.property,
 					module: search.module,
 					cases: 1,
@@ -432,21 +507,20 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 	}
 
 	const view: View<SimUnit> = {
-		get workers() {
-			return workers.length
-		},
-		sentOf: (index) => workers[index]?.sent ?? [],
-		unstartedOf: (index) => Arr.drop(workers[index]?.sent ?? [], 1),
-		stealable: () => true,
+		workers: workload.workers,
+		sentOf: (index) =>
+			Option.match(workerAt(index), { onNone: () => [], onSome: (one) => one.sent }),
+		unstartedOf: (index) =>
+			Option.match(workerAt(index), { onNone: () => [], onSome: (one) => Arr.drop(one.sent, 1) }),
+		stealable: (index) => Option.exists(workerAt(index), (one) => one.stage === "live"),
 		idle: (index) =>
-			Option.exists(
-				Option.fromUndefinedOr(workers[index]),
-				(worker) => worker.ready && worker.sent.length === 0
-			)
+			Option.exists(workerAt(index), (one) => one.stage === "live" && one.sent.length === 0),
+		kindOf: (index) => Option.map(workerAt(index), (one) => one.of)
 	}
 
 	const start = (worker: SimWorker) => {
 		Option.map(Arr.head(worker.sent), (unit) => {
+			crossed = crossed || unit.kind !== worker.of
 			worker.cold = !worker.warm.has(unit.property)
 			const cold = worker.cold ? unit.coldMillis : 0
 			if (worker.opened.has(unit.property)) {
@@ -458,13 +532,14 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			worker.busyUntil = Option.some(now + importing + unit.opening)
 			worker.imported.add(unit.module)
 			worker.opened.add(unit.property)
-			readiedBy.set(unit.module, (readiedBy.get(unit.module) ?? new Set()).add(worker.index))
+			const named = moduleNamed(unit.module)
+			readiedBy.set(named, (readiedBy.get(named) ?? new Set()).add(worker.index))
 			openedBy.set(unit.property, (openedBy.get(unit.property) ?? new Set()).add(worker.index))
 		})
 	}
 
 	const apply: Apply<SimUnit> = (index, choice) => {
-		Option.map(Option.fromUndefinedOr(workers[index]), (worker) => {
+		Option.map(workerAt(index), (worker) => {
 			switch (choice.kind) {
 				case "wait":
 					return
@@ -474,7 +549,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					return
 				case "steal": {
 					const taken = new Set(Arr.map(choice.units, (unit) => unit.id))
-					Option.map(Option.fromUndefinedOr(workers[choice.victim]), (victim) => {
+					Option.map(workerAt(choice.victim), (victim) => {
 						victim.sent = Arr.filter(victim.sent, (unit) => !taken.has(unit.id))
 					})
 					scheduler.hand(worker.index, choice.units)
@@ -486,55 +561,137 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 		})
 	}
 
-	/** Forks the workers the queue wants, as the pool does: each starts, busy, for the workload's start time. */
-	const grow = () => {
-		const forks = forksOf(scheduler, view, {
-			starting: Arr.filter(workers, (worker) => !worker.ready).length,
-			most: workload.workers,
-			started: started ? Option.some({ millis: workload.starting }) : Option.none()
-		})
-		for (let more = forks; more > 0; more -= 1) {
-			workers.push({
-				index: workers.length,
-				ready: false,
-				sent: [],
-				imported: new Set(),
-				opened: new Set(),
-				warm: new Set(),
-				cold: false,
-				readying: Option.none(),
-				busyUntil: Option.some(now + workload.starting)
+	/** A worker of kind `of` at place `index`, ready now when `ready`, else starting for the workload's start time. */
+	const fresh = (index: number, of: string, ready: boolean): SimWorker => ({
+		index,
+		of,
+		stage: ready ? "live" : "starting",
+		sent: [],
+		imported: new Set(),
+		opened: new Set(),
+		warm: new Set(),
+		cold: false,
+		readying: Option.none(),
+		busyUntil: ready ? Option.none() : Option.some(now + workload.starting)
+	})
+
+	/** Each place as the placing reads it. */
+	const states = (): ReadonlyArray<PlaceState> =>
+		Arr.map(places, (held, index): PlaceState =>
+			Option.match(held, {
+				onNone: (): PlaceState => ({ kind: "vacant" }),
+				onSome: (worker): PlaceState => {
+					switch (worker.stage) {
+						case "starting":
+							return { kind: "starting", of: worker.of }
+						case "evicting":
+							return { kind: "evicting", of: worker.of }
+						case "live":
+							return { kind: "live", of: worker.of, taking: scheduler.takes(index, view) }
+					}
+				}
 			})
+		)
+
+	/** Places the workers as the pool does (placingOf): forks the vacant places it gives, ends the workers it names. */
+	const place = (finishing: Option.Option<number>) => {
+		const placing = placingOf(scheduler, view, {
+			places: states(),
+			started: (kind) =>
+				startedKinds.has(kind) ? Option.some({ millis: workload.starting }) : Option.none(),
+			unstartable: new Set(),
+			finishing
+		})
+		for (const index of placing.evictions) {
+			Option.map(workerAt(index), (worker) => {
+				worker.stage = "evicting"
+				worker.busyUntil = Option.some(now + workload.ending)
+				scheduler.forget(index)
+				evicted += 1
+			})
+		}
+		for (const fork of placing.forks) {
+			places[fork.place] = Option.some(fresh(fork.place, fork.of, false))
+			forked += 1
 		}
 	}
 
-	/** Feeds every idle worker and forks what the queue still wants. */
+	/** Feeds every idle worker and places what the queue still wants. */
 	const feedEvery = () => {
 		feedAll(scheduler, view, apply)
-		grow()
+		place(Option.none())
+	}
+
+	/**
+	 * Counts the span from the last event to `until` (busy, idleBeside), as the places stood over it: at the end of an
+	 * event's handling, every decision of it made.
+	 */
+	const measure = (until: number) => {
+		const span = until - measuredTo
+		measuredTo = until
+		if (span <= 0) {
+			return
+		}
+		busy +=
+			span *
+			Arr.filter(workers(), (worker) => worker.stage === "live" && worker.sent.length > 0).length
+		const deficits = Arr.map(
+			Arr.fromIterable(
+				scheduler.wanted(view, (kind) =>
+					startedKinds.has(kind) ? Option.some({ millis: workload.starting }) : Option.none()
+				)
+			),
+			([kind, wanted]) =>
+				[
+					kind,
+					Math.max(
+						0,
+						wanted.workers -
+							Arr.filter(
+								workers(),
+								(worker) =>
+									worker.of === kind &&
+									(worker.stage === "starting" ||
+										(worker.stage === "live" && scheduler.takes(worker.index, view)))
+							).length
+					)
+				] as const
+		)
+		const wanting = new Set(
+			Arr.map(
+				Arr.filter(deficits, ([, deficit]) => deficit > 0),
+				([kind]) => kind
+			)
+		)
+		const inTransit = Arr.filter(workers(), (worker) => worker.stage === "evicting").length
+		const idlePlace = Arr.some(places, (held, index) =>
+			Option.match(held, {
+				onNone: () => true,
+				onSome: (worker) =>
+					worker.stage === "live" && scheduler.takes(index, view) && !wanting.has(worker.of)
+			})
+		)
+		if (Num.sumAll(Arr.map(deficits, ([, deficit]) => deficit)) > inTransit && idlePlace) {
+			idleBeside += span
+		}
 	}
 
 	for (const search of searches) {
 		queueNext(search)
 	}
-	const first = forking === "lazily" ? 1 : workload.workers
-	for (let index = 0; index < first; index += 1) {
-		workers.push({
-			index,
-			ready: forking === "whole",
-			sent: [],
-			imported: new Set(),
-			opened: new Set(),
-			warm: new Set(),
-			cold: false,
-			readying: Option.none(),
-			busyUntil: forking === "whole" ? Option.none() : Option.some(workload.starting)
-		})
+	if (forking === "whole") {
+		const kind = Arr.head(workload.modules).pipe(
+			Option.map((module) => module.kind),
+			Option.getOrElse(() => "k")
+		)
+		for (let index = 0; index < workload.workers; index += 1) {
+			places[index] = Option.some(fresh(index, kind, true))
+		}
+		startedKinds.add(kind)
 	}
-	started = forking === "whole"
 	feedEvery()
 	for (;;) {
-		const next = Arr.reduce(workers, Option.none<SimWorker>(), (soonest, worker) =>
+		const next = Arr.reduce(workers(), Option.none<SimWorker>(), (soonest, worker) =>
 			Option.isSome(worker.busyUntil) &&
 			Option.match(soonest, {
 				onNone: () => true,
@@ -548,11 +705,18 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			break
 		}
 		const worker = next.value
-		now = Option.getOrElse(worker.busyUntil, () => now)
+		const at = worker.busyUntil.pipe(Option.getOrElse(() => now))
+		measure(at)
+		now = at
 		worker.busyUntil = Option.none()
-		if (!worker.ready) {
-			worker.ready = true
-			started = true
+		if (worker.stage === "evicting") {
+			places[worker.index] = Option.none()
+			feedEvery()
+			continue
+		}
+		if (worker.stage === "starting") {
+			worker.stage = "live"
+			startedKinds.add(worker.of)
 			feedEvery()
 			continue
 		}
@@ -565,7 +729,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			scheduler.readied(worker.index, unit.module, unit.property, readying)
 			start(worker)
 			afterFinished(scheduler, view, apply, worker.index, unit.module)
-			grow()
+			place(Option.none())
 			continue
 		}
 		Option.map(Arr.head(worker.sent), (unit) => {
@@ -581,9 +745,12 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			worker.warm.add(unit.property)
 			ended.set(unit.property, now)
 			scheduler.ran(worker.index, unit, view)
+			if (worker.sent.length === 0) {
+				place(Option.some(worker.index))
+			}
 			start(worker)
 			afterFinished(scheduler, view, apply, worker.index, unit.module)
-			grow()
+			place(Option.none())
 			Option.map(
 				Arr.findFirst(searches, (search) => search.property === unit.property),
 				(search) => {
@@ -600,7 +767,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					) {
 						search.stopped = true
 						const sent = new Set(
-							Arr.flatMap(workers, (each) => Arr.map(each.sent, (one) => one.id))
+							Arr.flatMap(workers(), (each) => Arr.map(each.sent, (one) => one.id))
 						)
 						dropped += Arr.filter(
 							Arr.fromIterable(search.window),
@@ -621,7 +788,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 					}
 					queueNext(search)
 					afterQueued(scheduler, view, apply, search.module)
-					grow()
+					place(Option.none())
 				}
 			)
 		})
@@ -633,13 +800,17 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 		ended,
 		units,
 		dropped,
-		forked: workers.length,
+		forked,
+		evicted,
 		finished: Arr.every(
 			searches,
 			(search) =>
 				search.stopped || (search.next === search.windows.length && search.outstanding === 0)
 		),
-		end: now
+		end: now,
+		busy,
+		idleBeside,
+		crossed
 	}
 }
 
@@ -722,7 +893,14 @@ export const spreadIn = (
 	const scheduler = schedulerOf<Scheduled>(3)
 	let ids = 0
 	const sent: Array<Scheduled> = []
-	const other = { id: 0, property: "o#p", module: "o", cases: 1, ahead: state.other.ahead }
+	const other = {
+		id: 0,
+		kind: "k",
+		property: "o#p",
+		module: "o",
+		cases: 1,
+		ahead: state.other.ahead
+	}
 	scheduler.occupied(2, "o#p", 1, 10 * state.other.caseMillis + 100)
 	scheduler.occupied(2, "o#p", 1, state.other.caseMillis)
 	scheduler.finished("o#p", 1, state.other.caseMillis)
@@ -743,11 +921,18 @@ export const spreadIn = (
 		}
 		for (let unit = 0; unit < drawn.sent; unit += 1) {
 			ids += 1
-			sent.push({ id: ids, property, module: "m", cases: 1, ahead: at === 0 ? state.rounds : 0 })
+			sent.push({
+				id: ids,
+				kind: "k",
+				property,
+				module: "m",
+				cases: 1,
+				ahead: at === 0 ? state.rounds : 0
+			})
 		}
 		for (let unit = 0; unit < drawn.queued; unit += 1) {
 			ids += 1
-			scheduler.enqueue({ id: ids, property, module: "m", cases: 1, ahead: 0 })
+			scheduler.enqueue({ id: ids, kind: "k", property, module: "m", cases: 1, ahead: 0 })
 		}
 	}
 	scheduler.hand(0, sent)
@@ -760,11 +945,12 @@ export const spreadIn = (
 		sentOf: (worker) => (worker === 0 ? sent : []),
 		unstartedOf: (worker) => (worker === 0 ? Arr.drop(sent, 1) : []),
 		stealable: () => true,
-		idle: (worker) => worker === 1
+		idle: (worker) => worker === 1,
+		kindOf: () => Option.some("k")
 	}
 	return {
 		spreads: scheduler.spreads(1, "m", view),
-		wanted: scheduler.wanted(view, Option.some(starting))
+		wanted: scheduler.wanted(view, () => Option.some(starting)).get("k")?.workers ?? 0
 	}
 }
 
@@ -798,7 +984,9 @@ export const workloadOfLike = (like: LikeModules): Workload => ({
 	workers: like.workers,
 	starting: like.starting,
 	trip: 0,
+	ending: 0,
 	modules: Array.from({ length: like.modules }, () => ({
+		kind: "k",
 		importing: like.importing,
 		properties: [
 			{
@@ -835,7 +1023,7 @@ export const messageTaken = (state: MessageState): number => {
 	const scheduler = schedulerOf<Scheduled>(state.workers)
 	scheduler.finished("m#p", 20, 20 * state.meanMillis)
 	for (const [at, cases] of state.units.entries()) {
-		scheduler.enqueue({ id: at + 1, property: "m#p", module: "m", cases, ahead: 0 })
+		scheduler.enqueue({ id: at + 1, kind: "k", property: "m#p", module: "m", cases, ahead: 0 })
 	}
 	return Option.match(scheduler.take(0, "m"), { onNone: () => 0, onSome: (units) => units.length })
 }
@@ -885,6 +1073,7 @@ export const stepped = ({ workers, chains }: Chains): Stepped => {
 			ids += 1
 			scheduler.enqueue({
 				id: ids,
+				kind: "k",
 				property: `m${chain}#p`,
 				module: `m${chain}`,
 				cases: steps,
@@ -897,6 +1086,7 @@ export const stepped = ({ workers, chains }: Chains): Stepped => {
 			worker,
 			Arr.map(chains, (_, chain) => ({
 				id: 0,
+				kind: "k",
 				property: `m${chain}#p`,
 				module: `m${chain}`,
 				cases: 0,
@@ -917,7 +1107,8 @@ export const stepped = ({ workers, chains }: Chains): Stepped => {
 			}),
 		unstartedOf: () => [],
 		stealable: () => false,
-		idle: (worker) => Option.isNone(running[worker] ?? Option.none())
+		idle: (worker) => Option.isNone(running[worker] ?? Option.none()),
+		kindOf: () => Option.some("k")
 	}
 	const apply: Apply<Scheduled> = (worker, choice) => {
 		if (choice.kind === "take") {
@@ -953,4 +1144,61 @@ export const stepped = ({ workers, chains }: Chains): Stepped => {
 		longest: Arr.reduce(chains, 0, (most, units) => Math.max(most, Num.sumAll(units))),
 		ran
 	}
+}
+
+/**
+ * A pool whose every place a live worker of kind `a` holds, fed (runner/pool.ts: the placing runs after its idle
+ * workers are given what they can take): `places` places, the worker at `finishing` having just answered a unit and sent
+ * nothing more; kind `a` with a unit queued or not, and when it has none, the other workers that take work (`idle`, by
+ * place), the rest busy; kind `a` able to start further workers or not (`aUnstartable`: one of its workers failed
+ * before it was ready); and kind `b` with a unit queued and no place.
+ */
+type Crowded = Readonly<{
+	places: number
+	finishing: number
+	aQueued: boolean
+	aUnstartable: boolean
+	idle: ReadonlyArray<boolean>
+}>
+
+/** Crowded pools of one to eight places. */
+export const crowdedPools: Gen<Crowded> = (source) => {
+	const places = source.draw(int(1, 8))
+	return {
+		places,
+		finishing: source.draw(int(0, places - 1)),
+		aQueued: source.draw(boolean),
+		aUnstartable: source.draw(boolean),
+		idle: Array.from({ length: places }, () => source.draw(boolean))
+	}
+}
+
+/** What the placing does with a crowded pool (Crowded), asked with its finishing worker (placingOf). */
+export const crowdedPlacing = (crowded: Crowded): Placing => {
+	const scheduler = schedulerOf<Scheduled>(crowded.places)
+	scheduler.enqueue({ id: 1, kind: "b", property: "b#p", module: "b\u0000m", cases: 1, ahead: 0 })
+	if (crowded.aQueued) {
+		scheduler.enqueue({ id: 2, kind: "a", property: "a#p", module: "a\u0000m", cases: 1, ahead: 0 })
+	}
+	const busy = { id: 0, kind: "a", property: "a#q", module: "a\u0000n", cases: 1, ahead: 0 }
+	const taking = (place: number) =>
+		place === crowded.finishing || (!crowded.aQueued && (crowded.idle[place] ?? false))
+	const view: View<Scheduled> = {
+		workers: crowded.places,
+		sentOf: (place) => (taking(place) ? [] : [busy]),
+		unstartedOf: () => [],
+		stealable: () => true,
+		idle: taking,
+		kindOf: () => Option.some("a")
+	}
+	return placingOf(scheduler, view, {
+		places: Array.from({ length: crowded.places }, (_, place) => ({
+			kind: "live" as const,
+			of: "a",
+			taking: taking(place)
+		})),
+		started: () => Option.none(),
+		unstartable: new Set(crowded.aUnstartable ? ["a"] : []),
+		finishing: Option.some(crowded.finishing)
+	})
 }

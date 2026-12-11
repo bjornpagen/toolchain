@@ -46,15 +46,14 @@ const heldAsProgram = (root: string, held: string, pidFile: string, childFile: s
 				env: { ...workerEnvironmentOf([], process.env), [CHILD_FILE]: childFile },
 				compile: sharedStore,
 				places: placesOf(widthOf(1)),
-				execArgv: process.execArgv,
+				kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 				served: Option.none(),
-				coverage: "none",
 				runs: [],
 				stall: 3_600_000,
 				bounding: "summed"
 			})
 			yield* Effect.forkScoped(
-				pool.evaluator.evaluate(
+				pool.evaluatorOf("only").evaluate(
 					[
 						[
 							{

@@ -19,7 +19,6 @@ import { finite } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { shareOf } from "#mutate/schedule.ts"
 import { property } from "#property.ts"
-import { lanesOf } from "#runner/pool.ts"
 import {
 	affinityOf,
 	placedWidths,
@@ -37,7 +36,6 @@ import {
 	allowanceOf,
 	cpuFactsAt,
 	cpuFactsHere,
-	runWorkers,
 	threadsPerTask,
 	widthOf,
 	workersOf
@@ -176,7 +174,6 @@ export const aUnitsOwnLimitsBoundItsAllowance = property.exhaust(finite(unitLimi
 							[
 								["processors", widths.processors],
 								["testWorkers", widths.testWorkers],
-								["runWorkers(0)", widths.runOfNone],
 								["threadsPerTask(processors, processors + 1)", widths.threadsAmongMore]
 							] as const,
 							([, width]) => !(Number.isInteger(width) && width >= 1)
@@ -187,7 +184,7 @@ export const aUnitsOwnLimitsBoundItsAllowance = property.exhaust(finite(unitLimi
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a unit that no process of a run started reads an allowance never more than its own quota (CPUQuota, in whole CPUs) or its affinity's CPUs allow, one at least, and derives every width of it, its test workers, a run's workers and a task's threads, a whole number, one at least"
+		name: "a unit that no process of a run started reads an allowance never more than its own quota (CPUQuota, in whole CPUs) or its affinity's CPUs allow, one at least, and derives every width of it, its test workers and a task's threads, a whole number, one at least"
 	},
 	kept: [],
 	kills: [
@@ -258,10 +255,8 @@ export const everyWidthIsOneAtLeast = property.explore(
 		situations: [
 			"a quota of less than one CPU",
 			"an affinity of one CPU",
-			"a run of no property",
 			"no task at once",
-			"more tasks at once than CPUs",
-			"more kinds of workers than workers"
+			"more tasks at once than CPUs"
 		],
 		check:
 			(_resources, c) =>
@@ -276,9 +271,6 @@ export const everyWidthIsOneAtLeast = property.explore(
 						if (affinityOf(tree) === 1) {
 							c.note("an affinity of one CPU")
 						}
-						if (counts.properties === 0) {
-							c.note("a run of no property")
-						}
 						const root = yield* treeWritten(tree)
 						const allowance = allowanceOf(cpuFactsAt(root, tree.parallelism))
 						const workers = workersOf(allowance)
@@ -288,21 +280,11 @@ export const everyWidthIsOneAtLeast = property.explore(
 						if (counts.tasks > allowance) {
 							c.note("more tasks at once than CPUs")
 						}
-						if (counts.weights.length > workers) {
-							c.note("more kinds of workers than workers")
-						}
-						const lanes = lanesOf(workers, counts.weights, (weight) => weight)
 						const widths = [
 							["the allowance", allowance],
 							["its test workers", workers],
-							["a run's workers", runWorkers(counts.properties)],
 							["a task's threads", threadsPerTask(allowance, widthOf(counts.tasks))],
-							["a trial's share", shareOf(workers, counts.trials)],
-							...Arr.map(
-								lanes,
-								(one, lane) => [`lane ${lane}'s places`, one.places.at.length] as const
-							),
-							...Arr.map(lanes, (one, lane) => [`lane ${lane}'s width`, one.places.of] as const)
+							["a trial's share", shareOf(workers, counts.trials)]
 						] as const
 						assert.deepEqual(
 							Arr.filter(widths, ([, width]) => !(Number.isInteger(width) && width >= 1)),
@@ -312,7 +294,7 @@ export const everyWidthIsOneAtLeast = property.explore(
 				),
 		oracle: {
 			kind: "specification",
-			name: "every width derived from any CPU allowance (any affinity, any cpu.max of any cgroup of the ancestry, a quota of part of a CPU among them) and any count beside it (no property, no task, no trial among them) is a whole number, one at least"
+			name: "every width derived from any CPU allowance (any affinity, any cpu.max of any cgroup of the ancestry, a quota of part of a CPU among them) and any count beside it (no task, no trial among them) is a whole number, one at least"
 		},
 		kept: [],
 		kills: [
@@ -320,7 +302,7 @@ export const everyWidthIsOneAtLeast = property.explore(
 				file: "packages/testing/src/workers.ts",
 				original: "\treturn Width(Math.max(1, Math.floor(size)))\n",
 				replacement: "\treturn Width(Math.floor(size))\n",
-				why: "A width is not floored at one, so a quota of part of a CPU is an allowance of 0, a run of no property holds 0 workers and a task among more tasks than CPUs takes 0 threads; the property fails."
+				why: "A width is not floored at one, so a quota of part of a CPU is an allowance of 0, a task among more tasks than CPUs takes 0 threads; the property fails."
 			}
 		]
 	}

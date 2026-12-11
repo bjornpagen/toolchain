@@ -93,14 +93,13 @@ export const mutantPoolOf = (
 						env: { ...environment, ...image.env, [checkoutVariable]: origin },
 						compile: image.compile,
 						places: { at: taken, of: testWorkers },
-						execArgv: process.execArgv,
+						kinds: { leased: { execArgv: process.execArgv, coverage: serves.coverage } },
 						served: image.served,
-						coverage: serves.coverage,
 						runs,
 						stall: needStallMillis,
 						bounding: "per case"
 					})
-					return pool.evaluator
+					return pool.evaluatorOf("leased")
 				})
 		}
 	})

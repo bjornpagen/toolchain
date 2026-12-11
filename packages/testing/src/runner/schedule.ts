@@ -74,8 +74,10 @@ import { widthOf } from "#workers.ts"
 export const messageWorkMillis = 12
 
 /**
- * A unit as scheduling sees it: its id (a unit queued earlier has a smaller id, a unit put back keeps its id), its
- * property (a run label), the module that property is declared in, how many cases it holds, and `ahead`: how many
+ * A unit as scheduling sees it: its id (a unit queued earlier has a smaller id, a unit put back keeps its id), the kind
+ * of worker that runs it (runner/pool.ts WorkerKind: a worker takes and steals only units of its own kind), its
+ * property (a run label), the module that property is declared in (one module of each kind: a module's key names its
+ * kind, runner/pool.ts kindModule, so what a worker holds, imports and opens is of its own kind), how many cases it holds, and `ahead`: how many
  * dependent rounds its property's search still runs after the round this unit belongs to, as the search's plan bounds
  * them (protocol.ts Evaluator), none for a search's last round. Its chain is its own work and as much again for each
  * round ahead (chainOf): what is left of the search's critical path once the unit is taken, which orders the queue,
@@ -83,6 +85,7 @@ export const messageWorkMillis = 12
  */
 export type Scheduled = Readonly<{
 	id: number
+	kind: string
 	property: string
 	module: string
 	cases: number
@@ -97,9 +100,11 @@ export const moduleOfLabel = (label: string): string =>
 	Arr.headNonEmpty(Str.split(runOfLabel(label).id, "#"))
 
 /**
- * The pool's workers as a choice reads them, on demand: how many there are; the units each was sent and has not
- * finished (the one it runs among them); those it has not started; whether they may be stolen now (it is ready and no
- * revocation of them is under way); and whether it is idle (ready, sent nothing, waiting for no revocation).
+ * The pool's workers as a choice reads them, on demand, by place: how many places there are; the units each was sent
+ * and has not finished (the one it runs among them); those it has not started; whether they may be stolen now (it is
+ * ready and no revocation of them is under way); whether it is idle (ready, sent nothing, waiting for no revocation);
+ * and the kind of the worker at a place, none for a place no worker holds. A place no live worker holds was sent
+ * nothing, may not be stolen from and is never idle.
  */
 export type View<U> = Readonly<{
 	workers: number
@@ -107,6 +112,7 @@ export type View<U> = Readonly<{
 	unstartedOf: (worker: number) => ReadonlyArray<U>
 	stealable: (worker: number) => boolean
 	idle: (worker: number) => boolean
+	kindOf: (worker: number) => Option.Option<string>
 }>
 
 /**
@@ -131,8 +137,13 @@ type Scheduler<U extends Scheduled> = Readonly<{
 	drop: (ids: ReadonlySet<number>) => void
 	/** How many units are queued. */
 	queued: () => number
-	/** Every queued unit, oldest first, taken out of the queue: what a pool that can run nothing gives back lost. */
-	drain: () => ReadonlyArray<U>
+	/** How many units of a kind are queued. */
+	queuedOf: (kind: string) => number
+	/**
+	 * Every queued unit of a kind, oldest first, taken out of the queue: what a pool that can start no worker of the kind
+	 * gives back lost.
+	 */
+	drain: (kind: string) => ReadonlyArray<U>
 	/**
 	 * What idle worker `worker` is given: a take is out of the queue and its module held by the worker from now on; a
 	 * steal names its victim, and the pool hands the worker the units it gets back (`hand`).
@@ -150,12 +161,16 @@ type Scheduler<U extends Scheduled> = Readonly<{
 	 */
 	spreads: (worker: number, module: string, view: View<U>) => boolean
 	/**
-	 * How many workers that hold nothing the queue would give work to now: one for each queued module no worker holds,
-	 * and for each module its holders hold, as many as its queued cases they would not yet have started once a new worker
-	 * (`starting`, its measured milliseconds; none before one started) is started and readied for it, each a case such a
-	 * worker would start sooner than every holder. A pool sized to its work forks no more.
+	 * For each kind with queued units, how many workers that hold nothing the queue would give work to now: one for each
+	 * queued module no worker holds, and for each module its holders hold, as many as its queued cases they would not yet
+	 * have started once a new worker of its kind (`starting`, its kind's measured milliseconds; none before one of the
+	 * kind started) is started and readied for it, each a case such a worker would start sooner than every holder; and
+	 * the rank of the kind's most critical queued unit (Wanted). A pool sized to its work forks no more.
 	 */
-	wanted: (view: View<U>, starting: Option.Option<Start>) => number
+	wanted: (
+		view: View<U>,
+		starting: (kind: string) => Option.Option<Start>
+	) => ReadonlyMap<string, Wanted>
 	/**
 	 * One message of the module's most critical queued property for `worker` (its longest chain, Scheduled), out of the
 	 * queue, its module held from now on.
@@ -210,6 +225,12 @@ type Scheduler<U extends Scheduled> = Readonly<{
 /** A running sum: how many, and their milliseconds. */
 type Sum = { count: number; millis: number }
 
+/**
+ * What a kind's queue wants of the pool's places (Scheduler.wanted): how many further workers of the kind it would give
+ * work to now, and the rank of its most critical queued unit (Rank), which orders kinds waiting for a place.
+ */
+type Wanted = Readonly<{ workers: number; rank: Rank }>
+
 /** Units by id, oldest first. */
 const byId = Order.mapInput(Order.Number, (unit: Scheduled) => unit.id)
 
@@ -223,10 +244,11 @@ const byRound = Order.combine(
 )
 
 /**
- * One module's queue: its units by property, each property's in its round order (byRound), its queued cases by
+ * One module's queue: the kind of its units (a module's key names its kind, Scheduled), its units by property, each property's in its round order (byRound), its queued cases by
  * property, and its unit count.
  */
 type ModuleQueue<U> = {
+	readonly kind: string
 	readonly byProperty: Map<string, Array<U>>
 	readonly cases: Map<string, number>
 	units: number
@@ -302,12 +324,13 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		return work
 	}
 
-	const moduleQueueOf = (module: string): ModuleQueue<U> => {
+	const moduleQueueOf = (module: string, kind: string): ModuleQueue<U> => {
 		const known = queue.get(module)
 		if (known !== undefined) {
 			return known
 		}
 		const made: ModuleQueue<U> = {
+			kind,
 			byProperty: new Map(),
 			cases: new Map(),
 			units: 0
@@ -317,7 +340,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	}
 
 	const queueIn = (unit: U, place: (units: Array<U>, unit: U) => void) => {
-		const queued = moduleQueueOf(unit.module)
+		const queued = moduleQueueOf(unit.module, unit.kind)
 		const units = queued.byProperty.get(unit.property) ?? []
 		place(units, unit)
 		queued.byProperty.set(unit.property, units)
@@ -550,18 +573,25 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		(holders.get(module)?.size ?? 0) === 0 ||
 		Option.exists(unstartedBy(module, view, own), (left) => left > 0)
 
+	/** Whether worker `worker` is of the kind of `module`'s queued units, so it may take them. */
+	const fits = (worker: number, module: string, view: View<U>): boolean =>
+		Option.exists(view.kindOf(worker), (kind) => queue.get(module)?.kind === kind)
+
 	/**
-	 * The module idle worker `worker` takes its next units of: the most critical of a module it holds; else of a module it
-	 * starts a queued case of sooner than every holder (soonerThanHolders).
+	 * The module idle worker `worker` takes its next units of: the most critical of a module it holds; else of a module of
+	 * its kind it starts a queued case of sooner than every holder (soonerThanHolders).
 	 */
 	const chosenFor = (worker: number, view: View<U>): Option.Option<string> =>
 		Option.orElse(
 			mostCriticalOf(holds[worker] ?? [], () => true),
 			() =>
-				mostCriticalOf(queue.keys(), (candidate) =>
-					soonerThanHolders(candidate, view, (opened) =>
-						readyingOf(candidate, opened, Option.some(worker))
-					)
+				mostCriticalOf(
+					queue.keys(),
+					(candidate) =>
+						fits(worker, candidate, view) &&
+						soonerThanHolders(candidate, view, (opened) =>
+							readyingOf(candidate, opened, Option.some(worker))
+						)
 				)
 		)
 
@@ -614,16 +644,16 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	}
 
 	/**
-	 * How many of a busy worker's unstarted units, from its tail, a thief would take. Of a module the thief holds with
+	 * How many of a busy worker's unstarted units, from its tail, a thief would take: none of another kind's. Of a module the thief holds with
 	 * every property of them readied, half of them. Otherwise the thief must ready what it lacks first (the module's
 	 * import, the opening of each property it has not readied): the victim keeps the oldest units up to half of its
 	 * unstarted work and that readying, and the thief takes the rest, when that leaves the victim more than the readying
 	 * to do and the thief at least as much work as that readying, so the thief ends before the victim alone would and
 	 * pays for its readying; an unmeasured readying admits no such steal.
 	 */
-	const tailOf = (thief: number, unstarted: ReadonlyArray<U>): number => {
+	const tailOf = (thief: number, unstarted: ReadonlyArray<U>, view: View<U>): number => {
 		const first = unstarted[0]
-		if (first === undefined) {
+		if (first === undefined || !Option.contains(view.kindOf(thief), first.kind)) {
 			return 0
 		}
 		const readying = readyingOf(
@@ -661,7 +691,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				continue
 			}
 			const unstarted = view.unstartedOf(victim)
-			const count = tailOf(thief, unstarted)
+			const count = tailOf(thief, unstarted, view)
 			const first = unstarted[0]
 			if (count === 0 || first === undefined) {
 				continue
@@ -721,17 +751,29 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			}
 		},
 		queued: () => total,
-		drain: () => {
-			const drained: Array<U> = []
+		queuedOf: (kind) => {
+			let count = 0
 			for (const queued of queue.values()) {
+				if (queued.kind === kind) {
+					count += queued.units
+				}
+			}
+			return count
+		},
+		drain: (kind) => {
+			const drained: Array<U> = []
+			for (const [module, queued] of queue) {
+				if (queued.kind !== kind) {
+					continue
+				}
 				for (const units of queued.byProperty.values()) {
 					for (const unit of units) {
 						drained.push(unit)
 					}
 				}
+				total -= queued.units
+				queue.delete(module)
 			}
-			queue.clear()
-			total = 0
 			return Arr.sort(drained, byId)
 		},
 		choose: (worker, view) =>
@@ -744,14 +786,15 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			),
 		takes: (worker, view) => view.idle(worker) && keptBy(worker).length === 0,
 		spreads: (worker, module, view) =>
+			fits(worker, module, view) &&
 			soonerThanHolders(module, view, (opened) => readyingOf(module, opened, Option.some(worker))),
 		wanted: (view, starting) => {
-			let wanted = 0
-			for (const module of queue.keys()) {
-				wanted +=
+			const wanted = new Map<string, Wanted>()
+			for (const [module, queued] of queue) {
+				const more =
 					(holders.get(module)?.size ?? 0) === 0
 						? 1
-						: starting.pipe(
+						: starting(queued.kind).pipe(
 								Option.flatMap((start) =>
 									unstartedBy(module, view, (opened) =>
 										Option.map(
@@ -762,6 +805,13 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 								),
 								Option.getOrElse(() => 0)
 							)
+				Option.map(criticalIn(queued), ([, rank]) => {
+					const before = wanted.get(queued.kind)
+					wanted.set(queued.kind, {
+						workers: (before?.workers ?? 0) + more,
+						rank: before === undefined || outranks(rank, before.rank) ? rank : before.rank
+					})
+				})
 			}
 			return wanted
 		},
@@ -771,7 +821,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				return { kind: "wait" }
 			}
 			const unstarted = view.unstartedOf(victim)
-			const units = unstarted.slice(unstarted.length - tailOf(thief, unstarted))
+			const units = unstarted.slice(unstarted.length - tailOf(thief, unstarted, view))
 			return Arr.isReadonlyArrayNonEmpty(units)
 				? { kind: "steal", victim, units }
 				: { kind: "wait" }
@@ -860,31 +910,167 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 }
 
 /**
- * How many workers to fork now, for a pool sized to its work: the workers the queue wants (Scheduler.wanted) that no
- * worker that takes work (Scheduler.takes) or is starting will take, never past `most` (testWorkers) in all; a pool
- * already that wide asks the queue nothing, since reckoning what it wants reads every queued module and runs after
- * every unit a worker answers.
+ * A place of the pool as its placing reads it: no worker holds it; or a worker of kind `of` holds it, starting (forked,
+ * not ready), live (ready; `taking` when it takes work now, Scheduler.takes) or evicting (ended by the placing for
+ * another kind, its process not yet exited, so the place is still its own).
  */
-export const forksOf = <U extends Scheduled>(
+export type PlaceState =
+	| Readonly<{ kind: "vacant" }>
+	| Readonly<{ kind: "starting"; of: string }>
+	| Readonly<{ kind: "live"; of: string; taking: boolean }>
+	| Readonly<{ kind: "evicting"; of: string }>
+
+/** What the placing does now: forks a worker of a kind at each vacant place named, and ends each live worker named. */
+export type Placing = Readonly<{
+	forks: ReadonlyArray<Readonly<{ place: number; of: string }>>
+	evictions: ReadonlyArray<number>
+}>
+
+/** A kind waiting for places: how many more workers of it the queue wants, how many places it holds, its rank. */
+type Waiting = { readonly kind: string; deficit: number; held: number; readonly rank: Rank }
+
+/** Whether waiting kind `a` gets a place before `b`: a kind that holds none first, then the more critical. */
+const placedBefore = (a: Waiting, b: Waiting): boolean =>
+	(a.held === 0) !== (b.held === 0) ? a.held === 0 : outranks(a.rank, b.rank)
+
+/** The waiting kind with a deficit placed first (placedBefore), if any. */
+const firstWaiting = (waiting: ReadonlyArray<Waiting>): Option.Option<Waiting> =>
+	Arr.reduce(waiting, Option.none<Waiting>(), (best, one) =>
+		one.deficit > 0 &&
+		Option.match(best, { onNone: () => true, onSome: (other) => placedBefore(one, other) })
+			? Option.some(one)
+			: best
+	)
+
+/**
+ * How the pool's places follow its queued work, whatever kind it is of: the one decision a pool of mixed kinds makes of
+ * its places (runner/pool.ts), so a unit waits for a worker only while every place holds a worker that is starting,
+ * evicting or busy (sent units, or keeping to a search whose next round it waits for). Each kind's deficit is the
+ * workers its queue wants (Scheduler.wanted) less its workers that take work and those starting; a kind that can start
+ * no worker (`unstartable`: one of its workers failed before it was ready) wants none. Vacant places are forked one at a
+ * time for the waiting kind placed first (placedBefore): a kind that holds no place before any that holds one, so every
+ * kind with queued work holds one while the kinds are no more than the places; then the kind with the most critical
+ * queued unit (Rank). When no place is vacant, live workers that take work and whose own kind wants none (fed, they
+ * found nothing of their kind to run) are ended, as many as the deficits left beyond the places already evicting, the
+ * workers of the kind holding most places first, so the place passes to the waiting kind once its process has exited.
+ * A worker of a kind that can start no worker (`unstartable`) is never ended so: it alone runs its kind's units.
+ * `finishing`, a live worker of kind A that has just answered a unit and has not been fed again, is ended too when a
+ * kind that holds no place still waits once those are counted and A holds two places or more: so no kind's queue waits
+ * past one unit of a kind that holds every place, and no kind is left with no place by it. A worker keeping to its
+ * search takes no work, so none is ended between its search's rounds; a worker is ended only for a kind whose queue
+ * wants it, and the kind it leaves keeps a place, so no place passes back and forth.
+ */
+export const placingOf = <U extends Scheduled>(
 	scheduler: Scheduler<U>,
 	view: View<U>,
-	pool: Readonly<{ starting: number; most: number; started: Option.Option<Start> }>
-): number => {
-	const room = pool.most - view.workers
-	return room > 0
-		? Num.clamp(scheduler.wanted(view, pool.started) - takingOf(scheduler, view) - pool.starting, {
-				minimum: 0,
-				maximum: room
-			})
-		: 0
+	pool: Readonly<{
+		places: ReadonlyArray<PlaceState>
+		started: (kind: string) => Option.Option<Start>
+		unstartable: ReadonlySet<string>
+		finishing: Option.Option<number>
+	}>
+): Placing => {
+	const held = new Map<string, number>()
+	const own = new Map<string, number>()
+	let evicting = 0
+	for (const [place, state] of pool.places.entries()) {
+		switch (state.kind) {
+			case "vacant":
+				break
+			case "evicting":
+				evicting += 1
+				break
+			case "starting":
+				held.set(state.of, (held.get(state.of) ?? 0) + 1)
+				own.set(state.of, (own.get(state.of) ?? 0) + 1)
+				break
+			case "live":
+				held.set(state.of, (held.get(state.of) ?? 0) + 1)
+				if (state.taking && !Option.contains(pool.finishing, place)) {
+					own.set(state.of, (own.get(state.of) ?? 0) + 1)
+				}
+				break
+		}
+	}
+	const waiting: Array<Waiting> = Arr.map(
+		Arr.filter(
+			Arr.fromIterable(scheduler.wanted(view, pool.started)),
+			([kind]) => !pool.unstartable.has(kind)
+		),
+		([kind, wanted]): Waiting => ({
+			kind,
+			deficit: Math.max(0, wanted.workers - (own.get(kind) ?? 0)),
+			held: held.get(kind) ?? 0,
+			rank: wanted.rank
+		})
+	)
+	const forks: Array<Readonly<{ place: number; of: string }>> = []
+	for (const [place, state] of pool.places.entries()) {
+		if (state.kind !== "vacant") {
+			continue
+		}
+		const next = firstWaiting(waiting)
+		if (Option.isNone(next)) {
+			break
+		}
+		next.value.deficit -= 1
+		next.value.held += 1
+		forks.push({ place, of: next.value.kind })
+	}
+	const wants = (kind: string) => Arr.some(waiting, (one) => one.kind === kind && one.deficit > 0)
+	/** Whether a worker of `kind` may be ended for another: its kind can start a worker again should it want one. */
+	const replaceable = (kind: string) => !pool.unstartable.has(kind)
+	let left = Num.sumAll(Arr.map(waiting, ({ deficit }) => deficit)) - evicting
+	const evictions: Array<number> = []
+	const idle = Arr.sort(
+		Arr.filter(
+			Arr.map(Arr.fromIterable(pool.places.entries()), ([place, state]) => ({ place, state })),
+			({ place, state }) =>
+				state.kind === "live" &&
+				state.taking &&
+				!Option.contains(pool.finishing, place) &&
+				!wants(state.of) &&
+				replaceable(state.of)
+		),
+		Order.combine(
+			Order.mapInput(
+				Order.flip(Order.Number),
+				({ state }: Readonly<{ place: number; state: PlaceState }>) =>
+					state.kind === "vacant" ? 0 : (held.get(state.of) ?? 0)
+			),
+			Order.mapInput(
+				Order.Number,
+				({ place }: Readonly<{ place: number; state: PlaceState }>) => place
+			)
+		)
+	)
+	for (const { place } of idle) {
+		if (left <= 0) {
+			break
+		}
+		evictions.push(place)
+		left -= 1
+	}
+	Option.map(pool.finishing, (place) => {
+		const state = pool.places[place]
+		const unserved = Num.sumAll(
+			Arr.map(
+				Arr.filter(waiting, (one) => one.held === 0),
+				({ deficit }) => deficit
+			)
+		)
+		if (
+			state?.kind === "live" &&
+			state.taking &&
+			replaceable(state.of) &&
+			(held.get(state.of) ?? 0) >= 2 &&
+			unserved > evicting + evictions.length
+		) {
+			evictions.push(place)
+		}
+	})
+	return { forks, evictions }
 }
-
-/** How many of the pool's workers take work now (Scheduler.takes). */
-const takingOf = <U extends Scheduled>(scheduler: Scheduler<U>, view: View<U>): number =>
-	Arr.filter(
-		Array.from({ length: view.workers }, (_, worker) => worker),
-		(worker) => scheduler.takes(worker, view)
-	).length
 
 /** Gives every worker that takes work, in index order, what the scheduling chooses for it: after units queued or put
  * back, a worker ready, a revocation answered or a search ended, any worker's choice may have changed. */

@@ -480,11 +480,3 @@ const runAllowance: Width = Option.match(variable(allowanceVariable), {
  * allowance: one and a half times its allowance at most (devtools' threads.test.ts); once only the load runs, half.
  */
 export const loadWorkers: Width = workersOf(runAllowance)
-
-/**
- * How many workers a run of `properties` properties holds: testWorkers, or fewer when it has fewer properties, one at
- * least, since a run never holds more workers than it has work (main's ruling, 2026-11-20): every worker a run holds
- * leases a slot of each cluster its needs reach for the run's life, so a lane's run of four properties that held
- * testWorkers leased 32 slots of a shared family where it needed 4, and twelve such runs queued two at a time on 5491.
- */
-export const runWorkers = (properties: number): Width => widthOf(Math.min(testWorkers, properties))

@@ -12,7 +12,6 @@ import { assert } from "#assert.ts"
 import { countWithin } from "#enumerate.ts"
 import { array, boolean, element, finite, int } from "#gen.ts"
 import { waitingOn } from "#live.ts"
-import { assertThat, setOf } from "#matcher.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
@@ -89,7 +88,7 @@ import {
 	startlessRoot,
 	unreadyRoot
 } from "#runner/pool.fixtures.ts"
-import { lanesOf, placesOf, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
+import { placesOf, poolOf, SILENCE_GRACE_MILLIS } from "#runner/pool.ts"
 import { unwritten } from "#runner/protocol.ts"
 import { runPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { Seed } from "#runner/seed.ts"
@@ -116,18 +115,15 @@ export const workersLeaveNoChild = property.exhaust(finite(leavings), {
 							env: { ...workerEnvironmentOf([], process.env), [CHILD_FILE]: file },
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
 						})
-						const results = yield* pool.evaluator.evaluate(
-							[plantedCase(leaving, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const results = yield* pool
+							.evaluatorOf("only")
+							.evaluate([plantedCase(leaving, runnerLimits.deadline)], () => true, 0)
 						const written = yield* fs.readFileString(file)
 						const pids = Arr.map(Str.split("\n")(written), Number)
 						const endedWhileOpen = leaving.endsItsWorker
@@ -168,8 +164,8 @@ export const workersLeaveNoChild = property.exhaust(finite(leavings), {
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original:
-				"\t\t\t\t\t\tyield* endGroup(worker.child)\n\t\t\t\t\t\tconst wasReady = worker.ready",
-			replacement: "\t\t\t\t\t\tconst wasReady = worker.ready",
+				'\t\t\t\t\t\tyield* endGroup(worker.child)\n\t\t\t\t\t\tconst wasReady = worker.stage !== "starting"',
+			replacement: '\t\t\t\t\t\tconst wasReady = worker.stage !== "starting"',
 			why: "A worker's exit leaves its process group as it is, as the pool did before: the children of a worker its watchdog ended run on, parented to init, until the pool closes, a run's or a lease's end (a mutant's runaway programs at a core each for hours, MIGRATE-TC); this property fails."
 		},
 		{
@@ -205,15 +201,16 @@ export const loadsNever = property.exhaust(finite(boolean), {
 					env: workerEnvironmentOf([], process.env),
 					compile: sharedStore,
 					places: placesOf(widthOf(1)),
-					execArgv: process.execArgv,
+					kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 					served: Option.none(),
-					coverage: "none",
 					runs: [],
 					stall: 1000,
 					bounding: "summed"
 				}).pipe(
 					Effect.flatMap((pool) =>
-						pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
+						pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
 					),
 					Effect.scoped
 				)
@@ -260,18 +257,19 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const results = yield* pool.evaluator.evaluate(
-							[shortCase(slowlyWorkingProperty(inChild), SLOW_WORKER_DEADLINE)],
-							() => true,
-							0
-						)
+						const results = yield* pool
+							.evaluatorOf("only")
+							.evaluate(
+								[shortCase(slowlyWorkingProperty(inChild), SLOW_WORKER_DEADLINE)],
+								() => true,
+								0
+							)
 						return Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
 					})
 				)
@@ -313,24 +311,19 @@ export const silentBeforeReadying = property.exhaust(finite(boolean), {
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const silenced = yield* pool.evaluator.evaluate(
-							[shortCase(planted.silences, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const silenced = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(planted.silences, runnerLimits.deadline)], () => true, 0)
 						yield* pool.retire(planted.silences)
-						const next = yield* pool.evaluator.evaluate(
-							[shortCase(planted.next, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const next = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(planted.next, runnerLimits.deadline)], () => true, 0)
 						return Arr.map(Arr.flatten([...silenced, ...next]), (result) => result.outcome.kind)
 					})
 				)
@@ -370,25 +363,24 @@ export const lostNamesItsLeg = property.exhaust(finite(silenceSpace), {
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
 						const silencer = silencerOf(silence)
-						const silenced = yield* pool.evaluator.evaluate(
-							[shortCase(silencer, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const silenced = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(silencer, runnerLimits.deadline)], () => true, 0)
 						yield* pool.retire(silencer)
-						const next = yield* pool.evaluator.evaluate(
-							[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const next = yield* pool
+							.evaluatorOf("only")
+							.evaluate(
+								[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
+								() => true,
+								0
+							)
 						return Arr.flatten([...silenced, ...next])
 					})
 				)
@@ -466,24 +458,23 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 								env: workerEnvironmentOf([], process.env),
 								compile: sharedStore,
 								places: placesOf(widthOf(1)),
-								execArgv: process.execArgv,
+								kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 								served: Option.none(),
-								coverage: "none",
 								runs: [],
 								stall: 1000,
 								bounding: "summed"
 							})
-							const ran = yield* pool.evaluator.evaluate(
-								[shortCase(runAgainOf(silence), SLOW_WORKER_DEADLINE)],
-								() => true,
-								0
-							)
+							const ran = yield* pool
+								.evaluatorOf("only")
+								.evaluate([shortCase(runAgainOf(silence), SLOW_WORKER_DEADLINE)], () => true, 0)
 							const reports = yield* pool.retire(runAgainOf(silence))
-							const next = yield* pool.evaluator.evaluate(
-								[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
-								() => true,
-								0
-							)
+							const next = yield* pool
+								.evaluatorOf("only")
+								.evaluate(
+									[shortCase("src/runner/pool.fixtures.ts#passesAtOnce", runnerLimits.deadline)],
+									() => true,
+									0
+								)
 							return { outcomes: Arr.flatten([...ran, ...next]), reports }
 						})
 					)
@@ -501,6 +492,13 @@ export const aWorkerSilencedAsItRunsAPropertyAgainIsEndedAndReported = property.
 		},
 		kept: [],
 		kills: [
+			{
+				file: "packages/testing/src/runner/pool.ts",
+				original:
+					"\t\t\t\t\t\tif (workers.get(worker.index) === worker) {\n\t\t\t\t\t\t\tworkers.delete(worker.index)\n\t\t\t\t\t\t}\n",
+				replacement: "",
+				why: "A worker that exited keeps its place: the pool forks no worker there, and the unit queued once its retire is answered is given to the exited worker, whose channel has closed, and waits for good; the next unit hangs."
+			},
 			{
 				file: "packages/testing/src/runner/pool.ts",
 				original:
@@ -537,9 +535,8 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
@@ -550,11 +547,9 @@ export const aWorkersFirstParseIsNoneOfItsUnit = property.exhaust(finite(boolean
 						]
 						return yield* Effect.forEach(ids, (id) =>
 							Effect.gen(function* () {
-								const ran = yield* pool.evaluator.evaluate(
-									[shortCase(id, runnerLimits.deadline)],
-									() => true,
-									0
-								)
+								const ran = yield* pool
+									.evaluatorOf("only")
+									.evaluate([shortCase(id, runnerLimits.deadline)], () => true, 0)
 								yield* pool.retire(id)
 								const observed = yield* pool.observed(id)
 								return {
@@ -608,18 +603,15 @@ export const unreadMessageEndsItsWorker = property.exhaust(finite(boolean), {
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const evaluated = yield* pool.evaluator.evaluate(
-							[shortCase(speakerOf(unread), UNREAD_DEADLINE)],
-							() => true,
-							0
-						)
+						const evaluated = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(speakerOf(unread), UNREAD_DEADLINE)], () => true, 0)
 						return Arr.flatten(evaluated)
 					})
 				)
@@ -672,14 +664,14 @@ export const declaredWaitKept = property.exhaust(finite(declaredWaitDeadlines), 
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const results = yield* pool.evaluator
+						const results = yield* pool
+							.evaluatorOf("only")
 							.evaluate([shortCase(WAITS_DECLARED, deadline)], () => true, 0)
 							.pipe(
 								waitingOn(
@@ -743,15 +735,14 @@ export const countedOnAWorker = property.exhaust(finite(countsEvery), {
 					env: workerEnvironmentOf([], process.env),
 					compile: sharedStore,
 					places: placesOf(widthOf(1)),
-					execArgv: process.execArgv,
+					kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 					served: Option.none(),
-					coverage: "none",
 					runs: [],
 					stall: needStallMillis,
 					bounding: "summed"
 				}).pipe(
 					Effect.flatMap((pool) =>
-						pool.evaluator.count(
+						pool.evaluatorOf("only").count(
 							{
 								property: COUNTED,
 								every,
@@ -817,9 +808,8 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 					env: workerEnvironmentOf([], process.env),
 					compile: sharedStore,
 					places: placesOf(widthOf(1)),
-					execArgv: process.execArgv,
+					kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 					served: Option.none(),
-					coverage: "none",
 					runs: [],
 					stall: needStallMillis,
 					bounding: "summed"
@@ -835,7 +825,7 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 									id,
 									seed: 1,
 									limits: runnerLimits,
-									evaluator: pool.evaluator,
+									evaluator: pool.evaluatorOf("only"),
 									reach: "full",
 									bestSoFar: unwritten
 								})
@@ -869,9 +859,9 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original:
-				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n",
+				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tplace(Option.some(worker.index))\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n",
 			replacement:
-				"\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
+				"\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tplace(Option.some(worker.index))\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
 			why: "The pool answers a finished unit's search before it settles what the unit changed, as it did before: the search reads its shrink's last round and ends within the answer, and the keep the pool records after it, on the one worker, outlives the search; the next search's units wait; the property fails."
 		}
 	]
@@ -895,23 +885,18 @@ export const openDiesUnopened = property.exhaust(finite(boolean), {
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: needStallMillis,
 							bounding: "summed"
 						})
-						const dying = yield* pool.evaluator.evaluate(
-							[shortCase(dyingProperty(thrown), runnerLimits.deadline)],
-							() => false,
-							0
-						)
-						const next = yield* pool.evaluator.evaluate(
-							[shortCase(silencing(false).next, runnerLimits.deadline)],
-							() => false,
-							0
-						)
+						const dying = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(dyingProperty(thrown), runnerLimits.deadline)], () => false, 0)
+						const next = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(silencing(false).next, runnerLimits.deadline)], () => false, 0)
 						return Arr.map(Arr.flatten([...dying, ...next]), (result) =>
 							result.outcome.kind === "unopened"
 								? `unopened: ${Str.includes(DIED_OPENING)(result.outcome.message) ? "the open's defect" : result.outcome.message}`
@@ -1051,15 +1036,16 @@ export const workersTakeTheirPlaces = property.exhaust(
 						env: workerEnvironmentOf([], process.env),
 						compile: sharedStore,
 						places: { at: [at], of: widthOf(of) },
-						execArgv: process.execArgv,
+						kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 						served: Option.none(),
-						coverage: "none",
 						runs: [],
 						stall: needStallMillis,
 						bounding: "summed"
 					}).pipe(
 						Effect.flatMap((pool) =>
-							pool.evaluator.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false, 0)
+							pool
+								.evaluatorOf("only")
+								.evaluate([placedCase(at, of, runnerLimits.deadline)], () => false, 0)
 						),
 						Effect.scoped
 					)
@@ -1167,15 +1153,16 @@ export const startsNever = property.exhaust(finite(boolean), {
 					env: workerEnvironmentOf([], process.env),
 					compile: sharedStore,
 					places: placesOf(widthOf(1)),
-					execArgv: process.execArgv,
+					kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 					served: Option.none(),
-					coverage: "none",
 					runs: [],
 					stall: 1000,
 					bounding: "summed"
 				}).pipe(
 					Effect.flatMap((pool) =>
-						pool.evaluator.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
+						pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(loopingProperty(needs), 100)], () => true, 0)
 					),
 					Effect.scoped
 				)
@@ -1194,6 +1181,12 @@ export const startsNever = property.exhaust(finite(boolean), {
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\t\tif (!unstartable.has(worker.of)) {\n",
+			replacement: "\t\t\t\tif (unstartable.size >= 0) {\n",
+			why: "A kind's later failure replaces its first as its report: the worker not ready within a load's bound is ended, and its exit's report, which says only that it ended before it was ready, is what its units are lost with; the property fails."
+		},
 		{
 			file: "packages/testing/src/runner/pool.ts",
 			original: '\t\t\tQueue.offerUnsafe(events, { kind: "forked", worker })\n',
@@ -1224,18 +1217,19 @@ export const aPoolNoWorkerCanStartAnswersEveryUnitLost = property.exhaust(
 								env: workerEnvironmentOf([], process.env),
 								compile: sharedStore,
 								places: placesOf(widthOf(1)),
-								execArgv: process.execArgv,
+								kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 								served: Option.none(),
-								coverage: "none",
 								runs: [],
 								stall: 1000,
 								bounding: "summed"
 							})
 							const first = yield* Effect.map(
-								pool.evaluator.evaluate([shortCase(loopingProperty(false), 100)], () => true, 0),
+								pool
+									.evaluatorOf("only")
+									.evaluate([shortCase(loopingProperty(false), 100)], () => true, 0),
 								(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
 							)
-							const asked = yield* Effect.forkChild(askedLater(pool.evaluator, later), {
+							const asked = yield* Effect.forkChild(askedLater(pool.evaluatorOf("only"), later), {
 								startImmediately: true
 							})
 							const polled = asked.pollUnsafe()
@@ -1262,7 +1256,7 @@ export const aPoolNoWorkerCanStartAnswersEveryUnitLost = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/runner/pool.ts",
-				original: "\t\t\t\tintake = lost\n",
+				original: "\t\t\t\tlostKinds.set(kind, failure)\n",
 				replacement: "",
 				why: "A pool whose every worker broke gives back lost only the units queued or sent by then, as before (KILLGATE-HANG): one queued later, the list or the batch a search isolating a lost case asks for (runner/search.ts witnessOf), waits for a worker the pool will not fork, as every kill's probe of a mutant that throws as a module every worker imports loads did, a kills run that never ended; the later unit is unanswered at the search's next step and this property fails."
 			},
@@ -1293,20 +1287,17 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 					env: workerEnvironmentOf([], process.env),
 					compile: sharedStore,
 					places: placesOf(widthOf(1)),
-					execArgv: process.execArgv,
+					kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 					served: Option.none(),
-					coverage: "none",
 					runs: [],
 					stall: 1000,
 					bounding: "summed"
 				}).pipe(
 					Effect.flatMap((pool) =>
 						Effect.map(
-							pool.evaluator.evaluate(
-								[shortCase(SLOW_START_PROPERTY, SLOW_WORKER_DEADLINE)],
-								() => true,
-								0
-							),
+							pool
+								.evaluatorOf("only")
+								.evaluate([shortCase(SLOW_START_PROPERTY, SLOW_WORKER_DEADLINE)], () => true, 0),
 							(results) => Arr.map(Arr.flatten(results), (result) => result.outcome.kind)
 						)
 					),
@@ -1368,129 +1359,6 @@ export const workersEndWithTheirParent = property.exhaust(finite(boolean), {
 	]
 })
 
-/** A run's kinds of workers as drawn: the machine's width and each kind's weight, its properties. */
-type Shared = Readonly<{ width: number; weights: Arr.NonEmptyReadonlyArray<number> }>
-
-export const kindsShareTheWidth = property.explore(
-	(source): Shared => ({
-		width: source.draw(int(1, 96)),
-		weights: Arr.prepend(
-			source.draw(array(int(1, 500), { min: 0, max: 23 })),
-			source.draw(int(1, 500))
-		)
-	}),
-	{
-		needs: {},
-		situations: [
-			"a single kind",
-			"kinds fewer than the width",
-			"kinds as many as the width",
-			"kinds more than the width"
-		],
-		check: (_resources, c) => (shared) =>
-			Effect.sync(() => {
-				const kinds = shared.weights.length
-				if (kinds === 1) {
-					c.note("a single kind")
-				}
-				c.note(
-					kinds < shared.width
-						? "kinds fewer than the width"
-						: kinds === shared.width
-							? "kinds as many as the width"
-							: "kinds more than the width"
-				)
-				const lanes = lanesOf(
-					widthOf(shared.width),
-					Arr.map(shared.weights, (weight, kind) => ({ kind, weight })),
-					({ weight }) => weight
-				)
-				const taken = Arr.flatMap(lanes, ({ places }) => places.at)
-				const loads = Arr.map(lanes, ({ kinds: inTurn }) =>
-					Num.sumAll(Arr.map(inTurn, ({ weight }) => weight))
-				)
-				const total = Num.sumAll(shared.weights)
-				const extra = shared.width - lanes.length
-				const heaviest = Arr.max(shared.weights, Num.Order)
-				const lightest = Arr.min(loads, Num.Order)
-				assertThat(
-					Arr.flatMap(lanes, ({ kinds: inTurn }) => Arr.map(inTurn, ({ kind }) => kind)),
-					setOf(Arr.map(shared.weights, (_, kind) => kind))
-				)
-				assert.deepEqual(
-					{
-						lanes: lanes.length,
-						inOrder: Arr.every(lanes, ({ kinds: inTurn }) =>
-							Arr.every(
-								inTurn,
-								({ kind }, at) => at === 0 || Arr.getUnsafe(inTurn, at - 1).kind < kind
-							)
-						),
-						of: Arr.every(lanes, ({ places }) => places.of === shared.width),
-						within: Arr.every(taken, (place) => place >= 0 && place < shared.width),
-						distinct: new Set(taken).size === taken.length,
-						heldAtOnce: taken.length,
-						balanced: Arr.every(loads, (load) => load - lightest <= heaviest),
-						shares: Arr.map(lanes, ({ places }, lane) => {
-							const quota = (Arr.getUnsafe(loads, lane) * extra) / total
-							return (
-								places.at.length - 1 === Math.floor(quota) ||
-								places.at.length - 1 === Math.ceil(quota)
-							)
-						})
-					},
-					{
-						lanes: Math.min(kinds, shared.width),
-						inOrder: true,
-						of: true,
-						within: true,
-						distinct: true,
-						heldAtOnce: shared.width,
-						balanced: true,
-						shares: Arr.map(lanes, () => true)
-					}
-				)
-			}),
-		oracle: {
-			kind: "specification",
-			name: "a run holds exactly its width of workers at once however many kinds it has: as many lanes as the fewer of the kinds and the width, every kind in one lane in the run's order, the lanes' weights within the heaviest kind of each other, their places distinct, at least one each, the rest in proportion to their weights within one place"
-		},
-		kept: [],
-		kills: [
-			{
-				file: "packages/testing/src/runner/pool.ts",
-				original: "		const start = Arr.getUnsafe(starts, lane)",
-				replacement: "		const start = 0 * Arr.getUnsafe(starts, lane)",
-				why: "Every lane's workers start at the first place, so two kinds' workers take one place (one lease on grizzle's cluster family), as each kind's pool of the whole width did before."
-			},
-			{
-				file: "packages/testing/src/runner/pool.ts",
-				original: "1 + floor + (bonus.has(lane) ? 1 : 0)",
-				replacement: "1 + floor",
-				why: "The width's remainder after the floors goes to no lane, so the run holds fewer workers than its width."
-			},
-			{
-				file: "packages/testing/src/runner/pool.ts",
-				original: "Num.divide(load * extra, total)",
-				replacement: "Num.divide(extra, filling.length)",
-				why: "The width is split evenly whatever the lanes' weights, so a kind of one property holds as many workers as a kind of a thousand."
-			},
-			{
-				file: "packages/testing/src/runner/pool.ts",
-				original: "	const opened = Math.min(kinds.length, width) - 1",
-				replacement: "	const opened = kinds.length - 1",
-				why: "Every kind opens a lane of its own whatever the width, so a run of ten kinds at a width of two holds ten workers at once, as each kind's pool did before (grizzle's runs at 6.25%: 5 to 8 cores on 10 workers)."
-			},
-			{
-				file: "packages/testing/src/runner/pool.ts",
-				original: "lane.load < least.load ? lane : least",
-				replacement: "least",
-				why: "Every kind past the openers goes into the first lane, so one lane runs most of the run's kinds in turn while the others idle."
-			}
-		]
-	}
-)
-
 /**
  * A helper a need left running moves the case that waits on it, its work carried, whoever started it: a pool of one
  * worker evaluates a planted case that blocks over a socket on a helper burning two and a half or four of the case's
@@ -1526,14 +1394,15 @@ export const aHelperMovesTheCaseWaitingOnIt = property.exhaust(finite(helperRuns
 						},
 						compile: sharedStore,
 						places: placesOf(widthOf(1)),
-						execArgv: process.execArgv,
+						kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 						served: Option.none(),
-						coverage: "none",
 						runs: [],
 						stall: needStallMillis,
 						bounding: "summed"
 					})
-					const results = yield* pool.evaluator.evaluate([helperCaseOf(run.home)], () => true, 0)
+					const results = yield* pool
+						.evaluatorOf("only")
+						.evaluate([helperCaseOf(run.home)], () => true, 0)
 					assert.deepEqual(
 						Arr.map(Arr.flatten(results), (result) => result.outcome.kind),
 						["passed"]
@@ -1599,18 +1468,15 @@ export const anUnreadOrderFailsItsWorkerSayingWhy = property.exhaust(finite(bool
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const evaluated = yield* pool.evaluator.evaluate(
-							[shortCase(unreadOrderOf(held), UNREAD_DEADLINE)],
-							() => true,
-							0
-						)
+						const evaluated = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(unreadOrderOf(held), UNREAD_DEADLINE)], () => true, 0)
 						return Arr.flatten(evaluated)
 					})
 				)
@@ -1672,18 +1538,15 @@ export const aWorkerThatCannotReadItsRunsIsNotForkedAgain = property.exhaust(fin
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: unread ? UNREAD_RUNS : [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const evaluated = yield* pool.evaluator.evaluate(
-							[shortCase(PASSES, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const evaluated = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(PASSES, runnerLimits.deadline)], () => true, 0)
 						return Arr.flatten(evaluated)
 					})
 				)
@@ -1742,9 +1605,8 @@ export const aRetireIsWaitedOnOnlyWhereItsWorkerRunsItAgain = property.exhaust(f
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
@@ -1752,13 +1614,13 @@ export const aRetireIsWaitedOnOnlyWhereItsWorkerRunsItAgain = property.exhaust(f
 						if (cut) {
 							yield* pool.cut
 						}
-						const ran = yield* pool.evaluator.series([sampledPass(runnerLimits.deadline)], 0)
+						const ran = yield* pool
+							.evaluatorOf("only")
+							.series([sampledPass(runnerLimits.deadline)], 0)
 						const reports = yield* pool.retire(PASSES)
-						const next = yield* pool.evaluator.evaluate(
-							[shortCase(PASSES, runnerLimits.deadline)],
-							() => true,
-							0
-						)
+						const next = yield* pool
+							.evaluatorOf("only")
+							.evaluate([shortCase(PASSES, runnerLimits.deadline)], () => true, 0)
 						const usage = yield* pool.usage
 						return {
 							ran: Arr.map(ran, (series) => series.ran),
@@ -1817,21 +1679,22 @@ export const aStoppedCaseIsDrainedWithinItsUnit = property.exhaust(finite(boolea
 							env: workerEnvironmentOf([], process.env),
 							compile: sharedStore,
 							places: placesOf(widthOf(1)),
-							execArgv: process.execArgv,
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
 							served: Option.none(),
-							coverage: "none",
 							runs: [],
 							stall: 1000,
 							bounding: "summed"
 						})
-						const evaluated = yield* pool.evaluator.evaluate(
-							[
-								shortCase(stuck ? CLEANUP_NEVER_ENDS : PASSES, CLEANUP_NEVER_ENDS_DEADLINE),
-								shortCase(PASSES, runnerLimits.deadline)
-							],
-							() => false,
-							0
-						)
+						const evaluated = yield* pool
+							.evaluatorOf("only")
+							.evaluate(
+								[
+									shortCase(stuck ? CLEANUP_NEVER_ENDS : PASSES, CLEANUP_NEVER_ENDS_DEADLINE),
+									shortCase(PASSES, runnerLimits.deadline)
+								],
+								() => false,
+								0
+							)
 						return Arr.flatten(evaluated)
 					})
 				)
