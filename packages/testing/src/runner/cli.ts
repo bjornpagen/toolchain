@@ -5,23 +5,35 @@ import {
 	Cause,
 	Console,
 	Effect,
+	Exit,
 	FileSystem,
 	Formatter,
 	Inspectable,
 	Option,
 	Record as Rec,
 	Result,
-	Schema
+	Schema,
+	Scope
 } from "effect"
 import { replayOf, replayTokenOf } from "#replay.ts"
-import type { RunKeying, Seeding } from "#runner/affected.ts"
+import type { Pending, RunKeying, Seeding } from "#runner/affected.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
+import type { VerdictCacheUnusable } from "#runner/cache.ts"
 import { counted } from "#runner/counted.ts"
 import { fuzz } from "#runner/fuzz.ts"
 import { configOf, keptValuesAt, requiredFlagsAt, routedTo, runnersAt } from "#runner/load.ts"
+import type { LoadFailed } from "#runner/load.ts"
 import { type LoadKeying, loadCommand } from "#runner/loads.ts"
+import type { PoolFailed } from "#runner/pool.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
-import { emptyOutcome, loadPackage, replayToken, runPackage } from "#runner/run.ts"
+import {
+	emptyOutcome,
+	loadPackage,
+	outcomesJoined,
+	replayToken,
+	type RunOutcome,
+	runPackage
+} from "#runner/run.ts"
 import { drawnSeed, givenSeed } from "#runner/seed.ts"
 import { affectedModule } from "#runner/settle.ts"
 import { labelOf, runOfLabel } from "#runner/stack.ts"
@@ -96,6 +108,85 @@ const keyingOf = (at: string, selected: ReadonlyArray<string>, seeding: Seeding)
 		)
 	)
 
+/** A keyed run so far: what its rounds ran, and the properties a concurrent run's verdict answered. */
+type Shared = Readonly<{ outcome: RunOutcome; answered: ReadonlyArray<Readonly<{ id: string }>> }>
+
+/**
+ * A keyed run's `pending` properties run in rounds shared with the machine's concurrent runs (affected.ts Sharing,
+ * runner/claims.ts), after what `so` far ran and answered: each round claims every pending key it can, then at once
+ * runs the properties it claimed (runPackage), keeps their verdicts and releases their claims, however the run ends;
+ * and waits until every key another run held is released, each said (`WAITING`). Each key it waited on is weighed again: a pass that now
+ * stands answers its property, said (`CACHED: a concurrent run's verdict`), and every other is pending in the next
+ * round. A claim's release never waits on another's, since a round releases its claims once its own run is kept,
+ * whatever it waits on, so no two runs wait on each other; and each round runs a property or waits on another run's
+ * progress, so the rounds end.
+ */
+const sharedRounds = (
+	at: string,
+	keying: Extract<RunKeying, Readonly<{ kind: "keyed" }>>,
+	pending: ReadonlyArray<Pending>,
+	so: Shared
+): Effect.Effect<
+	Shared,
+	LoadFailed | PoolFailed | VerdictCacheUnusable,
+	NodeServices.NodeServices
+> =>
+	Arr.isReadonlyArrayNonEmpty(pending)
+		? Effect.gen(function* () {
+				const claims = yield* Scope.make()
+				const { mine, theirs } = yield* keying.sharing.claimed(pending).pipe(Scope.provide(claims))
+				if (Arr.isReadonlyArrayNonEmpty(theirs)) {
+					yield* Console.log(
+						Arr.join(
+							Arr.map(
+								theirs,
+								(one) =>
+									`${one.due.id}: WAITING: a concurrent run holds its key's claim; its verdict is waited for`
+							),
+							"\n"
+						)
+					)
+				}
+				const [ran] = yield* Effect.all(
+					[
+						Effect.gen(function* () {
+							const outcome = Arr.isReadonlyArrayNonEmpty(mine)
+								? yield* runPackage({
+										root: at,
+										reach: "full",
+										properties: { kind: "due", due: Arr.map(mine, (one) => one.due) }
+									})
+								: emptyOutcome
+							yield* keying.record(outcome)
+							return outcome
+						}).pipe(Effect.ensuring(Scope.close(claims, Exit.void))),
+						Effect.forEach(theirs, keying.sharing.released, {
+							concurrency: "unbounded",
+							discard: true
+						})
+					],
+					{ concurrency: "unbounded" }
+				)
+				const again = yield* keying.sharing.reweighed(theirs)
+				if (Arr.isReadonlyArrayNonEmpty(again.cached)) {
+					yield* Console.log(
+						Arr.join(
+							Arr.map(
+								again.cached,
+								(one) =>
+									`${one.id}: CACHED: a concurrent run's verdict at its key holds a pass, which it waited for`
+							),
+							"\n"
+						)
+					)
+				}
+				return yield* sharedRounds(at, keying, again.due, {
+					outcome: outcomesJoined(so.outcome, ran),
+					answered: [...so.answered, ...again.cached]
+				})
+			})
+		: Effect.succeed(so)
+
 /**
  * One runner's run, the runner at `at` (the package's own, or a nested one, runnersAt): every property `selected`
  * names, each answered from the verdict cache where its key holds a pass (affected.ts runKeyingAt: its joint closure,
@@ -144,27 +235,21 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 				keying.kind === "keyed"
 					? cached.length + keying.due.length
 					: (yield* loadPackage(at, selected)).discovered.length
-			const outcome =
+			const { outcome, answered } =
 				keying.kind === "unkeyed"
-					? yield* runPackage({
-							root: at,
-							reach: "full",
-							properties: {
-								kind: "selected",
-								selected,
-								seed: Option.getOrElse(given, () => drawn)
-							}
-						})
-					: Arr.isReadonlyArrayNonEmpty(keying.due)
-						? yield* runPackage({
+					? {
+							outcome: yield* runPackage({
 								root: at,
 								reach: "full",
-								properties: { kind: "due", due: keying.due }
-							})
-						: emptyOutcome
-			if (keying.kind === "keyed") {
-				yield* keying.record(outcome)
-			}
+								properties: {
+									kind: "selected",
+									selected,
+									seed: Option.getOrElse(given, () => drawn)
+								}
+							}),
+							answered: []
+						}
+					: yield* sharedRounds(at, keying, keying.due, { outcome: emptyOutcome, answered: [] })
 			const usage = reportOf(outcome.usage, outcome.properties)
 			const spent = spentOf(usage, config.budget)
 			const written = yield* usageWritten(
@@ -194,7 +279,7 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
 						"",
-						`${counted(named, "property", "properties")}: ${cached.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.width, "worker", "workers")}`,
+						`${counted(named, "property", "properties")}: ${cached.length + answered.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.width, "worker", "workers")}`,
 						...(spent.kind === "over" ? spent.lines : [])
 					],
 					"\n"

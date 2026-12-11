@@ -2,6 +2,16 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: concurrent runs share their verdicts (2026-12-11)
+
+Two runs of one property at one verdict key (lanes gating trees that share a module's closure, under one environment,
+as `scripts/gate.sh` gives every run) each ran its search in full. Now a run claims each due property's key before it
+runs it (`runner/claims.ts`: an abstract unix socket per key, released when the run's round keeps its verdicts, or when
+its process ends however it ends), and a run that finds a key claimed says `WAITING`, waits for the release, weighs the
+key again and answers the property from the other run's pass, running it itself only where no pass stands (the other
+failed or observed past its key). A property known to observe past its key (its conduct note) is never claimed: no run
+keeps its verdict for another. Before you move `vendor/toolchain` past this section: nothing.
+
 ## Consumer migration: a run names properties by their modules' discoveries (2026-12-11)
 
 `toolchain-test run`, `verified` and the count and budget a run reports named a package's properties by importing every

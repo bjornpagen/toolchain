@@ -99,6 +99,27 @@ export const emptyOutcome: RunOutcome = {
 }
 
 /**
+ * Two runs' outcomes as one run's, the second run after the first: their properties in turn, their wall times and
+ * CPU summed, the wider's width, and their children's CPU stated exactly where both state it.
+ */
+export const outcomesJoined = (first: RunOutcome, second: RunOutcome): RunOutcome => ({
+	properties: [...first.properties, ...second.properties],
+	millis: first.millis + second.millis,
+	width: Math.max(first.width, second.width),
+	usage: {
+		parent: first.usage.parent + second.usage.parent,
+		runNeeds: first.usage.runNeeds + second.usage.runNeeds,
+		pooled: first.usage.pooled + second.usage.pooled,
+		properties: [...first.usage.properties, ...second.usage.properties],
+		workers: [...first.usage.workers, ...second.usage.workers],
+		children:
+			first.usage.children === "stated" && second.usage.children === "stated"
+				? "stated"
+				: "unstated"
+	}
+})
+
+/**
  * Whether a property's run answers for its key and its trace: its search passed (protocol.ts verdictPassed), and no
  * worker that ran it had observed past both by then (runner/observe.ts), so its verdict depends on nothing they do not
  * hold.

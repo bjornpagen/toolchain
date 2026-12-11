@@ -146,7 +146,10 @@ cached, run, observed and failed. `affected <ref>` is gone: `run` is the one cac
 their modules' discoveries (`runner/loads.ts` discoveredBy): each module's property identities, kept under its closure,
 the toolchain and its load's environment with the trace of what its top level read (`runner/cache.ts` DiscoveryKey),
 found in `toolchain-test load`'s processes where none stands, so a run imports in its own process only the modules of
-the properties it runs.
+the properties it runs. Concurrent runs share verdicts (`runner/claims.ts`): a run claims each due property's key (a
+Linux abstract unix socket named by the key's record, which the kernel releases when the run releases it or dies) and
+runs only what it claimed; a property whose key another run holds waits (`WAITING`) for its release, then is weighed
+again and answered from that run's pass (`CACHED: a concurrent run's verdict`), or run where none stands.
 
 A property's key (`runner/cache.ts` VerdictKey) holds everything its verdict can observe that a digest can state:
 

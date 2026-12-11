@@ -194,16 +194,17 @@ const writtenAt = (fs: FileSystem.FileSystem, { shard, file }: Placed, text: str
 		)
 	})
 
-/** The text of the record at `file`, none where there is none. */
+/**
+ * The text of the record at `file`, none where there is none: one read, its absence its NotFound, so a record another
+ * run removes between a look and a read (a failure's removal of the pass it held) is none, never a failure of this run.
+ */
 const storedAt = (fs: FileSystem.FileSystem, file: string) =>
-	Effect.gen(function* () {
-		const exists = yield* fs.exists(file)
-		if (!exists) {
-			return Option.none<string>()
-		}
-		const text = yield* fs.readFileString(file)
-		return Option.some(text)
-	}).pipe(Effect.mapError(unusableAt(file)))
+	fs.readFileString(file).pipe(
+		Effect.asSome,
+		Effect.catchReasons("PlatformError", { NotFound: () => Effect.succeedNone }, (_, cause) =>
+			cause.pipe(unusableAt(file), Effect.fail)
+		)
+	)
 
 /**
  * A cache of passes, each record placed by `placed`: whether a key holds a pass (its record there, its text the key's),

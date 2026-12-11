@@ -13,6 +13,7 @@ import {
 	type Path,
 	Result,
 	Schema,
+	type Scope,
 	Stream,
 	String as Str
 } from "effect"
@@ -37,6 +38,7 @@ import {
 	type VerdictKey,
 	verdictCacheAt
 } from "#runner/cache.ts"
+import { claimed, released } from "#runner/claims.ts"
 import {
 	type Closure,
 	closuresOf,
@@ -1392,10 +1394,44 @@ export type RunKeying =
 	| Readonly<{
 			kind: "keyed"
 			cached: ReadonlyArray<Cached>
-			due: ReadonlyArray<Due>
+			due: ReadonlyArray<Pending>
 			record: Recording
+			sharing: Sharing
 	  }>
 	| Readonly<{ kind: "unkeyed"; why: string }>
+
+/**
+ * A property a keyed run is due to run: as the run runs it (runner/run.ts Due: its identity, seed and conduct), the name
+ * of its claim (runner/claims.ts: `<repository key>/<SHA-256 of its verdict key's record>`), and its weighing, by which
+ * its key is weighed again.
+ */
+export type Pending = Readonly<{ due: Due; claim: string; weighed: Weighed }>
+
+/**
+ * How a keyed run shares its due properties' verdicts with the machine's concurrent runs (runner/claims.ts): `claimed`
+ * claims each pending property's key it can for the enclosing scope, giving those it claimed (`mine`, to run) and those
+ * another run holds (`theirs`), a property known to observe past its key (its conduct, run.ts Conduct) its own without
+ * a claim, since no run keeps its verdict for another to answer from; `released` waits until no run holds a property's claim; `reweighed` weighs properties
+ * again, through a fresh trace lookup, each answered (`cached`) where a pass now stands for it (standsAt), else due
+ * again.
+ */
+type Sharing = Readonly<{
+	claimed: (
+		pending: ReadonlyArray<Pending>
+	) => Effect.Effect<
+		Readonly<{ mine: ReadonlyArray<Pending>; theirs: ReadonlyArray<Pending> }>,
+		never,
+		Scope.Scope
+	>
+	released: (pending: Pending) => Effect.Effect<void>
+	reweighed: (
+		pending: ReadonlyArray<Pending>
+	) => Effect.Effect<
+		Readonly<{ cached: ReadonlyArray<Cached>; due: ReadonlyArray<Pending> }>,
+		VerdictCacheUnusable,
+		FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+	>
+}>
 
 /**
  * The run keying of the properties `selected` names in the package at `root` (RunKeying), its seeds `seeding`'s: each
@@ -1436,13 +1472,56 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 		const unanswered = Arr.filterMap(answered, ({ one, passed }) =>
 			passed ? Result.failVoid : Result.succeed(one)
 		)
+		const repositoryKey = Arr.lastNonEmpty(Str.split("/")(weighed.home))
 		const due = yield* Effect.forEach(unanswered, (one) =>
-			Effect.map(notes.conductOf(one.found.id), (conduct): Due => ({
-				id: one.found.id,
-				seed: one.seed,
-				conduct
-			}))
+			Effect.gen(function* () {
+				const conduct = yield* notes.conductOf(one.found.id)
+				const placed = yield* verdictFileOf(weighed.verdicts, one.key)
+				const hash = Str.replace(".json", "")(Arr.lastNonEmpty(Str.split("/")(placed.file)))
+				return {
+					due: { id: one.found.id, seed: one.seed, conduct },
+					claim: `${repositoryKey}/${hash}`,
+					weighed: one
+				} satisfies Pending
+			})
 		)
+		const sharing: Sharing = {
+			claimed: (pending) =>
+				Effect.map(
+					Effect.forEach(pending, (one) =>
+						Effect.map(
+							one.due.conduct === "observing" ? Effect.succeed(true) : claimed(one.claim),
+							(mine) => ({ one, mine })
+						)
+					),
+					(claims) => ({
+						mine: Arr.filterMap(claims, ({ one, mine }) =>
+							mine ? Result.succeed(one) : Result.failVoid
+						),
+						theirs: Arr.filterMap(claims, ({ one, mine }) =>
+							mine ? Result.failVoid : Result.succeed(one)
+						)
+					})
+				),
+			released: (one) => released(one.claim),
+			reweighed: (pending) =>
+				Effect.gen(function* () {
+					const fresh = traceLookupOf(weighed.repository, weighed.verdicts)
+					const again = yield* Effect.forEach(pending, (one) =>
+						Effect.map(standsAt(weighed, fresh, one.weighed), (stands) => ({ one, stands }))
+					)
+					return {
+						cached: Arr.filterMap(again, ({ one, stands }) =>
+							stands
+								? Result.succeed({ id: one.weighed.found.id, key: one.weighed.key })
+								: Result.failVoid
+						),
+						due: Arr.filterMap(again, ({ one, stands }) =>
+							stands ? Result.failVoid : Result.succeed(one)
+						)
+					}
+				}).pipe(Effect.provideService(Digest.Digest, digest))
+		}
 		const record = Arr.isReadonlyArrayNonEmpty(unanswered)
 			? Effect.gen(function* () {
 					yield* verdictsWritable(weighed.verdicts)
@@ -1460,7 +1539,8 @@ export const runKeyingAt = (root: string, selected: ReadonlyArray<string>, seedi
 				passed ? Result.succeed({ id: one.found.id, key: one.key }) : Result.failVoid
 			),
 			due,
-			record: yield* record
+			record: yield* record,
+			sharing
 		} satisfies RunKeying
 	}).pipe(withNodeDigest)
 
