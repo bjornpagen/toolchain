@@ -37,7 +37,8 @@ import {
  * a fixture file at run time, of one whose child process reads it, of one that resolves a path (realpath, whose own
  * walk of the path is no act of the property's) and of one that reads a symbolic link's text; another checkout of the
  * repository running it second, its property resolving the checkout's own root; nothing, of a property that reads a
- * file's status, which no key holds; nothing, or the file, of a property that clones a database template whose
+ * file's status, which no key holds; nothing, of a property that reads the kernel's identity (/proc/version), keyed by
+ * its bytes, and of one that reads the machine's live state beside it (/proc/sys/kernel/hostname), which no key holds; nothing, or the file, of a property that clones a database template whose
  * build reads a file, the property reading nothing itself; and nothing, of one that does so and starts a Node child
  * that reads its member's socket directory, a path the member holds (its substrate's state), which no key holds and
  * which changes whenever the member starts; nothing, of a property that fails, whose failure keeps no pass; and a
@@ -64,6 +65,8 @@ const CHANGES = [
 	"a link it reads at run time",
 	"another checkout of it, its root resolved at run time",
 	"nothing, a file's status read at run time",
+	"nothing, the kernel's identity read at run time",
+	"nothing, the machine's live state read at run time",
 	"nothing, a file its template's build reads",
 	"a file its template's build reads",
 	"nothing, its child reads its member's socket directory",
@@ -107,6 +110,15 @@ const RESOLVES_ROOT = resolving("..")
 
 /** A check that reads a symbolic link's text at run time, the link pointing at a file in both runs. */
 const READS_LINK = `() => (a) => (readlinkSync(new URL("./pointer", import.meta.url)).length + a >= 0 ? Effect.void : Effect.die("never"))`
+
+/** A check that reads the kernel's identity at run time, as is-wsl does as it loads, which its trace keys by its bytes. */
+const KERNEL = `() => (a) => (readFileSync("/proc/version", "utf8").length + a >= 0 ? Effect.void : Effect.die("never"))`
+
+/**
+ * A check that reads the machine's live state at run time, the kernel's host name, beside its identity, which no key
+ * holds (a host name may be set at any time), though it reads alike across the case's runs.
+ */
+const LIVE = `() => (a) => (readFileSync("/proc/sys/kernel/hostname", "utf8").length + a >= 0 ? Effect.void : Effect.die("never"))`
 
 /** A check that reads a file's status at run time, which no key holds (its times, its inode). */
 const STATUS = `() => (a) => (statSync(new URL("./data.txt", import.meta.url)).size + a >= 0 ? Effect.void : Effect.die("never"))`
@@ -261,6 +273,8 @@ const MAKINGS: Readonly<Record<Change, Making>> = {
 		checkout: "another"
 	},
 	"nothing, a file's status read at run time": making(STATUS, [], FIRST),
+	"nothing, the kernel's identity read at run time": making(KERNEL, [], FIRST),
+	"nothing, the machine's live state read at run time": making(LIVE, [], FIRST),
 	"nothing, a file its template's build reads": databaseMaking([], "none"),
 	"a file its template's build reads": databaseMaking(
 		[{ kind: "file", path: "test/schema.sql", text: "CREATE TABLE other ()\n" }],
@@ -617,7 +631,8 @@ export const reusedOf = (directory: string, library: string, change: Change) =>
  * Whether the second run answers its one property from the cache, by the specification: exactly when nothing its key
  * or its trace holds changed (nothing, or a variable no worker is given, a file it, its child or its template's build
  * reads, a path it resolves or a link it reads unchanged, another checkout of the repository, a child's read of what its
- * member holds, which no key holds), the property observes nothing past both (a file's status), and it passed: a
+ * member holds, which no key holds, the kernel's identity, keyed by its bytes), the property observes nothing past both
+ * (a file's status, the machine's live state), and it passed: a
  * failure keeps no pass.
  */
 const ANSWERED: Readonly<Record<Change, boolean>> = {
@@ -639,6 +654,8 @@ const ANSWERED: Readonly<Record<Change, boolean>> = {
 	"a link it reads at run time": false,
 	"another checkout of it, its root resolved at run time": true,
 	"nothing, a file's status read at run time": false,
+	"nothing, the kernel's identity read at run time": true,
+	"nothing, the machine's live state read at run time": false,
 	"nothing, a file its template's build reads": true,
 	"a file its template's build reads": false,
 	"nothing, its child reads its member's socket directory": true,

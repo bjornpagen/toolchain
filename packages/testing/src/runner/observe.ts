@@ -60,7 +60,7 @@ import type { ContentKind } from "#traces.ts"
  *   answering and outcomeOf), drained with the unit it answers (guardDrain), and a pass keeps their digests beside its
  *   key (runner/traces.ts): it answers while they read alike;
  * - an observation past every key: a path's status or watch (a time, an inode), the machine's live state read as a
- *   file (/proc, /sys, /dev), a child the guard cannot watch (a shell, exec, fork, one not Node where strace is missing),
+ *   file (/proc, /sys, /dev, but the kernel's identity, intercept.ts KERNEL_IDENTITY), a child the guard cannot watch (a shell, exec, fork, one not Node where strace is missing),
  *   what a Node child's recorder cannot see into, a connection, a thread. A property that made one is never answered
  *   from the cache (runner/cli.ts `run`).
  *

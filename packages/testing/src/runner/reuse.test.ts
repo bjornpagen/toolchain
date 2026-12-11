@@ -9,7 +9,8 @@
  * read changed while it ran keeps nothing under its key, so a third run, the file read as the first run read it, answers from the first's
  * pass; another checkout of the repository answers from the first's verdicts, its property resolving its own root; one
  * that reads a file's status,
- * which no key holds, runs every time (runner/observe.ts), as one that fails does, its failure keeping no pass; and one
+ * which no key holds, runs every time, as one that reads the machine's live state (/proc/sys/kernel/hostname, beside the identity) does, while one that
+ * reads the kernel's identity (/proc/version, as is-wsl does as it loads) is answered cached, keyed by its bytes (runner/observe.ts), as one that fails does, its failure keeping no pass; and one
  * that clones a database template on a cluster of the consumer's own, whose build reads a file, is answered cached
  * while the file stands and runs again once it changed, its connections to its own member keyed by the PostgreSQL
  * serving it, and its family's state kept in the case's own states home, none of it in the account's; and one that does
@@ -28,7 +29,7 @@ import { Scratch } from "#resources/scratch.ts"
 import { changes, expectedOf, reusedOf } from "#runner/reuse.fixtures.ts"
 
 export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
-	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not, linked to as it ran, or touched while its second run ran and restored before a third; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that clones a template of its own cluster whose build reads a file, the file changed or not; one that does so and whose child reads its member's socket directory; and one that fails",
+	box: "a consumer's property run twice, nothing changed between, or a module it imports, a toolchain file no module imports, a variable its workers are given, one they are not, or TEST_SEED; a property that reads a fixture, or whose child reads it, the fixture changed or not, linked to as it ran, or touched while its second run ran and restored before a third; one that resolves a link or reads it, the link changed or not; another checkout's run of one that resolves its root; one that reads a file's status; one that reads the kernel's identity, and one the machine's live state; one that clones a template of its own cluster whose build reads a file, the file changed or not; one that does so and whose child reads its member's socket directory; and one that fails",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -46,6 +47,18 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/intercept.ts",
+			original: "\tif (KERNEL_IDENTITY.has(path)) {\n\t\treturn false\n\t}\n",
+			replacement: "",
+			why: "The kernel's identity is the machine's live state, so every property of a worker that loaded is-wsl (playwright-core bundles it, and it reads /proc/version as it loads) is never cached: metis's mastery-qti and form-kit, 131 properties run at every gate; the property that reads /proc/version is not answered, and the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/intercept.ts",
+			original: 'const LIVE: ReadonlySet<string> = new Set(["/proc", "/sys", "/dev"])\n',
+			replacement: 'const LIVE: ReadonlySet<string> = new Set(["/sys", "/dev"])\n',
+			why: "/proc is a program's input like any file's bytes, so a property that reads the kernel's host name, which may be set at any time, is answered from the cache; the property fails."
+		},
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original: "\tstands: standsAt(weighing, lookup, one)\n",

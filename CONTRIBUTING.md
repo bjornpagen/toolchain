@@ -174,7 +174,8 @@ its digest and each worker's reads in order, and a pass's trace names it and how
 goes, so a run's traces cost its distinct reads, and a lookup weighs each read once however many traces hold it. Paths
 under the repository are kept from its root, so every checkout of it answers from another's verdicts. What no digest
 states is an observation past every key, and its property is never cached: a path's status or watch (a time, an
-inode), /proc, /sys or /dev read as a file, a child the guard cannot watch (a shell, exec, fork, one that outlives its
+inode), /proc, /sys or /dev read as a file (but the kernel's identity, /proc/version, /proc/sys/kernel/osrelease and
+/proc/sys/kernel/ostype, keyed by their bytes), a child the guard cannot watch (a shell, exec, fork, one that outlives its
 unit, one not Node where strace is missing), what a Node child's recorder cannot see into (a native addon, a glob, a
 recursive listing, a directory copied whole, a module loaded before it), a connection to anything but the run's own
 members, a thread. A path one of the run's own members holds (its socket directory, its password file, its CA, as its

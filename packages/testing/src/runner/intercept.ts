@@ -392,10 +392,28 @@ export const FS_ACTS: ReadonlyArray<readonly [name: string, act: Act]> = [
 const LIVE: ReadonlySet<string> = new Set(["/proc", "/sys", "/dev"])
 
 /**
+ * The files under LIVE that state the running kernel's identity, its version banner, release and type, which the
+ * kernel fixes at boot and never moves until it stops: a program's input like any file's bytes, keyed by what they hold
+ * (traces.ts standingOf digests a file's bytes), so a pass answers while the kernel is the same. A closed roster, each
+ * path whole, never a pattern: every other path under LIVE stays live. A runtime's look at its platform reads them as
+ * it loads (is-wsl, which playwright-core bundles, reads /proc/version), so with them live every property of a worker
+ * that loaded it was unclean (metis's mastery-qti and form-kit, 131 properties never cached).
+ */
+const KERNEL_IDENTITY: ReadonlySet<string> = new Set([
+	"/proc/version",
+	"/proc/sys/kernel/osrelease",
+	"/proc/sys/kernel/ostype"
+])
+
+/**
  * Whether an absolute path lies in the machine's live state (LIVE): it or a directory above it is one of them, told by
- * its first component alone, in one compare a root, where a walk up its directories cost a dirname a level.
+ * its first component alone, in one compare a root, where a walk up its directories cost a dirname a level; none of the
+ * kernel's identity (KERNEL_IDENTITY).
  */
 export const isLive = (path: string): boolean => {
+	if (KERNEL_IDENTITY.has(path)) {
+		return false
+	}
 	for (const root of LIVE) {
 		if (path === root || beginsWith(path, `${root}/`)) {
 			return true
