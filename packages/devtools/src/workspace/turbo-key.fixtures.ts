@@ -1,4 +1,4 @@
-import { boolean, finite, type Gen, subset } from "@bjornpagen/testing/gen"
+import { boolean, finite, type FiniteSpace, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Option } from "effect"
 import type { Submodule } from "#shared/git.ts"
 import { SUBMODULE_KEY } from "#shared/submodule-key.ts"
@@ -30,7 +30,7 @@ export const keyedRepositories = finite((source): Keyed => ({
 			})
 		: Option.none(),
 	submodule: source.draw(boolean)
-})) satisfies Gen<Keyed>
+})) satisfies FiniteSpace<Keyed>
 
 /** The submodules the index of a repository records, as git.ts submodulesUnder reads them: the toolchain, or none. */
 export const submodulesOf = (keyed: Keyed): ReadonlyArray<Submodule> =>

@@ -1,4 +1,4 @@
-import { boolean, element, finite, subset } from "@bjornpagen/testing/gen"
+import { boolean, element, finite, type Gen, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, FileSystem, Order, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
@@ -35,7 +35,7 @@ type Repository = Readonly<{
 	named: ReadonlyArray<string>
 }>
 
-export const repositories = finite((source): Repository => ({
+export const repositories: Gen<Repository> = (source) => ({
 	submodules: source.draw(subset(SUBMODULES, { min: 0, max: 2 })),
 	held: source.draw(
 		subset(
@@ -54,7 +54,7 @@ export const repositories = finite((source): Repository => ({
 			? [source.draw(element(["packages/qti-pie/", "vendor/toolchain/packages/"]))]
 			: [])
 	]
-}))
+})
 
 /** What a repository's named paths are, as the property names its situations. */
 type Feature =
@@ -185,11 +185,11 @@ type Workspace = Readonly<{
 	packages: ReadonlyArray<string>
 }>
 
-export const workspaces = finite((source): Workspace => ({
+export const workspaces: Gen<Workspace> = (source) => ({
 	submodules: source.draw(subset(WORKSPACE_SUBMODULES, { min: 0, max: 2 })),
 	snapshots: source.draw(subset(WORKSPACE_SNAPSHOTS, { min: 0, max: 2 })),
 	packages: source.draw(subset(WORKSPACE_PACKAGES, { min: 1, max: WORKSPACE_PACKAGES.length }))
-}))
+})
 
 /** What a workspace's packages are, as the own-packages property names its situations. */
 type PackageFeature =

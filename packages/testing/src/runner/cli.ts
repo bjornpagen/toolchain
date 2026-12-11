@@ -335,9 +335,29 @@ const keep = (args: ReadonlyArray<string>) =>
 	})
 
 /**
+ * The keying a load command takes (loads.ts LoadKeying), made by `made` of the verdict cache's module (affected.ts), or,
+ * where that module does not load, unkeyed by the command's own keys (`by`), saying why.
+ */
+const keyingWith = <R>(
+	by: "closure" | "text",
+	made: (module: Effect.Success<typeof affectedModule>) => Effect.Effect<LoadKeying, never, R>
+) =>
+	affectedModule.pipe(
+		Effect.result,
+		Effect.flatMap(
+			Result.match({
+				onSuccess: made,
+				onFailure: (unloaded) =>
+					Effect.succeed({ kind: "unkeyed", by, why: unloaded.message } satisfies LoadKeying)
+			})
+		)
+	)
+
+/**
  * `load`: every test module the runner config includes loaded apart, but those whose closure loaded before
  * (loads.ts loadCommand), keyed by the repository's load cache (affected.ts loadKeyingAt) where the closure hasher
- * loads, and with none recorded, saying why, where it does not; 1 when any module failed to load.
+ * loads, every module it judged kept by its text too, and with none recorded, saying why, where it does not; 1 when any
+ * module failed to load.
  */
 const load = (args: ReadonlyArray<string>) =>
 	Effect.gen(function* () {
@@ -345,16 +365,26 @@ const load = (args: ReadonlyArray<string>) =>
 			return yield* CommandFailed.make({ message: "load takes no argument: toolchain-test load" })
 		}
 		return yield* loadCommand(root, (config, modules) =>
-			affectedModule.pipe(
-				Effect.result,
-				Effect.flatMap(
-					Result.match({
-						onSuccess: (module) => module.loadKeyingAt(root, config, modules),
-						onFailure: (unloaded) =>
-							Effect.succeed({ kind: "unkeyed", why: unloaded.message } satisfies LoadKeying)
-					})
-				)
-			)
+			keyingWith("closure", (module) => module.loadKeyingAt(root, config, modules))
+		)
+	})
+
+/**
+ * `load-edited`, the check a package's typecheck runs after its programs pass (devtools' toolchain-typecheck): every
+ * test module the runner config includes whose own text, with the config's and the runner's least, has not loaded
+ * before, loaded (loads.ts loadCommand, keyed by affected.ts textKeyingAt), so a module that samples a space an
+ * exhaustion states (load.ts exhaustibleRefusals), or that throws as it loads, fails where it was written, and an edit
+ * that leaves every test module's text as it was loads none; 1 when any module failed to load.
+ */
+const loadEdited = (args: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		if (Arr.isReadonlyArrayNonEmpty(args)) {
+			return yield* CommandFailed.make({
+				message: "load-edited takes no argument: toolchain-test load-edited"
+			})
+		}
+		return yield* loadCommand(root, (_config, modules) =>
+			keyingWith("text", (module) => module.textKeyingAt(root, modules))
 		)
 	})
 
@@ -387,6 +417,7 @@ const commands: Readonly<Record<string, Command>> = {
 		),
 	fuzz: (args) => failing(fuzz(root, args)),
 	load: (args) => failing(load(args)),
+	"load-edited": (args) => failing(loadEdited(args)),
 	keep: (args) => failing(keep(args))
 }
 

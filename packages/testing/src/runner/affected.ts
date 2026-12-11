@@ -20,7 +20,7 @@ import { Digest } from "effect/crypto"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { killApplied } from "#mutants.ts"
 import type { Judged } from "#mutate/kills.ts"
-import { type Kill, type Property, PropertyId, withKills } from "#property.ts"
+import { type Kill, leastOf, type Property, PropertyId, withKills } from "#property.ts"
 import { toolchainTestCache } from "#runner/cache-home.ts"
 import {
 	type Edit,
@@ -30,6 +30,8 @@ import {
 	repositoryKeyOf,
 	verdictFileOf,
 	SeedPolicy,
+	type TextLoadKey,
+	textLoadCacheAt,
 	type VerdictCache,
 	VerdictCacheUnusable,
 	type VerdictKey,
@@ -38,6 +40,7 @@ import {
 import {
 	type Closure,
 	closuresOf,
+	contentHashOf,
 	jointClosureOf,
 	ModuleSyntax,
 	moduleSyntax,
@@ -49,6 +52,8 @@ import {
 import type { RunnerConfig } from "#runner/config.ts"
 import { counted } from "#runner/counted.ts"
 import { type KeyGrounds, keyGroundsOf, postgresSeen } from "#runner/grounds.ts"
+import { CONFIG_FILE } from "#runner/include.ts"
+import { runnerLimits } from "#runner/limits.ts"
 import { type Discovered, runnersAt } from "#runner/load.ts"
 import type { LoadKeying } from "#runner/loads.ts"
 import { observationText, type ReadBy } from "#runner/observe.ts"
@@ -514,19 +519,25 @@ export const closuresWeighedOf = Effect.fn("closuresWeighedOf")(function* (input
 	} satisfies Closures
 })
 
+/** The directory of `repository`'s caches, `<toolchain-test cache>/<repository key>`, placed by its identity's key. */
+const homeOf = (repository: string) =>
+	Effect.gen(function* () {
+		const identity = yield* identityOf(repository)
+		const cacheHome = yield* toolchainTestCache
+		const repositoryKey = yield* repositoryKeyOf(identity)
+		return `${cacheHome}/${repositoryKey}`
+	})
+
 /**
  * The repository at `repository` as a command weighs it (Weighing): its identity read, its cache's directory placed by
  * its key, and the runner's roots of its keys found, once, under the command's Digest, which its grounds keep.
  */
 const weighingOf = (repository: string) =>
 	Effect.gen(function* () {
-		const identity = yield* identityOf(repository)
-		const cacheHome = yield* toolchainTestCache
+		const home = yield* homeOf(repository)
 		const digest = yield* Digest.Digest
 		const tree = yield* workingTree(repository)
 		const runner = yield* runnerRootsOf(repository)
-		const repositoryKey = yield* repositoryKeyOf(identity)
-		const home = `${cacheHome}/${repositoryKey}`
 		const cache = yield* verdictCacheAt(`${home}/verdicts`)
 		const grounds = yield* keyGroundsOf.pipe(
 			Effect.provideService(Digest.Digest, digest),
@@ -813,10 +824,36 @@ const standsAt = (weighing: Weighing, lookup: TraceLookup, one: Weighed) =>
 	)
 
 /**
- * How `toolchain-test load` keys the test modules `modules` of the package at `root` (runner/loads.ts): each module's
- * load key, its joint closure (modulesWeighedOf), in the repository's load cache (`<repository key>/loads`); or, where
- * no key can be made (no git repository, a closure that will not hash: a lockfile missing, a package undeclared), why,
- * every module then loaded and none recorded.
+ * Each of `modules` of the package at `packageRoot` with its key by text (cache.ts TextLoadKey): its path from the root
+ * of `repository`, so two packages' modules at one path keep apart; its own text's hash; the hash of the package's
+ * runner config's text; and the runner's least (property.ts leastOf of its floor). It reads each module's text and
+ * nothing it imports, a read and a hash a module whatever its closure.
+ */
+const textKeysOf = (repository: string, packageRoot: string, modules: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const config = yield* Effect.flatMap(
+			fs.readFile(`${packageRoot}/${CONFIG_FILE}`),
+			contentHashOf
+		)
+		const least = leastOf(runnerLimits.floor)
+		return yield* Effect.forEach(modules, (module) =>
+			Effect.gen(function* () {
+				const path = yield* underRepository(repository, `${packageRoot}/${module}`)
+				const text = yield* Effect.flatMap(fs.readFile(`${packageRoot}/${module}`), contentHashOf)
+				return { module, text: { module: path, text, config, least } satisfies TextLoadKey }
+			})
+		)
+	})
+
+/**
+ * How `toolchain-test load` keys the test modules `modules` of the package at `root` (runner/loads.ts LoadKeying, by
+ * closure): each module's load key, its joint closure (modulesWeighedOf), in the repository's load cache
+ * (`<repository key>/loads`), whether that closure holds no import cycle, and its key by text (textKeysOf, read before
+ * the closures, so a module edited while they are hashed keeps its pass by text only under the text it had then, which
+ * a load by text no longer meets) in the repository's cache of loads by text (`<repository key>/loads-by-text`); or,
+ * where no key can be made (no git repository, a closure that will not hash: a lockfile missing, a package undeclared),
+ * why, every module then loaded and none recorded.
  */
 export const loadKeyingAt = (
 	root: string,
@@ -830,22 +867,62 @@ export const loadKeyingAt = (
 	Effect.gen(function* () {
 		const grounds = yield* groundsOf(root)
 		const repository = yield* repositoryIn(root, grounds)
+		const texts = yield* textKeysOf(repository, grounds.packageRoot, modules)
 		const weighing = yield* weighingOf(repository)
 		const weighed = yield* modulesWeighedOf(weighing, grounds.packageRoot, config, modules, [])
-		const keys = yield* Effect.forEach(modules, (module) =>
+		const keys = yield* Effect.forEach(texts, ({ module, text }) =>
 			Effect.map(weighed.jointOf(module), (closure) => ({
 				module,
 				key: { module, closure: closure.hash },
-				cycles: closure.cycles
+				text,
+				acyclic: Arr.isReadonlyArrayEmpty(closure.cycles)
 			}))
 		)
 		const cache = yield* loadCacheAt(`${weighing.home}/loads`)
-		return { kind: "keyed", cache, keys } satisfies LoadKeying
+		const textCache = yield* textLoadCacheAt(`${weighing.home}/loads-by-text`)
+		return { kind: "closure", cache, texts: textCache, keys } satisfies LoadKeying
 	}).pipe(
 		withNodeDigest,
 		Effect.catch((unkeyed) =>
 			Effect.succeed({
 				kind: "unkeyed",
+				by: "closure",
+				why: Inspectable.toStringUnknown(unkeyed, 0)
+			} satisfies LoadKeying)
+		)
+	)
+
+/**
+ * How `toolchain-test load-edited` keys the test modules `modules` of the package at `root` (runner/loads.ts
+ * LoadKeying, by text): each module's key by text (textKeysOf) in the repository's cache of loads by text
+ * (`<repository key>/loads-by-text`); or, where the package lies in no git repository or a module cannot be read, why,
+ * every module then loaded and none recorded. It reads no module's imports, so it costs a read and a hash a module.
+ */
+export const textKeyingAt = (
+	root: string,
+	modules: ReadonlyArray<string>
+): Effect.Effect<
+	LoadKeying,
+	never,
+	FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
+	Effect.gen(function* () {
+		const grounds = yield* groundsOf(root)
+		const repository = yield* repositoryIn(root, grounds)
+		const texts = yield* textKeysOf(repository, grounds.packageRoot, modules)
+		const home = yield* homeOf(repository)
+		const cache = yield* textLoadCacheAt(`${home}/loads-by-text`)
+		return {
+			kind: "text",
+			cache,
+			keys: Arr.map(texts, ({ module, text }) => ({ module, key: text }))
+		} satisfies LoadKeying
+	}).pipe(
+		withNodeDigest,
+		Effect.catch((unkeyed) =>
+			Effect.succeed({
+				kind: "unkeyed",
+				by: "text",
 				why: Inspectable.toStringUnknown(unkeyed, 0)
 			} satisfies LoadKeying)
 		)

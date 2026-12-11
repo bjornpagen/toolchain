@@ -170,8 +170,9 @@ export const severalProjectsAreEachChecked = property.exhaust(projectOrders, {
 	kills: [
 		{
 			file: "packages/devtools/src/tool-typecheck.ts",
-			original: "\t\t\tArr.findFirst(runs, (run) => run.output.status !== 0),\n",
-			replacement: "\t\t\tArr.last(runs),\n",
+			original: "\t\tconst failed = Arr.findFirst(runs, (run) => run.output.status !== 0)\n",
+			replacement:
+				"\t\tconst failed = Option.filter(Arr.last(runs), (run) => run.output.status !== 0)\n",
 			why: "The run answers the last project's status alone, as a backgrounded check joined by hand did: with the failing project first and the passing one last, the run passes; the property fails that case."
 		},
 		{

@@ -109,7 +109,7 @@ class VerdictCorrupt extends Schema.TaggedError<
 >()("VerdictCorrupt", { path: Schema.String }) {}
 
 /** A cache of passes keyed by `K`, one repository's. */
-type PassCache<K> = Readonly<{
+export type PassCache<K> = Readonly<{
 	/** Whether the key holds a pass. */
 	passed: (key: K) => Effect.Effect<boolean, VerdictCacheUnusable | VerdictCorrupt>
 	/** Stores a pass under the key, or removes the pass a failure's key held. */
@@ -255,6 +255,46 @@ export const loadCacheAt = (
 ): Effect.Effect<LoadCache, never, FileSystem.FileSystem | Digest.Digest> =>
 	passCacheAt((key: LoadKey) =>
 		encodeLoadRecord(key).pipe(
+			Effect.orDie,
+			Effect.flatMap((record) => placedOf(directory, key.module, record))
+		)
+	)
+
+/**
+ * What a load of a module by its text answers for (`toolchain-test load-edited`, runner/loads.ts): a test module, by its
+ * path from the package root; the hash of its own text; the hash of the package's runner config's text; and the fewest
+ * cases a full sampled run runs (property.ts leastOf over the runner's floor), the bound its load's refusal of a sampled
+ * space an exhaustion states (load.ts exhaustibleRefusals) reads. It is no closure: a module whose text stands while a
+ * module it imports changes keeps its pass, which `toolchain-test load`, keyed by the closure (LoadKey), judges again.
+ */
+export type TextLoadKey = Readonly<{
+	module: string
+	text: ContentHash
+	config: ContentHash
+	least: number
+}>
+
+/** The cache of one repository's loads by text. */
+export type TextLoadCache = PassCache<TextLoadKey>
+
+/** A load-by-text key as its record stores it. */
+const TextLoadRecord = Schema.fromJsonString(
+	Schema.Struct({
+		module: Schema.String,
+		text: Schema.String,
+		config: Schema.String,
+		least: Schema.Finite
+	})
+)
+
+const encodeTextLoadRecord = Schema.encodeEffect(TextLoadRecord)
+
+/** The cache of loads by text whose records are under `directory`, as the load cache keeps its passes. */
+export const textLoadCacheAt = (
+	directory: string
+): Effect.Effect<TextLoadCache, never, FileSystem.FileSystem | Digest.Digest> =>
+	passCacheAt((key: TextLoadKey) =>
+		encodeTextLoadRecord(key).pipe(
 			Effect.orDie,
 			Effect.flatMap((record) => placedOf(directory, key.module, record))
 		)

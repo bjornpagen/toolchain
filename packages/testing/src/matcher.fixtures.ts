@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { Array as Arr, Option, Order, Record as Rec } from "effect"
-import { array, element, finite } from "#gen.ts"
+import { array, element, finite, type Space } from "#gen.ts"
 import { atLeast, atMost, eq, type Matcher } from "#matcher.ts"
 
 /**
@@ -100,10 +100,10 @@ export const greedyPairsAll = (xs: ReadonlyArray<number>, specs: ReadonlyArray<S
 export const distinct = (xs: ReadonlyArray<number>): boolean =>
 	Arr.every(xs, (x, i) => !Arr.some(Arr.drop(xs, i + 1), (y) => isDeepStrictEqual(x, y)))
 
-export const spec = finite((source): Spec => ({
+export const spec: Space<Spec> = (source) => ({
 	kind: source.draw(element(KINDS)),
 	k: source.draw(element(VALUES))
-}))
+})
 
 export const values = array(element(VALUES), { min: 0, max: 3 })
 
@@ -149,16 +149,15 @@ type Shape =
 
 const CONTAINER_KINDS = ["list", "object", "map", "set"] as const
 
-const leaf = finite((source): Shape => ({ kind: "leaf", value: source.draw(element(LEAVES)) }))
+const leaf: Space<Shape> = (source) => ({ kind: "leaf", value: source.draw(element(LEAVES)) })
 
-const inner = finite((source): Shape =>
+const inner: Space<Shape> = (source) =>
 	source.draw(element(["leaf", "container"] as const)) === "leaf"
 		? source.draw(leaf)
 		: {
 				kind: source.draw(element(CONTAINER_KINDS)),
 				members: source.draw(array(leaf, { min: 0, max: 2 }))
 			}
-)
 
 /** Every container of up to 2 members, each a leaf or a container of up to 2 leaves. */
 export const shapes = finite((source): Shape => ({

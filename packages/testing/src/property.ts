@@ -485,6 +485,13 @@ const aimPlacesOf = <S, F extends string>(
  */
 export type Exhaustible = Readonly<{ cases: number; least: number }>
 
+/**
+ * The fewest cases a full sampled run of a property runs when its floor stream runs `floor` cases: its floor, and the
+ * rotating stream's opening round, casesToTarget(0, 0), which no rotating stream runs fewer cases than. A sampled space
+ * of no more cases is one an exhaustion states (Exhaustible).
+ */
+export const leastOf = (floor: number): number => floor + casesToTarget(0, 0)
+
 /** A property no exhaustion states: an exhaustion itself, or one whose cases are more than a space's draws. */
 const noExhaustion = (): Option.Option<Exhaustible> => Option.none()
 
@@ -497,7 +504,7 @@ const noExhaustion = (): Option.Option<Exhaustible> => Option.none()
 const exhaustibleOf =
 	<S, F extends string>(space: Space<S> | Aimed<S, F> | Steered<S, F>, budget: CitedBudget) =>
 	(): Option.Option<Exhaustible> => {
-		const least = (budget.floor ?? runnerLimits.floor) + casesToTarget(0, 0)
+		const least = leastOf(budget.floor ?? runnerLimits.floor)
 		const parts: ReadonlyArray<Gen<S>> =
 			typeof space === "function"
 				? [space]
@@ -772,7 +779,7 @@ export const property = {
 		const searched = searchedOf(spec.situations, spec.kept, senseOf(spec.guide))
 		const drawing: Drawing<S, F> = {
 			situations: spec.situations,
-			spaceUnder: () => space,
+			spaceUnder: () => space.space,
 			print: printOf(spec.show)
 		}
 		return new Property({
@@ -840,7 +847,7 @@ export const property = {
 		const checkAll: BatchCheck<S, F, N, E> = spec.checkAll
 		const drawing: Drawing<S, F> = {
 			situations: spec.situations,
-			spaceUnder: () => space,
+			spaceUnder: () => space.space,
 			print: printOf(spec.show)
 		}
 		return new Property({

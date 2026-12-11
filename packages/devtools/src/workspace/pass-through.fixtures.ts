@@ -1,4 +1,4 @@
-import { boolean, finite, type Gen, subset } from "@bjornpagen/testing/gen"
+import { boolean, finite, type FiniteSpace, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Option } from "effect"
 import { COMPILE_CACHE, PASS_THROUGH, PNPM_VERIFIED } from "#workspace/pass-through.ts"
 
@@ -30,7 +30,7 @@ export const turbos = finite((source): Turbo =>
 					: Option.none()
 			})
 		: Option.none()
-) satisfies Gen<Turbo>
+) satisfies FiniteSpace<Turbo>
 
 /** The text of a turbo.json, its pass-through key on its third line where it has one. */
 export const textOf = (turbo: Turbo): Option.Option<string> =>

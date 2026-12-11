@@ -12,7 +12,7 @@ import {
 	String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import type { LoadCache, LoadKey } from "#runner/cache.ts"
+import type { LoadCache, LoadKey, PassCache, TextLoadCache, TextLoadKey } from "#runner/cache.ts"
 import { childCompileCacheOf, sharedStore } from "#runner/compile-cache.ts"
 import type { RunnerConfig } from "#runner/config.ts"
 import { counted } from "#runner/counted.ts"
@@ -46,19 +46,32 @@ import { loadWorkers, nodePoolFlag } from "#workers.ts"
  */
 
 /**
- * How a command's modules are keyed: `keyed`, each with its load key, in the repository's load cache; or `unkeyed`,
- * with why no key could be made (no git repository, a closure that will not hash, the closure hasher not loaded), every
- * module then loaded and none recorded.
+ * How a load command keys its modules: by closure (`toolchain-test load`: each module's load key, its joint closure, in
+ * the repository's load cache, a module loading again when anything it can load changed; whether its closure is known
+ * to hold no import cycle, so a shared process may load it; and its key by text, so every module the load judges is
+ * kept, or dropped, by its text too, and a load by text after it loads none it passed); by text (`toolchain-test
+ * load-edited`, the check a package's typecheck runs: each module's key by text in the repository's cache of loads by
+ * text, a module loading again when its own text, the runner config's or the bound its refusals read changed, every
+ * module due loaded in shared processes, since no closure is walked and a load by closure judges every pass again at
+ * the gate); or unkeyed, with why no key could be made (no git repository, a closure that will not hash, the closure
+ * hasher not loaded), every module then loaded as its command loads one, apart by closure and together by text, and none
+ * recorded.
  */
 export type LoadKeying =
 	| Readonly<{
-			kind: "keyed"
+			kind: "closure"
 			cache: LoadCache
+			texts: TextLoadCache
 			keys: ReadonlyArray<
-				Readonly<{ module: string; key: LoadKey; cycles: ReadonlyArray<ReadonlyArray<string>> }>
+				Readonly<{ module: string; key: LoadKey; text: TextLoadKey; acyclic: boolean }>
 			>
 	  }>
-	| Readonly<{ kind: "unkeyed"; why: string }>
+	| Readonly<{
+			kind: "text"
+			cache: TextLoadCache
+			keys: ReadonlyArray<Readonly<{ module: string; key: TextLoadKey }>>
+	  }>
+	| Readonly<{ kind: "unkeyed"; by: "closure" | "text"; why: string }>
 
 /** The module each load's process runs: load-entry.ts, beside this one. */
 const LOAD_ENTRY = `${import.meta.dirname}/load-entry.ts`
@@ -215,14 +228,14 @@ const loadedTogether = (
  * whose closure holds an import cycle alone (loadedAlone), since which module of a cycle runs first decides what the
  * others read in their temporal dead zone, so one may load after another and never alone; every other module in a
  * share of them in their order (loadedTogether). A module whose closure is unknown (an unkeyed load) is one that may hold
- * a cycle.
+ * a cycle; a load by text loads every module together (LoadKeying).
  */
 const loadedEach = (root: string, modules: ReadonlyArray<Due>, start: Start) => {
-	const acyclic = Arr.filter(modules, (due) => due.acyclic)
-	const cyclic = Arr.filter(modules, (due) => !due.acyclic)
+	const together = Arr.filter(modules, (due) => due.together)
+	const cyclic = Arr.filter(modules, (due) => !due.together)
 	const shares = Arr.chunksOf(
-		Arr.map(acyclic, (due) => due.module),
-		Math.max(1, Math.ceil(acyclic.length / loadWorkers))
+		Arr.map(together, (due) => due.module),
+		Math.max(1, Math.ceil(together.length / loadWorkers))
 	)
 	return Effect.map(
 		Effect.forEach(
@@ -237,17 +250,100 @@ const loadedEach = (root: string, modules: ReadonlyArray<Due>, start: Start) => 
 	)
 }
 
-/** A module a load loads: its path, and whether its closure is known to hold no import cycle. */
-type Due = Readonly<{ module: string; acyclic: boolean }>
+/** A module a load loads: its path, and whether a shared process may load it (LoadKeying). */
+type Due = Readonly<{ module: string; together: boolean }>
 
-/** What a load check found: each module it loaded and how, how many it took as cached, and what it says beside. */
+/**
+ * What a load check found: each module it loaded and how, the modules it took as cached, and what it says beside.
+ */
 type Checked = Readonly<{
 	loaded: ReadonlyArray<Loaded>
-	cached: number
+	cached: ReadonlyArray<string>
 	said: ReadonlyArray<string>
 }>
 
-/** The modules a keying loads: those whose key holds no pass, each loaded, and every pass recorded. */
+/**
+ * The modules of `keys` whose key in `cache` holds no pass, each loaded (together where `together` says so), every
+ * outcome recorded under its key: a load's pass, or a failure, which removes the pass its key held.
+ */
+const judgedIn = <K>(
+	root: string,
+	cache: PassCache<K>,
+	keys: ReadonlyArray<Readonly<{ module: string; key: K }>>,
+	together: (module: string) => boolean,
+	start: Start
+) =>
+	Effect.gen(function* () {
+		const answered = yield* Effect.forEach(keys, (keyed) =>
+			cache.passed(keyed.key).pipe(
+				Effect.map((cached) => ({ keyed, cached, said: [] })),
+				Effect.catchTag("VerdictCorrupt", (corrupt) =>
+					Effect.succeed({
+						keyed,
+						cached: false,
+						said: [`${corrupt.path} is no record of its key; ${keyed.module} loads again`]
+					})
+				)
+			)
+		)
+		const due = Arr.filter(answered, (one) => !one.cached)
+		const loaded = yield* loadedEach(
+			root,
+			Arr.map(due, (one) => ({ module: one.keyed.module, together: together(one.keyed.module) })),
+			start
+		)
+		const keyOf = new Map(Arr.map(due, (one) => [one.keyed.module, one.keyed.key] as const))
+		yield* Effect.forEach(
+			loaded,
+			(outcome) =>
+				Option.match(Option.fromUndefinedOr(keyOf.get(outcome.module)), {
+					onNone: () => Effect.void,
+					onSome: (key) => cache.record(key, outcome.kind === "loads" ? "passed" : "failed")
+				}),
+			{ discard: true }
+		)
+		return {
+			loaded,
+			cached: Arr.map(
+				Arr.filter(answered, (one) => one.cached),
+				(one) => one.keyed.module
+			),
+			said: Arr.flatMap(answered, (one) => one.said)
+		} satisfies Checked
+	})
+
+/**
+ * Each module a load by closure judged, kept by its text as it came out: a module it took as cached or loaded, a pass
+ * where its key by text holds none; a module that failed, its pass by text removed, so a load by text loads it again.
+ */
+const keptByText = (
+	texts: TextLoadCache,
+	keys: ReadonlyArray<Readonly<{ module: string; text: TextLoadKey }>>,
+	checked: Checked
+) => {
+	const passed = new Set([
+		...checked.cached,
+		...Arr.flatMap(checked.loaded, (one) => (one.kind === "loads" ? [one.module] : []))
+	])
+	const failed = new Set(
+		Arr.flatMap(checked.loaded, (one) => (one.kind === "failed" ? [one.module] : []))
+	)
+	return Effect.forEach(
+		keys,
+		(keyed) =>
+			failed.has(keyed.module)
+				? texts.record(keyed.text, "failed")
+				: passed.has(keyed.module)
+					? texts.passed(keyed.text).pipe(
+							Effect.catchTag("VerdictCorrupt", () => Effect.succeed(false)),
+							Effect.flatMap((held) => (held ? Effect.void : texts.record(keyed.text, "passed")))
+						)
+					: Effect.void,
+		{ discard: true }
+	)
+}
+
+/** The modules a keying loads: those whose key holds no pass, each loaded, and every outcome recorded. */
 const checkedBy = (
 	root: string,
 	modules: ReadonlyArray<string>,
@@ -255,56 +351,27 @@ const checkedBy = (
 	start: Start
 ) => {
 	switch (keying.kind) {
-		case "keyed":
-			return Effect.gen(function* () {
-				const answered = yield* Effect.forEach(keying.keys, (keyed) =>
-					keying.cache.passed(keyed.key).pipe(
-						Effect.map((cached) => ({ keyed, cached, said: [] })),
-						Effect.catchTag("VerdictCorrupt", (corrupt) =>
-							Effect.succeed({
-								keyed,
-								cached: false,
-								said: [`${corrupt.path} is no record of its key; ${keyed.module} loads again`]
-							})
-						)
-					)
-				)
-				const due = Arr.filter(answered, (one) => !one.cached)
-				const loaded = yield* loadedEach(
-					root,
-					Arr.map(due, (one) => ({
-						module: one.keyed.module,
-						acyclic: Arr.isReadonlyArrayEmpty(one.keyed.cycles)
-					})),
-					start
-				)
-				const keys = new Map(Arr.map(due, (one) => [one.keyed.module, one.keyed.key] as const))
-				yield* Effect.forEach(
-					loaded,
-					(outcome) =>
-						Option.match(Option.fromUndefinedOr(keys.get(outcome.module)), {
-							onNone: () => Effect.void,
-							onSome: (key) =>
-								keying.cache.record(key, outcome.kind === "loads" ? "passed" : "failed")
-						}),
-					{ discard: true }
-				)
-				return {
-					loaded,
-					cached: answered.length - due.length,
-					said: Arr.flatMap(answered, (one) => one.said)
-				} satisfies Checked
-			})
+		case "closure": {
+			const acyclic = new Map(
+				Arr.map(keying.keys, (keyed) => [keyed.module, keyed.acyclic] as const)
+			)
+			return Effect.tap(
+				judgedIn(root, keying.cache, keying.keys, (module) => acyclic.get(module) === true, start),
+				(checked) => keptByText(keying.texts, keying.keys, checked)
+			)
+		}
+		case "text":
+			return judgedIn(root, keying.cache, keying.keys, () => true, start)
 		case "unkeyed":
 			return Effect.map(
 				loadedEach(
 					root,
-					Arr.map(modules, (module) => ({ module, acyclic: false })),
+					Arr.map(modules, (module) => ({ module, together: keying.by === "text" })),
 					start
 				),
 				(loaded): Checked => ({
 					loaded,
-					cached: 0,
+					cached: [],
 					said: [`loads not recorded: ${keying.why}`]
 				})
 			)
@@ -312,9 +379,9 @@ const checkedBy = (
 }
 
 /**
- * `load` in the package at `root`: every test module its runner config includes that has no cached load, loaded
- * (loadedEach), keyed by `keyingOf` (affected.ts loadKeyingAt, or unkeyed where the closure hasher does not load);
- * each failure printed with what it threw, in path order, then a count; 1 when any module failed to load.
+ * A load command in the package at `root`: every test module its runner config includes that has no cached load,
+ * loaded (loadedEach), keyed as `keyingOf` says (LoadKeying: by closure, by text, or unkeyed); each failure printed with
+ * what it threw, in path order, then a count; 1 when any module failed to load.
  */
 export const loadCommand = <R>(
 	root: string,
@@ -338,7 +405,7 @@ export const loadCommand = <R>(
 				[
 					...checked.said,
 					...Arr.map(failed, (one) => `${one.module}: FAILED TO LOAD: ${one.message}`),
-					`${counted(modules.length, "module", "modules")}: ${checked.loaded.length} loaded, ${checked.cached} cached, ${failed.length} failed`
+					`${counted(modules.length, "module", "modules")}: ${checked.loaded.length} loaded, ${checked.cached.length} cached, ${failed.length} failed`
 				],
 				"\n"
 			)

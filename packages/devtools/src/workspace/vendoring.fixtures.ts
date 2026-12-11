@@ -1,4 +1,4 @@
-import { element, finite, type Gen, subset } from "@bjornpagen/testing/gen"
+import { element, finite, type FiniteSpace, subset } from "@bjornpagen/testing/gen"
 import { Array as Arr, Effect, FileSystem, Option, Order, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DevtoolFailure } from "#shared/devtool.ts"
@@ -106,7 +106,7 @@ export const layouts = finite((source): Layout => {
 		trees: Arr.map(LAYOUTS[layout], () => source.draw(element(TREE_STATES))),
 		hazards: source.draw(subset(HAZARDS, { min: 0, max: HAZARDS.length }))
 	}
-}) satisfies Gen<Layout>
+}) satisfies FiniteSpace<Layout>
 
 /** The treeSha each entry records, by its place in the manifest. */
 const RECORDED = [
@@ -329,7 +329,7 @@ type Checkout = Readonly<{ edits: ReadonlyArray<Edit> }>
 
 export const checkouts = finite((source): Checkout => ({
 	edits: source.draw(subset(EDITS, { min: 0, max: EDITS.length }))
-})) satisfies Gen<Checkout>
+})) satisfies FiniteSpace<Checkout>
 
 export const checkoutFeaturesOf = (checkout: Checkout): ReadonlyArray<Edit | "no edit"> =>
 	Arr.isReadonlyArrayNonEmpty(checkout.edits) ? checkout.edits : ["no edit"]

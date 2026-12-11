@@ -232,13 +232,16 @@ type LoadRun = Readonly<{
 /** The line a run's failure is printed on: `<module>: FAILED TO LOAD: <message>`. */
 const FAILED = ": FAILED TO LOAD: "
 
-/** `toolchain-test load` run in the consumer at `directory`, its cache under `cache`, git looking no higher. */
-const loadRun = (directory: string, cache: string) =>
+/** A load command: by closure (`toolchain-test load`), or by text (`toolchain-test load-edited`). */
+type LoadCommand = "load" | "load-edited"
+
+/** `toolchain-test <command>` run in the consumer at `directory`, its cache under `cache`, git looking no higher. */
+const loadRun = (directory: string, cache: string, command: LoadCommand) =>
 	Effect.map(
 		ran(
 			directory,
 			process.execPath,
-			["--disable-warning=ExperimentalWarning", "vendor/testing/src/runner/cli-entry.ts", "load"],
+			["--disable-warning=ExperimentalWarning", "vendor/testing/src/runner/cli-entry.ts", command],
 			{
 				XDG_CACHE_HOME: cache,
 				GIT_CEILING_DIRECTORIES: Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/")
@@ -268,11 +271,11 @@ export const loadedTwice = (directory: string, library: string, drawn: Package) 
 		const fs = yield* FileSystem.FileSystem
 		const consumer = `${directory}/consumer`
 		yield* consumerIn(consumer, layout, library, filesOf(drawn))
-		const first = yield* loadRun(consumer, `${directory}/cache`)
+		const first = yield* loadRun(consumer, `${directory}/cache`, "load")
 		if (drawn.fixtureThrows) {
 			yield* fs.writeFileString(`${consumer}/test/shared.ts`, THROWING_FIXTURE)
 		}
-		const second = yield* loadRun(consumer, `${directory}/cache`)
+		const second = yield* loadRun(consumer, `${directory}/cache`, "load")
 		return { first, second }
 	})
 
@@ -310,6 +313,149 @@ export const comparedOf = (drawn: Package, run: LoadRun): Compared => ({
 		module,
 		Arr.some(
 			[...faultsOf(drawn), FIXTURED],
+			([failing, says]) => failing === module && Str.includes(says)(message)
+		)
+	]),
+	summary: run.summary
+})
+
+/**
+ * What the load-by-text property (loads.test.ts loadsByText) draws: the package with no fault or with a module sampling
+ * a space an exhaustion states (100 cases); how its texts are first kept: by a load by text, or by a load by closure
+ * run twice with the cache of loads by text removed between, so the second takes every passing module from the load
+ * cache and keeps it by text all the same; what changes then: nothing, the fixture (to throw, which leaves every test
+ * module's text as it was), the plain module's text (to sample a space of 100 cases), or the runner config's text (a
+ * comment appended); and whether a load by closure runs after the change, before the closing load by text.
+ */
+type Edited = Readonly<{
+	fault: "none" | "a sample of a space an exhaustion states"
+	first: LoadCommand
+	between: "nothing" | "the fixture throws" | "a module samples" | "the config changes"
+	gate: boolean
+}>
+
+/** Every case of loadsByText. */
+export const edits = finite((source): Edited => ({
+	fault: source.draw(element(["none", "a sample of a space an exhaustion states"] as const)),
+	first: source.draw(element(["load", "load-edited"] as const)),
+	between: source.draw(
+		element(["nothing", "the fixture throws", "a module samples", "the config changes"] as const)
+	),
+	gate: source.draw(boolean)
+}))
+
+/** The cache of loads by text of every repository under the toolchain-test cache at `cache`, removed. */
+const textsRemoved = (cache: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const homes = yield* fs.readDirectory(`${cache}/toolchain-test`)
+		yield* Effect.forEach(
+			homes,
+			(home) =>
+				fs.remove(`${cache}/toolchain-test/${home}/loads-by-text`, {
+					recursive: true,
+					force: true
+				}),
+			{ discard: true }
+		)
+	})
+
+/** The plain module's refusal once it samples a space of 100 cases. */
+const PLAIN_SAMPLES: readonly [module: string, says: string] = [
+	"test/plain.test.ts",
+	"test/plain.test.ts#plain samples a space of 100 cases, no more than the "
+]
+
+/**
+ * Writes the consumer for `drawn` into `directory` from the checkout whose testing package is at `library`, keeps its
+ * texts as `drawn.first` says, makes its change, runs a load by closure where `drawn.gate` says so, and runs
+ * `toolchain-test load-edited`; the first run compared is the last of the keeping runs.
+ */
+export const loadedByText = (directory: string, library: string, drawn: Edited) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const consumer = `${directory}/consumer`
+		const cache = `${directory}/cache`
+		yield* consumerIn(
+			consumer,
+			layout,
+			library,
+			filesOf({ fault: drawn.fault, fixtureThrows: false })
+		)
+		const first =
+			drawn.first === "load"
+				? yield* loadRun(consumer, cache, "load").pipe(
+						Effect.andThen(textsRemoved(cache)),
+						Effect.andThen(loadRun(consumer, cache, "load"))
+					)
+				: yield* loadRun(consumer, cache, "load-edited")
+		switch (drawn.between) {
+			case "nothing":
+				break
+			case "the fixture throws":
+				yield* fs.writeFileString(`${consumer}/test/shared.ts`, THROWING_FIXTURE)
+				break
+			case "a module samples":
+				yield* fs.writeFileString(
+					`${consumer}/test/plain.test.ts`,
+					`${PROLOGUE}export const plain = property.explore(int(0, 99), spec)\n`
+				)
+				break
+			case "the config changes":
+				yield* fs.writeFileString(
+					`${consumer}/test.config.ts`,
+					`${yield* fs.readFileString(`${consumer}/test.config.ts`)}// a comment\n`
+				)
+				break
+		}
+		if (drawn.gate) {
+			yield* loadRun(consumer, cache, "load")
+		}
+		const second = yield* loadRun(consumer, cache, "load-edited")
+		return { first, second }
+	})
+
+/**
+ * What the compared runs of loadsByText must say of `drawn`, by the specification. The first: a load by text loads
+ * every module; a load by closure run again with the cache of loads by text removed loads only the failing module (a
+ * failure records nothing) and takes every other as cached. Each fails a module sampling a space an exhaustion states.
+ * The second, a load by text, loads the modules whose key by text holds no pass, every pass the first kept standing
+ * whichever command kept it: the failing module again; the plain module once it samples, which it refuses; every module
+ * once the config changed, unless a load by closure kept them by the new text first; and the module whose fixture
+ * throws only where a load by closure failed it first, removing its pass by text, since its own text did not change.
+ */
+export const expectedByText = (drawn: Edited, run: "first" | "second"): Compared => {
+	const faults = faultsOf({ fault: drawn.fault, fixtureThrows: false })
+	const modules = 2 + faultModules(drawn.fault)
+	if (run === "first") {
+		const loaded = drawn.first === "load" ? faults.length : modules
+		return {
+			exitCode: faults.length > 0 ? 1 : 0,
+			failed: Arr.map(faults, ([module]) => [module, true] as const),
+			summary: `${modules} modules: ${loaded} loaded, ${modules - loaded} cached, ${faults.length} failed`
+		}
+	}
+	const fixtured = drawn.between === "the fixture throws" && drawn.gate ? [FIXTURED] : []
+	const plain = drawn.between === "a module samples" ? [PLAIN_SAMPLES] : []
+	const failing = Arr.sort(
+		[...faults, ...fixtured, ...plain],
+		Order.mapInput(Str.Order, (one: readonly [module: string, says: string]) => one[0])
+	)
+	const loaded = drawn.between === "the config changes" && !drawn.gate ? modules : failing.length
+	return {
+		exitCode: failing.length > 0 ? 1 : 0,
+		failed: Arr.map(failing, ([module]) => [module, true] as const),
+		summary: `${modules} modules: ${loaded} loaded, ${modules - loaded} cached, ${failing.length} failed`
+	}
+}
+
+/** What a run of loadsByText said of `drawn`'s package, as compared: each failure's module and whether it says its own. */
+export const comparedByText = (drawn: Edited, run: LoadRun): Compared => ({
+	exitCode: run.exitCode,
+	failed: Arr.map(run.failed, ([module, message]) => [
+		module,
+		Arr.some(
+			[...faultsOf({ fault: drawn.fault, fixtureThrows: false }), FIXTURED, PLAIN_SAMPLES],
 			([failing, says]) => failing === module && Str.includes(says)(message)
 		)
 	]),

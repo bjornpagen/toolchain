@@ -9,7 +9,7 @@ import {
 	tallyOf,
 	unreachedOf
 } from "#features.ts"
-import { finite, int } from "#gen.ts"
+import { aimed, finite, type Gen, int, recorded } from "#gen.ts"
 import { agree, exact } from "#oracle.ts"
 import { property } from "#property.ts"
 import { caseSeed, floorSeed, fuzzSeed, rotatingSeed, steeredSeed } from "#random.ts"
@@ -26,8 +26,9 @@ import type { RunWire } from "#vitest/run.ts"
  * anything but a judge of the work (runner/work.ts Overrun), so a race against the live clock cannot be reported as one,
  * or a stall that measured progress, a window that showed it being no stall; a bare number taken for a moment on the
  * boot clock (runner/work.ts BootMillis), and a helper whose start is no instant on the boot clock (runner/work.ts
- * Helper), so a pid reused cannot read as the helper; and an oracle of one side (oracle.ts Sides), which compares
- * nothing and so could never fail.
+ * Helper), so a pid reused cannot read as the helper; an oracle of one side (oracle.ts Sides), which compares
+ * nothing and so could never fail; and a space declared finite (gen.ts FiniteSpace) taken by a sampled search or as a
+ * generator, an exhaustion's space sampled where its every case runs once.
  */
 const floor = floorSeed("witness types")
 
@@ -99,7 +100,9 @@ export const accepted = Object.freeze([
 		box: "every value of 0..9",
 		batchSize: 5,
 		checkAll: checkBatch
-	})
+	}),
+	property.explore(int(0, 2 ** 20), { ...stated, check: checkOne }),
+	property.batched(int(0, 2 ** 20), { ...stated, window: 10, batches: 2, checkAll: checkBatch })
 ])
 
 export const refused = Object.freeze([
@@ -163,5 +166,24 @@ export const refused = Object.freeze([
 		checkAll: checkBatch,
 		// @ts-expect-error -- a batched exhaustion draws no window: it sends its box's every case in batches of its batchSize
 		window: 10
-	})
+	}),
+	property.explore(
+		// @ts-expect-error -- a space declared finite is an exhaustion's, its every case run once, never a sample of it
+		finite(int(0, 9)),
+		{ ...stated, check: checkOne }
+	),
+	property.batched(
+		// @ts-expect-error -- nor a batched sample of it
+		finite(int(0, 9)),
+		{ ...stated, window: 10, batches: 2, checkAll: checkBatch }
+	),
+	property.explore(
+		// @ts-expect-error -- nor an aimed sample of it
+		aimed(finite(int(0, 9)), {}),
+		{ ...stated, check: checkOne }
+	),
+	// @ts-expect-error -- nor a generator a sampled space draws, its declaration widened away
+	recorded(finite(int(0, 9)), [0]),
+	// @ts-expect-error -- nor a generator by its type
+	finite(int(0, 9)) satisfies Gen<number>
 ])

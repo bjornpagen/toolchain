@@ -1,10 +1,11 @@
 #!/usr/bin/env -S node
 
+import { CONFIG_FILE } from "@bjornpagen/testing/runner/include"
 import { processors, widthOf } from "@bjornpagen/testing/workers"
 import { Array as Arr, Console, Effect, FileSystem, Option, Stdio, String as Str } from "effect"
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { runDevtool } from "#shared/run.ts"
-import { TOOLS, toolOutput } from "#shared/threads.ts"
+import { TOOLS, toolOutput, toolRun } from "#shared/threads.ts"
 import { CHECK_FLAGS as TYPECHECK_FLAGS } from "#shared/typecheck-flags.ts"
 
 /**
@@ -103,7 +104,16 @@ const verdictOf = (project: string, status: number): string =>
  * reads none of. So each project is checked by a tsrs of its own, all at once, each with its own build info and its part
  * of the task's threads (the share over the projects, one at least), each project's output printed whole, in the order
  * the projects were named, then its verdict. Each check takes the check flags it was handed. Every check runs to its end, and
- * the run answers the first project's status that is no pass, 0 when all pass.
+ * the run answers the first project's status that is no pass.
+ *
+ * When every project passes in a package that states a runner config (testing's test.config.ts), the run then loads
+ * the package's test modules whose own text changed since they last loaded (testing's `toolchain-test load-edited`,
+ * keyed by each module's text, the config's and the runner's least) and answers its status: a module that samples a
+ * space an exhaustion states, which no type can tell from a larger one (a space is a function of its draws, sized by
+ * the data it reads), or that throws as it loads, fails the typecheck that met its text, `pnpm types` and the types
+ * daemon's verify among them, where it failed only at `toolchain-test load`, after the typecheck and the lint had
+ * passed. An edit that leaves every test module's text as it was loads none; `toolchain-test load`, keyed by each
+ * module's whole closure, still judges every module at the gate. Its verdict line follows the projects'.
  */
 const main = Effect.scoped(
 	Effect.gen(function* () {
@@ -149,10 +159,23 @@ const main = Effect.scoped(
 				),
 			{ discard: true }
 		)
-		return Option.match(
-			Arr.findFirst(runs, (run) => run.output.status !== 0),
-			{ onNone: () => 0, onSome: (run) => run.output.status }
+		const failed = Arr.findFirst(runs, (run) => run.output.status !== 0)
+		if (Option.isSome(failed)) {
+			return failed.value.output.status
+		}
+		const states = yield* fs.exists(CONFIG_FILE).pipe(
+			Effect.mapError((cause) =>
+				DevtoolFailure.make({
+					detail: `${CONFIG_FILE} could not be looked for: ${cause.message}`
+				})
+			)
 		)
+		if (!states) {
+			return 0
+		}
+		const loaded = yield* toolRun(TOOLS.loadEdited, [], Option.none())
+		yield* Console.log(verdictOf(`${CONFIG_FILE}'s edited test modules`, loaded))
+		return loaded
 	})
 )
 

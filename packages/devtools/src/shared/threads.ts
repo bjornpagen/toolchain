@@ -150,7 +150,9 @@ const ONE_CHECKER = ["--checkers", "1"] as const
  * The gate's tools, each as its wrapper runs it: toolchain-oxlint's oxlint (`--threads`), toolchain-oxfmt's oxfmt
  * (`--threads`), toolchain-fallow's fallow (`--threads`, its parser's), and toolchain-typecheck's tsrs, Effect-patched
  * by @effect/tsgo (`effect-tsgo tsrs`), whose Rayon pool RAYON_NUM_THREADS sizes and which checks its program with one
- * type checker (ONE_CHECKER); oxlint is started naming its type-aware linter (typeAwareLinter).
+ * type checker (ONE_CHECKER), then its load of the package's edited test modules (testing's `toolchain-test
+ * load-edited`, whose processes the share's allowance sizes); oxlint is started naming its type-aware linter
+ * (typeAwareLinter).
  */
 export const TOOLS = {
 	oxlint: {
@@ -170,6 +172,12 @@ export const TOOLS = {
 		leading: [],
 		environment: NO_VARIABLES,
 		threadArguments: (threads) => ["--threads", `${threads}`]
+	},
+	loadEdited: {
+		program: "toolchain-test",
+		leading: ["load-edited"],
+		environment: NO_VARIABLES,
+		threadArguments: () => []
 	},
 	tsrs: {
 		program: "effect-tsgo",

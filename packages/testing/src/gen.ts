@@ -83,8 +83,6 @@ export const constant =
 
 const caseList: unique symbol = Symbol("@bjornpagen/testing/gen/CaseList")
 
-const finiteSpace: unique symbol = Symbol("@bjornpagen/testing/gen/FiniteSpace")
-
 /**
  * A pick from a literal list: a generator, so a generator may draw one inside a case it builds (an alphabet, a tag), but
  * never a Space by itself, since a space that is a list of cases is an example table. `element` returns one.
@@ -96,9 +94,11 @@ export type Space<A> = Gen<A> & Readonly<{ [caseList]?: never }>
 
 /**
  * A space an exhaustion runs every case of, declared with `finite`: the runner counts it before any case runs, and a
- * space too large to count within the case deadline fails, naming it.
+ * space too large to count within the case deadline fails, naming it. It is no generator but a space held for an
+ * exhaustion, as an Aimed or a Steered space is held for a sampled search, so a sampled search cannot take it, through a
+ * generator, a combinator or a wider type alike: its every case runs once, never a sample of it.
  */
-export type FiniteSpace<A> = Space<A> & Readonly<{ [finiteSpace]: true }>
+export type FiniteSpace<A> = Readonly<{ kind: "finite"; space: Space<A> }>
 
 /** One of `values`, shrinking toward the first: list the simplest first. A pick from a literal list is a CaseList. */
 export const element = <const A>(values: ReadonlyArray<A> & Readonly<{ 0: A }>): CaseList<A> =>
@@ -203,8 +203,7 @@ export const recorded =
 	}
 
 /** A space declared finite, for an exhaustion: the runner counts it before any case runs. */
-export const finite = <A>(space: Space<A>): FiniteSpace<A> =>
-	Object.assign((source: Source): A => space(source), { [finiteSpace]: true } as const)
+export const finite = <A>(space: Space<A>): FiniteSpace<A> => ({ kind: "finite", space })
 
 /** A generator's values, transformed. */
 export const map =

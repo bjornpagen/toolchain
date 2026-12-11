@@ -11,6 +11,15 @@
  * and runs the command's own entry in a child process. Oracle: the specification, stated per case (loads.fixtures.ts
  * expectedOf).
  *
+ * loadsByText keeps a package's texts, by a load by text (`toolchain-test load-edited`, the check a package's typecheck
+ * runs) or by a load by closure run twice with the cache of loads by text removed between, changes the package, may run a
+ * load by closure, and runs a load by text: each refuses a module sampling a space an exhaustion states as `load` does;
+ * the last loads only the modules whose own text, with the config's, holds no pass, a load by closure keeping each
+ * module it judged by text too (a pass, or none where it failed), so it loads the refused module again, a module changed
+ * to sample, every module once the config changed and no load by closure kept them since, and a module whose fixture
+ * changed to throw only where a load by closure failed it first. Oracle: the specification (loads.fixtures.ts
+ * expectedByText).
+ *
  * loadsAtItsBound runs it once, one process at a time, and holds the load to what its guarantee needs and no more
  * (loads.fixtures.ts expectedAtBound): the modules whose closures hold no import cycle in one process, and each module
  * whose closure holds one in a process of its own, so a module that loads only after another (the side of an import
@@ -31,9 +40,13 @@ import { Scratch } from "#resources/scratch.ts"
 import {
 	bounds,
 	comparedAtBound,
+	comparedByText,
 	comparedOf,
+	edits,
+	expectedByText,
 	expectedAtBound,
 	expectedOf,
+	loadedByText,
 	loadedOnce,
 	loadedTwice,
 	packages
@@ -63,8 +76,10 @@ export const loadsOnce = property.exhaust(packages, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/cache.ts",
-			original: "placedOf(directory, key.module, record)",
-			replacement: "placedOf(directory, key.module, key.module)",
+			original:
+				"\tpassCacheAt((key: LoadKey) =>\n\t\tencodeLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap((record) => placedOf(directory, key.module, record))",
+			replacement:
+				"\tpassCacheAt((key: LoadKey) =>\n\t\tencodeLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap(() => placedOf(directory, key.module, key.module))",
 			why: "A load is cached by its module's path, not its closure, so a module whose fixture was changed to throw is taken as loading and its failure is never seen; the property fails."
 		},
 		{
@@ -83,8 +98,8 @@ export const loadsOnce = property.exhaust(packages, {
 		},
 		{
 			file: "packages/testing/src/property.ts",
-			original: "\t\tconst least = (budget.floor ?? runnerLimits.floor) + casesToTarget(0, 0)\n",
-			replacement: "\t\tconst least = budget.floor ?? runnerLimits.floor\n",
+			original: "export const leastOf = (floor: number): number => floor + casesToTarget(0, 0)\n",
+			replacement: "export const leastOf = (floor: number): number => floor\n",
 			why: "A sample's fewest run is taken as its floor stream alone, the rotating stream's opening round left out, so a space of 100 cases, more than the floor and fewer than the run, is sampled; the property fails."
 		},
 		{
@@ -121,6 +136,82 @@ export const loadsOnce = property.exhaust(packages, {
 	]
 })
 
+export const loadsByText = property.exhaust(edits, {
+	box: "a package with no fault or a module sampling a space of 100 cases, its texts kept by a load by text or by a load by closure run twice with the cache of loads by text removed between, then with nothing changed, its fixture changed to throw, a module changed to sample a space of 100 cases or its config's text changed, a load by closure run or not, then loaded by text",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(drawn) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const { first, second } = yield* loadedByText(scratch, library, drawn)
+				assert.deepEqual(
+					[comparedByText(drawn, first), comparedByText(drawn, second)],
+					[expectedByText(drawn, "first"), expectedByText(drawn, "second")]
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a load by text refuses a module sampling a space an exhaustion states, and loads again exactly the modules whose own text, with the config's, holds no pass, a load by closure keeping each module it judged by text too, a pass where it passed and none where it failed"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: `\t\t\t\tconst text = yield* Effect.flatMap(fs.readFile(\`\${packageRoot}/\${module}\`), contentHashOf)\n`,
+			replacement: "\t\t\t\tconst text = config\n",
+			why: "A module's key by text holds no hash of its own text, so a module changed to sample a small space is taken as cached; the property's cases changing it fail."
+		},
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: "text: { module: path, text, config, least } satisfies TextLoadKey",
+			replacement: "text: { module: path, text, config: text, least } satisfies TextLoadKey",
+			why: "A module's key by text holds no hash of the runner config, so a config changed leaves every pass standing; the property's cases changing the config with no load by closure after fail."
+		},
+		{
+			file: "packages/testing/src/runner/cache.ts",
+			original:
+				"\tpassCacheAt((key: TextLoadKey) =>\n\t\tencodeTextLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap((record) => placedOf(directory, key.module, record))",
+			replacement:
+				"\tpassCacheAt((key: TextLoadKey) =>\n\t\tencodeTextLoadRecord(key).pipe(\n\t\t\tEffect.orDie,\n\t\t\tEffect.flatMap(() => placedOf(directory, key.module, key.module))",
+			why: "A load by text is cached by its module's path, not its key, so a module whose text changed is taken as cached; the property's cases changing a module or the config fail."
+		},
+		{
+			file: "packages/testing/src/runner/loads.ts",
+			original: "(checked) => keptByText(keying.texts, keying.keys, checked)",
+			replacement: "() => Effect.void",
+			why: "A load by closure keeps nothing by text, so a load by text after it loads every module again; the property's cases kept by a load by closure fail."
+		},
+		{
+			file: "packages/testing/src/runner/loads.ts",
+			original: '\t\t\t\t? texts.record(keyed.text, "failed")\n',
+			replacement: "\t\t\t\t? Effect.void\n",
+			why: "A module a load by closure failed keeps its pass by text, so a load by text takes the module whose fixture now throws as cached; the property's cases with a load by closure after the fixture changed fail."
+		},
+		{
+			file: "packages/testing/src/runner/loads.ts",
+			original: "\t\t...checked.cached,\n",
+			replacement: "",
+			why: "A load by closure keeps by text only the modules it loaded, not those it took as cached, so after its cache of loads by text is removed the next load by text loads every module again; the property's cases kept by a load by closure fail."
+		},
+		{
+			file: "packages/testing/src/runner/cli.ts",
+			original: '\t\t\tkeyingWith("text", (module) => module.textKeyingAt(root, modules))\n',
+			replacement:
+				'\t\t\tkeyingWith("text", (module) => module.loadKeyingAt(root, _config, modules))\n',
+			why: "load-edited keys by closure, so a module whose fixture changed loads again where its text did not change; the property's cases changing the fixture with no load by closure after fail."
+		},
+		{
+			file: "packages/testing/src/runner/load-child.ts",
+			original: "\t\texhaustibleRefusals(module, discovered)\n",
+			replacement: "\t\tEffect.void\n",
+			why: "The load counts no space, so a module sampling a space of 100 cases loads by text as by closure; the property's cases with that module fail."
+		}
+	]
+})
+
 export const loadsAtItsBound = property.exhaust(bounds, {
 	box: "one load, one process at a time, of two modules sharing fixtures, a third importing none, one, the other or both of them, and two entering one import cycle from its two sides, the one reading the other's const in its temporal dead zone sorted first or second",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
@@ -141,8 +232,8 @@ export const loadsAtItsBound = property.exhaust(bounds, {
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/runner/loads.ts",
-			original: "acyclic: Arr.isReadonlyArrayEmpty(one.keyed.cycles)",
+			file: "packages/testing/src/runner/affected.ts",
+			original: "acyclic: Arr.isReadonlyArrayEmpty(closure.cycles)",
 			replacement: "acyclic: true",
 			why: "Every module is taken as one whose closure holds no import cycle and shares a process, so the cycle's reading side, loaded after its other side ran the cycle, loads, though first in a worker it fails; the property fails."
 		},

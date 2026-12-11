@@ -2,6 +2,33 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a sampled search over a small space fails at the typecheck (2026-12-11)
+
+A `property.explore` or `property.batched` over a space of no more cases than its fewest full run runs (221 at the
+runner's budgets) was refused only by `toolchain-test load`, after the typecheck and the lint had passed. No type can
+tell such a space from a larger one, since a space is a function of its draws, sized by the data it reads. Now a
+package's typecheck (toolchain-typecheck, so `pnpm types` and a types daemon's verify too), once its projects pass in a
+package with a test.config.ts, runs `toolchain-test load-edited`: it loads the test modules whose own text, with the
+runner config's text and the runner's bound, has no pass in the repository's cache of loads by text, and refuses there
+what `load` refuses. An edit that leaves every test module's text as it was loads none. `toolchain-test load`, keyed by
+each module's whole closure, still judges every module at the gate, and keeps each module it judged by its text too,
+so a typecheck after a gate's load loads nothing; a repository whose cache of loads by text is empty pays one load of
+every test module, at its first typecheck or load.
+
+And a space declared `finite(...)` is no generator any more but a space held for an exhaustion
+(`FiniteSpace<A> = { kind: "finite"; space }`), as an aimed or steered space is held for a sampled search: a sampled
+search cannot take one, nor can a generator draw one, through a wider type or a combinator alike.
+
+Before you move `vendor/toolchain` past this section:
+
+1. A `property.explore(finite(space), ...)` or `property.batched(finite(space), ...)` no longer typechecks: exhaust it
+   (`property.exhaust(finite(space), { box })`) or drop `finite`.
+2. A space declared `finite` and drawn as a generator (`source.draw(spec)`, `array(spec, ...)`, `satisfies Gen<A>`,
+   `recorded(finite(s), ...)`, `aimed(finite(s), ...)`) no longer typechecks: declare the generator plain (`const spec:
+   Space<A> = (source) => ...`) and wrap only the space an exhaustion runs, `finite(...)` at its call; a fixture that
+   states its finite space's type writes `satisfies FiniteSpace<A>`.
+3. Nothing else: the first typecheck of each package loads its test modules once, then only those whose text changed.
+
 ## Consumer migration: a read stands as its call saw it, by no clock (2026-12-10)
 
 A pass a run kept stood only where every file its trace read had not changed since the run began, weighed by the later

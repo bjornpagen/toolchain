@@ -19,7 +19,7 @@ Tests are declarative values, not callbacks: a test module exports properties (`
 
 - **Choice-stream generators (`@bjornpagen/testing/gen`, `/tape`, `/shrink`):** every test case is backed by a tape of bounded integer choices. One generator drives random exploration, exhaustive enumeration (`finite`), coverage/situation steering (`aimed`, `steered`), deterministic shrinking (streaming the smallest failing replay token as shrinking progresses), and single-token replay (`toolchain-test replay '<token>'`).
 - **Deterministic concurrency & stateful machines (`/interleave`, `/commands`):** explores thread/fiber interleavings (including PCT scheduling) and reactive state-machine command sequences against an explicit oracle, shrinking and replaying schedules from the same choice tape.
-- **Built-in bug kills & mutation testing (`/mutate`, `/mutants`):** every property can declare `kills` — explicit source mutations that must turn its witness cases red — alongside repository-wide mutation scoring (`toolchain-test mutate`). `toolchain-test load` refuses sampled properties whose finite space is small enough to exhaust completely.
+- **Built-in bug kills & mutation testing (`/mutate`, `/mutants`):** every property can declare `kills` — explicit source mutations that must turn its witness cases red — alongside repository-wide mutation scoring (`toolchain-test mutate`). `toolchain-test load` refuses sampled properties whose space is small enough to exhaust completely, and a package's typecheck refuses them as their test module's text is written (`toolchain-test load-edited`).
 - **Closure-keyed verdict cache (`toolchain-test affected`):** computes the SHA-256 of each test module's full Node ESM runtime import closure (static imports, re-exports, literal dynamic imports, workspace packages, lockfile entries, Node version, and kill targets). Passes are cached content-addressed across clones and gate snapshots; untouched closures do not re-run.
 - **OS-level determinism & resource guards (`/isolate`, `/runner`):** watches child processes with streaming, hole-punched `strace` trace readers (`fallocate --punch-hole`) and canonical call memoization so undeclared runtime reads invalidate caches; runs heap-retention checks (`node:v8` `queryObjects`) inside clean worker-thread isolates (`@bjornpagen/testing/isolate`); meters CPU budgets per run rather than wall-clock deadlines.
 - **Leased local PostgreSQL test clusters (`@bjornpagen/testing/pg`, `toolchain-pg`):** provisions and manages per-repository TLS 1.3 + SCRAM PostgreSQL clusters with `flock(2)`-leased worker connection budgets, template database cloning, and zero background daemons left running after exit.
@@ -72,20 +72,21 @@ Enforces repository-wide TypeScript, Effect, SQL, and stylesheet rules with **no
 
 ## Commands
 
-| Command                                  | Package                | Purpose                                                                                            |
-| ---------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
-| `toolchain-test run [paths]`             | `@bjornpagen/testing`  | Run properties and verify declared kills across the worker pool                                    |
-| `toolchain-test affected <ref>`          | `@bjornpagen/testing`  | Run only properties whose closure or kill targets lack a cached pass                               |
-| `toolchain-test load`                    | `@bjornpagen/testing`  | Verify every test module loads cleanly and reject oversampled finite spaces                        |
-| `toolchain-test replay '<token>'`        | `@bjornpagen/testing`  | Deterministically replay a single failing case from its tape token                                 |
-| `toolchain-test mutate`                  | `@bjornpagen/testing`  | Run mutation testing over changed or targeted source files                                         |
-| `toolchain-test fuzz <budget>`           | `@bjornpagen/testing`  | Run continuous rotating-seed fuzzing within a CPU/time budget                                      |
-| `toolchain-pg <cmd>`                     | `@bjornpagen/testing`  | Manage a repository's local TLS 1.3 PostgreSQL cluster (`settle`, `check`, `psql`, `admin`, `run`) |
-| `toolchain-typecheck`                    | `@bjornpagen/devtools` | Incremental `@effect/tsgo` typecheck wrapper (`--incremental false` for full check)                |
-| `toolchain-oxlint` / `-root`             | `@bjornpagen/devtools` | Package and root-tsconfig `oxlint` runners                                                         |
-| `workspace-gate`                         | `@bjornpagen/devtools` | Repository-wide `tsconfig`, manifest, catalog, and file-structure gate                             |
-| `superstyle`                             | `@bjornpagen/devtools` | Stylesheet layer and token contract verifier                                                       |
-| `toolchain-turbo` / `-oxfmt` / `-fallow` | `@bjornpagen/devtools` | Standardized wrappers for Turborepo, formatting, and dead-code analysis                            |
+| Command                                  | Package                | Purpose                                                                                             |
+| ---------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `toolchain-test run [paths]`             | `@bjornpagen/testing`  | Run properties and verify declared kills across the worker pool                                     |
+| `toolchain-test affected <ref>`          | `@bjornpagen/testing`  | Run only properties whose closure or kill targets lack a cached pass                                |
+| `toolchain-test load`                    | `@bjornpagen/testing`  | Verify every test module loads cleanly and reject oversampled finite spaces                         |
+| `toolchain-test load-edited`             | `@bjornpagen/testing`  | Load only the test modules whose text changed; the check `toolchain-typecheck` runs after it passes |
+| `toolchain-test replay '<token>'`        | `@bjornpagen/testing`  | Deterministically replay a single failing case from its tape token                                  |
+| `toolchain-test mutate`                  | `@bjornpagen/testing`  | Run mutation testing over changed or targeted source files                                          |
+| `toolchain-test fuzz <budget>`           | `@bjornpagen/testing`  | Run continuous rotating-seed fuzzing within a CPU/time budget                                       |
+| `toolchain-pg <cmd>`                     | `@bjornpagen/testing`  | Manage a repository's local TLS 1.3 PostgreSQL cluster (`settle`, `check`, `psql`, `admin`, `run`)  |
+| `toolchain-typecheck`                    | `@bjornpagen/devtools` | Incremental `@effect/tsgo` typecheck wrapper (`--incremental false` for full check)                 |
+| `toolchain-oxlint` / `-root`             | `@bjornpagen/devtools` | Package and root-tsconfig `oxlint` runners                                                          |
+| `workspace-gate`                         | `@bjornpagen/devtools` | Repository-wide `tsconfig`, manifest, catalog, and file-structure gate                              |
+| `superstyle`                             | `@bjornpagen/devtools` | Stylesheet layer and token contract verifier                                                        |
+| `toolchain-turbo` / `-oxfmt` / `-fallow` | `@bjornpagen/devtools` | Standardized wrappers for Turborepo, formatting, and dead-code analysis                             |
 
 `toolchain-test` and `toolchain-pg` run as themselves (`node_modules/.bin/toolchain-test run ...`) or as a package's
 script: pnpm would wait idle for the whole run, so started by pnpm as a command (`pnpm exec toolchain-test`, `pnpm
