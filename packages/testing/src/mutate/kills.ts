@@ -110,14 +110,19 @@ const whenLoads = <X>(
 	})
 
 /**
- * A kill's verdict once its trial went red (`red`) and its mutant loads: killed when its property's checks went red, and
- * else unjudged, red by its run, for a red its bound, its workers or the machine's load brought about says nothing of
- * the kill.
+ * A kill's verdict once its trial went red (`red`) and its mutant loads: killed when its property's checks went red;
+ * unjudged, red at its import, when its property's module threw as its workers imported it, whose baseline imported it,
+ * so the mutant breaks the work that module does as it loads and no case judged it; and else unjudged, red by its run,
+ * for a red its bound, its workers or the machine's load brought about says nothing of the kill.
  */
 const judgedRed = (red: Red, loads: Loads): KillVerdict =>
 	red.kind === "checked"
 		? { kind: "killed", red, loads }
-		: { kind: "unjudged", red, why: "red by its run" }
+		: { kind: "unjudged", red, why: atImport(red) ? "red at its import" : "red by its run" }
+
+/** Whether a trial went red as its property's module threw while its workers imported it (protocol.ts LostBy `import`). */
+const atImport = (red: Red): boolean =>
+	red.kind === "unchecked" && red.finding.kind === "lost" && red.finding.by.kind === "import"
 
 /**
  * The kill gate: every kill of every subject applied to its file in the checkout (killApplied), and the subject's

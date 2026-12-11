@@ -328,6 +328,8 @@ const endedOf = (red: Red): string => {
 	switch (by.kind) {
 		case "other":
 			return `lost otherwise: ${red.finding.report}`
+		case "import":
+			return `lost at its import of ${by.module}: ${red.finding.report}`
 		case "bound":
 			return by.overrun.kind === "stalled"
 				? `ended by its pool, stalled over a window of ${String(by.overrun.window)} ms`

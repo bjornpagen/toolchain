@@ -140,13 +140,16 @@ export type Printed = typeof Printed.Type
 /**
  * Who ended the process of a case lost with it: its pool, past the bound it watched the case's phase under and the
  * grace, by the leg of its watch that fired (`bound`, runner/pool.ts, with what that leg measured), which a case that
- * never ends reaches, and so may a machine loaded past telling a case's progress from none; or anything else
- * (`other`): a crash, a signal its pool did not send (its own watchdog's), a message its pool's protocol does not read,
- * a worker that could not start or answered amiss. Neither is a check of the property, so the mutator never counts a
- * red either brings about as a mutant's (mutate/schedule.ts Red).
+ * never ends reaches, and so may a machine loaded past telling a case's progress from none; its property's module,
+ * which threw as its worker imported it (`import`, runner/load.ts LoadFailed, the module's path and what it threw), so
+ * no case ran; or anything else (`other`): a crash, a signal its pool did not send (its own watchdog's), a message its
+ * pool's protocol does not read, a worker that could not start or answered amiss. None is a check of the property, so
+ * the mutator never counts a red any brings about as a mutant's catch (mutate/schedule.ts Red); an import's is the one
+ * no machine's load brings about, so the kill gate names it (mutate/verdict.ts Unjudged `red at its import`).
  */
 const LostBy = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("bound"), overrun: Overrun }),
+	Schema.Struct({ kind: Schema.Literal("import"), module: Schema.String }),
 	Schema.Struct({ kind: Schema.Literal("other") })
 ])
 

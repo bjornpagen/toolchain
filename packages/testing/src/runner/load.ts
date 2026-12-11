@@ -6,6 +6,7 @@ import {
 	Option,
 	Order,
 	Path,
+	Predicate,
 	Record as Rec,
 	Result,
 	Schema,
@@ -27,6 +28,42 @@ export class LoadFailed extends Schema.TaggedError<LoadFailed, { readonly brand:
 	{ path: Schema.String, message: Schema.String }
 ) {}
 
+/**
+ * Imports `href` with the whole stack of anything its evaluation throws: a module that throws as it loads, at its own
+ * top level or in what that calls (a compile, a digest, a schema built where the module loads), keeps every frame down
+ * to the import's own, so thrownAt names that module however deep the throw. V8 cuts a stack at Error.stackTraceLimit
+ * frames as it is thrown, ten by default, which a throw inside a compile passes; the limit is raised while the import
+ * runs and given back when it settles.
+ */
+const importWhole = (href: string): Promise<unknown> => {
+	const limit = Error.stackTraceLimit
+	Error.stackTraceLimit = Number.POSITIVE_INFINITY
+	return import(href).finally(() => {
+		Error.stackTraceLimit = limit
+	})
+}
+
+/** A stack frame's location, `file:///<path>:<line>:<column>`, bare or in parentheses after its function's name. */
+const frameLocation = regex("(file://[^\\s()]+:\\d+:\\d+)")
+
+/**
+ * The module whose evaluation threw `cause` as an import loaded it, by its location: the last frame of the throw's stack
+ * before node's own module evaluation (`node:internal/modules/esm/module_job`), which is that module's top level; none
+ * where the throw carries no stack or its stack holds no such frame.
+ */
+const thrownAt = (cause: unknown): Option.Option<string> => {
+	if (!Predicate.hasProperty(cause, "stack") || typeof cause.stack !== "string") {
+		return Option.none()
+	}
+	const lines = Str.split(cause.stack, "\n")
+	return Arr.findFirstIndex(lines, (line) =>
+		Str.includes("node:internal/modules/esm/module_job")(line)
+	).pipe(
+		Option.flatMap((at) => Arr.get(lines, at - 1)),
+		Option.flatMap((line) => Option.fromNullishOr(frameLocation.exec(line)?.[1]))
+	)
+}
+
 /** A module's namespace, imported from its path under `root`. */
 const imported = (root: string, path: string): Effect.Effect<object, LoadFailed, Path.Path> =>
 	Effect.gen(function* () {
@@ -35,8 +72,15 @@ const imported = (root: string, path: string): Effect.Effect<object, LoadFailed,
 			LoadFailed.make({ path, message: `${path} has no file URL: ${bad.message}` })
 		)
 		const namespace = yield* Effect.tryPromise({
-			try: (): Promise<unknown> => import(url.href),
-			catch: (cause) => LoadFailed.make({ path, message: `${path} did not load: ${String(cause)}` })
+			try: (): Promise<unknown> => importWhole(url.href),
+			catch: (cause) =>
+				LoadFailed.make({
+					path,
+					message: `${path} did not load: ${String(cause)}${Option.match(thrownAt(cause), {
+						onNone: () => "",
+						onSome: (at) => `, thrown as ${at} loaded`
+					})}`
+				})
 		})
 		return yield* Effect.filterOrFail(
 			Effect.succeed(namespace),

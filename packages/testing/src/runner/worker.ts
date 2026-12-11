@@ -49,7 +49,6 @@ import {
 	type FromWorker,
 	firstCaseCpuOf,
 	firstEvaluationOf,
-	lostOtherwise,
 	lostResult,
 	type Printed,
 	ranOf,
@@ -308,7 +307,10 @@ const main = Effect.gen(function* () {
 			if (Result.isFailure(loaded)) {
 				const refused: Readied = {
 					kind: "refused",
-					result: lostResult(loaded.failure.message, lostOtherwise)
+					result: lostResult(loaded.failure.message, {
+						kind: "import",
+						module: loaded.failure.path
+					})
 				}
 				return { readied: refused, imported, importedCpu, importedModules }
 			}

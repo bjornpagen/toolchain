@@ -43,12 +43,19 @@ import { type SyntaxDiagnostic, syntaxDiagnosticsOf, type SyntaxUnread } from "#
  * Why a kill is unjudged. `red with no mutant`: its property's baseline, its witnesses with no mutant, went red before
  * any of its kills was tried (a need the run's width cannot serve, workers that cannot start). `red by its run`: the
  * kill's trial went red by its run and not its checks (its pool ended its worker for time or the worker died, its
- * workers would not start), which says nothing of the kill. `red on disk with no mutant`: the kill
+ * workers would not start), which says nothing of the kill. `red at its import`: the property's module, which its
+ * baseline loaded, threw as the trial's workers imported it under the mutant (protocol.ts LostBy `import`), naming the
+ * module whose top level threw (runner/load.ts thrownAt): work done as a module loads hides the property's cases from
+ * every mutant that breaks it, a defect of that module, never the machine's. `red on disk with no mutant`: the kill
  * gate's witnesses passed with the kill applied in-process and went red with it written on disk, and they go red on
  * disk with no mutant too, so the tree their workers start from lacks something the check reads (a file git ignores)
  * and says nothing of the kill.
  */
-export type Unjudged = "red with no mutant" | "red by its run" | "red on disk with no mutant"
+export type Unjudged =
+	| "red with no mutant"
+	| "red by its run"
+	| "red at its import"
+	| "red on disk with no mutant"
 
 /**
  * Why a kill is unjudged, on one line, with `red` as its runner states it on one line (mutate/schedule.ts redText):
@@ -60,6 +67,8 @@ export const unjudgedText = (why: Unjudged, red: string): string => {
 			return `the property goes red with no mutant (${red})`
 		case "red by its run":
 			return `the kill's trial went red by its run, not its checks, as the machine's load can make it with no mutant (${red})`
+		case "red at its import":
+			return `the property's module did not load under the mutant, though it loads with none, so no case judged the kill: a module that works as it loads (a compile, a digest, a schema built at its top level, or in a module it imports) cannot load under a mutant that breaks that work; make that work lazy, computed where a case first reads it, so the property's cases judge the mutant (${red})`
 		case "red on disk with no mutant":
 			return `the property passed with the kill applied in its workers and went red with it written on disk, but it goes red on disk with no mutant too, so its checkout's tree lacks something the check reads (${red})`
 	}
