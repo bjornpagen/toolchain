@@ -6,14 +6,14 @@
 # would anywhere else (as toolchain-test does).
 set -eu
 # pnpm waits for every command it starts, a process of 64 runtime threads and ~100 MB doing nothing for the command's
-# whole life (120 waiting on runs of hours held ~10,000 idle threads on a 64-core machine, 2026-12-10), and gives the
-# command nothing it lacks run as itself. So toolchain-pg runs only as itself, or as a task of a turbo run (TURBO_HASH),
-# whose pnpm is turbo's way of starting a task: started by pnpm otherwise (`pnpm exec toolchain-pg`, `pnpm toolchain-pg`, a
-# package script run by hand), it is refused, naming the command to run.
+# whole life (120 `pnpm exec toolchain-test` waiting on runs of hours held ~10,000 idle threads on a 64-core machine,
+# 2026-12-10), and gives the command nothing it lacks run as itself. So toolchain-pg started by pnpm as a command
+# (`pnpm exec toolchain-pg`, `pnpm toolchain-pg`: no package script's lifecycle event) is refused, naming the command to run. A
+# package's script (a gate task such as `pnpm formats`, a turbo task) is the package's own door, and runs.
 case "${npm_config_user_agent-}" in
 pnpm/*)
-	if [ -z "${TURBO_HASH-}" ]; then
-		printf 'toolchain-pg: started by pnpm, which would wait idle for the whole run; run it as itself: node_modules/.bin/toolchain-pg %s\n' "$*" >&2
+	if [ "${npm_command-}" = exec ] || [ -z "${npm_lifecycle_event-}" ]; then
+		printf 'toolchain-pg: started by pnpm as a command, which would wait idle for the whole run; run it as itself: node_modules/.bin/toolchain-pg %s\n' "$*" >&2
 		exit 2
 	fi
 	;;

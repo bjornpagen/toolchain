@@ -1,6 +1,6 @@
 /**
- * The launchers (scripts/toolchain-test.sh, scripts/toolchain-pg.sh) run their command as itself or as a turbo run's
- * task, and refuse one pnpm starts otherwise, naming the command to run, so no pnpm waits idle through a run.
+ * The launchers (scripts/toolchain-test.sh, scripts/toolchain-pg.sh) run their command as itself or as a package's
+ * script, and refuse one pnpm starts as a command, naming the command to run, so no pnpm waits idle through a run.
  *
  * The launcher (scripts/toolchain-test.sh) starts the runner's command under every hardened flag the runner requires
  * (runner/config.ts HARDENED_FLAGS), so cli.ts never starts a second node to add them (main's measure: about 1.2 CPU-s
@@ -47,7 +47,7 @@ export const launcherHardened = property.exhaust(finite(int(0, HARDENED_FLAGS.le
 export const launcherRefusesAWaitingPnpm = property.exhaust(
 	finite(int(0, LAUNCHERS.length * STARTERS.length - 1)),
 	{
-		box: "each launcher started as itself, by `pnpm exec`, by a package script run by hand, or as a turbo run's task",
+		box: "each launcher started as itself, by `pnpm exec`, as a bin by `pnpm <command>`, by a package script run by hand, or as a turbo run's task",
 		needs: { checkout: Checkout.dir },
 		situations: [],
 		check:
@@ -95,27 +95,27 @@ export const launcherRefusesAWaitingPnpm = property.exhaust(
 				),
 		oracle: {
 			kind: "specification",
-			name: "a launcher started by pnpm outside a turbo task is refused, naming its command; otherwise it runs"
+			name: "a launcher pnpm starts as a command is refused, naming its command; as itself or a package's script it runs"
 		},
 		kept: [],
 		kills: [
 			{
 				file: "packages/testing/scripts/toolchain-test.sh",
-				original: 'if [ -z "$',
-				replacement: 'if false && [ -z "$',
+				original: "]; then\n\t\tprintf",
+				replacement: "] && false; then\n\t\tprintf",
 				why: "toolchain-test runs under `pnpm exec`, as before, its pnpm waiting idle through the run; this property fails."
 			},
 			{
 				file: "packages/testing/scripts/toolchain-pg.sh",
-				original: 'if [ -z "$',
-				replacement: 'if false && [ -z "$',
+				original: "]; then\n\t\tprintf",
+				replacement: "] && false; then\n\t\tprintf",
 				why: "toolchain-pg runs under `pnpm exec`, as before, its pnpm waiting idle through the run; this property fails."
 			},
 			{
 				file: "packages/testing/scripts/toolchain-test.sh",
-				original: 'if [ -z "$',
-				replacement: 'if true || [ -z "$',
-				why: "toolchain-test refuses a turbo run's task, so `pnpm check` and `pnpm test` fail; this property fails."
+				original: 'if [ "$',
+				replacement: 'if true || [ "$',
+				why: "toolchain-test refuses a package's script, so `pnpm check`'s tasks and `pnpm formats` fail; this property fails."
 			}
 		]
 	}
