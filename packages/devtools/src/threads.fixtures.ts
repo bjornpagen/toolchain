@@ -1,5 +1,5 @@
 import { element, finite } from "@bjornpagen/testing/gen"
-import { allowanceOf, allowanceVariable, cpuFactsAt } from "@bjornpagen/testing/workers"
+import { allowanceOf, allowanceVariable, cpuFactsHere } from "@bjornpagen/testing/workers"
 import { Array as Arr, Effect, FileSystem, Option, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CHECK_FLAGS } from "#shared/typecheck-flags.ts"
@@ -82,7 +82,7 @@ const WRAPPED: Arr.NonEmptyReadonlyArray<Wrapped> = [
  * which the case's toolchain-turbo, started with no allowance of a run's (extendEnv false), reads as its own, the
  * machine its tasks share.
  */
-const allowance = allowanceOf(cpuFactsAt(""))
+const allowance = allowanceOf(cpuFactsHere())
 
 /**
  * A turbo run: turbo's configured concurrency, the tasks its dry run plans that run a script, and those it plans for

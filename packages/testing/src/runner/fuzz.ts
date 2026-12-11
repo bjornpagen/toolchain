@@ -13,7 +13,7 @@ import type { Verdict } from "#runner/protocol.ts"
 import { failureLines, lineOf } from "#runner/report.ts"
 import { loadPackage, WORKER_ENTRY } from "#runner/run.ts"
 import { openedRuns } from "#runner/runs.ts"
-import { allowanceOf, cpuFactsAt, testWorkers } from "#workers.ts"
+import { allowanceOf, cpuFactsHere, testWorkers } from "#workers.ts"
 
 /**
  * `toolchain-test fuzz <fuzztime> [paths | property ids]`, the scheduled fuzz budget: the package's sampled properties
@@ -93,7 +93,7 @@ export const fuzzOn = (root: string, args: ReadonlyArray<string>, places: Places
 			}
 			const pool = yield* poolOf({ ...spec, places })
 			if (budget.kind === "cpu") {
-				yield* cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsAt(""))).pipe(
+				yield* cpuSpent(cpuSince, budget.millis, allowanceOf(cpuFactsHere())).pipe(
 					Effect.andThen(pool.cut),
 					Effect.forkScoped
 				)

@@ -22,9 +22,10 @@ import { property } from "#property.ts"
 import { lanesOf } from "#runner/pool.ts"
 import {
 	affinityOf,
-	cpusOf,
 	placedWidths,
 	placings,
+	quotasOf,
+	statedOf,
 	statedWidths,
 	treeWritten,
 	trees,
@@ -35,6 +36,7 @@ import {
 import {
 	allowanceOf,
 	cpuFactsAt,
+	cpuFactsHere,
 	runWorkers,
 	threadsPerTask,
 	widthOf,
@@ -49,16 +51,24 @@ export const anAllowanceIsTheTightestBoundAboveIt = property.explore(trees, {
 		"an ancestor's quota binds below one under it",
 		"a cgroup with no cpu.max between two that have one",
 		"a quota of less than one CPU",
-		"an affinity of several runs"
+		"an affinity of several runs",
+		"a system that states no /proc",
+		"Node's parallelism binds below the affinity"
 	],
 	check: (_resources, c) => (tree) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				const quotas = Arr.map(tree.levels, cpusOf)
-				const bound = Arr.reduce(Arr.getSomes(quotas), affinityOf(tree), (least, cpus) =>
+				const quotas = quotasOf(tree)
+				const bound = Arr.reduce(Arr.getSomes(quotas), statedOf(tree), (least, cpus) =>
 					Math.min(least, cpus)
 				)
-				if (bound < affinityOf(tree)) {
+				if (!tree.proc) {
+					c.note("a system that states no /proc")
+				}
+				if (tree.proc && tree.parallelism < affinityOf(tree)) {
+					c.note("Node's parallelism binds below the affinity")
+				}
+				if (bound < statedOf(tree)) {
 					c.note("a quota binds below the affinity")
 				}
 				const binding = Arr.findFirstIndex(quotas, (cpus) => Option.contains(cpus, bound))
@@ -99,26 +109,40 @@ export const anAllowanceIsTheTightestBoundAboveIt = property.explore(trees, {
 					c.note("an affinity of several runs")
 				}
 				const root = yield* treeWritten(tree)
-				assert.deepEqual<number>(allowanceOf(cpuFactsAt(root)), Math.max(1, bound))
+				assert.deepEqual<number>(
+					allowanceOf(cpuFactsAt(root, tree.parallelism)),
+					Math.max(1, bound)
+				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "the allowance is the CPUs the affinity names, never more than the whole CPUs (quota over period, rounded down) of any cpu.max from the process's own cgroup to the hierarchy's root, and one at least; a cgroup with no cpu.max, or one stating no quota, bounds nothing"
+		name: "the allowance is Node's available parallelism, never more than the CPUs the affinity names where /proc states one, never more than the whole CPUs (quota over period, rounded down) of any cpu.max from the process's own cgroup to the hierarchy's root, and one at least; a cgroup with no cpu.max, or one stating no quota, bounds nothing"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\t\tArr.reduce(facts.limits, affinityCount(facts.affinity), (least, limit) =>\n",
-			replacement:
-				"\t\tArr.reduce(Arr.empty<string>(), affinityCount(facts.affinity), (least, limit) =>\n",
+			original: "\t\tArr.reduce(\n\t\t\tfacts.limits,\n",
+			replacement: "\t\tArr.reduce(\n\t\t\tArr.empty<string>(),\n",
 			why: "The allowance ignores every cpu.max, its affinity alone, so a run under a slice held to 16 CPUs on a machine of 64 sizes itself for 32 workers and is throttled, its clusters' connections and its tests' databases exhausted (grizzle's DECIDE5 broad gate under grizzle.slice's quota, 2026-11-24: 5 infrastructure reds); the property fails."
 		},
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\tconst cgroups = Array.from({ length: parts.length + 1 }, (_, up) =>\n",
-			replacement: "\tconst cgroups = Array.from({ length: 1 }, (_, up) =>\n",
+			original: "\t\t\t\tonSome: (list) => Math.min(facts.parallelism, affinityCount(list))\n",
+			replacement: "\t\t\t\tonSome: () => facts.parallelism\n",
+			why: "The allowance ignores the affinity /proc states, so a process pinned to 2 CPUs of 64 sizes itself for 32 workers; the property fails."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: "\t\t\t\tonNone: () => facts.parallelism,\n",
+			replacement: "\t\t\t\tonNone: () => Number.POSITIVE_INFINITY,\n",
+			why: "A system that states no /proc is bounded by nothing, its width no finite number; the property fails on a tree without /proc."
+		},
+		{
+			file: "packages/testing/src/workers.ts",
+			original: "\t\t\tconst cgroups = Array.from({ length: parts.length + 1 }, (_, up) =>\n",
+			replacement: "\t\t\tconst cgroups = Array.from({ length: 1 }, (_, up) =>\n",
 			why: "The allowance reads its own cgroup's cpu.max alone, never its ancestors', so a unit in a slice held to 16 CPUs, which states no quota of its own, sizes itself for the whole machine; the property fails."
 		}
 	]
@@ -169,9 +193,8 @@ export const aUnitsOwnLimitsBoundItsAllowance = property.exhaust(finite(unitLimi
 	kills: [
 		{
 			file: "packages/testing/src/workers.ts",
-			original: "\t\tArr.reduce(facts.limits, affinityCount(facts.affinity), (least, limit) =>\n",
-			replacement:
-				"\t\tArr.reduce(Arr.empty<string>(), affinityCount(facts.affinity), (least, limit) =>\n",
+			original: "\t\tArr.reduce(\n\t\t\tfacts.limits,\n",
+			replacement: "\t\tArr.reduce(\n\t\t\tArr.empty<string>(),\n",
 			why: "The allowance ignores every cpu.max, so a unit held to 2 CPUs by its quota reads the machine's whole affinity; the property fails."
 		},
 		{
@@ -193,7 +216,7 @@ export const aConcurrencyIsReadAsItsPlaceMeansIt = property.exhaust(finite(placi
 			Effect.gen(function* () {
 				const dir = yield* checkout
 				const widths = yield* placedWidths(dir, placed)
-				assert.deepEqual(widths, statedWidths(placed, allowanceOf(cpuFactsAt(""))))
+				assert.deepEqual(widths, statedWidths(placed, allowanceOf(cpuFactsHere())))
 			}),
 	oracle: {
 		kind: "specification",
@@ -263,7 +286,7 @@ export const everyWidthIsOneAtLeast = property.explore(
 							c.note("a run of no property")
 						}
 						const root = yield* treeWritten(tree)
-						const allowance = allowanceOf(cpuFactsAt(root))
+						const allowance = allowanceOf(cpuFactsAt(root, tree.parallelism))
 						const workers = workersOf(allowance)
 						if (counts.tasks === 0) {
 							c.note("no task at once")

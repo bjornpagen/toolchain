@@ -156,13 +156,13 @@ export const threadsShared = property.exhaust(threadings, {
 		{
 			file: "packages/testing/src/workers.ts",
 			original: "export const testWorkers: Width = workersOf(processors)\n",
-			replacement: 'export const testWorkers: Width = workersOf(allowanceOf(cpuFactsAt("")))\n',
+			replacement: "export const testWorkers: Width = workersOf(allowanceOf(cpuFactsHere()))\n",
 			why: "A test task's pool takes half the whole allowance beside every other task of its run, four workers beside four tasks at an allowance of 4, where a test task holds its share; the property fails for the test task."
 		},
 		{
 			file: "packages/testing/src/workers.ts",
 			original: "export const nodePoolFlag = poolFlagOf(processors)\n",
-			replacement: 'export const nodePoolFlag = poolFlagOf(allowanceOf(cpuFactsAt("")))\n',
+			replacement: "export const nodePoolFlag = poolFlagOf(allowanceOf(cpuFactsHere()))\n",
 			why: "Each Node process a task starts sizes V8's background pool to the whole allowance, not its share; the property fails for the test task."
 		},
 		{
@@ -174,7 +174,7 @@ export const threadsShared = property.exhaust(threadings, {
 		{
 			file: "packages/testing/src/workers.ts",
 			original: "export const loadWorkers: Width = workersOf(runAllowance)\n",
-			replacement: 'export const loadWorkers: Width = workersOf(allowanceOf(cpuFactsAt("")))\n',
+			replacement: "export const loadWorkers: Width = workersOf(allowanceOf(cpuFactsHere()))\n",
 			why: "A load takes half the kernel's allowance, not its run's: a check given 4 CPUs runs half the machine's worth of load processes; the property fails for every case given 4."
 		},
 		{

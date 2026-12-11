@@ -20,11 +20,14 @@ type Limit =
 	| Readonly<{ kind: "quota"; quota: number; period: number }>
 
 /**
- * A process's CPUs as a case draws them: its affinity, runs of CPUs ascending and apart (each its first CPU and how many
- * it holds); the cpu.max of each cgroup of its ancestry, its own first and the hierarchy's root last, so its cgroup lies
- * `levels.length - 1` deep; and whether its /proc/self/cgroup names a cgroup v1 hierarchy before the unified one.
+ * A process's CPUs as a case draws them: Node's available parallelism; whether the system states /proc at all (macOS
+ * does not); its affinity, runs of CPUs ascending and apart (each its first CPU and how many it holds); the cpu.max of
+ * each cgroup of its ancestry, its own first and the hierarchy's root last, so its cgroup lies `levels.length - 1` deep;
+ * and whether its /proc/self/cgroup names a cgroup v1 hierarchy before the unified one.
  */
 type Tree = Readonly<{
+	parallelism: number
+	proc: boolean
 	runs: Arr.NonEmptyReadonlyArray<readonly [first: number, count: number]>
 	levels: Arr.NonEmptyReadonlyArray<Limit>
 	legacy: boolean
@@ -72,6 +75,13 @@ export const trees: Gen<Tree> = (source) => {
 	})
 	const levels = source.draw(array(limit, { min: 1, max: 4 }))
 	return {
+		parallelism: source.draw(int(1, 200)),
+		proc: source.draw(
+			weighted<boolean>([
+				[3, () => true],
+				[1, () => false]
+			])
+		),
 		runs: Arr.isReadonlyArrayNonEmpty(runs) ? runs : [[0, 1]],
 		levels: Arr.isReadonlyArrayNonEmpty(levels) ? levels : [{ kind: "none" }],
 		legacy: source.draw(boolean)
@@ -79,12 +89,23 @@ export const trees: Gen<Tree> = (source) => {
 }
 
 /** The whole CPUs a cgroup's limit lets its tasks keep busy, or none where it sets no quota. */
-export const cpusOf = (level: Limit): Option.Option<number> =>
+const cpusOf = (level: Limit): Option.Option<number> =>
 	level.kind === "quota" ? Option.some(Math.floor(level.quota / level.period)) : Option.none()
 
 /** How many CPUs a tree's affinity names. */
 export const affinityOf = (tree: Tree): number =>
 	Arr.reduce(tree.runs, 0, (sum, [, count]) => sum + count)
+
+/**
+ * The bound a tree states before its quotas: Node's parallelism, never more than the affinity where the tree states /proc,
+ * the parallelism alone where it states none.
+ */
+export const statedOf = (tree: Tree): number =>
+	tree.proc ? Math.min(tree.parallelism, affinityOf(tree)) : tree.parallelism
+
+/** The whole CPUs of each cgroup's quota a tree states: none where the tree states no /proc. */
+export const quotasOf = (tree: Tree): ReadonlyArray<Option.Option<number>> =>
+	tree.proc ? Arr.map(tree.levels, cpusOf) : Arr.map(tree.levels, () => Option.none())
 
 /** A tree's affinity as the kernel lists it: `<first>` or `<first>-<last>` a run, joined by commas. */
 const affinityList = (tree: Tree): string =>
@@ -105,15 +126,18 @@ const cgroupAt = (tree: Tree, up: number): string => {
 }
 
 /**
- * `tree` written as the kernel's files in a scratch directory made for the enclosing scope, which is returned: its
- * proc/self/status (its affinity among the lines beside it, the mask before the list), its proc/self/cgroup (the
- * unified line, a legacy one before it where it draws one), and the cpu.max of each cgroup of its ancestry that has
- * one under sys/fs/cgroup.
+ * `tree` written as the kernel's files in a scratch directory made for the enclosing scope, which is returned: where it
+ * states /proc, its proc/self/status (its affinity among the lines beside it, the mask before the list), its
+ * proc/self/cgroup (the unified line, a legacy one before it where it draws one), and the cpu.max of each cgroup of its
+ * ancestry that has one under sys/fs/cgroup; where it states none, the directory alone, as macOS has neither.
  */
 export const treeWritten = (tree: Tree) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const root = yield* Effect.orDie(fs.makeTempDirectoryScoped({ prefix: "toolchain-cpus-" }))
+		if (!tree.proc) {
+			return root
+		}
 		const written = (file: string, text: string) =>
 			fs
 				.makeDirectory(process.getBuiltinModule("node:path").dirname(file), {

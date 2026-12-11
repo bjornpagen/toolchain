@@ -2,13 +2,20 @@ import { regex } from "arkregex"
 import { Array as Arr, Brand, Config, Effect, Option, Schema, String as Str } from "effect"
 
 /**
- * What the kernel states of the CPUs a process may keep busy at once: its affinity, the `Cpus_allowed_list` of
- * /proc/self/status (`0-63`, `0-7,16-23`, `5`), and the cpu.max of each cgroup from its own to the hierarchy's root, the
- * path /proc/self/cgroup names (cgroup v2's one line, `0::<path>`), its own first: each `<quota> <period>` in
- * microseconds, or `max <period>` where the cgroup sets no quota, and none where the cgroup has no cpu.max at all (its
- * parent enables no cpu controller for it, as at the hierarchy's root).
+ * What the system states of the CPUs a process may keep busy at once, each bound only where it is stated: Node's
+ * available parallelism (libuv's uv_available_parallelism: the affinity on Linux, the logical CPUs where the system has
+ * no affinity to state, as macOS), which every system states; the affinity, the `Cpus_allowed_list` of /proc/self/status
+ * (`0-63`, `0-7,16-23`, `5`), where the system has that file; and the cpu.max of each cgroup from its own to the
+ * hierarchy's root, the path /proc/self/cgroup names (cgroup v2's one line, `0::<path>`), its own first, where the system
+ * has that file: each `<quota> <period>` in microseconds, or `max <period>` where the cgroup sets no quota, and none where
+ * the cgroup has no cpu.max at all (its parent enables no cpu controller for it, as at the hierarchy's root). A system
+ * without /proc states the parallelism alone, and the allowance is it: no branch reads the system's name.
  */
-export type CpuFacts = Readonly<{ affinity: string; limits: ReadonlyArray<string> }>
+export type CpuFacts = Readonly<{
+	parallelism: number
+	affinity: Option.Option<string>
+	limits: ReadonlyArray<string>
+}>
 
 /** A run of CPUs in an affinity list: one CPU (`5`) or a range (`0-7`), both ends counted. */
 const cpuRun = regex("^([0-9]+)(?:-([0-9]+))?$")
@@ -74,8 +81,13 @@ export const widthOf = (size: number): Width => {
  */
 export const allowanceOf = (facts: CpuFacts): Width =>
 	widthOf(
-		Arr.reduce(facts.limits, affinityCount(facts.affinity), (least, limit) =>
-			Math.min(least, quotaCpus(limit))
+		Arr.reduce(
+			facts.limits,
+			Option.match(facts.affinity, {
+				onNone: () => facts.parallelism,
+				onSome: (list) => Math.min(facts.parallelism, affinityCount(list))
+			}),
+			(least, limit) => Math.min(least, quotaCpus(limit))
 		)
 	)
 
@@ -86,41 +98,60 @@ const affinityLine = regex("^Cpus_allowed_list:\\s*(.*)$", "m")
 const unifiedLine = regex("^0::(.*)$", "m")
 
 /**
- * What the kernel states of this process's CPUs (CpuFacts), read from the files under `root`, a directory every path
- * read is prefixed with (the empty text for the machine's own; a test gives a tree of its own): /proc/self/status's
- * affinity, /proc/self/cgroup's path, and the cpu.max under /sys/fs/cgroup of that cgroup and of each of its
- * ancestors, its own first and the hierarchy's root last, each cgroup that has none passed over.
+ * A file's text, or none where nothing stands at its path (ENOENT): the system states no such fact. Any other failure
+ * (a file that stands but cannot be read) is no absence and fails the process, so an unreadable fact is never taken
+ * for an unstated one.
  */
-export const cpuFactsAt = (root: string): CpuFacts => {
-	if (root === "" && process.platform !== "linux") {
-		const { availableParallelism } = process.getBuiltinModule("node:os")
-		const count = Math.max(1, availableParallelism())
-		return { affinity: `0-${String(count - 1)}`, limits: [] }
-	}
-	const { existsSync, readFileSync } = process.getBuiltinModule("node:fs")
-	const status = readFileSync(`${root}/proc/self/status`, "utf8")
-	const affinity = affinityLine.exec(status)?.[1]
-	if (affinity === undefined) {
-		throw new Error(`${root}/proc/self/status states no Cpus_allowed_list`)
-	}
-	const membership = readFileSync(`${root}/proc/self/cgroup`, "utf8")
-	const path = unifiedLine.exec(membership)?.[1]
-	if (path === undefined) {
-		throw new Error(`${root}/proc/self/cgroup names no cgroup of the unified hierarchy (0::<path>)`)
-	}
-	const parts = Arr.filter(Str.split(path, "/"), Str.isNonEmpty)
-	const cgroups = Array.from({ length: parts.length + 1 }, (_, up) =>
-		Arr.join(
-			Arr.map(Arr.take(parts, parts.length - up), (part) => `/${part}`),
-			""
-		)
-	)
-	const files = Arr.filter(
-		Arr.map(cgroups, (cgroup) => `${root}/sys/fs/cgroup${cgroup}/cpu.max`),
-		(file) => existsSync(file)
-	)
-	return { affinity, limits: Arr.map(files, (file) => readFileSync(file, "utf8")) }
+const statedText = (file: string): Option.Option<string> => {
+	const fs = process.getBuiltinModule("node:fs")
+	return fs.statSync(file, { throwIfNoEntry: false }) === undefined
+		? Option.none()
+		: Option.some(fs.readFileSync(file, "utf8"))
 }
+
+/**
+ * What the system states of this process's CPUs (CpuFacts), `parallelism` as given (Node's available parallelism for
+ * the machine's own; a test gives one of its own) and the rest read from the files under `root`, a directory every path
+ * read is prefixed with (the empty text for the machine's own; a test gives a tree of its own): /proc/self/status's
+ * affinity and /proc/self/cgroup's path where those files stand, and the cpu.max under /sys/fs/cgroup of that cgroup and
+ * of each of its ancestors, its own first and the hierarchy's root last, each cgroup that has none passed over. A
+ * status that stands but states no affinity, or a membership that names no unified cgroup, fails the process.
+ */
+export const cpuFactsAt = (root: string, parallelism: number): CpuFacts => {
+	const affinity = Option.map(statedText(`${root}/proc/self/status`), (status) => {
+		const list = affinityLine.exec(status)?.[1]
+		if (list === undefined) {
+			throw new Error(`${root}/proc/self/status states no Cpus_allowed_list`)
+		}
+		return list
+	})
+	const limits = Option.match(statedText(`${root}/proc/self/cgroup`), {
+		onNone: () => Arr.empty<string>(),
+		onSome: (membership) => {
+			const path = unifiedLine.exec(membership)?.[1]
+			if (path === undefined) {
+				throw new Error(
+					`${root}/proc/self/cgroup names no cgroup of the unified hierarchy (0::<path>)`
+				)
+			}
+			const parts = Arr.filter(Str.split(path, "/"), Str.isNonEmpty)
+			const cgroups = Array.from({ length: parts.length + 1 }, (_, up) =>
+				Arr.join(
+					Arr.map(Arr.take(parts, parts.length - up), (part) => `/${part}`),
+					""
+				)
+			)
+			return Arr.getSomes(
+				Arr.map(cgroups, (cgroup) => statedText(`${root}/sys/fs/cgroup${cgroup}/cpu.max`))
+			)
+		}
+	})
+	return { parallelism, affinity, limits }
+}
+
+/** What the system states of this process's CPUs now: cpuFactsAt of the machine's own files and Node's parallelism. */
+export const cpuFactsHere = (): CpuFacts =>
+	cpuFactsAt("", process.getBuiltinModule("node:os").availableParallelism())
 
 /** A variable of this process's environment, if it is set. */
 const variable = (name: string): Option.Option<string> =>
@@ -329,7 +360,7 @@ export const startedTasksAtOnce = (allowance: Width): Width =>
 const runAllowanceHere = (): Width =>
 	Option.match(variable(runAllowanceVariable), {
 		onNone: () => {
-			const kernel = allowanceOf(cpuFactsAt(""))
+			const kernel = allowanceOf(cpuFactsHere())
 			return inTurboRun() ? kernel : startedAllowance(kernel)
 		},
 		onSome: (given) => allowanceGiven(runAllowanceVariable, given)
