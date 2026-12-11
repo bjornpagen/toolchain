@@ -688,13 +688,19 @@ const servedFound = (
 	const named = Arr.flatMap(unserved(), (peer) =>
 		Option.toArray(postmasterOfPeer(ledger, tables, peer))
 	)
-	const joined = Arr.filter(Arr.dedupe(named), (postmaster) => !ledger.postmasters.includes(postmaster))
+	const joined = Arr.filter(
+		Arr.dedupe(named),
+		(postmaster) => !ledger.postmasters.includes(postmaster)
+	)
 	if (!Arr.isReadonlyArrayNonEmpty(joined)) {
 		return servers
 	}
 	ledger.postmasters = [
 		...Arr.filter(ledger.postmasters, (postmaster) =>
-			Option.exists(commandAt(ledger.root, postmaster), (process) => process.command === FORMAT.postgres)
+			Option.exists(
+				commandAt(ledger.root, postmaster),
+				(process) => process.command === FORMAT.postgres
+			)
 		),
 		...joined
 	]

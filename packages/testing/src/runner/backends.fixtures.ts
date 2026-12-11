@@ -199,10 +199,7 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
 	unix: unixTableOf(
 		[
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
-			[
-				CLIENT.peer,
-				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
-			],
+			[CLIENT.peer, { connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }],
 			[foreign.socket, { connected: true, address: "*", peer: foreign.peer }],
 			[foreign.peer, { connected: true, address: "/run/pool/channel", peer: foreign.socket }]
 		],
@@ -294,10 +291,7 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 	unix: unixTableOf(
 		[
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
-			[
-				CLIENT.peer,
-				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
-			],
+			[CLIENT.peer, { connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }],
 			[closed.socket, { connected: true, address: "*", peer: "0" }]
 		],
 		false
@@ -376,17 +370,20 @@ export const crowdedMachineOf = (
 	crowd: Readonly<{ servers: number; idle: number }>
 ): ReadonlyArray<SyntheticProcess> => [
 	...machineOf([]),
-	...Arr.flatMap(Array.from({ length: crowd.servers }, (_, server) => server), (server): ReadonlyArray<SyntheticProcess> => {
-		const postmaster = String(600 + 10 * server)
-		const backends = Arr.makeBy(3, (n) => String(600 + 10 * server + n + 1))
-		return [
-			{ ...plain(postmaster, "postgres", "1"), children: backends },
-			...Arr.map(backends, (pid) => ({
-				...plain(pid, "postgres", postmaster),
-				sockets: [`7${pid}`]
-			}))
-		]
-	}),
+	...Arr.flatMap(
+		Array.from({ length: crowd.servers }, (_, server) => server),
+		(server): ReadonlyArray<SyntheticProcess> => {
+			const postmaster = String(600 + 10 * server)
+			const backends = Arr.makeBy(3, (n) => String(600 + 10 * server + n + 1))
+			return [
+				{ ...plain(postmaster, "postgres", "1"), children: backends },
+				...Arr.map(backends, (pid) => ({
+					...plain(pid, "postgres", postmaster),
+					sockets: [`7${pid}`]
+				}))
+			]
+		}
+	),
 	...Array.from({ length: crowd.idle }, (_, n) => plain(String(1001 + n), "node", "1"))
 ]
 
@@ -414,10 +411,7 @@ export const twoClientsTables = (): SocketTables => ({
 	unix: unixTableOf(
 		[
 			[CLIENT.socket, { connected: true, address: "*", peer: CLIENT.peer }],
-			[
-				CLIENT.peer,
-				{ connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }
-			],
+			[CLIENT.peer, { connected: true, address: SERVER_SOCKET, peer: CLIENT.socket }],
 			[SIBLING_CLIENT.socket, { connected: true, address: "*", peer: SIBLING_CLIENT.peer }],
 			[
 				SIBLING_CLIENT.peer,

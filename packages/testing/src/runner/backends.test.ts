@@ -419,7 +419,7 @@ export const aReadingReadsTheServersItsTreeReachesAlone = property.exhaust(finit
 		{
 			file: "packages/testing/src/runner/backends.ts",
 			original:
-				"\tconst joined = Arr.filter(Arr.dedupe(named), (postmaster) => !ledger.postmasters.includes(postmaster))\n",
+				"\tconst joined = Arr.filter(\n\t\tArr.dedupe(named),\n\t\t(postmaster) => !ledger.postmasters.includes(postmaster)\n\t)\n",
 			replacement: "\tconst joined = postmastersAt(ledger.root)\n",
 			why: "The postmasters are the machine's, every process read to find them, as they were: a reading beside other servers or idle processes reads each of them, and every later reading of a served client every server's children; the property fails on any crowd."
 		}
