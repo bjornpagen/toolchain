@@ -5,6 +5,7 @@ import {
 	isAnswered,
 	type Reading,
 	SIGNAL,
+	TASK_STATE,
 	type Told
 } from "#runner/trace-reading.ts"
 
@@ -72,6 +73,8 @@ export const traceReaderOf = (
 			})
 			reader.once("exit", () => {
 				failure = failure ?? "the trace reader thread ended"
+				Atomics.store(signal, SIGNAL.task, TASK_STATE.exited)
+				Atomics.notify(signal, SIGNAL.answered)
 			})
 			reader.unref()
 		} catch (error) {
@@ -81,10 +84,16 @@ export const traceReaderOf = (
 		channel.port1.unref()
 		started = { port: channel.port1, signal, turn: { at: 0 }, root }
 	}
-	/** Whether the thread has ended: its task, once it stated it, gone from /proc. */
+	/**
+	 * Whether the thread has ended: on Linux its positive task id gone from /proc, or on taskless platforms (macOS) the
+	 * exited sentinel or recorded exit failure.
+	 */
 	const ended = (signal: Int32Array): boolean => {
 		const task = Atomics.load(signal, SIGNAL.task)
-		return task !== 0 && !exists(`/proc/self/task/${String(task)}`)
+		if (task > TASK_STATE.pending) {
+			return !exists(`/proc/self/task/${String(task)}`)
+		}
+		return task === TASK_STATE.exited || failure !== undefined
 	}
 	const told = (message: Told): void => {
 		started?.port.postMessage(message, [])
@@ -96,7 +105,12 @@ export const traceReaderOf = (
 			if (failure !== undefined || started === undefined) {
 				return { kind: "failed", why: failure ?? "the trace reader thread did not start" }
 			}
-			const waiting = Atomics.wait(started.signal, SIGNAL.task, 0, runnerLimits.deadline)
+			const waiting = Atomics.wait(
+				started.signal,
+				SIGNAL.task,
+				TASK_STATE.pending,
+				runnerLimits.deadline
+			)
 			return waiting === "timed-out"
 				? {
 						kind: "failed",

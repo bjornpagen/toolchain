@@ -25,6 +25,7 @@ import {
 	PUNCH_BYTES,
 	type Reading,
 	SIGNAL,
+	TASK_STATE,
 	type Told,
 	traceBoundText
 } from "#runner/trace-reading.ts"
@@ -201,16 +202,22 @@ const treeKilled = (directory: string, ended: boolean): void => {
 	}
 }
 
-/** This thread's task id, off /proc/thread-self (`<pid>/task/<tid>`); 0 where /proc does not state it. */
+/**
+ * This thread's task id, off /proc/thread-self (`<pid>/task/<tid>`); `TASK_STATE.readyNoProc` (-1) on platforms
+ * without /proc (such as macOS) so the guard wakes immediately instead of blocking on 0 for the case deadline.
+ */
 const ownTask = (): number => {
+	if (process.platform !== "linux") {
+		return TASK_STATE.readyNoProc
+	}
 	try {
 		const link = process.getBuiltinModule("node:fs").readlinkSync("/proc/thread-self")
 		return Option.match(Str.lastIndexOf("/")(link), {
-			onNone: () => 0,
+			onNone: () => TASK_STATE.pending,
 			onSome: (at) => Number.parseInt(Str.slice(at + 1)(link), 10)
 		})
 	} catch {
-		return 0
+		return TASK_STATE.pending
 	}
 }
 
@@ -585,6 +592,10 @@ const readerThread = (port: MessagePort, signal: Int32Array): void => {
 		const waited = Atomics.waitAsync(signal, SIGNAL.clock, 0, traceReadPeriodMillis)
 		void (waited.async ? waited.value : Promise.resolve()).then(period)
 	}
+	process.once("exit", () => {
+		Atomics.store(signal, SIGNAL.task, TASK_STATE.exited)
+		Atomics.notify(signal, SIGNAL.answered)
+	})
 	Atomics.store(signal, SIGNAL.task, ownTask())
 	Atomics.notify(signal, SIGNAL.task)
 	period()

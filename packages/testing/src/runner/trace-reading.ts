@@ -93,3 +93,10 @@ export const isAnswered = (message: unknown): message is Answered =>
  * cannot hear its events while it waits, can tell it has ended (/proc/self/task/<tid> gone).
  */
 export const SIGNAL = { answered: 0, clock: 1, task: 2, cells: 3 } as const
+
+/**
+ * Sentinel values written to `SIGNAL.task` on platforms without Linux `/proc/thread-self` (such as macOS):
+ * `readyNoProc` (-1) wakes `Atomics.wait(signal, SIGNAL.task, 0, ...)` immediately while telling `ended()` not to
+ * probe `/proc/self/task/<tid>`, and `exited` (-2) marks a reader thread that has terminated.
+ */
+export const TASK_STATE = { pending: 0, readyNoProc: -1, exited: -2 } as const
