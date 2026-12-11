@@ -388,8 +388,11 @@ const burningRoot = (directory: string, checkout: string) =>
 		)
 	})
 
-/** The rounds and cases a fuzz run's last line states, as runner/fuzz.ts writes it once its budget is spent. */
-const FUZZED = regex("(\\d+) rounds, (\\d+) cases")
+/**
+ * The rounds and cases a fuzz run's last line states, as runner/fuzz.ts writes it once its budget is spent, each count
+ * with its one word where it is one (runner/counted.ts counted: `1 round`, `2 rounds`).
+ */
+const FUZZED = regex("(\\d+) rounds?, (\\d+) cases?")
 
 /**
  * A fuzz run of the planted package in `directory` (burningRoot, its imports `checkout`'s) on one worker, under `budget`,
