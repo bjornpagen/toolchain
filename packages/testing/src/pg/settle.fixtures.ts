@@ -23,6 +23,7 @@ import {
 	imagesHomeOf,
 	imagesOf,
 	memberNames,
+	portsHeld,
 	unitOf
 } from "#pg/family.ts"
 import { familyHeld, leaseOf } from "#pg/hold.ts"
@@ -716,6 +717,18 @@ export const portHeldHere = (port: number) =>
 		if (held.length < listeners.length) {
 			return yield* Effect.die(`port ${port} is held already: its member still listens there`)
 		}
+	})
+
+/** Member `name` of `family`'s port claims removed, as a family whose claims an older pin wrote holds none of its members'. */
+export const claimsRemoved = (family: CheckoutFamily, name: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const claims = yield* portsHeld(family)
+		yield* Effect.forEach(
+			Arr.filter(claims, ([member]) => member === name),
+			([, port]) => Effect.orDie(fs.remove(`${family.homes.states}/ports/${port}`)),
+			{ discard: true }
+		)
 	})
 
 /** A held port's case: a throwaway case cluster of one member or two (clusterOf), or a kept one's member on disk (keptCluster). */

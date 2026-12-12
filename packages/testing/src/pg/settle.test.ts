@@ -40,6 +40,7 @@ import {
 	lefts,
 	memoryLeftBy,
 	memberStopped,
+	claimsRemoved,
 	heldPortCases,
 	portHeldHere,
 	postmasterOf,
@@ -666,6 +667,55 @@ export const aHeldPortMovesItsMember = property.exhaust(heldPortCases, {
 			original: "\t\t\tyield* freedForgotten(family.homes.data, name, at)\n",
 			replacement: "",
 			why: "A settle starts a stopped member as its stop left it, its data directory a link to data in memory that went with the stop, which the workbench's postgres@ unit refuses to start bare (TESTRESET3, 2026-11-23: a freed member started with a plain systemctl start came up as initdb leaves a cluster, at PostgreSQL's port with its own hba file), so a family stopped once never settles again; the property fails, the stopped member never settled."
+		}
+	]
+})
+
+export const aMemberWithoutAClaimClaimsOneAsItSettles = property.exhaust(finite(boolean), {
+	box: "a settled family over TLS of one member or two, its last member stopped and its port claim removed, as a family whose claims an older pin wrote holds none of its members', then that member settled again",
+	needs: {},
+	situations: [],
+	check: () => (spread) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const cluster = yield* clusterOf({ tls: true, spread, room: true })
+				yield* removedAtEnd(cluster)
+				const from = cluster.network.kind === "tls" ? cluster.network.from : 0
+				const family = yield* familyIn(cluster, widths.wide)
+				yield* settledWhole(family)
+				const names = memberNames(family)
+				const name = Arr.lastNonEmpty(names)
+				const before = yield* portsHeld(family)
+				yield* memberStopped(name)
+				yield* claimsRemoved(family, name)
+				const settledAgain = yield* memberSettled(family, names.length - 1)
+				const claimsAfter = yield* portsHeld(family)
+				const after = new Map(claimsAfter)
+				assert.deepEqual(
+					{
+						claimed: after.get(name) === settledAgain.port,
+						fromTheFirst: settledAgain.port >= from,
+						others: Arr.filter(claimsAfter, ([member]) => member !== name)
+					},
+					{
+						claimed: true,
+						fromTheFirst: true,
+						others: Arr.filter(before, ([member]) => member !== name)
+					}
+				)
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a member whose family's state was settled without its claim claims a port as it settles, from the spec's first, and is read there; its family's other members keep theirs"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: "\t\t\t\tyield* portClaimed(family, named.value, cluster.network.from, at)\n",
+			replacement: "",
+			why: "A member settles only on the claims its family's settle made, so a family settled at an older pin, whose claims hold its name and none of its members', never settles again: every property that needs it fails (toolchain's own family at c51ac9c, 2026-12-12); the property fails, its member's settle refused."
 		}
 	]
 })

@@ -32,6 +32,7 @@ import {
 	imagesOf,
 	memberNames,
 	portsClaimed,
+	portClaimed,
 	portMoved,
 	portsHeld,
 	sliceOf,
@@ -910,7 +911,8 @@ export const familySettled = (
 
 /**
  * Member `index` of `family` settled in this process from its family's state (familyState, which a family never settled
- * lacks), the family held by this process while it settles (hold.ts familyHeld): over TLS moved to a fresh port where
+ * lacks), the family held by this process while it settles (hold.ts familyHeld): over TLS its port claimed where it
+ * holds none (family.ts portClaimed: a family settled at an older pin), moved to a fresh port where
  * another listener holds its claim (portOwned), and, stopped, its postgresql.auto.conf stating its claim (portStated), a freed member's link to nothing removed (freedForgotten), a throwaway
  * member whose folder is not there made from its family's newest image (seededFromImage), its unit started by its lease
  * (hold.ts leaseStarted: systemd makes it on its first start, and again after it was freed), a throwaway member marked
@@ -930,6 +932,10 @@ export const memberSettled = (
 		Effect.gen(function* () {
 			const { cluster } = family
 			const at: Step = { cluster: family.name, doing: `settling its member ${index}` }
+			const named = Arr.get(memberNames(family), index)
+			if (cluster.network.kind === "tls" && Option.isSome(named)) {
+				yield* portClaimed(family, named.value, cluster.network.from, at)
+			}
 			const found = yield* familyState(family, at)
 			const state =
 				cluster.network.kind === "tls"

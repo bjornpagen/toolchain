@@ -470,23 +470,31 @@ const membersCounted = (family: CheckoutFamily, count: number): ReadonlyArray<st
 	Array.from({ length: count }, (_, index) => `${family.name}-${index}`)
 
 /**
- * The ports of `family`'s first `count` members, member i's the i-th: the port each one's claim holds (claimsOf), and
- * one claimed (claimed) from `from`, the spec's first port, for each member that holds none.
+ * Member `name` of `family`'s port: the port its claim holds (claimsOf), or one claimed for it (claimed) from `from`, the
+ * spec's first port, where it holds none: a member its family's state was settled without (a family whose claims an
+ * older pin wrote, holding the family's name) claims its own as it settles.
  */
-export const portsClaimed = (family: CheckoutFamily, count: number, from: number, step: Step) =>
+export const portClaimed = (family: CheckoutFamily, name: string, from: number, step: Step) =>
 	Effect.gen(function* () {
 		const claims = yield* claimsOf(family.homes, family.name)
-		const held = new Map(claims)
-		return yield* Effect.forEach(
-			membersCounted(family, count),
-			(member) =>
-				Option.match(Option.fromUndefinedOr(held.get(member)), {
-					onSome: Effect.succeed,
-					onNone: () => claimed(family.homes, member, from, step)
-				}),
-			{ concurrency: 1 }
+		return yield* Option.match(
+			Arr.findFirst(claims, ([member]) => member === name),
+			{
+				onSome: ([, port]) => Effect.succeed(port),
+				onNone: () => claimed(family.homes, name, from, step)
+			}
 		)
 	})
+
+/** The ports of `family`'s first `count` members, member i's the i-th, each its own claim (portClaimed). */
+export const portsClaimed = (family: CheckoutFamily, count: number, from: number, step: Step) =>
+	Effect.forEach(
+		membersCounted(family, count),
+		(member) => portClaimed(family, member, from, step),
+		{
+			concurrency: 1
+		}
+	)
 
 /** The claims of `family`'s members now, each member's name and its port, ascending by port: what a run reads, claiming nothing. */
 export const portsHeld = (family: CheckoutFamily) => claimsOf(family.homes, family.name)
