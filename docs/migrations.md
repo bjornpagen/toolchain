@@ -2,6 +2,21 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Consumer migration: a member owns its port claim, and moves off a port another listener holds (2026-12-12)
+
+A port claim (`$XDG_STATE_HOME/toolchain-pg/ports/<port>`) held its family's name, and member i took the i-th claimed port
+in order, so no member could move alone: a member whose claimed port another listener held (another repository's
+server, 2026-12-11: metis's QTISVC-GRADE-lw postgres at grizzle-test-11a31b0d's member 17's port) refused its settle, and
+every property that needed it failed. Now a claim holds its member's name (`<family>-<i>`), and a member's settle that
+finds a listener outside its unit at its claim claims a fresh free port for it and settles it there, its family's other
+members keeping theirs. A worker keeps its member's bring-up only once it succeeds (2026-12-11, c5a652f), so a failed
+bring-up fails only the needs that awaited it.
+
+Before you move `vendor/toolchain` past this section: nothing. A family settled at an older pin claims its members'
+ports afresh at its first settle here; the claims an older pin wrote, holding a family's name, are read by no pin from
+this one on, and hold their ports until removed: once no checkout of an older pin runs, remove each claim file whose
+text names no member (`<family>` with no `-<i>` after its 8 hex digits).
+
 ## Consumer migration: every task's pnpm reads the root's workspace (2026-12-11)
 
 A task's `pnpm run` takes the pnpm-workspace.yaml nearest its package as its workspace. A vendored toolchain package's

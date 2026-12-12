@@ -21,17 +21,7 @@
  * unit name of its own, its family at a checkout of the case's own, its units stopped and its data, claims and state
  * removed when the case ends. Oracle: the specification, stated in the checks.
  */
-import {
-	Array as Arr,
-	Effect,
-	Exit,
-	FileSystem,
-	Option,
-	Order,
-	Record as Rec,
-	Scope,
-	String as Str
-} from "effect"
+import { Array as Arr, Effect, Exit, FileSystem, Option, Order, Record as Rec, Scope } from "effect"
 import { assert } from "#assert.ts"
 import { boolean, finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
@@ -50,7 +40,7 @@ import {
 	lefts,
 	memoryLeftBy,
 	memberStopped,
-	ownSocketInodes,
+	heldPortCases,
 	portHeldHere,
 	postmasterOf,
 	presenceOf,
@@ -172,8 +162,9 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 				const handshaken = yield* network.kind === "tls"
 					? Effect.all(Rec.map(tlsOffers, (offer) => handshakes(first, offer)))
 					: Effect.succeed({})
-				const ports = Arr.map(memberNames(family), (_, index) =>
-					network.kind === "tls" ? Arr.get(claims, index) : Option.some(5432)
+				const claimedBy = new Map(claims)
+				const ports = Arr.map(memberNames(family), (name) =>
+					network.kind === "tls" ? Option.fromUndefinedOr(claimedBy.get(name)) : Option.some(5432)
 				)
 				assert.deepEqual(
 					{
@@ -191,7 +182,7 @@ export const settledAsItsSpec = property.exhaust(finite(shapes), {
 						atPorts: Arr.map(atPorts, (member) => member.name),
 						claimedFromItsFirst: Arr.every(
 							claims,
-							(port) => network.kind === "tls" && port >= network.from
+							([, port]) => network.kind === "tls" && port >= network.from
 						),
 						names: memberNames(family).length,
 						refusedAfterChange,
@@ -592,60 +583,57 @@ export const aSettleUnitSettlesAtTheWidthItIsGiven = property.exhaust(finite(int
 	]
 })
 
-export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
-	box: "a settled family over TLS of one member or two, its last member stopped and its port taken by a listener of the case's process, then its first member, running, settled again at the port its own server holds",
+export const aHeldPortMovesItsMember = property.exhaust(heldPortCases, {
+	box: "a settled family over TLS, a throwaway case cluster's of one member or two or a kept one's on disk, its last member stopped and its port taken at both loopbacks by listeners of the case's process, the member then settled again; then its first member, running, settled again at the port its own server holds",
 	needs: {},
 	situations: [],
-	check: () => (spread) =>
+	check: () => (kind) =>
 		Effect.scoped(
 			Effect.gen(function* () {
-				const cluster = yield* clusterOf({ tls: true, spread, room: true })
+				const keptAt = yield* keptCluster(true)
+				const cluster =
+					kind === "kept"
+						? keptAt(keptLocks.few)
+						: yield* clusterOf({ tls: true, spread: kind === "throwaway, two members", room: true })
 				yield* removedAtEnd(cluster)
-				const family = yield* familyIn(cluster, widths.wide)
+				const from = cluster.network.kind === "tls" ? cluster.network.from : 0
+				const family = yield* familyIn(cluster, kind === "kept" ? widths.narrow : widths.wide)
 				yield* settledWhole(family)
 				const names = memberNames(family)
 				const name = Arr.lastNonEmpty(names)
-				const last = names.length - 1
-				const claims = yield* portsHeld(family)
-				const port = Arr.getUnsafe(claims, last)
+				const others = Arr.filter(names, (other) => other !== name)
+				const claimsBefore = yield* portsHeld(family)
+				const before = new Map(claimsBefore)
+				const port = before.get(name) ?? 0
 				yield* memberStopped(name)
-				const held = yield* Effect.scoped(
-					Effect.gen(function* () {
-						yield* portHeldHere(port)
-						const refusal = yield* Effect.flip(memberSettled(family, last))
-						return { refusal, own: ownSocketInodes() }
-					})
+				const moved = yield* portHeldHere(port).pipe(
+					Effect.andThen(memberSettled(family, names.length - 1)),
+					Effect.scoped
 				)
-				const refusal = held.refusal
-				const startedUnder = yield* unitActive(name)
-				const read = yield* settledWhole(family)
+				const claimsAfter = yield* portsHeld(family)
+				const after = new Map(claimsAfter)
 				const ownPortSettles = yield* Effect.isSuccess(memberSettled(family, 0))
 				assert.deepEqual(
 					{
-						namesThePort: Str.includes(`its port ${port}`)(refusal.message),
-						namesTheHolder: Arr.some(held.own, (inode) =>
-							Str.includes(`socket ${inode}`)(refusal.message)
-						),
-						startedUnder,
-						ownPortSettles,
-						settledOnceGone: Arr.map(read, (member) => [member.name, member.port])
+						movedOff: moved.port !== port,
+						claimed: after.get(name) === moved.port,
+						fromTheFirst: moved.port >= from,
+						othersKept: Arr.map(others, (other) => after.get(other)),
+						ownPortSettles
 					},
 					{
-						namesThePort: true,
-						namesTheHolder: true,
-						startedUnder: false,
-						ownPortSettles: true,
-						settledOnceGone: Arr.map(memberNames(family), (member, index) => [
-							member,
-							Arr.getUnsafe(claims, index)
-						])
+						movedOff: true,
+						claimed: true,
+						fromTheFirst: true,
+						othersKept: Arr.map(others, (other) => before.get(other)),
+						ownPortSettles: true
 					}
 				)
 			})
 		),
 	oracle: {
 		kind: "specification",
-		name: "a member whose claimed port another listener holds is refused by its settle before its unit starts, the refusal naming the port and the holder's process, and its family settled at the same ports once the listener is gone, the stopped member, whose data in memory went with its stop, made again; a running member's settle, its port held by its own server, is no refusal"
+		name: "a member whose claimed port a listener outside its unit holds settles at a fresh port its family claims for it, from the spec's first, its family's other members keeping theirs, whether its data went with its stop or stayed on disk stating the old port; a running member's settle, its port held by its own server, moves nothing"
 	},
 	kept: [],
 	kills: [
@@ -653,17 +641,29 @@ export const aHeldPortRefusesItsSettle = property.exhaust(finite(boolean), {
 			file: "packages/testing/src/pg/family.ts",
 			original: "\t\treturn Arr.filter(listening, (listener) => !held.has(listener.inode))\n",
 			replacement: "\t\treturn []\n",
-			why: "A settle starts a member whatever holds its port, as before families' claims were checked, so its server fails to bind the port another listener took and the settle reports only that its unit failed to start, naming no holder; the property fails, the holder unnamed."
+			why: "A settle starts a member at its claim whatever holds it, so its server binds neither loopback and its start fails, and every property that needs the member fails while another repository's server holds the port (metis's QTISVC-GRADE-lw postgres at grizzle's member 17's claim, 2026-12-11); the property fails, the member never settled."
 		},
 		{
 			file: "packages/testing/src/pg/family.ts",
 			original: "\t\treturn Arr.filter(listening, (listener) => !held.has(listener.inode))\n",
 			replacement: "\t\treturn listening\n",
-			why: "A settle counts its member's own server as another holder, so every settle of a running family refuses it; the property fails, the family never settled again once the listener is gone."
+			why: "A settle counts its member's own server as another holder, so every settle of a running member moves it, which a running member cannot take without a restart its holders would see; the property fails, the first member's settle refused."
 		},
 		{
 			file: "packages/testing/src/pg/settle.ts",
-			original: "\t\tyield* freedForgotten(family.homes.data, name, at)\n",
+			original: "\t\treturn yield* familyState(family, step)\n",
+			replacement: "\t\treturn state\n",
+			why: "A member's claim moves but its settle starts it at the port it held, so its server binds neither loopback; the property fails, the member never settled."
+		},
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: "\t\t\t\tyield* portStated(family.homes.data, name, port, at)\n",
+			replacement: "",
+			why: "A kept member's postgresql.auto.conf keeps the port it held, so it starts there, binds neither loopback, and its settle fails though it claims a free port; the property fails in its kept case."
+		},
+		{
+			file: "packages/testing/src/pg/settle.ts",
+			original: "\t\t\tyield* freedForgotten(family.homes.data, name, at)\n",
 			replacement: "",
 			why: "A settle starts a stopped member as its stop left it, its data directory a link to data in memory that went with the stop, which the workbench's postgres@ unit refuses to start bare (TESTRESET3, 2026-11-23: a freed member started with a plain systemctl start came up as initdb leaves a cluster, at PostgreSQL's port with its own hba file), so a family stopped once never settles again; the property fails, the stopped member never settled."
 		}

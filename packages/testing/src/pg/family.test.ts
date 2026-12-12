@@ -110,15 +110,23 @@ export const familiesClaimApart = property.exhaust(
 								sameCheckoutSameName: Arr.map(drawn, (family) => family.name),
 								distinctPorts: families * members,
 								fromTheFirst: true,
-								held: Arr.map(claimed, (ports) => Arr.sort(ports, Order.Number)),
-								reclaimed: Arr.map(claimed, (ports) => Arr.sort(ports, Order.Number))
+								held: Arr.map(claimed, (ports, at) =>
+									Arr.sort(
+										Arr.map(ports, (port, index): readonly [string, number] => [
+											`${Arr.getUnsafe(drawn, at).name}-${index}`,
+											port
+										]),
+										Order.mapInput(Order.Number, ([, port]: readonly [string, number]) => port)
+									)
+								),
+								reclaimed: claimed
 							}
 						)
 					})
 				),
 		oracle: {
 			kind: "specification",
-			name: "two checkouts of one cluster are two families, one checkout one; families claiming at once hold distinct ports, each from the spec's first; a family reads back the ports it claimed and claims the same again"
+			name: "two checkouts of one cluster are two families, one checkout one; families claiming at once hold distinct ports, each from the spec's first; a family reads back the ports its members claimed, each by its member's name, and claims the same again"
 		},
 		kept: [],
 		kills: [
@@ -130,8 +138,8 @@ export const familiesClaimApart = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/pg/family.ts",
-				original: "Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>()",
-				replacement: "Option.some(Number(file))",
+				original: "\t\t\t\t\t\t\tOption.liftPredicate(Str.trim(text), memberOf(family)),\n",
+				replacement: "\t\t\t\t\t\t\tOption.some(Str.trim(text)),\n",
 				why: "A family reads every family's claims as its own, so its members take another family's ports and two families' members bind one; the property fails."
 			},
 			{
@@ -221,7 +229,7 @@ export const goneFamiliesCollected = property.exhaust(
 			{
 				file: "packages/testing/src/pg/family.ts",
 				original: "\t\tconst ports = yield* claimsOf(homes, name)\n",
-				replacement: "\t\tconst ports: ReadonlyArray<number> = []\n",
+				replacement: "\t\tconst ports: ReadonlyArray<readonly [string, number]> = []\n",
 				why: "A removed family's port claims are left, so its ports stay claimed by no family forever; the property fails."
 			},
 			{

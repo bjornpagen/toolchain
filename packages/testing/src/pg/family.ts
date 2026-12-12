@@ -260,8 +260,9 @@ export const sliceOf = (cluster: LocalCluster): string =>
 	`${Option.getOrElse(Arr.head(Str.split(cluster.unit, "-")), () => cluster.unit)}.slice`
 
 /**
- * The name of the directory of port claims in the states home: a file a claimed port, `<port>`, holding the family that
- * claimed it. No family's name is it (UnitName: a family's has a hyphen).
+ * The name of the directory of port claims in the states home: a file a claimed port, `<port>`, holding the member that
+ * claimed it (`<family>-<i>`), so each member's port is its own claim and one member's moves alone (portMoved). No
+ * family's name is it (UnitName: a family's has a hyphen).
  */
 const claimsDirectory = "ports"
 
@@ -366,8 +367,15 @@ const claimName = regex("^[0-9]{1,5}$")
 /** A member's index after its family's name and a hyphen, in decimal. */
 const memberIndex = regex("^[0-9]+$")
 
-/** The ports `name` claims now in `homes`, ascending: every claim file holding its name. */
-const claimsOf = (homes: Homes, name: string) =>
+/** Whether `text` names a member of the family `family`: `<family>-<i>`. */
+const memberOf = (family: string) => (text: string) =>
+	Str.startsWith(`${family}-`)(text) && memberIndex.test(Str.slice(family.length + 1)(text))
+
+/**
+ * The claims of the family `family`'s members in `homes`, ascending by port: each claim file holding the name of one of
+ * its members (memberOf), as that member's name and its port.
+ */
+const claimsOf = (homes: Homes, family: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const directory = `${homes.states}/${claimsDirectory}`
@@ -381,11 +389,17 @@ const claimsOf = (homes: Homes, name: string) =>
 				fs.readFileString(`${directory}/${file}`).pipe(
 					Effect.orElseSucceed(() => ""),
 					Effect.map((text) =>
-						Str.trim(text) === name ? Option.some(Number(file)) : Option.none<number>()
+						Option.map(
+							Option.liftPredicate(Str.trim(text), memberOf(family)),
+							(member): readonly [member: string, port: number] => [member, Number(file)]
+						)
 					)
 				)
 		)
-		return Arr.sort(Arr.getSomes(held), Order.Number)
+		return Arr.sort(
+			Arr.getSomes(held),
+			Order.mapInput(Order.Number, ([, port]: readonly [string, number]) => port)
+		)
 	})
 
 /** Node's sockets. */
@@ -412,10 +426,10 @@ const freeAt = (port: number, host: string) =>
 const portMax = 65_535
 
 /**
- * A port `name` claims in `homes`, the lowest from `from` that no family claims and nothing listens at on either
- * loopback: its claim file (`<states>/ports/<port>`, holding the family's name) created only where none is (O_EXCL,
- * flag `wx`), so of two families claiming at once one takes each port and the other goes on to the next. A claim is no
- * lock: nothing waits on one, and it is removed with its family (familyRemoved).
+ * A port member `name` claims in `homes`, the lowest from `from` that no member claims and nothing listens at on either
+ * loopback: its claim file (`<states>/ports/<port>`, holding the member's name) created only where none is (O_EXCL,
+ * flag `wx`), so of two members claiming at once one takes each port and the other goes on to the next. A claim is no
+ * lock: nothing waits on one, and it is removed with its family (familyRemoved) or as its member moves (portMoved).
  */
 const claimed = (
 	homes: Homes,
@@ -451,32 +465,55 @@ const claimed = (
 		return yield* failed(step, `no port from ${from} to ${portMax} is free to claim`)
 	})
 
+/** The names of `family`'s first `count` members, `<family>-<i>`, as memberNames names them. */
+const membersCounted = (family: CheckoutFamily, count: number): ReadonlyArray<string> =>
+	Array.from({ length: count }, (_, index) => `${family.name}-${index}`)
+
 /**
- * The ports of `family`'s `count` members, member i's the i-th: the ports it claims (claimsOf), and as many more claimed
- * as it lacks (claimed), each from `from`, the spec's first port.
+ * The ports of `family`'s first `count` members, member i's the i-th: the port each one's claim holds (claimsOf), and
+ * one claimed (claimed) from `from`, the spec's first port, for each member that holds none.
  */
 export const portsClaimed = (family: CheckoutFamily, count: number, from: number, step: Step) =>
 	Effect.gen(function* () {
-		const held = yield* claimsOf(family.homes, family.name)
-		const more = yield* Effect.forEach(
-			Array.from({ length: Math.max(0, count - held.length) }),
-			() => claimed(family.homes, family.name, from, step),
+		const claims = yield* claimsOf(family.homes, family.name)
+		const held = new Map(claims)
+		return yield* Effect.forEach(
+			membersCounted(family, count),
+			(member) =>
+				Option.match(Option.fromUndefinedOr(held.get(member)), {
+					onSome: Effect.succeed,
+					onNone: () => claimed(family.homes, member, from, step)
+				}),
 			{ concurrency: 1 }
 		)
-		return Arr.take([...held, ...more], count)
 	})
 
-/** The ports `family` claims now, member i's the i-th: what a run reads, claiming nothing. */
+/** The claims of `family`'s members now, each member's name and its port, ascending by port: what a run reads, claiming nothing. */
 export const portsHeld = (family: CheckoutFamily) => claimsOf(family.homes, family.name)
+
+/**
+ * Member `name` of `family` at a fresh port: its claims removed and a port claimed for it again (claimed), from `from`,
+ * the spec's first port, the lowest no member claims and nothing listens at. What a member's settle does where a
+ * listener outside the member's unit took its port (settle.ts memberSettled): nothing outside the harness owns a
+ * member's port for it, so the member moves to a free one and its family's other members keep theirs.
+ */
+export const portMoved = (family: CheckoutFamily, name: string, from: number, step: Step) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const claims = yield* claimsOf(family.homes, family.name)
+		yield* Effect.forEach(
+			Arr.filter(claims, ([member]) => member === name),
+			([, port]) =>
+				Effect.mapError(fs.remove(`${family.homes.states}/${claimsDirectory}/${port}`), (error) =>
+					failed(step, `${family.homes.states}/${claimsDirectory}/${port}: ${error.message}`)
+				),
+			{ discard: true }
+		)
+		return yield* claimed(family.homes, name, from, step)
+	})
 
 /** A listener at a port that no process of a member's unit holds: its socket's inode and its owner's uid. */
 type ForeignListener = Readonly<{ inode: string; uid: string }>
-
-/** A foreign listener as a refusal names it, outside `unit`. */
-export const foreignListenerText =
-	(unit: string) =>
-	(listener: ForeignListener): string =>
-		`a listener outside ${unit}: socket ${listener.inode}, of uid ${listener.uid}`
 
 /**
  * What a check of a port reads of the machine, so a test counts it: a file's text, a directory's entries and a link's
@@ -650,11 +687,7 @@ const membersRemoved = (home: string, name: string) =>
 			fs.readDirectory(home),
 			(): ReadonlyArray<string> => []
 		)
-		const members = Arr.filter(
-			entries,
-			(entry) =>
-				Str.startsWith(`${name}-`)(entry) && memberIndex.test(Str.slice(name.length + 1)(entry))
-		)
+		const members = Arr.filter(entries, memberOf(name))
 		yield* Effect.forEach(
 			members,
 			(member) => Effect.ignore(fs.remove(`${home}/${member}`, { recursive: true })),
@@ -673,7 +706,7 @@ export const imagesOf = (data: string, family: string): string => `${imagesHomeO
 
 /**
  * Everything of the family `name` in `homes` gone: each member's data directory (`<data>/<name>-<i>`), its images
- * (imagesOf), its port claims (only the files holding its name) and its state directory removed. No member of it runs: a member runs only while a
+ * (imagesOf), its port claims (only the files holding its members' names) and its state directory removed. No member of it runs: a member runs only while a
  * process holds its family (pg/hold.ts), and the workbench's postgres@ unit starts no member unheld (beefy da1e9fc), so
  * nothing is stopped here. What is already gone is no error.
  */
@@ -685,7 +718,7 @@ export const familyRemoved = (homes: Homes, name: string) =>
 		const ports = yield* claimsOf(homes, name)
 		yield* Effect.forEach(
 			ports,
-			(port) => Effect.ignore(fs.remove(`${homes.states}/${claimsDirectory}/${port}`)),
+			([, port]) => Effect.ignore(fs.remove(`${homes.states}/${claimsDirectory}/${port}`)),
 			{ discard: true }
 		)
 		yield* Effect.ignore(fs.remove(`${homes.states}/${name}`, { recursive: true }))

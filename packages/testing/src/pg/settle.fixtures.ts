@@ -14,7 +14,7 @@ import {
 	String as Str
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { boolean, element, type Gen } from "#gen.ts"
+import { boolean, element, finite, type Gen } from "#gen.ts"
 import {
 	type CheckoutFamily,
 	checkoutAt,
@@ -22,7 +22,6 @@ import {
 	homesHere,
 	imagesHomeOf,
 	imagesOf,
-	machineReader,
 	memberNames,
 	unitOf
 } from "#pg/family.ts"
@@ -48,7 +47,6 @@ import {
 	type SessionsSizing,
 	type WorkerSizing
 } from "#pg/spec.ts"
-import { socketOf } from "#runner/backends.ts"
 import { allowanceVariable, testWorkers } from "#workers.ts"
 
 /**
@@ -692,7 +690,7 @@ export const removedAtEnd = (cluster: LocalCluster) => unitRemovedAtEnd(cluster.
  * `name`'s member stopped by its lease's stop (pg/hold.ts leaseOf), the one way a member stops, and the member's own stop
  * job, which the lease's stop brings about (PropagatesStopTo=), waited for in the same call: `systemctl stop` of the
  * lease alone waits for the lease's job, which ends at once, so the member still listened at its port as it returned
- * (aHeldPortRefusesItsSettle under the toolchain merge's gate at load 700, 2026-11-26: "port 28844 is held already"). A
+ * (the held-port property under the toolchain merge's gate at load 700, 2026-11-26: "port 28844 is held already"). A
  * case cluster's member is in memory (`tcs-*`), so its data goes with the stop and the next settle makes it again.
  */
 export const memberStopped = (name: string) =>
@@ -704,25 +702,26 @@ export const memberStopped = (name: string) =>
 		)
 	)
 
-/** The inodes of the sockets this process holds now (/proc/self/fd), as a refusal names a listener's socket. */
-export const ownSocketInodes = (): ReadonlyArray<string> =>
-	Arr.flatMap(machineReader.entries("/proc/self/fd"), (fd) =>
-		machineReader.link(`/proc/self/fd/${fd}`).pipe(Option.flatMap(socketOf), Option.toArray)
-	)
-
 /**
- * `port` held at IPv4's loopback by a listener of this process for the enclosing scope, where a member listening at
- * localhost binds it: another listener at a family's port, as a cluster outside the claims holds one. A port it cannot
- * take ends the case: the member it was stopped from holds it still.
+ * `port` held at both loopbacks by listeners of this process for the enclosing scope, where a member listening at
+ * localhost binds it: another listener at a family's port, as another repository's server outside the claims holds
+ * one, so a member started there binds neither. A port it cannot take ends the case: the member it was stopped from
+ * holds it still.
  */
 export const portHeldHere = (port: number) =>
 	Effect.gen(function* () {
-		const listener = yield* listenerAt({ port, host: Arr.headNonEmpty(LOOPBACKS) })
-		if (Option.isNone(listener)) {
+		const listeners = yield* Effect.forEach(LOOPBACKS, (host) => listenerAt({ port, host }))
+		const held = Arr.getSomes(listeners)
+		yield* Effect.addFinalizer(() => closedAll(held))
+		if (held.length < listeners.length) {
 			return yield* Effect.die(`port ${port} is held already: its member still listens there`)
 		}
-		yield* Effect.addFinalizer(() => closedAll([listener.value]))
 	})
+
+/** A held port's case: a throwaway case cluster of one member or two (clusterOf), or a kept one's member on disk (keptCluster). */
+export const heldPortCases = finite((source) =>
+	source.draw(element(["throwaway, one member", "throwaway, two members", "kept"] as const))
+)
 
 /** A left cluster's case: one member or two, over its socket, and whether the process that drew it is still alive. */
 type Left = Readonly<{ spread: boolean; alive: boolean }>

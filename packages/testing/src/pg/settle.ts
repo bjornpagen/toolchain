@@ -28,11 +28,11 @@ import {
 	familiesCollected,
 	familyOf,
 	type Homes,
-	foreignListenerText,
 	foreignListeners,
 	imagesOf,
 	memberNames,
 	portsClaimed,
+	portMoved,
 	portsHeld,
 	sliceOf,
 	stateOf,
@@ -520,23 +520,33 @@ const portsOf = (family: CheckoutFamily, count: number, step: Step) => {
 }
 
 /**
- * Member `name`'s port, `port`, held by nothing but the member's own unit, else its settle refused, naming each other
- * listener (family.ts foreignListeners) by its socket and its owner's uid. A family's members listen only at
- * the ports it claims, and a claim is made only where no family claims and nothing listens, so another listener there
- * took it outside the claims (a cluster made before families at a port of its own, a test's family claiming in homes of
- * its own, a listener a person started) while the member was stopped; started there, the member's server would fail to
- * bind it, or bind one loopback of two beside the other listener. Socket-only members listen at no TCP port.
+ * `state` with member `index`'s port held by nothing but the member's own unit: where a listener outside it holds the
+ * member's claimed port (family.ts foreignListeners), the member moves to a fresh port (family.ts portMoved, from
+ * `from`, the spec's first port) and the family's state is read again, so the member settles and starts at the port it
+ * now claims and its family's other members keep theirs. A family's members listen only at the ports they claim, and a
+ * claim is made only where no member claims and nothing listens, so another listener there took it outside the claims
+ * (another repository's server, a test's family claiming in homes of its own, a listener a person started) while the
+ * member was stopped: started there, the member's server would fail to bind it, or bind one loopback of two beside the
+ * other listener, and nothing outside the harness may fail a property that needs the member (metis's
+ * QTISVC-GRADE-lw postgres at 127.0.0.1:20977, grizzle's member 17's claim, 2026-12-11). The member's port setting
+ * then differs from its spec's, which its settle writes and applies by the restart a fresh member's start takes.
+ * Socket-only members listen at no TCP port.
  */
-const portFree = (name: string, port: number, step: Step) =>
+const portOwned = (
+	family: CheckoutFamily,
+	state: FamilyState,
+	index: number,
+	from: number,
+	step: Step
+): Effect.Effect<FamilyState, ClusterFailed, Platform> =>
 	Effect.gen(function* () {
-		const unit = unitOf(name)
-		const others = yield* foreignListeners(unit, port, step)
-		if (Arr.isReadonlyArrayNonEmpty(others)) {
-			return yield* failed(
-				step,
-				`its port ${port}, its family's claim, is held by ${Arr.join(Arr.map(others, foreignListenerText(unit)), " and ")}: stop that listener, then settle again`
-			)
+		const [name, port] = yield* memberIn(state, index, step)
+		const others = yield* foreignListeners(unitOf(name), port, step)
+		if (!Arr.isReadonlyArrayNonEmpty(others)) {
+			return state
 		}
+		yield* portMoved(family, name, from, step)
+		return yield* familyState(family, step)
 	})
 
 /**
@@ -567,6 +577,27 @@ const freedForgotten = (data: string, name: string, step: Step) =>
  * (~/Documents/beefy-workspace/workbench/parts/postgres/files/postgres-cluster).
  */
 const throwawayFile = "throwaway"
+
+/** A line of postgresql.auto.conf that sets the port. */
+const portLine = regex("^\\s*port\\s*=")
+
+/**
+ * Stopped member `name`'s postgresql.auto.conf in `data` (`<data>/<name>`), where it has one, stating `port`, the port
+ * it claims: every line setting the port replaced by one setting `port`, so the member starts at its claim, never at a
+ * port it held before a listener outside the harness took it (portOwned), where its server could bind no loopback. A
+ * member with no such file (a fresh one, one made from an image) starts on the part's settings, and its settle writes
+ * its port by ALTER SYSTEM and restarts it.
+ */
+const portStated = (data: string, name: string, port: number, step: Step) =>
+	Effect.gen(function* () {
+		const file = `${data}/${name}/postgresql.auto.conf`
+		const kept = yield* readIfThere(file)
+		if (Option.isNone(kept)) {
+			return
+		}
+		const lines = Arr.filter(Str.split(kept.value, "\n"), (line) => !portLine.test(line))
+		yield* written(step, file, `${Arr.join(Arr.append(lines, `port = '${port}'`), "\n")}\n`)
+	})
 
 /**
  * Member `name` of a throwaway family made from the family's newest image where its folder is not there, answering
@@ -691,17 +722,17 @@ const familyState = (
 		const socketOnly: MemberTls = { kind: "socket" }
 		const tls = cluster.network.kind === "tls" ? yield* tlsOf : socketOnly
 		const names = memberNames(family)
-		const ports =
+		const claims = new Map(cluster.network.kind === "tls" ? yield* portsHeld(family) : [])
+		const members = yield* Effect.forEach(names, (name) =>
 			cluster.network.kind === "tls"
-				? yield* portsHeld(family)
-				: Array.from({ length: names.length }, () => defaultPort)
-		if (ports.length < names.length) {
-			return yield* unsettled(
-				`its family claims ${ports.length} ports for its ${names.length} members`
-			)
-		}
+				? Option.match(Option.fromUndefinedOr(claims.get(name)), {
+						onSome: (port) => Effect.succeed([name, port] as const),
+						onNone: () => Effect.fail(unsettled(`its member ${name} claims no port`))
+					})
+				: Effect.succeed([name, defaultPort] as const)
+		)
 		const bin = yield* serverBin(step)
-		const state: FamilyState = { password, files, tls, members: Arr.zip(names, ports), bin }
+		const state: FamilyState = { password, files, tls, members, bin }
 		return state
 	})
 
@@ -879,8 +910,8 @@ export const familySettled = (
 
 /**
  * Member `index` of `family` settled in this process from its family's state (familyState, which a family never settled
- * lacks), the family held by this process while it settles (hold.ts familyHeld): over TLS its port refused where
- * another listener holds it (portFree), a freed member's link to nothing removed (freedForgotten), a throwaway
+ * lacks), the family held by this process while it settles (hold.ts familyHeld): over TLS moved to a fresh port where
+ * another listener holds its claim (portOwned), and, stopped, its postgresql.auto.conf stating its claim (portStated), a freed member's link to nothing removed (freedForgotten), a throwaway
  * member whose folder is not there made from its family's newest image (seededFromImage), its unit started by its lease
  * (hold.ts leaseStarted: systemd makes it on its first start, and again after it was freed), a throwaway member marked
  * so (markedThrowaway), every setting its spec states written by ALTER SYSTEM and read again (pg_reload_conf), what the bootstrap superuser makes in it (owned),
@@ -899,16 +930,20 @@ export const memberSettled = (
 		Effect.gen(function* () {
 			const { cluster } = family
 			const at: Step = { cluster: family.name, doing: `settling its member ${index}` }
-			const state = yield* familyState(family, at)
+			const found = yield* familyState(family, at)
+			const state =
+				cluster.network.kind === "tls"
+					? yield* portOwned(family, found, index, cluster.network.from, at)
+					: found
 			const [name, port] = yield* memberIn(state, index, at)
 			const { bin, files, password } = state
-			if (cluster.network.kind === "tls") {
-				yield* portFree(name, port, at)
-			}
 			const held = yield* familyHeld(family)
 			yield* freedForgotten(family.homes.data, name, at)
 			yield* seededFromImage(family, name, at)
 			const ranBefore = yield* Effect.isSuccess(socketNow(name, at))
+			if (!ranBefore && cluster.network.kind === "tls") {
+				yield* portStated(family.homes.data, name, port, at)
+			}
 			yield* leaseStarted(family, name, at)
 			yield* markedThrowaway(family, name, at)
 			const socket = yield* socketNow(name, at)
