@@ -11,7 +11,7 @@ import {
 import type { ChildProcessSpawner } from "effect/process"
 import { element, finite } from "#gen.ts"
 import { waitingOn } from "#live.ts"
-import { accountStatesOf, caseUnit, unitRemovedAtEnd } from "#pg/settle.fixtures.ts"
+import { accountStatesOf, caseUnit, freePorts, unitRemovedAtEnd } from "#pg/settle.fixtures.ts"
 import { plantedBudget } from "#planted.fixtures.ts"
 import {
 	type ConsumerFiles,
@@ -301,12 +301,20 @@ const written = (consumer: string, write: Write) =>
 		}
 	})
 
+/** How a consumer's cluster is reached: over its socket alone, or over TLS at localhost too, its member's port claimed from `from`. */
+type ConsumerNetwork = Readonly<{ kind: "socket" }> | Readonly<{ kind: "tls"; from: number }>
+
+/** `network` as the consumer's pg.config.ts states it. */
+const networkText = (network: ConsumerNetwork): string =>
+	network.kind === "tls" ? `{ kind: "tls", from: ${network.from} }` : `{ kind: "socket" }`
+
 /**
  * The consumer's cluster of its own, under the case cluster's unit name `unit` (pg/settle.fixtures.ts caseUnit): one
- * member, in memory (the workbench's memory list names `tcs-*`), reached over its socket alone, so it claims no port.
+ * member, in memory (the workbench's memory list names `tcs-*`), reached as `network` states: over its socket alone,
+ * claiming no port, or over TLS, its clients' sessions connecting to its port at localhost.
  */
-export const clusterConfigOf = (unit: string): string =>
-	`import { localCluster } from "@bjornpagen/testing/pg"\n\nexport default localCluster({ unit: "${unit}", network: { kind: "socket" }, owner: "toolchain_reuse", template: "toolchain_reuse_template", extensions: [], preload: [], ownerParameters: [], durability: "throwaway", sizing: { kind: "workers", family: { kind: "one" }, connections: { kind: "capacity", backendBytes: 37_301_248 }, replication: { kind: "default" }, sharedBuffers: { kind: "default" }, locks: { kind: "default" }, predicateLocks: { kind: "perBackend" } } })\n`
+export const clusterConfigOf = (unit: string, network: ConsumerNetwork): string =>
+	`import { localCluster } from "@bjornpagen/testing/pg"\n\nexport default localCluster({ unit: "${unit}", network: ${networkText(network)}, owner: "toolchain_reuse", template: "toolchain_reuse_template", extensions: [], preload: [], ownerParameters: [], durability: "throwaway", sizing: { kind: "workers", family: { kind: "one" }, connections: { kind: "capacity", backendBytes: 37_301_248 }, replication: { kind: "default" }, sharedBuffers: { kind: "default" }, locks: { kind: "default" }, predicateLocks: { kind: "perBackend" } } })\n`
 
 /**
  * The property that clones a template of the consumer's cluster whose build reads test/schema.sql, a file no module
@@ -466,10 +474,11 @@ const propertyFilesOf = (
 			return Effect.gen(function* () {
 				const unit = yield* caseUnit("tcs")
 				yield* unitRemovedAtEnd(unit)
+				const from = yield* freePorts(1)
 				const files: ConsumerFiles = [
 					["test.config.ts", DATABASE_CONFIG],
 					["test/reused.test.ts", databaseProperty(property.child)],
-					["pg.config.ts", clusterConfigOf(unit)]
+					["pg.config.ts", clusterConfigOf(unit, { kind: "tls", from })]
 				]
 				const before: Before = (consumer, env) =>
 					unitIn(consumer, env, "pg/cli.ts", ["settle"]).pipe(

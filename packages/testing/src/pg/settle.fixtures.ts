@@ -200,7 +200,7 @@ const ephemeralFloor = Effect.flatMap(FileSystem.FileSystem, (fs) =>
  * already in use", the machine's thousands of database clients holding ephemeral ports), where below it no port is
  * handed out unasked. A drawn port another listener holds is drawn again.
  */
-const freePorts = (count: number): Effect.Effect<number, never, FileSystem.FileSystem> =>
+export const freePorts = (count: number): Effect.Effect<number, never, FileSystem.FileSystem> =>
 	Effect.gen(function* () {
 		const floor = yield* ephemeralFloor
 		const port =

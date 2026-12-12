@@ -74,7 +74,7 @@ export const shortBackendsRun = (directory: string, library: string, cases: numb
 			yield* consumerIn(consumer, layout, library, [
 				["package.json", manifestOf(layout)],
 				["test.config.ts", CONFIG],
-				["pg.config.ts", clusterConfigOf(unit)],
+				["pg.config.ts", clusterConfigOf(unit, { kind: "socket" })],
 				["test/short.test.ts", propertyOf(cases)]
 			])
 			const [settled, settleOut, settleErr] = yield* Effect.orDie(
@@ -155,7 +155,7 @@ export const runsAtOnce = (directory: string, library: string) =>
 			yield* consumerIn(consumer, layout, library, [
 				["package.json", manifestOf(layout)],
 				["test.config.ts", CONFIG],
-				["pg.config.ts", clusterConfigOf(unit)],
+				["pg.config.ts", clusterConfigOf(unit, { kind: "socket" })],
 				["test/cpu.ts", CPU_MODULE],
 				["test/heavy.test.ts", HEAVY_PROPERTY],
 				["test/light.test.ts", LIGHT_PROPERTY]

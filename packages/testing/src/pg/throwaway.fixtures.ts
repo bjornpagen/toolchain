@@ -59,7 +59,7 @@ export const runsSeen = (directory: string, library: string, runs: number) =>
 			yield* consumerIn(consumer, layout, library, [
 				["package.json", manifestOf(layout)],
 				["test.config.ts", CONFIG],
-				["pg.config.ts", clusterConfigOf(unit)],
+				["pg.config.ts", clusterConfigOf(unit, { kind: "socket" })],
 				["test/kept.test.ts", PROPERTY]
 			])
 			const [settled, settleOut, settleErr] = yield* Effect.orDie(
