@@ -3,7 +3,6 @@ import {
 	Array as Arr,
 	Brand,
 	Context,
-	Deferred,
 	Effect,
 	Layer,
 	Number as Num,
@@ -24,6 +23,7 @@ import {
 	unitSettler
 } from "#pg/settle.ts"
 import type { LocalCluster, WorkerSizing } from "#pg/spec.ts"
+import { keptByKey, keptOnceMade } from "#resources/kept.ts"
 import { asInfrastructure } from "#runner/infrastructure.ts"
 import { runnerLimits } from "#runner/limits.ts"
 import { guardServers } from "#runner/observe.ts"
@@ -145,9 +145,12 @@ export type PgClusterShape = Readonly<{
 	superuser: PgClusterSpec["superuser"]
 	/**
 	 * Member `index` mod the family's member count, brought up the first time a need asks (pg/settle.ts memberBroughtUp:
-	 * read, and where it is absent or not as its spec states settled by its own unit, then read again), once a process,
-	 * the family held by the worker from that first need to its end (pg/hold.ts familyHeld): so a run starts the members
-	 * its workers reach, and no other, and each stops once the last worker holding it has ended, however it ended.
+	 * read, and where it is absent or not as its spec states settled by its own unit, then read again), kept for the
+	 * process once a bring-up succeeds (resources/kept.ts keptOnceMade), the family held by the worker from that first
+	 * need to its end (pg/hold.ts familyHeld): so a run starts the members its workers reach, and no other, and each
+	 * stops once the last worker holding it has ended, however it ended. A bring-up that fails, the account's manager
+	 * refusing one of its transient units among the causes, answers only the needs that awaited it: the next need brings
+	 * the member up afresh, by new units, so one refusal never fails the worker's later needs.
 	 */
 	memberAt: (index: number) => Effect.Effect<PgMember, NeedFailed>
 	/** The member a worker reaches: worker i on member i mod the members' count (memberAt), so a run's workers spread over them. */
@@ -398,8 +401,9 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 	 * homesHere), the family held then for the service's life (pg/hold.ts familyHeld), or from a collection's first
 	 * read of the members that run (running) where that comes first, as every width's family is by that read, and the
 	 * member a need asks for
-	 * brought up then, once (memberAt), and an owner per member opened when the worker first reaches it, held until the
-	 * worker ends. Nothing admits a worker or makes it wait: a member past its capacity refuses a connection.
+	 * brought up then (memberAt), and an owner per member opened when the worker first reaches it, held until the
+	 * worker ends. Each is kept once made (resources/kept.ts keptOnceMade); a make that fails is kept by nothing, so the
+	 * next need that asks makes it again. Nothing admits a worker or makes it wait: a member past its capacity refuses a connection.
 	 */
 	static readonly layer = (
 		spec: PgClusterSpec
@@ -409,64 +413,64 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 			Effect.gen(function* () {
 				const scope = yield* Effect.scope
 				const platform = yield* Effect.context<Platform>()
-				const checkout = yield* checkoutHere.pipe(
-					Effect.provideContext(platform),
-					Effect.mapError((failure) =>
-						NeedFailed.make({ need: "the local cluster", message: failure.message })
+				const checkout = keptOnceMade(
+					checkoutHere.pipe(
+						Effect.provideContext(platform),
+						Effect.mapError((failure) =>
+							NeedFailed.make({ need: "the local cluster", message: failure.message })
+						)
 					),
-					Effect.cached
+					scope
 				)
 				const clusterFailed = (failure: Readonly<{ message: string }>) =>
 					NeedFailed.make({ need: "the local cluster", message: failure.message })
-				const family = yield* checkout.pipe(
-					Effect.flatMap((at) =>
-						Effect.mapBoth(homesHere, {
-							onFailure: clusterFailed,
-							onSuccess: (homes) => familyOf(spec.cluster, at, homes, testWorkers)
-						})
-					),
-					Effect.cached
-				)
-				const held = yield* family.pipe(
-					Effect.flatMap((reached) =>
-						familyHeld(reached).pipe(
-							Effect.provideContext(platform),
-							Scope.provide(scope),
-							Effect.mapError(clusterFailed)
+				const family = keptOnceMade(
+					checkout.pipe(
+						Effect.flatMap((at) =>
+							Effect.mapBoth(homesHere, {
+								onFailure: clusterFailed,
+								onSuccess: (homes) => familyOf(spec.cluster, at, homes, testWorkers)
+							})
 						)
 					),
-					Effect.cached
+					scope
 				)
-				const brought = new Map<number, Deferred.Deferred<PgMember, NeedFailed>>()
+				const held = keptOnceMade(
+					family.pipe(
+						Effect.flatMap((reached) =>
+							familyHeld(reached).pipe(
+								Effect.provideContext(platform),
+								Scope.provide(scope),
+								Effect.mapError(clusterFailed)
+							)
+						)
+					),
+					scope
+				)
+				const brought = keptByKey(
+					(at: number) => at,
+					(at) =>
+						held.pipe(
+							Effect.flatMap((reached) => memberBroughtUp(reached, at, unitSettler)),
+							Effect.provideContext(platform),
+							Effect.mapError(clusterFailed),
+							Effect.tap((member) =>
+								Effect.andThen(
+									Effect.sync(() =>
+										guardServers({
+											addresses: serverAddressesOf(member),
+											holds: heldPathsOf(member)
+										})
+									),
+									Scope.provide(memberRegistered(member), scope)
+								)
+							)
+						),
+					scope
+				)
 				const memberAt = (index: number): Effect.Effect<PgMember, NeedFailed> =>
 					held.pipe(
-						Effect.flatMap((reached) => {
-							const at = index % memberNames(reached).length
-							return Option.match(Option.fromUndefinedOr(brought.get(at)), {
-								onSome: Deferred.await,
-								onNone: () => {
-									const bringing = Deferred.makeUnsafe<PgMember, NeedFailed>()
-									brought.set(at, bringing)
-									return memberBroughtUp(reached, at, unitSettler).pipe(
-										Effect.provideContext(platform),
-										Effect.mapError(clusterFailed),
-										Effect.tap((member) =>
-											Effect.andThen(
-												Effect.sync(() =>
-													guardServers({
-														addresses: serverAddressesOf(member),
-														holds: heldPathsOf(member)
-													})
-												),
-												Scope.provide(memberRegistered(member), scope)
-											)
-										),
-										Deferred.into(bringing),
-										Effect.andThen(Deferred.await(bringing))
-									)
-								}
-							})
-						}),
+						Effect.flatMap((reached) => brought(index % memberNames(reached).length)),
 						asInfrastructure
 					)
 				const running = Effect.flatMap(held, (reached) =>
@@ -476,11 +480,15 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 						Effect.mapError(clusterFailed)
 					)
 				)
-				const owners = new Map<string, Deferred.Deferred<Owner, NeedFailed>>()
 				const counts: Counts = {
 					clones: yield* Ref.make(0),
 					templates: yield* Ref.make<ReadonlySet<string>>(new Set())
 				}
+				const owned = keptByKey(
+					(member: PgMember) => member.name,
+					(member) => openOwner(spec, member, scope, counts),
+					scope
+				)
 				return {
 					prefix: spec.prefix,
 					base: spec.cluster.template,
@@ -495,22 +503,7 @@ export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 						Effect.all([Ref.get(counts.clones), Ref.get(counts.templates)]),
 						([clones, templates]): Held => ({ clones, templates: templates.size })
 					),
-					owner: (member) =>
-						asInfrastructure(
-							Effect.suspend(() =>
-								Option.match(Option.fromUndefinedOr(owners.get(member.name)), {
-									onSome: Deferred.await,
-									onNone: () => {
-										const opened = Deferred.makeUnsafe<Owner, NeedFailed>()
-										owners.set(member.name, opened)
-										return openOwner(spec, member, scope, counts).pipe(
-											Deferred.into(opened),
-											Effect.andThen(Deferred.await(opened))
-										)
-									}
-								})
-							)
-						)
+					owner: (member) => asInfrastructure(owned(member))
 				}
 			})
 		)

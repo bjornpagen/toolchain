@@ -130,14 +130,14 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		},
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\taddresses: serverAddressesOf(member),\n",
-			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\taddresses: [],\n",
+			original: "\t\t\t\t\t\t\t\t\t\t\taddresses: serverAddressesOf(member),\n",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\taddresses: [],\n",
 			why: "The guard is told none of the run's own members, so a property's connection to its own cluster is an observation past every key, and a database property runs every time; the property whose template's build file stands is not answered, and the property fails."
 		},
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tholds: heldPathsOf(member)\n",
-			replacement: "\t\t\t\t\t\t\t\t\t\t\t\t\t\tholds: []\n",
+			original: "\t\t\t\t\t\t\t\t\t\t\tholds: heldPathsOf(member)\n",
+			replacement: "\t\t\t\t\t\t\t\t\t\t\tholds: []\n",
 			why: "The guard is told no path the run's own members hold, so a child's read of its member's socket directory is keyed, a directory that changes whenever the member starts, as each run starts it: the property whose child reads it is never answered (grizzle's exitsOnceItsScopesClose, 2026-11-26), and the property fails."
 		},
 		{

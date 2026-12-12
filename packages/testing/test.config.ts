@@ -93,6 +93,7 @@ export default defineRunner({
 		"src/runner/traces.test.ts",
 		"src/runner/recorder.test.ts",
 		"src/resources/scratch.test.ts",
+		"src/resources/kept.test.ts",
 		"src/resources/isolate.test.ts",
 		"src/resources/resources.test.ts",
 		"src/pg/settle.test.ts",
