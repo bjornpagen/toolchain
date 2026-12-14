@@ -58,7 +58,6 @@ import {
 	type StallWindow,
 	type Standing,
 	standingOf,
-	TICK_MILLIS,
 	type TreeWork
 } from "#runner/work.ts"
 
@@ -1778,44 +1777,92 @@ type ChildStart = "before the later work began" | "after the later work began"
 export const childStarts: Gen<ChildStart> = (source) =>
 	source.draw(element(["before the later work began", "after the later work began"] as const))
 
-/** A shell that works a loop of its own CPU, some hundreds of milliseconds, and ends. */
-const BUSY_CHILD = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done"
+/**
+ * A shell that waits for its input to end, then works a loop of its own CPU, some hundreds of milliseconds, states what
+ * it spent (POSIX `times`: its own user and system CPU, then its children's, each `<minutes>m<seconds>s`) and ends: so
+ * it spends nothing until it is let go, and its CPU is read off the child itself, never off this process's stat, which
+ * grows by every child of this process waited for meanwhile.
+ */
+const BUSY_CHILD = "read -r _; i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; times"
 
-/** The CPU (ms) this process's stat states its waited-for children spent, in ticks; none without /proc. */
-const reapedStated = (): number => {
-	const stat = unwatched.readFileSync("/proc/self/stat", "utf8")
-	const closing = Option.getOrElse(Str.lastIndexOf(")")(stat), () => 0)
-	const fields = Str.split(" ")(Str.slice(closing + 2)(stat))
-	return (Number(fields[13] ?? 0) + Number(fields[14] ?? 0)) * TICK_MILLIS
+/** The milliseconds of one `times` field, `<minutes>m<seconds>s`; none where it is no such field. */
+const timesMillisOf = (field: string): Option.Option<number> =>
+	Option.flatMap(
+		Str.endsWith("s")(field) ? Option.some(Str.split("m")(field)) : Option.none(),
+		(parts) =>
+			Option.map(
+				Option.all([Arr.get(parts, 0), Arr.get(parts, 1)]).pipe(
+					Option.filter(() => parts.length === 2),
+					Option.flatMap(([minutes, seconds]) =>
+						Option.all([Num.parse(minutes), Num.parse(Str.slice(0, -1)(seconds))])
+					)
+				),
+				([minutes, seconds]) =>
+					Duration.minutes(minutes).pipe(Duration.sum(Duration.seconds(seconds)), Duration.toMillis)
+			)
+	)
+
+/** A busy child (BUSY_CHILD) of this process, started now: it works once `go` ends its input. */
+type Busy = Readonly<{ go: () => void; spent: Effect.Effect<number> }>
+
+/**
+ * A busy child started now (BUSY_CHILD), let go by `go`, and `spent`: once it is waited for and its output closed, the
+ * CPU (ms, both ways) it states it spent, its own user and system time.
+ */
+const busyChild = (): Busy => {
+	const child = unwatched.spawn("sh", ["-c", BUSY_CHILD], { stdio: ["pipe", "pipe", "ignore"] })
+	const said: Array<string> = []
+	child.stdout.setEncoding("utf8")
+	child.stdout.on("data", (chunk: string) => said.push(chunk))
+	return {
+		go: () => child.stdin.end(),
+		spent: Effect.callback<number>((resume) => {
+			child.once("close", () => {
+				const line = pipe(
+					Arr.join(said, ""),
+					Str.split("\n"),
+					Arr.head,
+					Option.getOrElse(() => "")
+				)
+				const own = Str.split(" ")(Str.trim(line))
+				resume(Effect.succeed(Num.sumAll(Arr.getSomes(Arr.map(own, timesMillisOf)))))
+			})
+		})
+	}
 }
 
 /**
- * Two works of this process, the later begun after the earlier, and a busy child started before the later began or
- * after it, waited for while both read: by how much the earlier grew beyond the later over the span from the child's
- * start to its wait (each its judged process's CPU less its runtime's, Effort moving JUDGED), and what this process's
- * stat states its waited-for children spent over that span. Every CPU the two grow by but the child's is the same
- * process's, read by both.
+ * Two works of this process, the later begun after the earlier, and a busy child (busyChild) started before the later
+ * began or after it, let go once both have read and waited for while both read again, beside a stray: a busy child
+ * started before either work began, let go and waited for between the two readings before the busy child is let go, so
+ * this process reaps a child of neither work inside the span, in a turn of its own. By how much each work grew over the
+ * span (its judged process's CPU less its runtime's, Effort moving JUDGED), and what the child and the stray each state
+ * they spent. Every CPU the two grow by but the children's is the same process's, read by both.
  */
 export const reapedAcross = (start: ChildStart) =>
 	Effect.gen(function* () {
-		const busy = () => unwatched.spawn("sh", ["-c", BUSY_CHILD], { stdio: "ignore" })
+		const stray = busyChild()
 		const earlier = yield* ownWorkNow
-		const first = start === "before the later work began" ? Option.some(busy()) : Option.none()
+		const first = start === "before the later work began" ? Option.some(busyChild()) : Option.none()
 		const later = yield* ownWorkNow
-		const child = Option.getOrElse(first, busy)
+		const child = Option.getOrElse(first, busyChild)
 		const from = [
 			readingOf(earlier, earlier.effort(), earlier.began.wall),
 			readingOf(later, later.effort(), later.began.wall)
 		] as const
-		const reapedFrom = reapedStated()
-		yield* waitedFor(child)
+		stray.go()
+		const strayed = yield* stray.spent
+		child.go()
+		const spent = yield* child.spent
 		const to = [
 			readingOf(earlier, earlier.effort(), earlier.began.wall),
 			readingOf(later, later.effort(), later.began.wall)
 		] as const
 		return {
-			beyond: judgedOwn(to[0]) - judgedOwn(from[0]) - (judgedOwn(to[1]) - judgedOwn(from[1])),
-			reaped: reapedStated() - reapedFrom
+			earlier: judgedOwn(to[0]) - judgedOwn(from[0]),
+			later: judgedOwn(to[1]) - judgedOwn(from[1]),
+			child: spent,
+			stray: strayed
 		}
 	})
 

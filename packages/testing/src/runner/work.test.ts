@@ -961,29 +961,47 @@ export const aGuardsReadingsAreNoneOfItsWorkWhereNoWatchdogRuns = property.exhau
 	}
 )
 
+/**
+ * A child's CPU is read off the child (its `times`), never off this process's stat over the span, which grows by every
+ * child of the process reaped inside it, whichever work's: so read, the property was red under load and green alone, a
+ * busy child started before the later work judged both works' whenever a child of neither (a worker's earlier
+ * property's, reaped late under load) was reaped in the span, the product having charged each child to its own start.
+ * The red's report was not kept; a planted stray, a 0.23 s child of neither work reaped in the span, turned 4 of 10 such
+ * cases red, each work having grown by exactly its own children's CPU (lane BUGFIX-CHILD-CPU-1214, 2026-12-14). So a
+ * stray is planted in every case. Each child spends nothing until it is let go, after both works' first readings, and
+ * the stray is waited for before the busy child is let go, so no turn of the event loop reaps both, which would charge
+ * the first one's exit with both children's CPU (runner/work.ts ReapedLedger).
+ */
 export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(childStarts), {
-	box: "two works of this process, the later begun after the earlier, and a busy child started before the later began or after, waited for while both read",
+	box: "two works of this process, the later begun after the earlier, and a busy child started before the later began or after, waited for while both read, beside a stray child of neither work waited for between their readings",
 	needs: {},
 	situations: [],
 	check: () => (start) =>
 		Effect.gen(function* () {
-			const { beyond, reaped } = yield* reapedAcross(start)
+			const grown = yield* reapedAcross(start)
+			const chargedOf = (grew: number): string =>
+				grew < grown.child / 2
+					? "none of them"
+					: grew < grown.child + grown.stray / 2
+						? "the child's"
+						: "the child's and the stray's"
 			assert.deepEqual(
 				{
-					waited: reaped > 0,
-					charged: beyond > reaped / 2 ? "the earlier work's alone" : "both works'"
+					waited: grown.child > 0 && grown.stray > 0,
+					earlier: chargedOf(grown.earlier),
+					later: chargedOf(grown.later)
 				},
 				{
 					waited: true,
-					charged:
-						start === "before the later work began" ? "the earlier work's alone" : "both works'"
+					earlier: "the child's",
+					later: start === "before the later work began" ? "none of them" : "the child's"
 				},
-				`the earlier work grew ${beyond.toFixed(1)} ms beyond the later, its child's ${reaped.toFixed(1)} ms`
+				`the earlier work grew ${grown.earlier.toFixed(1)} ms and the later ${grown.later.toFixed(1)} ms, the child spent ${grown.child.toFixed(1)} ms and the stray ${grown.stray.toFixed(1)} ms`
 			)
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a waited-for child's CPU is every work's begun before it started and none begun after, whenever it is waited for"
+		name: "a waited-for child's CPU, as the child states it, is every work's begun before it started and none begun after, whenever it is waited for, and a child of neither work waited for meanwhile is none of either's"
 	},
 	kept: [],
 	kills: [
@@ -991,7 +1009,7 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 			file: "packages/testing/src/runner/work.ts",
 			original: "\t\tconst cpu = cpuPlus(own.usage(), reapedSince(mark))\n",
 			replacement: "\t\tconst cpu = cpuPlus(own.usage(), reapedSince(0))\n",
-			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the child started before the later work began is the later's too; the property fails."
+			why: "A work's reaped CPU is every child's waited for while it reads, whichever work started it, as it was: the stray is both works', and the child started before the later work began is the later's too; the property fails."
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
