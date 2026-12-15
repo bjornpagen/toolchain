@@ -431,6 +431,7 @@ export const assertionFeaturesOf = (
 /** The rules a type test is not held to (preset.ts TYPE_TEST_LIFTED), as the property draws them. */
 const TYPE_TEST_RULES = [
 	"devtools/no-module-state",
+	"eslint/no-unused-expressions",
 	"typescript/no-explicit-any",
 	"typescript/no-unsafe-argument",
 	"typescript/no-unsafe-assignment",
@@ -458,9 +459,10 @@ export const typeTestCases = finite((source): TypeTestCase => ({
 	file: source.draw(element(TYPE_TEST_FILES))
 })) satisfies FiniteSpace<TypeTestCase>
 
-/** Whether the configuration the preset builds holds a case's file to its rule: "off", or held at error. */
-export const typeTestHeldOf = (c: TypeTestCase): "off" | "error" | "held otherwise" => {
-	const held = heldRulesOf(
+/** Whether the configuration the preset builds lifts a case's rule on its file ("off"), or leaves it held: by a block, or,
+ * where no block names it, by its category (eslint/no-unused-expressions is correctness's). */
+export const typeTestHeldOf = (c: TypeTestCase): "off" | "held" =>
+	heldRulesOf(
 		configOf({
 			root: NO_LISTS,
 			restrictions: [],
@@ -471,10 +473,10 @@ export const typeTestHeldOf = (c: TypeTestCase): "off" | "error" | "held otherwi
 			schemaModules: []
 		}),
 		c.file
-	)[c.rule]
-	return held === "off" ? "off" : held === "error" ? "error" : "held otherwise"
-}
+	)[c.rule] === "off"
+		? "off"
+		: "held"
 
-/** What the contract says: a type test (`*.types.ts`) is not held to the rule; every other file is, at error. */
-export const expectedTypeTestHeldOf = (c: TypeTestCase): "off" | "error" =>
-	Str.endsWith(".types.ts")(c.file) ? "off" : "error"
+/** What the contract says: a type test (`*.types.ts`) is not held to the rule; every other file is. */
+export const expectedTypeTestHeldOf = (c: TypeTestCase): "off" | "held" =>
+	Str.endsWith(".types.ts")(c.file) ? "off" : "held"

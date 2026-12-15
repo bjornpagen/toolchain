@@ -119,11 +119,13 @@ const ASSERTION_RULE = "typescript/consistent-type-assertions"
 
 /**
  * The rules a type test (TYPE_TESTS) is not held to: each reads a value of the error type as `any` (the unsafe reads,
- * an explicit any) or a module constant holding one as state, where a type test writes the program the checker must
- * refuse under `@ts-expect-error`, so the error type is what the line is about. The checker holds the line instead.
+ * an explicit any), a module constant holding one as state, or an expression statement left unused, where a type test
+ * writes the program the checker must refuse under `@ts-expect-error` (`p.least`, a member its type lacks), so the
+ * error type, or the expression alone, is what the line is about. The checker holds the line instead.
  */
 const TYPE_TEST_LIFTED: DummyRuleMap = {
 	"devtools/no-module-state": "off",
+	"eslint/no-unused-expressions": "off",
 	"typescript/no-explicit-any": "off",
 	"typescript/no-unsafe-argument": "off",
 	"typescript/no-unsafe-assignment": "off",
