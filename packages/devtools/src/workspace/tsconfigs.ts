@@ -13,7 +13,7 @@ import {
 import { DevtoolFailure } from "#shared/devtool.ts"
 import { jsoncValueOf } from "#shared/jsonc.ts"
 import { relativeTo } from "#shared/repository.ts"
-import { segmentMatches, takings } from "#workspace/dead-paths.ts"
+import { segmentMatchesText } from "#workspace/dead-paths.ts"
 import { EffectFree, type TsconfigRule, type WorkspaceFinding } from "#workspace/rules.ts"
 
 /**
@@ -495,58 +495,102 @@ const componentMatches = (component: string, segment: string): boolean =>
 	!(
 		Str.startsWith(".")(segment) &&
 		(Str.startsWith("*")(component) || Str.startsWith("?")(component))
-	) && segmentMatches(Str.split("")(component), Str.split("")(segment))
+	) && segmentMatchesText(component, segment)
 
-/** Whether a path's segments match a pattern's components, each run of directories a `**` takes passing `walked`. */
-const componentsMatch = (
+/** Whether a path's segments[0..end) match a pattern's components, each run of directories a `**` takes passing `walked`. */
+const componentsMatchAt = (
 	components: ReadonlyArray<string>,
 	segments: ReadonlyArray<string>,
+	end: number,
 	walked: (directory: string) => boolean
 ): boolean => {
-	const [first, ...rest] = components
-	if (first === undefined) {
-		return segments.length === 0
+	let ci = 0
+	let si = 0
+	let starCi = -1
+	let matchSi = 0
+	while (si < end) {
+		const comp = components[ci]
+		const seg = segments[si]
+		if (comp === "**") {
+			starCi = ci
+			matchSi = si
+			ci += 1
+		} else if (comp !== undefined && seg !== undefined && componentMatches(comp, seg)) {
+			ci += 1
+			si += 1
+		} else if (starCi !== -1) {
+			const consumed = segments[matchSi]
+			if (consumed === undefined || !walked(consumed)) {
+				return false
+			}
+			ci = starCi + 1
+			matchSi += 1
+			si = matchSi
+		} else {
+			return false
+		}
 	}
-	if (first === "**") {
-		return Arr.some(
-			takings(segments.length),
-			(taken) =>
-				Arr.every(Arr.take(segments, taken), walked) &&
-				componentsMatch(rest, Arr.drop(segments, taken), walked)
-		)
+	while (components[ci] === "**") {
+		ci += 1
 	}
-	const [segment, ...others] = segments
-	return (
-		segment !== undefined &&
-		componentMatches(first, segment) &&
-		componentsMatch(rest, others, walked)
-	)
+	return ci === components.length
+}
+
+/** Whether a directory is walked by TypeScript's `**` include: neither hidden nor UNWALKED. */
+const isWalkedDirectory = (directory: string): boolean =>
+	!Str.startsWith(".")(directory) && !Arr.contains(UNWALKED, directory)
+
+/** Literal leading directory prefix of a parsed include pattern (empty if the first component has wildcards). */
+const literalPrefixOf = (components: ReadonlyArray<string>): string => {
+	let count = 0
+	while (count < components.length) {
+		const comp = components[count] ?? ""
+		if (comp === "**" || Str.includes("*")(comp) || Str.includes("?")(comp)) {
+			break
+		}
+		count += 1
+	}
+	return count > 0 ? Arr.join(Arr.take(components, count), "/") : ""
+}
+
+/** A pre-parsed reach matcher shared by `reaches` and `rootedBy`. */
+const matcherOf = (reach: Reach): ((file: string) => boolean) => {
+	const includes = Arr.map(reach.include, (pattern) => {
+		const components = componentsOf(pattern)
+		return { components, literal: literalPrefixOf(components) }
+	})
+	const excludes = Arr.map(reach.exclude, componentsOf)
+	return (file: string): boolean => {
+		let segments: ReadonlyArray<string> | undefined
+		const included = Arr.some(includes, ({ components, literal }) => {
+			if (literal !== "" && file !== literal && !Str.startsWith(`${literal}/`)(file)) {
+				return false
+			}
+			segments ??= Str.split("/")(file)
+			return (
+				!Option.contains(Arr.last(components), "**") &&
+				componentsMatchAt(components, segments, segments.length, isWalkedDirectory)
+			)
+		})
+		if (!included) {
+			return false
+		}
+		segments ??= Str.split("/")(file)
+		for (const components of excludes) {
+			for (let taken = 1; taken <= segments.length; taken += 1) {
+				if (componentsMatchAt(components, segments, taken, () => true)) {
+					return false
+				}
+			}
+		}
+		return true
+	}
 }
 
 /** Whether a file is one a project's include and exclude reach, as TypeScript matches them: an include pattern matches
  * it whole (one ending in `**` matches nothing), its `**` walking no directory UNWALKED names or whose name begins with
  * a dot; and no exclude pattern matches it or a directory above it. */
-export const reaches = (reach: Reach, file: string): boolean => {
-	const segments = Str.split("/")(file)
-	return (
-		Arr.some(reach.include, (pattern) => {
-			const components = componentsOf(pattern)
-			return (
-				!Option.contains(Arr.last(components), "**") &&
-				componentsMatch(
-					components,
-					segments,
-					(directory) => !Str.startsWith(".")(directory) && !Arr.contains(UNWALKED, directory)
-				)
-			)
-		}) &&
-		!Arr.some(reach.exclude, (pattern) =>
-			Arr.some(Arr.drop(takings(segments.length), 1), (taken) =>
-				componentsMatch(componentsOf(pattern), Arr.take(segments, taken), () => true)
-			)
-		)
-	)
-}
+export const reaches = (reach: Reach, file: string): boolean => matcherOf(reach)(file)
 
 /** The exclude a tsconfig's project takes, as TypeScript takes it through its chain, each pattern from the root. */
 export const excludeOf = (root: string, chain: Chain): ReadonlyArray<string> =>
@@ -561,9 +605,11 @@ const rootedBy = (tsconfigs: Tsconfigs, chain: Chain): ReadonlyArray<string> => 
 	)
 	const listed = Option.getOrElse(files, () => [])
 	const reach: Reach = { include, exclude: excludeOf(tsconfigs.root, chain) }
+	const listedSet = new Set(listed)
+	const matches = matcherOf(reach)
 	return Arr.filter(
 		tsconfigs.files,
-		(file) => isTypeScript(file) && (Arr.contains(listed, file) || reaches(reach, file))
+		(file) => isTypeScript(file) && (listedSet.has(file) || matches(file))
 	)
 }
 
