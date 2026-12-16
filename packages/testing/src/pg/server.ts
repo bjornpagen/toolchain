@@ -1,7 +1,18 @@
 import { userInfo } from "node:os"
-import { Array as Arr, Effect, Schema, Stream, String as Str } from "effect"
+import {
+	Array as Arr,
+	Config,
+	Effect,
+	Option,
+	Order,
+	Result,
+	Schema,
+	Stream,
+	String as Str
+} from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { waitingOn } from "#live.ts"
+import { unwatched } from "#runner/observe.ts"
 
 /**
  * What every step of a local cluster's settling and reading shares: its failure, a program run to its end, the
@@ -82,22 +93,118 @@ export const unitAwaited = (
 	waitingOn(`the unit ${unit}, ${step.doing}`)(succeeded(step, command))
 
 /**
- * The directory of the server's programs, as the `pg_config` on PATH names it (`pg_config --bindir`): the release the
- * workbench's PostgreSQL units run (the machine layer's), whose psql reads a member as the server it talks to.
+ * OpenSSL executable path: prefers Homebrew OpenSSL 3 on macOS (where `/usr/bin/openssl` is LibreSSL 3.3.6 lacking
+ * OpenSSL 3 flags and ML-KEM), falling back to `openssl` on PATH.
+ */
+export const opensslBin = (): string => {
+	if (process.platform === "darwin") {
+		for (const candidate of [
+			"/opt/homebrew/opt/openssl@3/bin/openssl",
+			"/usr/local/opt/openssl@3/bin/openssl"
+		]) {
+			if (unwatched.existsSync(candidate)) {
+				return candidate
+			}
+		}
+	}
+	return "openssl"
+}
+
+/** Directories under `<home>/.local/opt/postgresql` matching PostgreSQL 19 (`19.*`), newest first. */
+const localPg19Bins = (home: string): ReadonlyArray<string> => {
+	const root = `${home}/.local/opt/postgresql`
+	const entries = Result.try(() => unwatched.readdirSync(root)).pipe(
+		Result.getSuccess,
+		Option.getOrElse((): ReadonlyArray<string> => [])
+	)
+	const pg19 = Arr.sort(
+		Arr.filter(entries, (name) => Str.startsWith("19.")(name) || name === "19"),
+		Order.flip(Order.String)
+	)
+	return Arr.map(pg19, (name) => `${root}/${name}/bin`)
+}
+
+/** Well-known PostgreSQL 19 binary directories for bare-metal developers on macOS and Linux. */
+const wellKnownPg19Bins = (home: string): ReadonlyArray<string> =>
+	process.platform === "darwin"
+		? [
+				"/opt/homebrew/opt/postgresql@19/bin",
+				"/usr/local/opt/postgresql@19/bin",
+				"/Applications/Postgres.app/Contents/Versions/19/bin",
+				...localPg19Bins(home)
+			]
+		: [...localPg19Bins(home), "/usr/lib/postgresql/19/bin"]
+
+/** Whether `bin` holds the four PostgreSQL server/client tools required for local clusters. */
+const hasPgTools = (bin: string): boolean =>
+	Str.startsWith("/")(bin) &&
+	unwatched.existsSync(`${bin}/postgres`) &&
+	unwatched.existsSync(`${bin}/initdb`) &&
+	unwatched.existsSync(`${bin}/pg_ctl`) &&
+	unwatched.existsSync(`${bin}/psql`)
+
+/** Whether `pg_config` at `command` reports PostgreSQL major version 19 (`PostgreSQL 19...`). */
+const isPg19Config = (
+	command: string,
+	step: Step
+): Effect.Effect<boolean, never, ChildProcessSpawner.ChildProcessSpawner> =>
+	ran(step, ChildProcess.make(command, ["--version"])).pipe(
+		Effect.map((done) => done.code === 0 && Str.includes(" 19")(done.stdout)),
+		Effect.orElseSucceed(() => false)
+	)
+
+/**
+ * The directory of PostgreSQL 19's programs: checks `TOOLCHAIN_PG_BIN` / `PG_BIN`, then `pg_config --bindir` on PATH
+ * when it reports PostgreSQL 19, then well-known bare-metal PostgreSQL 19 install paths (Homebrew keg-only
+ * `postgresql@19`, Postgres.app v19, `~/.local/opt/postgresql/19.*`, `/usr/lib/postgresql/19/bin`), falling back to
+ * `pg_config --bindir` on PATH if none of those exist.
  */
 export const serverBin = (
 	step: Step
 ): Effect.Effect<string, ClusterFailed, ChildProcessSpawner.ChildProcessSpawner> =>
-	Effect.flatMap(
-		succeeded(
+	Effect.gen(function* () {
+		const primary = yield* Config.String("TOOLCHAIN_PG_BIN").pipe(Config.option, Effect.orDie)
+		const fallback = yield* Config.String("PG_BIN").pipe(Config.option, Effect.orDie)
+		const envOverride = Option.orElse(primary, () => fallback)
+		if (Option.isSome(envOverride)) {
+			const dir = Str.trim(envOverride.value)
+			if (hasPgTools(dir)) {
+				return dir
+			}
+			return yield* failed(
+				step,
+				`TOOLCHAIN_PG_BIN/PG_BIN named ${dir}, which does not hold postgres, initdb, pg_ctl, and psql`
+			)
+		}
+		const pathBin = yield* ran(
 			{ ...step, doing: `${step.doing}: reading pg_config --bindir` },
 			ChildProcess.make("pg_config", ["--bindir"])
-		),
-		(text) =>
-			Str.startsWith("/")(Str.trim(text))
-				? Effect.succeed(Str.trim(text))
-				: Effect.fail(failed(step, `pg_config --bindir named ${text}, no absolute directory`))
-	)
+		).pipe(
+			Effect.map((done) =>
+				done.code === 0 && Str.startsWith("/")(Str.trim(done.stdout))
+					? Option.some(Str.trim(done.stdout))
+					: Option.none<string>()
+			),
+			Effect.orElseSucceed(() => Option.none<string>())
+		)
+		if (Option.isSome(pathBin) && (yield* isPg19Config("pg_config", step))) {
+			return pathBin.value
+		}
+		const home = yield* Config.String("HOME").pipe(Config.withDefault(""), Effect.orDie)
+		for (const candidate of wellKnownPg19Bins(home)) {
+			if (hasPgTools(candidate)) {
+				return candidate
+			}
+		}
+		if (Option.isSome(pathBin)) {
+			return pathBin.value
+		}
+		const hint =
+			process.platform === "darwin"
+				? "install PostgreSQL 19 locally (e.g. `brew install postgresql@19 pgvector openssl@3`) or set TOOLCHAIN_PG_BIN"
+				: "install PostgreSQL 19 on PATH or set TOOLCHAIN_PG_BIN"
+		return yield* failed(step, `PostgreSQL 19 not found: ${hint}`)
+	})
 
 /** psql from the server's bin directory. */
 export const psql = (
@@ -169,7 +276,7 @@ export const adminSql = (
 
 /** A fresh password for a cluster's owner: 24 random bytes, as hex. */
 export const freshPassword = (step: Step) =>
-	Effect.map(succeeded(step, ChildProcess.make("openssl", ["rand", "-hex", "24"])), Str.trim)
+	Effect.map(succeeded(step, ChildProcess.make(opensslBin(), ["rand", "-hex", "24"])), Str.trim)
 
 /**
  * The lifetime of the unrelated CA a cluster's state holds (unrelatedCa), which `toolchain-pg settle` issues once and
@@ -194,7 +301,7 @@ const certificateDays = 3650
 export const unrelatedCa = (step: Step, subject: string) =>
 	succeeded(
 		step,
-		ChildProcess.make("openssl", [
+		ChildProcess.make(opensslBin(), [
 			"req",
 			"-x509",
 			"-new",

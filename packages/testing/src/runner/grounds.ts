@@ -152,21 +152,77 @@ const outputOf = (command: string, args: ReadonlyArray<string>) =>
 		})
 	)
 
+/** Shared system/Homebrew prefixes that must never be hashed whole as a PostgreSQL installation root. */
+const SHARED_PREFIXES: ReadonlySet<string> = new Set([
+	"",
+	"/",
+	"/usr",
+	"/usr/local",
+	"/opt/homebrew",
+	"/opt/local"
+])
+
+/** Resolves the PostgreSQL binary directory for `postgresTaken` (honoring TOOLCHAIN_PG_BIN, PG_BIN, PATH, and macOS keg-only PG 19). */
+const postgresBinForGrounds = Effect.gen(function* () {
+	const fs = yield* FileSystem.FileSystem
+	const primary = yield* Config.String("TOOLCHAIN_PG_BIN").pipe(Config.option, Effect.orDie)
+	const fallback = yield* Config.String("PG_BIN").pipe(Config.option, Effect.orDie)
+	const envOverride = Option.orElse(primary, () => fallback)
+	if (Option.isSome(envOverride)) {
+		return Str.trim(envOverride.value)
+	}
+	const fromPath = yield* Effect.option(outputOf("pg_config", ["--bindir"]))
+	if (Option.isSome(fromPath) && Str.startsWith("/")(Str.trim(fromPath.value))) {
+		return Str.trim(fromPath.value)
+	}
+	for (const candidate of [
+		"/opt/homebrew/opt/postgresql@19/bin",
+		"/usr/local/opt/postgresql@19/bin",
+		"/Applications/Postgres.app/Contents/Versions/19/bin",
+		"/usr/lib/postgresql/19/bin"
+	]) {
+		if (yield* Effect.orElseSucceed(fs.exists(`${candidate}/postgres`), () => false)) {
+			return candidate
+		}
+	}
+	return yield* Effect.map(outputOf("pg_config", ["--bindir"]), Str.trim)
+})
+
 /**
  * The PostgreSQL a run's clusters are served by, each file of it taken by `taken`: the digest of the installation the
- * workbench's units run (the directory above `pg_config --bindir`, its programs, libraries and shared files), of the
- * workbench's unit template (`systemctl --user cat postgres@.service`, its drop-ins among it) and of each file or
- * directory its lines name under the account's home (its cluster script and configuration files, %h read as the home).
+ * workbench's units run (the dedicated directory above `realpath(bindir)`, or only `--bindir`/`--pkglibdir`/`--sharedir`
+ * when binaries live directly inside a shared prefix such as `/opt/homebrew` or `/usr/local`), of the workbench's unit
+ * template (`systemctl --user cat postgres@.service`, its drop-ins among it) on Linux, and of each file or directory
+ * its lines name under the account's home.
  */
 const postgresTaken = (taken: FileTaken) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const printed = yield* outputOf("pg_config", ["--bindir"])
-		const bin = Str.trim(printed)
-		const installation = yield* treeDigestOf(
-			Arr.join(Arr.dropRight(Str.split("/")(bin), 1), "/"),
-			taken
-		)
+		const rawBin = yield* postgresBinForGrounds
+		const bin = yield* Effect.orElseSucceed(fs.realPath(rawBin), () => rawBin)
+		const prefix = Arr.join(Arr.dropRight(Str.split("/")(bin), 1), "/")
+		let installation: ContentHash
+		if (SHARED_PREFIXES.has(prefix)) {
+			const pgConfig = `${bin}/pg_config`
+			const pkglibdir = yield* Effect.option(outputOf(pgConfig, ["--pkglibdir"]))
+			const sharedir = yield* Effect.option(outputOf(pgConfig, ["--sharedir"]))
+			const dirs = Arr.dedupe(
+				Arr.filter(
+					[
+						bin,
+						...pkglibdir.pipe(Option.map(Str.trim), Option.toArray),
+						...sharedir.pipe(Option.map(Str.trim), Option.toArray)
+					],
+					(dir) => Str.startsWith("/")(dir) && !SHARED_PREFIXES.has(dir)
+				)
+			)
+			const entries = yield* Effect.forEach(Arr.sort(dirs, Order.String), (dir) =>
+				Effect.map(treeDigestOf(dir, taken), (hash) => [dir, hash] as const)
+			)
+			installation = yield* listDigestOf(entries)
+		} else {
+			installation = yield* treeDigestOf(prefix, taken)
+		}
 		if (process.platform !== "linux") {
 			return yield* listDigestOf([["installation", installation]])
 		}

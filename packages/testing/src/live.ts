@@ -335,7 +335,8 @@ const watchdogThread = (layout: Layout, judge: typeof hangOver): void => {
 	const mainTimes = (): Readonly<{ cpu: number; user: number }> => {
 		const file = `/proc/self/task/${process.pid}/stat`
 		if (!existsSync(file)) {
-			return { cpu: Number.NaN, user: Number.NaN }
+			const usage = process.cpuUsage()
+			return { cpu: (usage.user + usage.system) / 1000, user: usage.user / 1000 }
 		}
 		const stat = readFileSync(file)
 		const fields: Array<number> = []

@@ -113,8 +113,16 @@ const startedFor = (command: string, directory: string): boolean => {
 	return traced || Arr.some(words, (word) => Str.includes(to)(word))
 }
 
-/** A process's arguments, NUL-separated, as /proc states them; none where it is gone. */
+/** A process's arguments, NUL-separated on Linux (/proc) or space-separated via ps on non-Linux; none where gone. */
 const commandOf = (pid: number): string | undefined => {
+	if (process.platform !== "linux") {
+		const result = process
+			.getBuiltinModule("node:child_process")
+			.spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" })
+		return result.status === 0 && Str.isNonEmpty(Str.trim(result.stdout))
+			? result.stdout
+			: undefined
+	}
 	try {
 		return process.getBuiltinModule("node:fs").readFileSync(`/proc/${String(pid)}/cmdline`, "utf8")
 	} catch {
@@ -122,11 +130,28 @@ const commandOf = (pid: number): string | undefined => {
 	}
 }
 
-/** The processes below `pid`, read off /proc's children lists, each once. */
+/** The processes below `pid`, read off /proc's children lists on Linux or pgrep on non-Linux, each once. */
 const descendantsOf = (pid: number): ReadonlyArray<number> => {
-	const fs = process.getBuiltinModule("node:fs")
 	const found = new Set<number>()
 	const pending = [pid]
+	if (process.platform !== "linux") {
+		const spawnSync = process.getBuiltinModule("node:child_process").spawnSync
+		for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+			const result = spawnSync("/usr/bin/pgrep", ["-P", String(next)], { encoding: "utf8" })
+			if (result.status !== 0) {
+				continue
+			}
+			for (const word of Str.split("\n")(result.stdout)) {
+				const child = Number.parseInt(Str.trim(word), 10)
+				if (Number.isInteger(child) && !found.has(child)) {
+					found.add(child)
+					pending.push(child)
+				}
+			}
+		}
+		return [...found]
+	}
+	const fs = process.getBuiltinModule("node:fs")
 	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
 		let tasks: ReadonlyArray<string> = []
 		try {
@@ -156,6 +181,27 @@ const descendantsOf = (pid: number): ReadonlyArray<number> => {
 /** Every process of the machine started for `directory` (startedFor): a child's tree, and what outlived it. */
 const startedAnywhere = (directory: string): ReadonlyArray<number> => {
 	const found: Array<number> = []
+	if (process.platform !== "linux") {
+		const result = process
+			.getBuiltinModule("node:child_process")
+			.spawnSync("/bin/ps", ["-ww", "-axo", "pid=,command="], { encoding: "utf8" })
+		if (result.status !== 0) {
+			return found
+		}
+		for (const line of Str.split("\n")(result.stdout)) {
+			const trimmed = Str.trim(line)
+			const space = Str.indexOf(" ")(trimmed)
+			if (Option.isNone(space) || space.value <= 0) {
+				continue
+			}
+			const pid = Number.parseInt(Str.slice(0, space.value)(trimmed), 10)
+			const command = Str.slice(space.value + 1)(trimmed)
+			if (Number.isInteger(pid) && startedFor(command, directory)) {
+				found.push(pid)
+			}
+		}
+		return found
+	}
 	let entries: ReadonlyArray<string> = []
 	try {
 		entries = process.getBuiltinModule("node:fs").readdirSync("/proc")

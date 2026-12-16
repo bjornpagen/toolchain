@@ -1596,6 +1596,39 @@ export const mainThreadWork = (wall: number, liveNow: () => number): TreeWork =>
  * 2026-11-30). A process this one cannot read (none started, gone, or no /proc) reads as spending nothing, so its work
  * never moves and a guard ends it after one deadline of wall time outside its waits, as the live clock did.
  */
+/** Parses POSIX/BSD `ps -o time=` output (`[[DD-]HH:]MM:SS[.frac]`) into CPU milliseconds; none if unparseable. */
+const psCpuMillisOf = (text: string): Option.Option<number> => {
+	const trimmed = Str.trim(text)
+	if (!Str.isNonEmpty(trimmed)) {
+		return Option.none()
+	}
+	const [daysPart, clockPart] = Str.includes("-")(trimmed)
+		? Str.split("-")(trimmed)
+		: ["0", trimmed]
+	const days = Number(daysPart)
+	const parts = Str.split(":")(clockPart ?? "")
+	if (!Number.isFinite(days) || parts.length < 2 || parts.length > 3) {
+		return Option.none()
+	}
+	const hours = parts.length === 3 ? Number(parts[0]) : 0
+	const minutes = Number(parts[parts.length - 2])
+	const seconds = Number(parts[parts.length - 1])
+	if (!Number.isFinite(hours) || !Number.isFinite(minutes) || !Number.isFinite(seconds)) {
+		return Option.none()
+	}
+	return Option.some((((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000)
+}
+
+/** Reads total CPU milliseconds of `pid` via `/bin/ps` on non-Linux hosts where `/proc` is absent. */
+const darwinCpuOf = (pid: number): Option.Option<Cpu> => {
+	const spawnSync = process.getBuiltinModule("node:child_process").spawnSync
+	const result = spawnSync("/bin/ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8" })
+	if (result.status !== 0) {
+		return Option.none()
+	}
+	return Option.map(psCpuMillisOf(result.stdout), (ms): Cpu => ({ work: ms, ran: ms }))
+}
+
 export const processWork = (
 	pid: Option.Option<number>,
 	wall: number,
@@ -1630,7 +1663,19 @@ export const processWork = (
 		return pid.pipe(
 			Option.flatMap((id) => procOf(String(id))),
 			Option.match({
-				onNone: () => ({ cpu: cpuMinus(noCpu, observed), held: noHeld, runtime: noCpu }),
+				onNone: () => ({
+					cpu: cpuMinus(
+						process.platform === "linux"
+							? noCpu
+							: pid.pipe(
+									Option.flatMap(darwinCpuOf),
+									Option.getOrElse(() => noCpu)
+								),
+						observed
+					),
+					held: noHeld,
+					runtime: noCpu
+				}),
 				onSome: (proc) => {
 					const sched = schedOf(proc, JUDGED)
 					return {

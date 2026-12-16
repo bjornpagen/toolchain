@@ -5,6 +5,7 @@ import {
 	bootstrapSuperuser,
 	type ClusterFailed,
 	failed,
+	opensslBin,
 	ran,
 	serverBin,
 	type Step,
@@ -89,6 +90,7 @@ const darwinTlsFiles = (statesHome: string) => {
 		dir,
 		caKey: `${dir}/ca.key`,
 		caCert: `${dir}/ca.crt`,
+		caConfig: `${dir}/ca.cnf`,
 		serverKey: `${dir}/server.key`,
 		serverCert: `${dir}/server.crt`,
 		serverCsr: `${dir}/server.csr`,
@@ -200,46 +202,79 @@ export const darwinTlsReady = (
 				try: () => nodeFs.mkdirSync(files.dir, { recursive: true, mode: MODE.privateDir }),
 				catch: (cause) => failed(step, `${files.dir}: ${String(cause)}`)
 			})
+			const openssl = opensslBin()
+			yield* Effect.try({
+				try: () =>
+					nodeFs.writeFileSync(
+						files.caConfig,
+						Arr.join(
+							[
+								"[req]",
+								"distinguished_name=dn",
+								"x509_extensions=v3_ca",
+								"prompt=no",
+								"[dn]",
+								"CN=toolchain local CA",
+								"[v3_ca]",
+								"basicConstraints=critical,CA:TRUE",
+								"keyUsage=critical,keyCertSign,cRLSign",
+								""
+							],
+							"\n"
+						)
+					),
+				catch: (cause) => failed(step, `${files.caConfig}: ${String(cause)}`)
+			})
+			yield* succeeded(
+				{ ...step, doing: `${step.doing}: generating local macOS CA key` },
+				ChildProcess.make(openssl, [
+					"ecparam",
+					"-name",
+					"prime256v1",
+					"-genkey",
+					"-noout",
+					"-out",
+					files.caKey
+				])
+			)
 			yield* succeeded(
 				{ ...step, doing: `${step.doing}: generating local macOS CA` },
-				ChildProcess.make("openssl", [
+				ChildProcess.make(openssl, [
 					"req",
 					"-x509",
 					"-new",
-					"-nodes",
-					"-newkey",
-					"ec",
-					"-pkeyopt",
-					"ec_paramgen_curve:prime256v1",
+					"-key",
+					files.caKey,
 					"-sha256",
 					"-days",
 					`${certificateDays}`,
-					"-subj",
-					"/CN=toolchain local CA",
-					"-addext",
-					"basicConstraints=critical,CA:TRUE",
-					"-addext",
-					"keyUsage=critical,keyCertSign,cRLSign",
-					"-keyout",
-					files.caKey,
+					"-config",
+					files.caConfig,
 					"-out",
 					files.caCert
 				])
 			)
 			yield* succeeded(
+				{ ...step, doing: `${step.doing}: generating local macOS server key` },
+				ChildProcess.make(openssl, [
+					"ecparam",
+					"-name",
+					"prime256v1",
+					"-genkey",
+					"-noout",
+					"-out",
+					files.serverKey
+				])
+			)
+			yield* succeeded(
 				{ ...step, doing: `${step.doing}: generating local macOS server CSR` },
-				ChildProcess.make("openssl", [
+				ChildProcess.make(openssl, [
 					"req",
 					"-new",
-					"-nodes",
-					"-newkey",
-					"ec",
-					"-pkeyopt",
-					"ec_paramgen_curve:prime256v1",
+					"-key",
+					files.serverKey,
 					"-subj",
 					"/CN=localhost",
-					"-keyout",
-					files.serverKey,
 					"-out",
 					files.serverCsr
 				])
@@ -263,7 +298,7 @@ export const darwinTlsReady = (
 			})
 			yield* succeeded(
 				{ ...step, doing: `${step.doing}: signing local macOS server certificate` },
-				ChildProcess.make("openssl", [
+				ChildProcess.make(openssl, [
 					"x509",
 					"-req",
 					"-in",
@@ -286,6 +321,7 @@ export const darwinTlsReady = (
 				try: () => {
 					nodeFs.chmodSync(files.caKey, MODE.privateFile)
 					nodeFs.chmodSync(files.serverKey, MODE.privateFile)
+					nodeFs.rmSync(files.caConfig, { force: true })
 					nodeFs.rmSync(files.serverCsr, { force: true })
 					nodeFs.rmSync(files.ext, { force: true })
 					nodeFs.rmSync(files.serial, { force: true })
@@ -339,11 +375,86 @@ const holdsDirOf = (family: DarwinFamily): string => `${family.stateDir}/holds`
 /** Family-level mutex file serializing hold acquisition/release and last-holder member shutdown on macOS. */
 const familyLockOf = (family: DarwinFamily): string => `${family.stateDir}/family.lock`
 
+/** Shared-lock file held (`LOCK_SH`) by every live macOS family holder; the reaper waits on `LOCK_EX` for zero holders. */
+const activeLockOf = (family: DarwinFamily): string => `${family.stateDir}/active.lock`
+
+/** Exclusive single-instance lock file for a family's detached SIGKILL-proof reaper process. */
+const reaperLockOf = (family: DarwinFamily): string => `${family.stateDir}/reaper.lock`
+
+/** Perl one-liner holding a shared kernel flock (`LOCK_SH`) on `$ARGV[0]` until stdin EOF (or parent SIGKILL). */
+const SHARED_FLOCK_HOLDER =
+	'use Fcntl qw(:flock); open(my $fh, ">>", $ARGV[0]) or die "$!"; flock($fh, LOCK_SH) or die "$!"; $|=1; print "locked\\n"; while (<STDIN>) {}'
+
 /**
- * Holds `family` on macOS for the enclosing scope: acquires a per-hold `lockf` lock under `<state>/holds/` inside the
- * family mutex (waiting for any in-flight shutdown to finish first). When the scope closes, drops its own hold inside
- * the family mutex, prunes any orphaned hold files left by killed processes, and stops every running member of `family`
- * once zero live holds remain.
+ * Perl one-liner for a family's detached reaper: acquires non-blocking `LOCK_EX` on `reaper.lock` (so only one reaper
+ * exists per family), then blocks at 0% CPU on `LOCK_EX` of `active.lock`. The instant every holder exits or is
+ * SIGKILLed, the kernel grants `LOCK_EX`, and the reaper stops every running member via `pg_ctl -m fast -w stop`.
+ */
+const FAMILY_REAPER =
+	'use Fcntl qw(:flock); my ($rlock, $alock, $pgctl, @dirs) = @ARGV; open(my $rfh, ">>", $rlock) or exit 0; flock($rfh, LOCK_EX | LOCK_NB) or exit 0; open(my $afh, ">>", $alock) or exit 0; flock($afh, LOCK_EX) or exit 0; for my $d (@dirs) { system($pgctl, "-D", $d, "-m", "fast", "-w", "stop") if -f "$d/postmaster.pid"; }'
+
+/** Spawns a detached shared-flock child on `file` whose stdin closes automatically on release or parent SIGKILL. */
+const spawnSharedFlock = (file: string) =>
+	unwatched.spawn("/usr/bin/perl", ["-e", SHARED_FLOCK_HOLDER, file], {
+		detached: true,
+		stdio: ["pipe", "pipe", "pipe"]
+	})
+
+/** Acquires a shared kernel flock (`LOCK_SH`) on `file` until released or parent SIGKILL. */
+const sharedLockAcquired = (
+	file: string,
+	step: Step
+): Effect.Effect<ReturnType<typeof spawnSharedFlock>, ClusterFailed> =>
+	Effect.callback<ReturnType<typeof spawnSharedFlock>, ClusterFailed>((resume) => {
+		const parent = process.getBuiltinModule("node:path").dirname(file)
+		const made = Result.try(() => nodeFs.mkdirSync(parent, { recursive: true }))
+		if (Result.isFailure(made)) {
+			resume(Effect.fail(failed(step, `${parent}: ${String(made.failure)}`)))
+			return
+		}
+		const child = spawnSharedFlock(file)
+		let said = ""
+		let complained = ""
+		const unmade = (code: number | null, signal: string | null) =>
+			resume(
+				Effect.fail(
+					failed(
+						step,
+						`shared flock on ${file} exited ${String(code ?? signal)}: ${Str.trim(`${complained}\n${said}`)}`
+					)
+				)
+			)
+		child.stderr.setEncoding("utf8").on("data", (text: string) => {
+			complained += text
+		})
+		child.stdout.setEncoding("utf8").on("data", (text: string) => {
+			said += text
+			if (!Str.includes("\n")(said)) {
+				return
+			}
+			child.stdout.removeAllListeners("data")
+			child.removeListener("close", unmade)
+			resume(Effect.succeed(child))
+		})
+		child.once("error", (error) => resume(Effect.fail(failed(step, error.message))))
+		child.once("close", unmade)
+	})
+
+/** Ensures one detached SIGKILL-proof reaper waits on `active.lock` to stop `family`'s members when all holders die. */
+const ensureDarwinReaper = (family: DarwinFamily, pgCtl: string): void => {
+	const dirs = Arr.map(family.members, (name) => `${family.dataHome}/${name}`)
+	const child = unwatched.spawn(
+		"/usr/bin/perl",
+		["-e", FAMILY_REAPER, reaperLockOf(family), activeLockOf(family), pgCtl, ...dirs],
+		{ detached: true, stdio: "ignore" }
+	)
+	child.unref()
+}
+
+/**
+ * Holds `family` on macOS for the enclosing scope: acquires both a per-hold `lockf` lock under `<state>/holds/` and a
+ * shared kernel flock on `<state>/active.lock` inside the family mutex. If every holder is SIGKILLed, the family's
+ * detached reaper immediately receives `LOCK_EX` on `active.lock` and stops every member cleanly.
  */
 export const darwinFamilyHeld = (
 	family: DarwinFamily
@@ -354,12 +465,23 @@ export const darwinFamilyHeld = (
 	const acquire = withDarwinLock(
 		familyLock,
 		step,
-		Effect.suspend(() => {
+		Effect.gen(function* () {
+			const shared = yield* sharedLockAcquired(activeLockOf(family), step)
 			const id = crypto.randomBytes(holdIdBytes).toString("hex")
-			return lockAcquired(`${holdsDir}/${id}.lock`, step)
+			const holder = yield* lockAcquired(`${holdsDir}/${id}.lock`, step).pipe(
+				Effect.tapError(() =>
+					Effect.sync(() => {
+						shared.stdin.end()
+					})
+				)
+			)
+			return { holder, shared }
 		})
 	)
-	const release = (holder: LockHolder) =>
+	const release = ({
+		holder,
+		shared
+	}: Readonly<{ holder: LockHolder; shared: ReturnType<typeof spawnSharedFlock> }>) =>
 		Effect.ignore(
 			withDarwinLock(
 				familyLock,
@@ -367,6 +489,9 @@ export const darwinFamilyHeld = (
 				Effect.gen(function* () {
 					yield* lockReleased(holder)
 					Result.try(() => nodeFs.rmSync(holder.file, { force: true }))
+					if (shared.exitCode === null && shared.signalCode === null) {
+						shared.stdin.end()
+					}
 					const entries = Result.try(() => unwatched.readdirSync(holdsDir)).pipe(
 						Result.getSuccess,
 						Option.getOrElse((): ReadonlyArray<string> => [])
@@ -468,6 +593,7 @@ export const darwinLeaseStarted = (
 				stdin: "ignore"
 			})
 		)
+		ensureDarwinReaper(family, `${bin}/pg_ctl`)
 	})
 
 /** Restarts member `name` of `family` on macOS if it is currently running (`try-restart` semantics). */

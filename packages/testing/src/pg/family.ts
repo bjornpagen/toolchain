@@ -13,7 +13,7 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { darwinStopFamily, isDarwin } from "#pg/darwin.ts"
-import { ClusterFailed, failed, type Step, succeeded } from "#pg/server.ts"
+import { ClusterFailed, failed, ran, type Step, succeeded } from "#pg/server.ts"
 import { membersOf } from "#pg/settings.ts"
 import { type LocalCluster, UnitName } from "#pg/spec.ts"
 import { LISTENING, portOf, socketOf, tcpSocketsOf, tcpTablesAt } from "#runner/backends.ts"
@@ -616,7 +616,40 @@ export const unitSocketsIn = (
  * properties of the toolchain's gate at 85d1c95b, 2026-11-29). A listener none of them holds is named by its socket and
  * its owner's uid. None where nothing listens there.
  */
-export const foreignListeners = (
+/** Probes whether TCP `port` can be bound on loopback `host` (true = free, false = occupied by a listener). */
+const isLoopbackPortFree = (port: number, host: string): Effect.Effect<boolean> =>
+	Effect.callback<boolean>((resume) => {
+		const server = net.createServer()
+		server.unref()
+		let settled = false
+		const done = (free: boolean) => {
+			if (settled) {
+				return
+			}
+			settled = true
+			server.close()
+			resume(Effect.succeed(free))
+		}
+		server.once("error", (error: NodeJS.ErrnoException) => {
+			done(error.code !== "EADDRINUSE")
+		})
+		server.listen({ port, host, exclusive: true }, () => done(true))
+		return Effect.sync(() => server.close())
+	})
+
+/** Extracts the member name from a systemd unit name (`postgres@<name>.service` -> `<name>`). */
+const memberNameOfUnit = (unit: string): string => {
+	const withoutPrefix = Str.startsWith("postgres@")(unit) ? Str.slice(9)(unit) : unit
+	return Str.endsWith(".service")(withoutPrefix)
+		? Str.slice(0, withoutPrefix.length - 8)(withoutPrefix)
+		: withoutPrefix
+}
+
+/**
+ * Checks whether any process outside `unit` holds TCP `port` on macOS (where `/proc/net/tcp` and systemd do not exist):
+ * fast-exits with zero subprocesses when both IPv4 and IPv6 loopback are free, and inspects `lsof` only on collision.
+ */
+const darwinForeignListeners = (
 	unit: string,
 	port: number,
 	step: Step
@@ -626,21 +659,92 @@ export const foreignListeners = (
 	ChildProcessSpawner.ChildProcessSpawner
 > =>
 	Effect.gen(function* () {
-		const listening = listenersIn(machineReader, machineRoots, port)
-		if (!Arr.isReadonlyArrayNonEmpty(listening)) {
+		const ipv4Free = yield* isLoopbackPortFree(port, "127.0.0.1")
+		const ipv6Free = yield* isLoopbackPortFree(port, "::1")
+		if (ipv4Free && ipv6Free) {
 			return []
 		}
-		const shown = yield* succeeded(
-			{ ...step, doing: `${step.doing}: reading ${unit}'s cgroup` },
-			ChildProcess.make("systemctl", ["--user", "show", "--property=ControlGroup", "--value", unit])
+		const name = memberNameOfUnit(unit)
+		const lsof = yield* ran(
+			{ ...step, doing: `${step.doing}: inspecting macOS listener on port ${String(port)}` },
+			ChildProcess.make("/usr/sbin/lsof", [
+				"-nP",
+				`-iTCP:${String(port)}`,
+				"-sTCP:LISTEN",
+				"-F",
+				"pcu"
+			])
 		)
-		const held = unitSocketsIn(
-			machineReader,
-			machineRoots,
-			Option.filter(Option.some(Str.trim(shown)), Str.isNonEmpty)
-		)
-		return Arr.filter(listening, (listener) => !held.has(listener.inode))
+		if (lsof.code !== 0) {
+			return [{ inode: `darwin-port-${String(port)}`, uid: "-1" }]
+		}
+		const found: Array<ForeignListener> = []
+		let currentPid = ""
+		let currentCmd = ""
+		let currentUid = "-1"
+		const flush = () => {
+			if (!Str.isNonEmpty(currentPid)) {
+				return
+			}
+			const isOwnPostgres =
+				Str.startsWith("postgres")(currentCmd) &&
+				Str.isNonEmpty(name) &&
+				unwatched.existsSync(`/private/tmp/tc-pg-${currentUid}/${name}/.s.PGSQL.${String(port)}`)
+			if (!isOwnPostgres) {
+				found.push({ inode: `pid:${currentPid}`, uid: currentUid })
+			}
+			currentPid = ""
+			currentCmd = ""
+			currentUid = "-1"
+		}
+		for (const line of Str.split("\n")(lsof.stdout)) {
+			if (Str.startsWith("p")(line)) {
+				flush()
+				currentPid = Str.slice(1)(line)
+			} else if (Str.startsWith("c")(line)) {
+				currentCmd = Str.slice(1)(line)
+			} else if (Str.startsWith("u")(line)) {
+				const uidText = Str.trim(Str.slice(1)(line))
+				currentUid = Str.isNonEmpty(uidText) ? uidText : "-1"
+			}
+		}
+		flush()
+		return found
 	})
+
+export const foreignListeners = (
+	unit: string,
+	port: number,
+	step: Step
+): Effect.Effect<
+	ReadonlyArray<ForeignListener>,
+	ClusterFailed,
+	ChildProcessSpawner.ChildProcessSpawner
+> =>
+	process.platform === "darwin"
+		? darwinForeignListeners(unit, port, step)
+		: Effect.gen(function* () {
+				const listening = listenersIn(machineReader, machineRoots, port)
+				if (!Arr.isReadonlyArrayNonEmpty(listening)) {
+					return []
+				}
+				const shown = yield* succeeded(
+					{ ...step, doing: `${step.doing}: reading ${unit}'s cgroup` },
+					ChildProcess.make("systemctl", [
+						"--user",
+						"show",
+						"--property=ControlGroup",
+						"--value",
+						unit
+					])
+				)
+				const held = unitSocketsIn(
+					machineReader,
+					machineRoots,
+					Option.filter(Option.some(Str.trim(shown)), Str.isNonEmpty)
+				)
+				return Arr.filter(listening, (listener) => !held.has(listener.inode))
+			})
 
 /** A `.git` file's line naming its git directory: `gitdir: <path>`, the path relative to the file's folder or absolute. */
 const gitdirLine = regex("^gitdir:\\s*")
