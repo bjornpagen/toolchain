@@ -11,10 +11,18 @@ import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
 	becauseOf,
+	CLONE_SITUATIONS,
+	cloneShapes,
+	cloneSituationOf,
+	cloneTopologyAt,
 	ENTRY_SITUATIONS,
 	entrySituationOf,
+	expectedCanonicalRemoteOf,
 	type Placed,
 	PLACED,
+	REMOTE_SITUATIONS,
+	remoteSituationOf,
+	remoteSpellings,
 	REPOSITORY,
 	repositoryTracking,
 	runnerEntries,
@@ -22,7 +30,7 @@ import {
 	trackedNames,
 	trackedSituationOf
 } from "#runner/affected.fixtures.ts"
-import { runnerRootsIn, trackedIn } from "#runner/affected.ts"
+import { canonicalRemoteOf, identityOf, runnerRootsIn, trackedIn } from "#runner/affected.ts"
 
 export const aTrackedPathIsReadAsGitWritesIt = property.exhaust(trackedNames, {
 	box: "every non-empty set of a plain name, a name beginning with a space, one beginning with a tab and one ending with a space, tracked by a repository of its own",
@@ -85,6 +93,73 @@ export const aRunnerEntryIsPlacedAsItsPathResolves = property.exhaust(runnerEntr
 			replacement:
 				'\t\t\tResult.fromOption(repoPathOf(Str.slice(root.length + 1)(resolved)), (): Misplaced => "outside")\n',
 			why: "The repository's root is said to lie outside it, so a path naming the root is refused as one outside the repository; the property fails."
+		}
+	]
+})
+
+export const aRemoteUrlCanonicalizesToOneIdentity = property.exhaust(remoteSpellings, {
+	box: "every spelling of a repository's network remote URL: HTTPS with or without .git, trailing slash, uppercase host, credentials, default ports, SSH URL, SCP form, and a non-default port",
+	needs: {},
+	situations: REMOTE_SITUATIONS,
+	check: (_resources, c) => (spelling) =>
+		Effect.sync(() => {
+			c.note(remoteSituationOf(spelling))
+			assert.equal(canonicalRemoteOf(spelling), expectedCanonicalRemoteOf(spelling))
+		}),
+	oracle: {
+		kind: "specification",
+		name: "every network remote URL spelling of one repository canonicalizes to https://<host>/<path>.git while preserving non-default ports"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original:
+				'\trepoPath === "" || Str.endsWith(".git")(repoPath) ? repoPath : `${repoPath}.git`\n',
+			replacement: "\trepoPath\n",
+			why: "A URL omitting `.git` gets a distinct cache identity from the `.git` form; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: "\tconst scp = SCP_REMOTE.exec(trimmed)\n",
+			replacement: "\tconst scp = null\n",
+			why: "An SCP remote (`git@host:org/repo`) is left uncanonicalized and misses the HTTPS cache identity; the property fails."
+		}
+	]
+})
+
+export const aCloneSharesItsRepositoriesIdentity = property.exhaust(cloneShapes, {
+	box: "every clone topology: direct HTTPS and SSH remotes, clones via local bare hub (absolute, file://, relative), symlinked checkout, two local hops, local-only bare hub (absolute and file://), mutual cycle, and standalone repo",
+	needs: { directory: Scratch.dir },
+	situations: CLONE_SITUATIONS,
+	check:
+		({ directory }, c) =>
+		(shape) =>
+			Effect.gen(function* () {
+				c.note(cloneSituationOf(shape))
+				const scratch = yield* directory
+				const { repository, expected } = yield* cloneTopologyAt(scratch, shape)
+				const identity = yield* identityOf(repository)
+				assert.equal(identity, expected)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "every clone of a repository resolves through local origin hops and URL spelling variants to the same canonical identity, terminating cleanly on cycles and falling back to the deepest common git dir"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original: "\t\t\tconst local = localRemoteOf(current, origin.value)\n",
+			replacement: "\t\t\tconst local = Option.none<string>()\n",
+			why: "A clone pointing at a local bare hub never follows the hub's origin, fragmenting the verdict cache by local path; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/affected.ts",
+			original:
+				'\tif (Str.startsWith("file:///")(trimmed)) {\n\t\treturn Option.some(Str.slice(7)(trimmed))\n\t}\n',
+			replacement: "",
+			why: "A clone whose origin is a `file://` URL is treated as a network remote and never follows the local hub; the property fails."
 		}
 	]
 })

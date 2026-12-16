@@ -1,4 +1,5 @@
 import { layerDigest } from "@effect/platform-node/NodeCrypto"
+import { regex } from "arkregex"
 import {
 	Array as Arr,
 	Brand,
@@ -449,24 +450,157 @@ const runnerRootsOf = (repository: string) =>
 		(entries) => Effect.fromResult(runnerRootsIn(repository, entries))
 	)
 
-/** The repository's identity: its origin remote's URL, else its common git directory. */
-const identityOf = (repository: string) =>
-	Effect.flatMap(gitOf(repository, ["config", "--get", "remote.origin.url"]), (url) =>
-		url.pipe(
-			Result.getSuccess,
-			Option.map(Str.trim),
-			Option.filter(Str.isNonEmpty),
-			Option.match({
-				onSome: Effect.succeed,
-				onNone: () =>
-					gitLine(
-						repository,
-						["rev-parse", "--path-format=absolute", "--git-common-dir"],
-						"the repository has no git directory"
-					)
-			})
-		)
+/** Maximum number of local `remote.origin.url` hops followed when resolving a clone's canonical repository identity. */
+const MAX_ORIGIN_HOPS = 8
+
+/** A URL carrying a scheme (`https://`, `ssh://`, `file://`, ...). */
+const SCHEME_REMOTE = regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+/** An SCP-style SSH remote (`git@host:org/repo(.git)`). */
+const SCP_REMOTE = regex("^[^/:@]+@([^/:]+):(.+)$")
+
+/** A network Git remote URL (`http://`, `https://`, `ssh://`, `git://`), with optional userinfo. */
+const NETWORK_REMOTE = regex("^(https?|ssh|git)://(?:[^/@]+@)?([^/]+)/(.*)$", "i")
+
+/** Strips trailing `/` characters from `text` while preserving `"/"` itself. */
+const stripTrailingSlashes = (text: string): string => {
+	let end = text.length
+	while (end > 1 && text[end - 1] === "/") {
+		end -= 1
+	}
+	return end === text.length ? text : Str.slice(0, end)(text)
+}
+
+/** Strips leading `/` characters from `text`. */
+const stripLeadingSlashes = (text: string): string => {
+	let start = 0
+	while (start < text.length && text[start] === "/") {
+		start += 1
+	}
+	return start === 0 ? text : Str.slice(start)(text)
+}
+
+/** Removes the default port for `scheme` from `authority`, leaving non-default ports untouched. */
+const withoutDefaultPort = (scheme: string, authority: string): string => {
+	const suffix =
+		scheme === "ssh"
+			? ":22"
+			: scheme === "https"
+				? ":443"
+				: scheme === "http"
+					? ":80"
+					: scheme === "git"
+						? ":9418"
+						: ""
+	return suffix !== "" && Str.endsWith(suffix)(authority)
+		? Str.slice(0, authority.length - suffix.length)(authority)
+		: authority
+}
+
+/** Ensures a non-empty repository path carries a `.git` suffix so URL spelling variants agree with existing keys. */
+const withGitSuffix = (repoPath: string): string =>
+	repoPath === "" || Str.endsWith(".git")(repoPath) ? repoPath : `${repoPath}.git`
+
+/**
+ * Canonical spelling of a non-local remote URL so clones using HTTPS, SSH, SCP (`git@host:org/repo`), embedded
+ * credentials, uppercase host names, trailing slashes, or omitted `.git` share one cache identity (preserving the
+ * standard `https://host/path.git` spelling used by existing caches).
+ */
+export const canonicalRemoteOf = (url: string): string => {
+	const trimmed = stripTrailingSlashes(Str.trim(url))
+	const network = NETWORK_REMOTE.exec(trimmed)
+	if (network !== null) {
+		const scheme = Str.toLowerCase(network[1])
+		const authority = withoutDefaultPort(scheme, Str.toLowerCase(network[2]))
+		const repoPath = withGitSuffix(stripLeadingSlashes(stripTrailingSlashes(network[3])))
+		return `https://${authority}/${repoPath}`
+	}
+	const scp = SCP_REMOTE.exec(trimmed)
+	if (scp !== null) {
+		const host = Str.toLowerCase(scp[1])
+		const repoPath = withGitSuffix(stripLeadingSlashes(stripTrailingSlashes(scp[2])))
+		return `https://${host}/${repoPath}`
+	}
+	return trimmed
+}
+
+/**
+ * The local filesystem path a `remote.origin.url` points to from `fromDirectory`, or none when the URL names a network
+ * remote: handles `file:///...`, `file://localhost/...`, absolute paths, and repository-relative paths.
+ */
+const localRemoteOf = (fromDirectory: string, url: string): Option.Option<string> => {
+	const trimmed = Str.trim(url)
+	if (Str.startsWith("file://localhost/")(trimmed)) {
+		return Option.some(Str.slice(16)(trimmed))
+	}
+	if (Str.startsWith("file:///")(trimmed)) {
+		return Option.some(Str.slice(7)(trimmed))
+	}
+	if (SCHEME_REMOTE.test(trimmed) || SCP_REMOTE.test(trimmed)) {
+		return Option.none()
+	}
+	return Option.some(Str.startsWith("/")(trimmed) ? trimmed : `${fromDirectory}/${trimmed}`)
+}
+
+/** The canonical real path of `directory`'s common git directory, so symlinks to one repo agree. */
+const commonDirOf = (directory: string) =>
+	Effect.flatMap(
+		gitLine(
+			directory,
+			["rev-parse", "--path-format=absolute", "--git-common-dir"],
+			"the repository has no git directory"
+		),
+		(dir) =>
+			Effect.flatMap(FileSystem.FileSystem, (fs) =>
+				fs.realPath(dir).pipe(Effect.orElseSucceed(() => dir))
+			)
 	)
+
+/** The configured `remote.origin.url` of `directory`, trimmed, or none when unset. */
+const originUrlOf = (directory: string) =>
+	Effect.map(gitOf(directory, ["config", "--get", "remote.origin.url"]), (url) =>
+		url.pipe(Result.getSuccess, Option.map(Str.trim), Option.filter(Str.isNonEmpty))
+	)
+
+/**
+ * The repository's canonical identity: follows local `remote.origin.url` hops (such as clones of a local bare hub or
+ * another local checkout, with symlink and cycle handling) to the upstream remote URL and canonicalizes its spelling,
+ * falling back to the deepest local repository's real common git directory when no upstream remote is configured.
+ */
+export const identityOf = (repository: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const start = yield* fs.realPath(repository).pipe(Effect.orElseSucceed(() => repository))
+		const startCommon = yield* Effect.option(commonDirOf(start))
+		const visited = new Set<string>([start, ...Option.toArray(startCommon)])
+		let current = start
+		for (let hop = 0; hop < MAX_ORIGIN_HOPS; hop += 1) {
+			const origin = yield* originUrlOf(current)
+			if (Option.isNone(origin)) {
+				return yield* commonDirOf(current)
+			}
+			const local = localRemoteOf(current, origin.value)
+			if (Option.isNone(local)) {
+				return canonicalRemoteOf(origin.value)
+			}
+			const resolved = yield* Effect.option(fs.realPath(local.value))
+			if (Option.isNone(resolved)) {
+				return stripTrailingSlashes(local.value)
+			}
+			const target = resolved.value
+			const targetCommon = yield* Effect.option(commonDirOf(target))
+			if (Option.isNone(targetCommon)) {
+				return target
+			}
+			if (visited.has(target) || visited.has(targetCommon.value)) {
+				return targetCommon.value
+			}
+			visited.add(target)
+			visited.add(targetCommon.value)
+			current = target
+		}
+		return yield* commonDirOf(current)
+	})
 
 /**
  * What a package's verdict keys are hashed from: its tree, the runner config's conditions, the runtime, the runner's

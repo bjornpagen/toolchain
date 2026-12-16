@@ -49,12 +49,14 @@ import { Array as Arr, Effect } from "effect"
 import {
 	directoriesOf,
 	expectedProjectRootCounts,
+	expectedReachesOf,
 	expectedReadingOf,
 	expectedRoleCount,
 	expectedStandardCounts,
 	listings,
 	pluginBlockCounts,
 	projectRootCounts,
+	reachCases,
 	restatements,
 	roleCounts,
 	roles,
@@ -64,6 +66,7 @@ import {
 	workspaces,
 	written
 } from "#workspace/tsconfigs.fixtures.ts"
+import { reaches } from "#workspace/tsconfigs.ts"
 
 export const pluginBlockFindings = property.explore(workspaces, {
 	needs: { dir: Scratch.dir },
@@ -295,6 +298,37 @@ export const rosterNamesEachDiagnosticExactly = property.exhaust(listings, {
 			original: "(shipped) => foldedOf(shipped) === foldedOf(diagnostic)",
 			replacement: "() => false",
 			why: "A respelling is refused with the bare advice to remove it, never the exact name it means; the property fails for every respelling, its finding naming no spelling."
+		}
+	]
+})
+
+export const reachesAgreesWithRecursiveMatcher = property.exhaust(reachCases, {
+	box: "include patterns with multiple ** wildcards beside unwalked directories (node_modules, .hidden), paired with prefix and full excludes across matching and non-matching paths",
+	needs: {},
+	situations: [],
+	check: () => (reachCase) =>
+		Effect.sync(() => {
+			const actual = reaches(
+				{
+					include: [reachCase.include],
+					exclude: reachCase.exclude === "" ? [] : [reachCase.exclude]
+				},
+				reachCase.file
+			)
+			assert.equal(actual, expectedReachesOf(reachCase))
+		}),
+	oracle: {
+		kind: "second-implementation",
+		name: "recursive backtracking implementation of TypeScript include and exclude matching"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/devtools/src/workspace/tsconfigs.ts",
+			original:
+				"\t\t\t\t\tcanWalk ??= walked(seg)\n\t\t\t\t\tif (canWalk) {\n\t\t\t\t\t\tnext |= 1 << c\n\t\t\t\t\t}\n",
+			replacement: "\t\t\t\t\tnext |= 1 << c\n",
+			why: "A `**` include walks through unwalked directories (`node_modules`, `.hidden`), matching files TypeScript skips; the property fails."
 		}
 	]
 })

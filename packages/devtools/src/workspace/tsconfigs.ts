@@ -497,50 +497,111 @@ const componentMatches = (component: string, segment: string): boolean =>
 		(Str.startsWith("*")(component) || Str.startsWith("?")(component))
 	) && segmentMatchesText(component, segment)
 
-/** Whether a path's segments[0..end) match a pattern's components, each run of directories a `**` takes passing `walked`. */
-const componentsMatchAt = (
-	components: ReadonlyArray<string>,
-	segments: ReadonlyArray<string>,
-	end: number,
-	walked: (directory: string) => boolean
-): boolean => {
-	let ci = 0
-	let si = 0
-	let starCi = -1
-	let matchSi = 0
-	while (si < end) {
-		const comp = components[ci]
-		const seg = segments[si]
-		if (comp === "**") {
-			starCi = ci
-			matchSi = si
-			ci += 1
-		} else if (comp !== undefined && seg !== undefined && componentMatches(comp, seg)) {
-			ci += 1
-			si += 1
-		} else if (starCi !== -1) {
-			const consumed = segments[matchSi]
-			if (consumed === undefined || !walked(consumed)) {
-				return false
-			}
-			ci = starCi + 1
-			matchSi += 1
-			si = matchSi
-		} else {
-			return false
-		}
-	}
-	while (components[ci] === "**") {
-		ci += 1
-	}
-	return ci === components.length
-}
-
 /** Whether a directory is walked by TypeScript's `**` include: neither hidden nor UNWALKED. */
 const isWalkedDirectory = (directory: string): boolean =>
 	!Str.startsWith(".")(directory) && !Arr.contains(UNWALKED, directory)
 
-/** Literal leading directory prefix of a parsed include pattern (empty if the first component has wildcards). */
+/**
+ * Exact NFA state-set simulation for `components` over `segments`, each run of directories a `**` takes passing
+ * `walked`. When `anyPrefix` is true (exclude matching), returns true as soon as any non-empty prefix matches;
+ * otherwise requires the whole path to match. Uses a zero-allocation bitmask for patterns up to 30 components and a
+ * Uint8Array fallback beyond that, so multiple `**` components beside unwalked directories match identically to the
+ * recursive specification in O(|components| * |segments|) time.
+ */
+const componentsMatch = (
+	components: ReadonlyArray<string>,
+	segments: ReadonlyArray<string>,
+	walked: (directory: string) => boolean,
+	anyPrefix: boolean
+): boolean => {
+	const count = components.length
+	if (count <= 30) {
+		const accept = 1 << count
+		let cur = 1
+		for (let c = 0; c < count; c += 1) {
+			if ((cur & (1 << c)) !== 0 && components[c] === "**") {
+				cur |= 1 << (c + 1)
+			}
+		}
+		for (const seg of segments) {
+			let next = 0
+			let canWalk: boolean | undefined
+			for (let c = 0; c < count; c += 1) {
+				if ((cur & (1 << c)) === 0) {
+					continue
+				}
+				const comp = components[c]
+				if (comp === "**") {
+					canWalk ??= walked(seg)
+					if (canWalk) {
+						next |= 1 << c
+					}
+				} else if (comp !== undefined && componentMatches(comp, seg)) {
+					next |= 1 << (c + 1)
+				}
+			}
+			if (next === 0) {
+				return false
+			}
+			for (let c = 0; c < count; c += 1) {
+				if ((next & (1 << c)) !== 0 && components[c] === "**") {
+					next |= 1 << (c + 1)
+				}
+			}
+			cur = next
+			if (anyPrefix && (cur & accept) !== 0) {
+				return true
+			}
+		}
+		return !anyPrefix && (cur & accept) !== 0
+	}
+	let cur = new Uint8Array(count + 1)
+	let next = new Uint8Array(count + 1)
+	cur[0] = 1
+	for (let c = 0; c < count; c += 1) {
+		if (cur[c] === 1 && components[c] === "**") {
+			cur[c + 1] = 1
+		}
+	}
+	for (const seg of segments) {
+		next.fill(0)
+		let any = false
+		let canWalk: boolean | undefined
+		for (let c = 0; c < count; c += 1) {
+			if (cur[c] !== 1) {
+				continue
+			}
+			const comp = components[c]
+			if (comp === "**") {
+				canWalk ??= walked(seg)
+				if (canWalk) {
+					next[c] = 1
+					any = true
+				}
+			} else if (comp !== undefined && componentMatches(comp, seg)) {
+				next[c + 1] = 1
+				any = true
+			}
+		}
+		if (!any) {
+			return false
+		}
+		for (let c = 0; c < count; c += 1) {
+			if (next[c] === 1 && components[c] === "**") {
+				next[c + 1] = 1
+			}
+		}
+		const prev = cur
+		cur = next
+		next = prev
+		if (anyPrefix && cur[count] === 1) {
+			return true
+		}
+	}
+	return !anyPrefix && cur[count] === 1
+}
+
+/** The leading literal directory prefix of a parsed include pattern, empty when the first component holds wildcards. */
 const literalPrefixOf = (components: ReadonlyArray<string>): string => {
 	let count = 0
 	while (count < components.length) {
@@ -553,7 +614,7 @@ const literalPrefixOf = (components: ReadonlyArray<string>): string => {
 	return count > 0 ? Arr.join(Arr.take(components, count), "/") : ""
 }
 
-/** A pre-parsed reach matcher shared by `reaches` and `rootedBy`. */
+/** Pre-parsed reach matcher shared by `reaches` and `rootedBy`. */
 const matcherOf = (reach: Reach): ((file: string) => boolean) => {
 	const includes = Arr.map(reach.include, (pattern) => {
 		const components = componentsOf(pattern)
@@ -569,21 +630,16 @@ const matcherOf = (reach: Reach): ((file: string) => boolean) => {
 			segments ??= Str.split("/")(file)
 			return (
 				!Option.contains(Arr.last(components), "**") &&
-				componentsMatchAt(components, segments, segments.length, isWalkedDirectory)
+				componentsMatch(components, segments, isWalkedDirectory, false)
 			)
 		})
 		if (!included) {
 			return false
 		}
-		segments ??= Str.split("/")(file)
-		for (const components of excludes) {
-			for (let taken = 1; taken <= segments.length; taken += 1) {
-				if (componentsMatchAt(components, segments, taken, () => true)) {
-					return false
-				}
-			}
-		}
-		return true
+		const excludedSegments = segments ?? Str.split("/")(file)
+		return !Arr.some(excludes, (components) =>
+			componentsMatch(components, excludedSegments, () => true, true)
+		)
 	}
 }
 

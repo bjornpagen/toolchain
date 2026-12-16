@@ -883,3 +883,125 @@ export const expectedProjectRootCounts = (rooting: Rooting): ReadonlyArray<numbe
 			return [1, 0]
 	}
 }
+
+/**
+ * Multi-wildcard include/exclude cases beside unwalked directories (`node_modules`, `.hidden`) verifying that the
+ * bitmask/NFA matcher in `reaches` agrees with the exact recursive specification, including two double-star wildcards
+ * separated by a single-star segment against `a/a/node_modules/b.ts`.
+ */
+const REACH_PATTERNS = [
+	"**/a/*/**/b.ts",
+	"**/.hidden/**/b.ts",
+	"a/**/b.ts",
+	"a/*/b.ts",
+	"**/b.ts"
+] as const
+
+const REACH_EXCLUDES = ["", "a", "a/node_modules", "**/node_modules", "**/*.ts"] as const
+
+const REACH_PATHS = [
+	"a/a/node_modules/b.ts",
+	"a/node_modules/b.ts",
+	"a/.hidden/b.ts",
+	".hidden/b.ts",
+	"a/x/b.ts",
+	"b.ts"
+] as const
+
+/** One (include, exclude, file) triple for testing `reaches` against its recursive specification. */
+type ReachCase = Readonly<{ include: string; exclude: string; file: string }>
+
+/** Every combination of REACH_PATTERNS, REACH_EXCLUDES, and REACH_PATHS (150 cases). */
+export const reachCases = finite((source): ReachCase => ({
+	include: source.draw(element(REACH_PATTERNS)),
+	exclude: source.draw(element(REACH_EXCLUDES)),
+	file: source.draw(element(REACH_PATHS))
+}))
+
+/** Recursive reference segment matcher for the second-implementation oracle of `reaches`. */
+const refSegmentMatches = (pattern: string, segment: string): boolean => {
+	if (pattern === "") {
+		return segment === ""
+	}
+	if (Str.startsWith("*")(pattern)) {
+		for (let take = 0; take <= segment.length; take += 1) {
+			if (refSegmentMatches(Str.slice(1)(pattern), Str.slice(take)(segment))) {
+				return true
+			}
+		}
+		return false
+	}
+	return (
+		segment.length > 0 &&
+		(Str.startsWith("?")(pattern) || Str.slice(0, 1)(pattern) === Str.slice(0, 1)(segment)) &&
+		refSegmentMatches(Str.slice(1)(pattern), Str.slice(1)(segment))
+	)
+}
+
+/** Recursive reference component matcher for the second-implementation oracle of `reaches`. */
+const refComponentsMatch = (
+	components: ReadonlyArray<string>,
+	segments: ReadonlyArray<string>,
+	walked: (directory: string) => boolean
+): boolean => {
+	const [first, ...rest] = components
+	if (first === undefined) {
+		return segments.length === 0
+	}
+	if (first === "**") {
+		for (let take = 0; take <= segments.length; take += 1) {
+			if (
+				Arr.every(Arr.take(segments, take), walked) &&
+				refComponentsMatch(rest, Arr.drop(segments, take), walked)
+			) {
+				return true
+			}
+		}
+		return false
+	}
+	const [seg, ...others] = segments
+	const dotBlocked =
+		seg !== undefined &&
+		Str.startsWith(".")(seg) &&
+		(Str.startsWith("*")(first) || Str.startsWith("?")(first))
+	return (
+		seg !== undefined &&
+		!dotBlocked &&
+		refSegmentMatches(first, seg) &&
+		refComponentsMatch(rest, others, walked)
+	)
+}
+
+/** Recursive reference implementation of TypeScript `componentsOf` + `reaches` over `reachCase`. */
+export const expectedReachesOf = (reachCase: ReachCase): boolean => {
+	const toComponents = (pattern: string): ReadonlyArray<string> => {
+		const parts = Arr.filter(Str.split("/")(pattern), (c) => Str.isNonEmpty(c) && c !== ".")
+		return Option.exists(Arr.last(parts), (last) =>
+			Arr.some([".", "*", "?"], (mark) => Str.includes(mark)(last))
+		)
+			? parts
+			: [...parts, "**", "*"]
+	}
+	const segments = Str.split("/")(reachCase.file)
+	const inc = toComponents(reachCase.include)
+	const walked = (dir: string) =>
+		!Str.startsWith(".")(dir) &&
+		dir !== "node_modules" &&
+		dir !== "bower_components" &&
+		dir !== "jspm_packages"
+	const included =
+		!Option.contains(Arr.last(inc), "**") && refComponentsMatch(inc, segments, walked)
+	if (!included) {
+		return false
+	}
+	if (reachCase.exclude === "") {
+		return true
+	}
+	const exc = toComponents(reachCase.exclude)
+	for (let taken = 1; taken <= segments.length; taken += 1) {
+		if (refComponentsMatch(exc, Arr.take(segments, taken), () => true)) {
+			return false
+		}
+	}
+	return true
+}
