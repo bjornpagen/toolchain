@@ -187,18 +187,29 @@ const recordedEntriesIn = (root: string) =>
 		if (!(yield* fs.exists(workspace).pipe(Effect.mapError(inspectionFailure(workspace))))) {
 			return yield* indexEntriesIn(root)
 		}
-		const attached = yield* gitIn(root, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
-			Effect.map((done) => done.code === 0)
-		)
-		if (attached) {
-			return yield* indexEntriesIn(root)
-		}
-		const commit = yield* commandOutputIn(
+		const jjInfo = yield* commandOutputIn(
 			"jj",
 			toplevel,
-			["log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", "commit_id"],
+			[
+				"log",
+				"-r",
+				"@",
+				"--no-graph",
+				"--ignore-working-copy",
+				"-T",
+				'commit_id ++ "\\n" ++ parents.map(|p| p.commit_id()).join(" ")'
+			],
 			`The working-copy commit of the jj workspace at ${toplevel}`
 		)
+		const [commit, parentsLine = ""] = Str.split("\n")(Str.trim(jjInfo))
+		const gitHead = yield* gitOutputIn(toplevel, ["rev-parse", "HEAD"], `HEAD of ${toplevel}`).pipe(
+			Effect.map(Str.trim),
+			Effect.orElseSucceed(() => "")
+		)
+		const parents = Arr.filter(Str.split(" ")(Str.trim(parentsLine)), Str.isNonEmpty)
+		if (gitHead !== "" && !Arr.contains(parents, gitHead) && gitHead !== Str.trim(commit)) {
+			return yield* Effect.suspend(() => indexEntriesIn(root))
+		}
 		const records = yield* commandOutputIn(
 			"git",
 			root,
