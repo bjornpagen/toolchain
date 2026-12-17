@@ -387,11 +387,12 @@ const SHARED_FLOCK_HOLDER =
 
 /**
  * Perl one-liner for a family's detached reaper: acquires non-blocking `LOCK_EX` on `reaper.lock` (so only one reaper
- * exists per family), then blocks at 0% CPU on `LOCK_EX` of `active.lock`. The instant every holder exits or is
- * SIGKILLed, the kernel grants `LOCK_EX`, and the reaper stops every running member via `pg_ctl -m fast -w stop`.
+ * exists per family), then blocks at 0% CPU on `LOCK_EX` of `active.lock`. When all holders exit or are SIGKILLed, it
+ * acquires `family.lock`, re-verifies non-blocking `LOCK_EX` on `active.lock` (bailing if a new holder arrived), and
+ * stops every running member via `pg_ctl -m fast -w stop`.
  */
 const FAMILY_REAPER =
-	'use Fcntl qw(:flock); my ($rlock, $alock, $pgctl, @dirs) = @ARGV; open(my $rfh, ">>", $rlock) or exit 0; flock($rfh, LOCK_EX | LOCK_NB) or exit 0; open(my $afh, ">>", $alock) or exit 0; flock($afh, LOCK_EX) or exit 0; for my $d (@dirs) { system($pgctl, "-D", $d, "-m", "fast", "-w", "stop") if -f "$d/postmaster.pid"; }'
+	'use Fcntl qw(:flock); my ($rlock, $flock, $alock, $pgctl, @dirs) = @ARGV; open(my $rfh, ">>", $rlock) or exit 0; flock($rfh, LOCK_EX | LOCK_NB) or exit 0; open(my $afh, ">>", $alock) or exit 0; flock($afh, LOCK_EX) or exit 0; flock($afh, LOCK_UN); open(my $ffh, ">>", $flock) or exit 0; flock($ffh, LOCK_EX) or exit 0; flock($afh, LOCK_EX | LOCK_NB) or exit 0; for my $d (@dirs) { system($pgctl, "-D", $d, "-m", "fast", "-w", "stop") if -f "$d/postmaster.pid"; }'
 
 /** Spawns a detached shared-flock child on `file` whose stdin closes automatically on release or parent SIGKILL. */
 const spawnSharedFlock = (file: string) =>
@@ -445,7 +446,15 @@ const ensureDarwinReaper = (family: DarwinFamily, pgCtl: string): void => {
 	const dirs = Arr.map(family.members, (name) => `${family.dataHome}/${name}`)
 	const child = unwatched.spawn(
 		"/usr/bin/perl",
-		["-e", FAMILY_REAPER, reaperLockOf(family), activeLockOf(family), pgCtl, ...dirs],
+		[
+			"-e",
+			FAMILY_REAPER,
+			reaperLockOf(family),
+			familyLockOf(family),
+			activeLockOf(family),
+			pgCtl,
+			...dirs
+		],
 		{ detached: true, stdio: "ignore" }
 	)
 	child.unref()
@@ -489,9 +498,6 @@ export const darwinFamilyHeld = (
 				Effect.gen(function* () {
 					yield* lockReleased(holder)
 					Result.try(() => nodeFs.rmSync(holder.file, { force: true }))
-					if (shared.exitCode === null && shared.signalCode === null) {
-						shared.stdin.end()
-					}
 					const entries = Result.try(() => unwatched.readdirSync(holdsDir)).pipe(
 						Result.getSuccess,
 						Option.getOrElse((): ReadonlyArray<string> => [])
@@ -511,6 +517,9 @@ export const darwinFamilyHeld = (
 							(name) => stopMemberIfRunning(family.dataHome, name, "fast"),
 							{ discard: true }
 						)
+					}
+					if (shared.exitCode === null && shared.signalCode === null) {
+						shared.stdin.end()
 					}
 				})
 			)

@@ -165,9 +165,13 @@ export const serverBin = (
 	Effect.gen(function* () {
 		const primary = yield* Config.String("TOOLCHAIN_PG_BIN").pipe(Config.option, Effect.orDie)
 		const fallback = yield* Config.String("PG_BIN").pipe(Config.option, Effect.orDie)
-		const envOverride = Option.orElse(primary, () => fallback)
+		const envOverride = primary.pipe(
+			Option.map(Str.trim),
+			Option.filter(Str.isNonEmpty),
+			Option.orElse(() => fallback.pipe(Option.map(Str.trim), Option.filter(Str.isNonEmpty)))
+		)
 		if (Option.isSome(envOverride)) {
-			const dir = Str.trim(envOverride.value)
+			const dir = envOverride.value
 			if (hasPgTools(dir)) {
 				return dir
 			}
@@ -297,25 +301,48 @@ const certificateDays = 3650
 /**
  * A certificate authority no server presents a certificate of, self-signed for `subject`, its PEM text: what a client
  * check that must refuse a server it cannot verify is handed instead of the server's CA. Its key is thrown away.
+ * Uses `ecparam` + `req -key` so both OpenSSL 3 and stock macOS LibreSSL accept it.
  */
 export const unrelatedCa = (step: Step, subject: string) =>
-	succeeded(
-		step,
-		ChildProcess.make(opensslBin(), [
-			"req",
-			"-x509",
-			"-new",
-			"-nodes",
-			"-newkey",
-			"ec",
-			"-pkeyopt",
-			"ec_paramgen_curve:prime256v1",
-			"-sha256",
-			"-days",
-			`${certificateDays}`,
-			"-subj",
-			subject,
-			"-keyout",
-			"/dev/null"
-		])
-	)
+	Effect.gen(function* () {
+		const openssl = opensslBin()
+		const nodeFs = process.getBuiltinModule("node:fs")
+		const nodeOs = process.getBuiltinModule("node:os")
+		const nodeCrypto = process.getBuiltinModule("node:crypto")
+		const keyFile = `${nodeOs.tmpdir()}/tc-unrelated-ca-${process.pid}-${nodeCrypto.randomBytes(6).toString("hex")}.key`
+		return yield* Effect.gen(function* () {
+			yield* succeeded(
+				step,
+				ChildProcess.make(openssl, [
+					"ecparam",
+					"-name",
+					"prime256v1",
+					"-genkey",
+					"-noout",
+					"-out",
+					keyFile
+				])
+			)
+			return yield* succeeded(
+				step,
+				ChildProcess.make(openssl, [
+					"req",
+					"-x509",
+					"-new",
+					"-key",
+					keyFile,
+					"-sha256",
+					"-days",
+					`${certificateDays}`,
+					"-subj",
+					subject
+				])
+			)
+		}).pipe(
+			Effect.ensuring(
+				Effect.sync(() => {
+					Result.try(() => nodeFs.rmSync(keyFile, { force: true }))
+				})
+			)
+		)
+	})

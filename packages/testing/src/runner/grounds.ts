@@ -162,28 +162,57 @@ const SHARED_PREFIXES: ReadonlySet<string> = new Set([
 	"/opt/local"
 ])
 
-/** Resolves the PostgreSQL binary directory for `postgresTaken` (honoring TOOLCHAIN_PG_BIN, PG_BIN, PATH, and macOS keg-only PG 19). */
+/** Resolves the PostgreSQL binary directory for `postgresTaken` (honoring TOOLCHAIN_PG_BIN, PG_BIN, PATH, and macOS PG 19). */
 const postgresBinForGrounds = Effect.gen(function* () {
 	const fs = yield* FileSystem.FileSystem
 	const primary = yield* Config.String("TOOLCHAIN_PG_BIN").pipe(Config.option, Effect.orDie)
 	const fallback = yield* Config.String("PG_BIN").pipe(Config.option, Effect.orDie)
-	const envOverride = Option.orElse(primary, () => fallback)
+	const envOverride = primary.pipe(
+		Option.map(Str.trim),
+		Option.filter(Str.isNonEmpty),
+		Option.orElse(() => fallback.pipe(Option.map(Str.trim), Option.filter(Str.isNonEmpty)))
+	)
 	if (Option.isSome(envOverride)) {
-		return Str.trim(envOverride.value)
+		return envOverride.value
 	}
 	const fromPath = yield* Effect.option(outputOf("pg_config", ["--bindir"]))
 	if (Option.isSome(fromPath) && Str.startsWith("/")(Str.trim(fromPath.value))) {
-		return Str.trim(fromPath.value)
+		if (process.platform !== "darwin") {
+			return Str.trim(fromPath.value)
+		}
+		const pathVersion = yield* Effect.option(outputOf("pg_config", ["--version"]))
+		if (Option.isSome(pathVersion) && Str.includes(" 19")(pathVersion.value)) {
+			return Str.trim(fromPath.value)
+		}
 	}
-	for (const candidate of [
-		"/opt/homebrew/opt/postgresql@19/bin",
-		"/usr/local/opt/postgresql@19/bin",
-		"/Applications/Postgres.app/Contents/Versions/19/bin",
-		"/usr/lib/postgresql/19/bin"
-	]) {
+	const home = yield* Config.String("HOME").pipe(Config.withDefault(""), Effect.orDie)
+	const localRoot = `${home}/.local/opt/postgresql`
+	const localEntries = yield* fs
+		.readDirectory(localRoot)
+		.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+	const localPg19 = Arr.map(
+		Arr.sort(
+			Arr.filter(localEntries, (name) => Str.startsWith("19.")(name) || name === "19"),
+			Order.flip(Order.String)
+		),
+		(name) => `${localRoot}/${name}/bin`
+	)
+	const candidates =
+		process.platform === "darwin"
+			? [
+					"/opt/homebrew/opt/postgresql@19/bin",
+					"/usr/local/opt/postgresql@19/bin",
+					"/Applications/Postgres.app/Contents/Versions/19/bin",
+					...localPg19
+				]
+			: [...localPg19, "/usr/lib/postgresql/19/bin"]
+	for (const candidate of candidates) {
 		if (yield* Effect.orElseSucceed(fs.exists(`${candidate}/postgres`), () => false)) {
 			return candidate
 		}
+	}
+	if (Option.isSome(fromPath) && Str.startsWith("/")(Str.trim(fromPath.value))) {
+		return Str.trim(fromPath.value)
 	}
 	return yield* Effect.map(outputOf("pg_config", ["--bindir"]), Str.trim)
 })
