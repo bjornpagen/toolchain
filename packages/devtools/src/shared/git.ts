@@ -187,6 +187,12 @@ const recordedEntriesIn = (root: string) =>
 		if (!(yield* fs.exists(workspace).pipe(Effect.mapError(inspectionFailure(workspace))))) {
 			return yield* indexEntriesIn(root)
 		}
+		const attached = yield* gitIn(root, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
+			Effect.map((done) => done.code === 0)
+		)
+		if (attached) {
+			return yield* indexEntriesIn(root)
+		}
 		const commit = yield* commandOutputIn(
 			"jj",
 			toplevel,
