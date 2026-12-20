@@ -162,7 +162,9 @@ const LOOPBACKS = ["127.0.0.1", "::1"] as const
 const listenerAt = (at: Readonly<{ port: number; host: string }> | Readonly<{ path: string }>) =>
 	Effect.callback<Option.Option<Listener>>((resume) => {
 		const server = net.createServer()
-		server.once("error", () => resume(Effect.succeedNone))
+		server.once("error", (error: NodeJS.ErrnoException) => {
+			resume(error.code === "EADDRINUSE" ? Effect.succeedNone : Effect.die(error))
+		})
 		server.listen(at, () => resume(Effect.succeedSome(server)))
 	})
 

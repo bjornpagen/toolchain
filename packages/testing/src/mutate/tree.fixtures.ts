@@ -220,9 +220,10 @@ export const made = (directory: RealPath, checkout: Checkout) =>
 				yield* fs.remove(path.join(directory, file.path))
 			}
 		}
-		if (checkout.executable) {
-			yield* fs.chmod(path.join(directory, "packages/pkg/index.ts"), 0o755)
-		}
+		yield* fs.chmod(
+			path.join(directory, "packages/pkg/index.ts"),
+			checkout.executable ? 0o755 : 0o644
+		)
 		const installed = installedAt(directory, checkout)
 		yield* fs.makeDirectory(installed, { recursive: true })
 		yield* fs.writeFileString(path.join(installed, "index.js"), "export const dep = 1\n")

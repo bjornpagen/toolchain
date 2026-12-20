@@ -207,9 +207,9 @@ export const workerTree = property.explore(checkoutGen, {
 		},
 		{
 			file: "packages/testing/src/mutate/tree.ts",
-			original: "fs.writeFileString(place, mutant.text, { mode: info.mode & READ_ONLY })",
-			replacement: "fs.writeFileString(place, mutant.text)",
-			why: "A mutant's file takes a new file's mode, so a mutant of an executable is no longer one."
+			original: "fs.chmod(place, info.mode & READ_ONLY)",
+			replacement: "fs.chmod(place, 0o400)",
+			why: "A mutant keeps its creation mode and loses the base file's read and execute bits."
 		},
 		{
 			file: "packages/testing/src/mutate/tree.ts",

@@ -376,7 +376,8 @@ export const mutantIn = Effect.fn("testing.mutate.mutantIn")(function* (
 		Effect.gen(function* () {
 			const info = yield* fs.stat(own)
 			yield* fs.remove(place)
-			yield* fs.writeFileString(place, mutant.text, { mode: info.mode & READ_ONLY })
+			yield* fs.writeFileString(place, mutant.text, { mode: 0o400 })
+			yield* fs.chmod(place, info.mode & READ_ONLY)
 		}).pipe(Effect.mapError(failed(`writing ${place}`))),
 		() => fs.remove(place).pipe(Effect.andThen(fs.link(own, place)), Effect.orDie)
 	)

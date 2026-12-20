@@ -92,6 +92,7 @@ const madeAsProgram = (made: Made) =>
  */
 export const madeAndEnded = (checkout: CheckoutDir, made: Made) =>
 	Effect.gen(function* () {
+		yield* children
 		const printed = yield* Effect.callback<string>((resume) => {
 			const child = unwatched.spawn(
 				process.execPath,

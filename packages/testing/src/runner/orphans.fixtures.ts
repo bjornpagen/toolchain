@@ -25,9 +25,8 @@ export const orphansProgram = (checkout: CheckoutDir): string =>
 
 /** This process's children's process ids, as Linux lists them for its main thread. */
 const children = FileSystem.FileSystem.pipe(
-	Effect.flatMap((fs) =>
-		Effect.orElseSucceed(fs.readFileString(`/proc/self/task/${process.pid}/children`), () => "")
-	),
+	Effect.flatMap((fs) => fs.readFileString(`/proc/self/task/${process.pid}/children`)),
+	Effect.orDie,
 	Effect.map((listed) => Arr.filter(Str.split(" ")(Str.trim(listed)), Str.isNonEmpty))
 )
 
@@ -115,6 +114,7 @@ const writtenIn = (file: string) =>
  */
 export const heldProgram = (program: string, holding: Holding) =>
 	Effect.gen(function* () {
+		yield* children
 		const handle = yield* Effect.acquireRelease(
 			Effect.sync(() =>
 				unwatched.spawn(
@@ -136,6 +136,9 @@ export const heldProgram = (program: string, holding: Holding) =>
 				})
 		)
 		for (;;) {
+			if (handle.exitCode !== null || handle.signalCode !== null) {
+				return yield* Effect.die("The held program ended before reporting its workers")
+			}
 			const worker = yield* writtenIn(holding.pidFile)
 			const child = holding.child ? yield* writtenIn(holding.childFile) : Option.some("")
 			if (Option.isSome(worker) && Option.isSome(child)) {
