@@ -184,7 +184,7 @@ export type PredicateRoom =
 	| Readonly<{ kind: "perWorker"; targets: number }>
 
 /**
- * A cluster a run's workers reach (resources/cluster.ts PgCluster.layer), nothing admitting or queueing them: its
+ * A cluster a run's workers reach (resources/cluster.ts pgClusterLayer), nothing admitting or queueing them: its
  * family's members, which its workers spread over, worker i on member i mod their count; its connections, a capacity
  * of the machine (Capacity); its replication; its shared buffers, every page a run's workers on a member read held at
  * once; its lock table (TransactionLocks); and its predicate lock table's room (PredicateRoom).

@@ -174,13 +174,10 @@ const isBesideText = (container: NodeOf<"JSXExpressionContainer">): boolean => {
 	if (parent.type !== "JSXElement" && parent.type !== "JSXFragment") {
 		return false
 	}
-	return Option.match(
+	return Option.exists(
 		Arr.findFirstIndex(parent.children, (child) => child === container),
-		{
-			onNone: () => false,
-			onSome: (index) =>
-				isRenderedText(parent.children[index - 1]) || isRenderedText(parent.children[index + 1])
-		}
+		(index) =>
+			isRenderedText(parent.children[index - 1]) || isRenderedText(parent.children[index + 1])
 	)
 }
 

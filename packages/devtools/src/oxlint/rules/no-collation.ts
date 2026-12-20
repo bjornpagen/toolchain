@@ -10,16 +10,13 @@ const isWordCharacter = (character: string): boolean =>
  * `datcollate` are not it, and neither is the bare word. */
 const holdsWord = (text: string, word: string): boolean => {
 	const from = (start: number): boolean =>
-		Option.match(Str.indexOf(word)(Str.slice(start)(text)), {
-			onNone: () => false,
-			onSome: (offset) => {
-				const at = start + offset
-				const before = at === 0 ? "" : Str.slice(at - 1, at)(text)
-				const after = Str.slice(at + word.length, at + word.length + 1)(text)
-				const whole =
-					!isWordCharacter(before) && Str.isNonEmpty(after) && Str.isEmpty(Str.trim(after))
-				return whole || from(at + 1)
-			}
+		Option.exists(Str.indexOf(word)(Str.slice(start)(text)), (offset) => {
+			const at = start + offset
+			const before = at === 0 ? "" : Str.slice(at - 1, at)(text)
+			const after = Str.slice(at + word.length, at + word.length + 1)(text)
+			const whole =
+				!isWordCharacter(before) && Str.isNonEmpty(after) && Str.isEmpty(Str.trim(after))
+			return whole || from(at + 1)
 		})
 	return from(0)
 }

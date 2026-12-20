@@ -449,10 +449,7 @@ const restates = (
 	const stated = bare(situations.value.initializer)
 	const listed = Result.getSuccess(listedOf(repo, reader.module, stated))
 	const same =
-		Option.match(listed, {
-			onNone: () => false,
-			onSome: (list) => Arr.makeEquivalence(Str.Equivalence)(list.values, keys)
-		}) ||
+		Option.exists(listed, (list) => Arr.makeEquivalence(Str.Equivalence)(list.values, keys)) ||
 		(ts.isCallExpression(stated) &&
 			textOf(stated.expression) === "Arr.map" &&
 			Option.exists(Arr.get(stated.arguments, 0), (first) =>

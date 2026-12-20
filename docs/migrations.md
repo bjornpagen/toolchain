@@ -2,6 +2,22 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Effect 4.2.1 and TypeScript 7.1.2 (2026-12-20)
+
+Update the workspace and lockfile together. Align Effect, platform-node and the Vitest adapter at 4.2.1.
+This revision uses @effect/tsgo 0.79.0, TypeScript 7.1.2, tsrs 7.1.0 and oxlint 1.98.0. Check each
+resolved compiler against the platform package's `lib/upstream.json` before advancing it.
+
+Add `emptySchemaStructInTool`, `noStaticLayerOnService`, `optionMatchBooleanToPredicate` and
+`optionMatchToCombinator` to the root diagnostic list at `error`. Keep per-file exceptions scoped.
+Consumers of the PostgreSQL test layer should import `pgClusterLayer` alongside `PgCluster` where
+needed and replace `PgCluster.layer(options)` with `pgClusterLayer(options)`. Handle both branches
+of the result returned by Effect's `Yaml.parse`, including invalid input.
+
+Run a frozen install, typechecks, workspace checks and the applicable property tests. Verify a negative
+Effect v4 example through `toolchain-typecheck`. A catch handler returning `Effect.void` must report
+`TS377099`, and using `Effect.ignore` instead must clear it.
+
 ## Consumer migration: type tests and kill quotes (2026-12-15)
 
 A type test (`*.types.ts`, the testing library's TYPE_TESTS) is no longer held to devtools/no-module-state,

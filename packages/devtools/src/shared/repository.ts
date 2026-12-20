@@ -119,10 +119,8 @@ const workspaceGlobsOf = (
 	manifest: string,
 	text: string
 ): Effect.Effect<ReadonlyArray<string>, DevtoolFailure> =>
-	Effect.try({
-		try: () => Yaml.parse(text),
-		catch: (cause) => DevtoolFailure.make({ detail: `${manifest} is not YAML`, cause })
-	}).pipe(
+	Effect.fromResult(Yaml.parse(text)).pipe(
+		Effect.mapError((cause) => DevtoolFailure.make({ detail: `${manifest} is not YAML`, cause })),
 		Effect.flatMap(decodeWorkspaceManifest),
 		Effect.mapBoth({
 			onSuccess: (decoded) => decoded.packages,

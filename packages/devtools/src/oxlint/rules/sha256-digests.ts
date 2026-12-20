@@ -31,10 +31,10 @@ const REFUSED = "md5"
 const namesRefused = (text: string): boolean => {
 	const lower = Str.toLowerCase(text)
 	const from = (start: number): boolean =>
-		Option.match(Str.indexOf(REFUSED)(Str.slice(start)(lower)), {
-			onNone: () => false,
-			onSome: (offset) => beginsWord(text, start + offset) || from(start + offset + 1)
-		})
+		Option.exists(
+			Str.indexOf(REFUSED)(Str.slice(start)(lower)),
+			(offset) => beginsWord(text, start + offset) || from(start + offset + 1)
+		)
 	return from(0)
 }
 

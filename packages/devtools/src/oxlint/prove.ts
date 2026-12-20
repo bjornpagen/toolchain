@@ -302,10 +302,7 @@ export const proveFixtures = (input: PluginFixtures) =>
 							`${relativeTo(root)(diagnostic.file)}${Option.match(diagnostic.line, {
 								onNone: () => "",
 								onSome: (line) => `:${line}`
-							})} ${Option.match(diagnostic.code, {
-								onNone: () => "(no rule)",
-								onSome: (rule) => rule
-							})} ${diagnostic.message}`
+							})} ${Option.getOrElse(diagnostic.code, () => "(no rule)")} ${diagnostic.message}`
 					),
 					renderFixtureMismatches({
 						tool: `${input.plugin.meta.name} oxlint plugin`,

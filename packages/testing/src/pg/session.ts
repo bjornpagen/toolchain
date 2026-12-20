@@ -75,7 +75,7 @@ FROM asked`
 /**
  * Registers `member` with this process for the scope (runner/backends.ts registerServerAt), so a guard asks it what
  * carries its backends' waits, on the scope's own monitor connection to it (monitorOf, bounded by monitorBoundMillis):
- * what the cluster does for each member it brings up in a worker (resources/cluster.ts PgCluster.layer), in the
+ * what the cluster does for each member it brings up in a worker (resources/cluster.ts pgClusterLayer), in the
  * layer's scope, so every client of every repository reaches a registered member, the repository's own as the
  * toolchain's sessions, and none can forget it (grizzle passed its own sessions, which never registered: a lock wait
  * behind an outside holder that worked, and an I/O worker's, counted as nothing until a stall window passed). As the

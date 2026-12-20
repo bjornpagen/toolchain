@@ -54,11 +54,11 @@ export const globMatches = (pattern: ReadonlyArray<string>, path: ReadonlyArray<
 			first === "**"
 				? globMatches(Arr.drop(pattern, 1), path) ||
 					(path.length > 0 && globMatches(pattern, Arr.drop(path, 1)))
-				: Option.match(Arr.head(path), {
-						onNone: () => false,
-						onSome: (segment) =>
+				: Option.exists(
+						Arr.head(path),
+						(segment) =>
 							segmentMatches(first, segment) && globMatches(Arr.drop(pattern, 1), Arr.drop(path, 1))
-					})
+					)
 	})
 
 /** Whether a glob matches a module's path from its runner config's directory, each split at `/`. */

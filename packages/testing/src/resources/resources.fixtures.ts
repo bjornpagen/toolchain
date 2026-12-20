@@ -28,6 +28,7 @@ import type { Need } from "#property.ts"
 import {
 	DatabasePrefix,
 	PgCluster,
+	pgClusterLayer,
 	type PgClusterSpec,
 	type PgMember,
 	quoteIdent,
@@ -69,7 +70,7 @@ const fixtureCluster: PgClusterSpec = {
 }
 
 /** The fixture's runner services: the testing package's cluster; the runner gives the closure hashes. */
-export const fixtureServices = PgCluster.layer(fixtureCluster)
+export const fixtureServices = pgClusterLayer(fixtureCluster)
 
 /** The services a property about the resources themselves runs their internals under, from its worker's need context. */
 type Services = Context.Context<PgCluster | ModuleClosure | WorkerIndex | RunValues>
@@ -646,7 +647,7 @@ export const roleSettingCases: Gen<RoleSettingCase> = map(
 /** `spec`'s cluster as a program outside any worker builds it: worker 0 of 1, on the platform's services. */
 const builtAlone = (spec: PgClusterSpec): Layer.Layer<PgCluster> =>
 	Layer.provide(
-		PgCluster.layer(spec),
+		pgClusterLayer(spec),
 		Layer.mergeAll(NodeServices.layer, Layer.succeed(WorkerIndex, { index: 0, workers: 1 }))
 	)
 

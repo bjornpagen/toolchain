@@ -79,7 +79,7 @@ export const DatabasePrefix = Brand.make<DatabasePrefix>((text) => prefixPattern
 export type DatabaseName = string & Brand.Brand<"DatabaseName">
 
 /**
- * What a repository states about its cluster, which `PgCluster.layer` turns into the runner service its databases come
+ * What a repository states about its cluster, which `pgClusterLayer` turns into the runner service its databases come
  * from: the prefix of every name this library mints there; its local cluster (@bjornpagen/testing/pg's LocalCluster),
  * one sized for workers (WorkerSizing), which `toolchain-pg settle` gives its spec and the layer reads the first time a
  * need reaches it, whose members a run's workers spread over (worker i on member i mod their count), whose template
@@ -136,7 +136,7 @@ export type OwnerKey = string & Brand.Brand<"OwnerKey">
 
 const ownerKey = Brand.nominal<OwnerKey>()
 
-/** The service a repository's runner config provides for its cluster (PgCluster.layer of its spec). */
+/** The service a repository's runner config provides for its cluster (pgClusterLayer of its spec). */
 export type PgClusterShape = Readonly<{
 	prefix: DatabasePrefix
 	base: string
@@ -393,121 +393,121 @@ const heldPathsOf = (member: PgMember): ReadonlyArray<string> => [
 /** The runner service of a repository's PostgreSQL cluster, from which every Template.database and Database comes. */
 export class PgCluster extends Context.Service<PgCluster, PgClusterShape>()(
 	"@bjornpagen/testing/resources/cluster/PgCluster"
-) {
-	/**
-	 * The service a repository's runner config provides (its `layer`), built once per worker the first time a case
-	 * there opens a need: it reads nothing then, so a worker whose needs use no database never reaches the cluster; the
-	 * run's checkout and the account's homes are read once the first time a need asks (pg/family.ts checkoutHere,
-	 * homesHere), the family held then for the service's life (pg/hold.ts familyHeld), or from a collection's first
-	 * read of the members that run (running) where that comes first, as every width's family is by that read, and the
-	 * member a need asks for
-	 * brought up then (memberAt), and an owner per member opened when the worker first reaches it, held until the
-	 * worker ends. Each is kept once made (resources/kept.ts keptOnceMade); a make that fails is kept by nothing, so the
-	 * next need that asks makes it again. Nothing admits a worker or makes it wait: a member past its capacity refuses a connection.
-	 */
-	static readonly layer = (
-		spec: PgClusterSpec
-	): Layer.Layer<PgCluster, never, Platform | WorkerIndex> =>
-		Layer.effect(
-			PgCluster,
-			Effect.gen(function* () {
-				const scope = yield* Effect.scope
-				const platform = yield* Effect.context<Platform>()
-				const checkout = keptOnceMade(
-					checkoutHere.pipe(
-						Effect.provideContext(platform),
-						Effect.mapError((failure) =>
-							NeedFailed.make({ need: "the local cluster", message: failure.message })
-						)
-					),
-					scope
-				)
-				const clusterFailed = (failure: Readonly<{ message: string }>) =>
-					NeedFailed.make({ need: "the local cluster", message: failure.message })
-				const family = keptOnceMade(
-					checkout.pipe(
-						Effect.flatMap((at) =>
-							Effect.mapBoth(homesHere, {
-								onFailure: clusterFailed,
-								onSuccess: (homes) => familyOf(spec.cluster, at, homes, testWorkers)
-							})
-						)
-					),
-					scope
-				)
-				const held = keptOnceMade(
-					family.pipe(
-						Effect.flatMap((reached) =>
-							familyHeld(reached).pipe(
-								Effect.provideContext(platform),
-								Scope.provide(scope),
-								Effect.mapError(clusterFailed)
-							)
-						)
-					),
-					scope
-				)
-				const brought = keptByKey(
-					(at: number) => at,
-					(at) =>
-						held.pipe(
-							Effect.flatMap((reached) => memberBroughtUp(reached, at, unitSettler)),
+) {}
+
+/**
+ * The service a repository's runner config provides (its `layer`), built once per worker the first time a case
+ * there opens a need: it reads nothing then, so a worker whose needs use no database never reaches the cluster; the
+ * run's checkout and the account's homes are read once the first time a need asks (pg/family.ts checkoutHere,
+ * homesHere), the family held then for the service's life (pg/hold.ts familyHeld), or from a collection's first
+ * read of the members that run (running) where that comes first, as every width's family is by that read, and the
+ * member a need asks for
+ * brought up then (memberAt), and an owner per member opened when the worker first reaches it, held until the
+ * worker ends. Each is kept once made (resources/kept.ts keptOnceMade); a make that fails is kept by nothing, so the
+ * next need that asks makes it again. Nothing admits a worker or makes it wait: a member past its capacity refuses a connection.
+ */
+export const pgClusterLayer = (
+	spec: PgClusterSpec
+): Layer.Layer<PgCluster, never, Platform | WorkerIndex> =>
+	Layer.effect(
+		PgCluster,
+		Effect.gen(function* () {
+			const scope = yield* Effect.scope
+			const platform = yield* Effect.context<Platform>()
+			const checkout = keptOnceMade(
+				checkoutHere.pipe(
+					Effect.provideContext(platform),
+					Effect.mapError((failure) =>
+						NeedFailed.make({ need: "the local cluster", message: failure.message })
+					)
+				),
+				scope
+			)
+			const clusterFailed = (failure: Readonly<{ message: string }>) =>
+				NeedFailed.make({ need: "the local cluster", message: failure.message })
+			const family = keptOnceMade(
+				checkout.pipe(
+					Effect.flatMap((at) =>
+						Effect.mapBoth(homesHere, {
+							onFailure: clusterFailed,
+							onSuccess: (homes) => familyOf(spec.cluster, at, homes, testWorkers)
+						})
+					)
+				),
+				scope
+			)
+			const held = keptOnceMade(
+				family.pipe(
+					Effect.flatMap((reached) =>
+						familyHeld(reached).pipe(
 							Effect.provideContext(platform),
-							Effect.mapError(clusterFailed),
-							Effect.tap((member) =>
-								Effect.andThen(
-									Effect.sync(() =>
-										guardServers({
-											addresses: serverAddressesOf(member),
-											holds: heldPathsOf(member)
-										})
-									),
-									Scope.provide(memberRegistered(member), scope)
-								)
-							)
-						),
-					scope
-				)
-				const memberAt = (index: number): Effect.Effect<PgMember, NeedFailed> =>
+							Scope.provide(scope),
+							Effect.mapError(clusterFailed)
+						)
+					)
+				),
+				scope
+			)
+			const brought = keptByKey(
+				(at: number) => at,
+				(at) =>
 					held.pipe(
-						Effect.flatMap((reached) => brought(index % memberNames(reached).length)),
-						asInfrastructure
-					)
-				const running = Effect.flatMap(held, (reached) =>
-					membersRunningAt(reached.cluster, reached.checkout, reached.homes).pipe(
-						Scope.provide(scope),
+						Effect.flatMap((reached) => memberBroughtUp(reached, at, unitSettler)),
 						Effect.provideContext(platform),
-						Effect.mapError(clusterFailed)
-					)
-				)
-				const counts: Counts = {
-					clones: yield* Ref.make(0),
-					templates: yield* Ref.make<ReadonlySet<string>>(new Set())
-				}
-				const owned = keptByKey(
-					(member: PgMember) => member.name,
-					(member) => openOwner(spec, member, scope, counts),
-					scope
-				)
-				return {
-					prefix: spec.prefix,
-					base: spec.cluster.template,
-					maintenance: spec.cluster.owner,
-					connect: (member, database) => asInfrastructure(spec.connect(member, database)),
-					superuser: spec.superuser,
-					memberAt,
-					memberOf: (worker) => memberAt(worker.index),
-					running: asInfrastructure(running),
-					checkout: asInfrastructure(checkout),
-					held: Effect.map(
-						Effect.all([Ref.get(counts.clones), Ref.get(counts.templates)]),
-						([clones, templates]): Held => ({ clones, templates: templates.size })
+						Effect.mapError(clusterFailed),
+						Effect.tap((member) =>
+							Effect.andThen(
+								Effect.sync(() =>
+									guardServers({
+										addresses: serverAddressesOf(member),
+										holds: heldPathsOf(member)
+									})
+								),
+								Scope.provide(memberRegistered(member), scope)
+							)
+						)
 					),
-					owner: (member) => asInfrastructure(owned(member))
-				}
-			})
-		)
-}
+				scope
+			)
+			const memberAt = (index: number): Effect.Effect<PgMember, NeedFailed> =>
+				held.pipe(
+					Effect.flatMap((reached) => brought(index % memberNames(reached).length)),
+					asInfrastructure
+				)
+			const running = Effect.flatMap(held, (reached) =>
+				membersRunningAt(reached.cluster, reached.checkout, reached.homes).pipe(
+					Scope.provide(scope),
+					Effect.provideContext(platform),
+					Effect.mapError(clusterFailed)
+				)
+			)
+			const counts: Counts = {
+				clones: yield* Ref.make(0),
+				templates: yield* Ref.make<ReadonlySet<string>>(new Set())
+			}
+			const owned = keptByKey(
+				(member: PgMember) => member.name,
+				(member) => openOwner(spec, member, scope, counts),
+				scope
+			)
+			return {
+				prefix: spec.prefix,
+				base: spec.cluster.template,
+				maintenance: spec.cluster.owner,
+				connect: (member, database) => asInfrastructure(spec.connect(member, database)),
+				superuser: spec.superuser,
+				memberAt,
+				memberOf: (worker) => memberAt(worker.index),
+				running: asInfrastructure(running),
+				checkout: asInfrastructure(checkout),
+				held: Effect.map(
+					Effect.all([Ref.get(counts.clones), Ref.get(counts.templates)]),
+					([clones, templates]): Held => ({ clones, templates: templates.size })
+				),
+				owner: (member) => asInfrastructure(owned(member))
+			}
+		})
+	)
 
 /**
  * A repository's runner service a need reads (PgCluster, which its runner config's layer provides): the library does

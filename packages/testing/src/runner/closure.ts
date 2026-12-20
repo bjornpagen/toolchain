@@ -638,14 +638,13 @@ const lockOf = (text: string): Effect.Effect<Lock, ManifestMalformed> =>
 				Str.isNonEmpty(Str.trim(document))
 			),
 			(document) =>
-				Effect.try({
-					try: () => Yaml.parse(document),
-					catch: (cause) =>
+				Effect.fromResult(Yaml.parse(document)).pipe(
+					Effect.mapError((cause) =>
 						ManifestMalformed.make({
 							path: LOCKFILE,
 							detail: `it is not YAML: ${Inspectable.toStringUnknown(cause)}`
 						})
-				}).pipe(
+					),
 					Effect.flatMap(decodeLockDocument),
 					Effect.mapError((issue) =>
 						ManifestMalformed.make({ path: LOCKFILE, detail: issue.message })

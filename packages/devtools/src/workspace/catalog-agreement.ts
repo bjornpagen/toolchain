@@ -218,10 +218,9 @@ export const resolvedWorkspace = (
 	readPatch: PatchReader
 ): Effect.Effect<ResolvedWorkspace, DevtoolFailure> =>
 	Effect.gen(function* () {
-		const parsed = yield* Effect.try({
-			try: () => Yaml.parse(manifest.text),
-			catch: failureFrom(`${manifest.file} is no YAML the catalog agreement reads`)
-		})
+		const parsed = yield* Effect.fromResult(Yaml.parse(manifest.text)).pipe(
+			Effect.mapError(failureFrom(`${manifest.file} is no YAML the catalog agreement reads`))
+		)
 		const workspace = yield* Schema.decodeUnknownEffect(Workspace)(parsed).pipe(
 			Effect.mapError(
 				failureFrom(`${manifest.file} is no workspace manifest the catalog agreement reads`)

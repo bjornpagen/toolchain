@@ -1,7 +1,7 @@
 import testingCluster from "#pg.config.ts"
 import { pgOwnerSession, pgSuperuserSession } from "#pg/session.ts"
 import { localCluster } from "#pg/spec.ts"
-import { DatabasePrefix, PgCluster } from "#resources/cluster.ts"
+import { DatabasePrefix, pgClusterLayer } from "#resources/cluster.ts"
 
 /**
  * The type tier of a runner's cluster, checked by the package's typecheck: each `accepted` layer compiles, over a
@@ -34,8 +34,8 @@ const sessionsCluster = localCluster({
 })
 
 export const accepted = Object.freeze([
-	PgCluster.layer({ prefix, cluster: testingCluster, connect, superuser }),
-	PgCluster.layer({
+	pgClusterLayer({ prefix, cluster: testingCluster, connect, superuser }),
+	pgClusterLayer({
 		prefix,
 		cluster: localCluster({
 			...fields,
@@ -55,7 +55,7 @@ export const accepted = Object.freeze([
 ])
 
 export const refused = Object.freeze([
-	PgCluster.layer({
+	pgClusterLayer({
 		prefix,
 		// @ts-expect-error -- a cluster sized by its sessions is reached by no run: a runner's layer takes one sized for workers
 		cluster: sessionsCluster,

@@ -592,8 +592,8 @@ export const aRunHoldsItsFamilyToItsLastCollection = property.exhaust(finite(boo
 	kills: [
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\tconst running = Effect.flatMap(held, (reached) =>\n",
-			replacement: "\t\t\t\tconst running = Effect.flatMap(family, (reached) =>\n",
+			original: "\t\t\tconst running = Effect.flatMap(held, (reached) =>\n",
+			replacement: "\t\t\tconst running = Effect.flatMap(family, (reached) =>\n",
 			why: "Collection holds only the families already settled as it reads, not its own first, so the collection before the run holds none of the family the run settles and the run's last worker's end stops its members before the collection after the run reads them, which failed mid-read in 21 logs of grizzle's gate runs (2026-12: its member 0 gone, \"server closed the connection unexpectedly\"); the property fails, every member stopping once the worker let go."
 		},
 		{
@@ -1975,8 +1975,8 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 		},
 		{
 			file: "packages/testing/src/resources/cluster.ts",
-			original: "\t\t\t\t\t\t\t\t\tScope.provide(memberRegistered(member), scope)\n",
-			replacement: "\t\t\t\t\t\t\t\t\tEffect.void\n",
+			original: "\t\t\t\t\t\t\t\tScope.provide(memberRegistered(member), scope)\n",
+			replacement: "\t\t\t\t\t\t\t\tEffect.void\n",
 			why: "The cluster registers no member it brings up, so only a client that registers its own server is asked what its backends wait on, and a repository's own sessions never are (grizzle's, 2026-11-26): a case behind an outside holder that works is judged stalled; the property fails, the locked read judged."
 		}
 	]

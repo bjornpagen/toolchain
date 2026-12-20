@@ -103,7 +103,7 @@ export const checkoutOfPath = (
 /**
  * The checkout this process reaches the family of (Checkout): that of the real path `checkoutVariable` names when it is
  * set, and by default that of the working directory, the package root every toolchain command and every run's worker
- * runs from: its workspace's root (checkoutOfPath). Its process's boundary reads it once (toolchain-pg's main, PgCluster.layer).
+ * runs from: its workspace's root (checkoutOfPath). Its process's boundary reads it once (toolchain-pg's main, pgClusterLayer).
  */
 export const checkoutHere: Effect.Effect<Checkout, ClusterFailed, FileSystem.FileSystem> =
 	Effect.gen(function* () {

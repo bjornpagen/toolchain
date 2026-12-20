@@ -654,7 +654,7 @@ const checkoutOf = (
 const killsUnder = Effect.fn("killsUnder")(function* (checkout: string) {
 	const fs = yield* FileSystem.FileSystem
 	const path = yield* Path.Path
-	const modules = yield* fs.glob(MODULES, { root: checkout, exclude: ["**/node_modules"] })
+	const modules = yield* fs.glob([MODULES, "!**/node_modules/**"], { root: checkout })
 	const texts = yield* Effect.forEach(modules, (module) =>
 		Effect.map(fs.readFileString(path.join(checkout, module)), (text) => ({ module, text }))
 	)

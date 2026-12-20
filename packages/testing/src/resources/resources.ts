@@ -11,6 +11,7 @@ export {
 	type Held,
 	databaseDropped,
 	PgCluster,
+	pgClusterLayer,
 	type PgClusterSpec,
 	type PgMember,
 	type PgSession,

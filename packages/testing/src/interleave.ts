@@ -767,25 +767,22 @@ export const interleave = <S extends string, M, O, Q, A, W, E, R, F, RJ>(
 					}
 					const choice = planned.pipe(
 						Option.filter((session) => Arr.contains(runnable, session)),
-						Option.match({
-							onSome: (session) => session,
-							onNone: () => {
-								if (Option.isSome(planned) && replay.kind === "as-taped") {
-									replay = { kind: "branched", at: depth }
-									Option.map(plan.target, (target) => target.node.explored.add(target.alternative))
-								}
-								return Option.getOrElse(
-									Arr.findFirst(
-										runnable,
-										(session) => !asleep.has(session) && !resolved.explored.has(session)
-									),
-									() =>
-										Option.getOrElse(
-											Arr.findFirst(runnable, (session) => !resolved.explored.has(session)),
-											() => Arr.headNonEmpty(runnable)
-										)
-								)
+						Option.getOrElse(() => {
+							if (Option.isSome(planned) && replay.kind === "as-taped") {
+								replay = { kind: "branched", at: depth }
+								Option.map(plan.target, (target) => target.node.explored.add(target.alternative))
 							}
+							return Option.getOrElse(
+								Arr.findFirst(
+									runnable,
+									(session) => !asleep.has(session) && !resolved.explored.has(session)
+								),
+								() =>
+									Option.getOrElse(
+										Arr.findFirst(runnable, (session) => !resolved.explored.has(session)),
+										() => Arr.headNonEmpty(runnable)
+									)
+							)
 						})
 					)
 					resolved.explored.add(choice)

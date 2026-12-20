@@ -1001,7 +1001,7 @@ const openDatabaseTemplate = (
 	Effect.gen(function* () {
 		const cluster = yield* required(
 			PgCluster,
-			"a database template is built on the cluster the runner config's layer provides (PgCluster.layer)"
+			"a database template is built on the cluster the runner config's layer provides (pgClusterLayer)"
 		)
 		const closures = yield* ModuleClosure
 		const worker = yield* WorkerIndex

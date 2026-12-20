@@ -221,18 +221,15 @@ export const bannedPackageFindings = (
 		const catalogs = yield* Option.match(stated.workspace, {
 			onNone: () => Effect.succeed<ReadonlyArray<WorkspaceFinding<"banned-packages">>>([]),
 			onSome: (text) =>
-				Effect.map(
-					Effect.try({
-						try: () => Yaml.parse(text),
-						catch: unreadable(WORKSPACE_MANIFEST, "the YAML")
-					}).pipe(
-						Effect.flatMap((parsed) =>
-							Schema.decodeUnknownEffect(Workspace)(parsed).pipe(
-								Effect.mapError(unreadable(WORKSPACE_MANIFEST, "a workspace manifest"))
-							)
+				Yaml.parse(text).pipe(
+					Effect.fromResult,
+					Effect.mapError(unreadable(WORKSPACE_MANIFEST, "the YAML")),
+					Effect.flatMap((parsed) =>
+						Schema.decodeUnknownEffect(Workspace)(parsed).pipe(
+							Effect.mapError(unreadable(WORKSPACE_MANIFEST, "a workspace manifest"))
 						)
 					),
-					(workspace): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
+					Effect.map((workspace): ReadonlyArray<WorkspaceFinding<"banned-packages">> =>
 						Arr.flatMap(
 							[
 								{
@@ -261,16 +258,15 @@ export const bannedPackageFindings = (
 									})
 								)
 						)
+					)
 				)
 		})
 		const importers = yield* Option.match(stated.lockfile, {
 			onNone: () => Effect.succeed<ReadonlyArray<WorkspaceFinding<"banned-packages">>>([]),
 			onSome: (text) =>
 				Effect.forEach(LOCKFILE_SECTIONS, (section) =>
-					Effect.try({
-						try: () => Yaml.parse(sectionOf(text, section)),
-						catch: unreadable(LOCKFILE, "the YAML")
-					}).pipe(
+					Effect.fromResult(Yaml.parse(sectionOf(text, section))).pipe(
+						Effect.mapError(unreadable(LOCKFILE, "the YAML")),
 						Effect.flatMap((parsed) =>
 							Schema.decodeUnknownEffect(Schema.Struct({ [section]: Section }))(parsed).pipe(
 								Effect.mapError(unreadable(LOCKFILE, "a lockfile"))

@@ -331,10 +331,7 @@ const searchOf = (module: Module, test: Test, ctx: Option.Option<string>): Step<
 			...Arr.flatMap(setupOf(outer.wrappers), identifiersUnder),
 			...Arr.flatMap(stagesOf(outer.wrappers), identifiersUnder)
 		]
-		const passesCtx = Option.match(ctx, {
-			onNone: () => false,
-			onSome: (name) => ts.isIdentifier(given) && given.text === name
-		})
+		const passesCtx = Option.exists(ctx, (name) => ts.isIdentifier(given) && given.text === name)
 		if (!passesCtx || Option.exists(ctx, (name) => Arr.contains(reads, name))) {
 			return refuse("test-context", lineOf(parsed, searched), test.name)
 		}
