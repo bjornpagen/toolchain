@@ -2,6 +2,25 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Effect 4.2.2, @effect/tsgo 0.80.0, oxlint 1.99.0 and fallow 4 (2026-12-25)
+
+Update the workspace and lockfile together. Align Effect, platform-node and the Vitest adapter at 4.2.2, exact; this
+revision supports no earlier Effect. It uses @effect/tsgo 0.80.0, whose components table still ships TypeScript 7.1.2,
+tsrs 7.1.0 and oxlint 1.99.0, with oxfmt 0.84.0, fallow 4.0.0, vite 8.4.6, arkregex 0.0.27 (the patch applies
+unchanged), @types/react 19.3.4 and eslint-plugin-better-tailwindcss 4.12.0. State the catalog's strings as this
+repository's pnpm-workspace.yaml states them, since the catalog agreement reads versions as stated. The testing
+package's peers are ranges from the same floors: oxlint `>=1.99.0`, typescript `>=7.1.2` and vite `>=8.4.6`.
+
+fallow 4 renames the rule `require-suppression-reason` to `missing-suppression-reason`, with the same meaning. Rename
+it in the repository's fallow configuration and keep it at `error`.
+
+@effect/tsgo 0.80.0 adds no diagnostic to the roster. Its `missedPipeableOpportunity` reaches a data-first call
+nested as another call's argument (`Arr.flatMap(Option.match(read.text(path), {...}), f)`), so run
+`node vendor/toolchain/packages/testing/scripts/codemod/pipe-style.ts --tsc node_modules/.bin/tsc --project <dir>` on
+each package, then the formatter and the check.
+
+Run a frozen install, typechecks, workspace checks and the applicable property tests.
+
 ## Effect 4.2.1 and TypeScript 7.1.2 (2026-12-20)
 
 Update the workspace and lockfile together. Align Effect, platform-node and the Vitest adapter at 4.2.1.

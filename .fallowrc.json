@@ -41,7 +41,7 @@
 		"node:internal"
 	],
 	"rules": {
-		"require-suppression-reason": "error"
+		"missing-suppression-reason": "error"
 	},
 	"boundaries": {
 		"zones": [

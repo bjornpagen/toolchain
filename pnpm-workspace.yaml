@@ -21,28 +21,28 @@ minimumReleaseAgeExclude:
 # Each entry is `>=` its latest release a day old, the lockfile the version installed, but a hold, exact, says why.
 catalogMode: strict
 catalog:
-  "@effect/platform-node": 4.2.1
-  "@effect/tsgo": ">=0.79.0"
-  "@effect/vitest": 4.2.1
+  "@effect/platform-node": 4.2.2
+  "@effect/tsgo": ">=0.80.0"
+  "@effect/vitest": 4.2.2
   "@types/node": ">=26.6.12"
   "@types/pg": ">=8.23.1"
-  "@types/react": ">=19.3.3"
-  arkregex: ">=0.0.21"
+  "@types/react": ">=19.3.4"
+  arkregex: ">=0.0.27"
   # Held: drizzle's tagged dev builds (1.0.0-rc.5-ab785fc) sort above 1.0.0-rc.6 under SemVer, so a range takes one.
   drizzle-orm: 1.0.0-rc.6
-  effect: 4.2.1
-  eslint-plugin-better-tailwindcss: ">=4.11.0"
-  fallow: ">=3.54.0"
+  effect: 4.2.2
+  eslint-plugin-better-tailwindcss: ">=4.12.0"
+  fallow: ">=4.0.0"
   jsonc-parser: ">=3.3.1"
-  oxfmt: ">=0.83.0"
-  oxlint: 1.98.0
+  oxfmt: ">=0.84.0"
+  oxlint: 1.99.0
   pg: ">=8.23.1"
   tailwindcss: ">=4.3.5"
   # Keep the compiler aligned with @effect/tsgo's published components table.
   tsrs: 7.1.0
   turbo: ">=2.11.17"
   typescript: ">=7.1.2"
-  vite: ">=8.4.4"
+  vite: ">=8.4.6"
   vitest: ">=5.1.2"
 # A release patched in place, each until its fix is released upstream: the patch's own header says what it changes and
 # the upstream draft it waits on. Every workspace that states the package states the same patch (catalog-agreement).

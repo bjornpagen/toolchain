@@ -568,12 +568,13 @@ export const listenersIn = (
 	)(Str.toUpperCase(port.toString(PORT_FORMAT.radix)))
 	return Arr.dedupeWith(
 		Arr.flatMap(tcpTablesAt(roots.proc), (path) =>
-			Arr.flatMap(
-				Option.match(read.text(path), { onNone: () => [], onSome: tcpSocketsOf }),
-				(socket) =>
+			read.text(path).pipe(
+				Option.match({ onNone: () => [], onSome: tcpSocketsOf }),
+				Arr.flatMap((socket) =>
 					socket.state === LISTENING && portOf(socket.local) === hex
 						? [{ inode: socket.inode, uid: socket.uid }]
 						: []
+				)
 			)
 		),
 		(one, other) => one.inode === other.inode
