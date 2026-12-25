@@ -12,6 +12,10 @@ import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
+	countedAlone,
+	countedAs,
+	countedGraphIn,
+	countedLives,
 	graphIn,
 	kindSets,
 	mergedAs,
@@ -123,6 +127,69 @@ export const handedOnce = property.exhaust(finite(kindSets), {
 			original: "\t\t\tif (!known.has(key)) {\n",
 			replacement: "\t\t\tif (key.length > 0) {\n",
 			why: "A load's parent keeps every resolution its processes hand back, each copy, so a later process is handed what its earlier ones resolved together once for each of them; the property fails."
+		}
+	]
+})
+
+/**
+ * An import's modules are the same whatever its process did before (resolutions.ts modulesLoadedBy): a process that
+ * imports one to three test modules in any order through a loader each of them names, as a worker imports each through
+ * runner/load.ts, running after each import the acts a case of it would (an import(), a require through a CommonJS
+ * package, a specifier resolved and never loaded), counts for every module, as its import settles and again once every
+ * act is done, exactly what an import of it alone loads: a module one of them only resolves as it loads once, as a
+ * process that loaded nothing counts each URL its import resolves, with nothing another module loaded through it. The
+ * testing package's own run failed its import budget of 1,028 modules on 2026-12-25 with every property passing: one
+ * module's import counted 528 to 1,285 across the workers of one run, since every resolution a module made was kept
+ * under it for its process's life, so the loader named every test module its worker had imported and each module that
+ * reaches the loader counted them all, and which properties went over moved from run to run with what each worker had
+ * run first. Oracle: the specification, the modules each import loads in a process that loaded nothing, by the graph
+ * as written.
+ */
+export const countedAlike = property.exhaust(finite(countedLives), {
+	box: "one to three test modules of a graph in every order a worker may import them, each subset of them acted on once imported",
+	needs: { checkout: Checkout.dir, directory: Scratch.dir },
+	situations: [],
+	check:
+		({ checkout, directory }) =>
+		([order, acted]) =>
+			Effect.gen(function* () {
+				const dir = yield* checkout
+				const graph = yield* directory
+				yield* countedGraphIn(graph)
+				const counted = yield* countedAs(dir, graph, order, acted)
+				const alone = countedAlone(order)
+				assert.deepEqual(counted, Option.some({ readied: alone, ended: alone }))
+			}),
+	oracle: {
+		kind: "specification",
+		name: "an import loads its module, the modules it names as it loads and theirs, and those one of them only resolves as it loads, each once, whatever its process loaded before"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original: "\tif (loading !== undefined && unsettled.has(loading)) {\n",
+			replacement: "\tif (loading !== undefined) {\n",
+			why: "A module names what it resolves for the rest of its process's life, as before: the loader names every module imported through it, and a module whose case imported another names that one, so an import counts what its worker ran before it; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original: '\tsubscribe("tracing:module.import:asyncStart", settled)\n',
+			replacement: "",
+			why: "An import() never settles, so every module it loaded is loading for good and names whatever it resolves later, the loader every module imported through it; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original:
+				'\t\tif (made.kind === "bare") {\n\t\t\tkept(onlyResolved, parent, url)\n\t\t\treturn\n\t\t}\n',
+			replacement: "",
+			why: "A module a loading module only resolves is a name of it, followed, and loaded in its call: an import that only resolves a package's entry counts the part another import loaded through that entry before it, and an import that loads the entry after counts no part of it, the entry's load taken for settled; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/resolutions.ts",
+			original: "\t\t\tkept(onlyResolved, parent, url)\n",
+			replacement: "",
+			why: "A module a loading module only resolves is not counted, so its import counts one module fewer than a process that loaded nothing resolves as it imports it; the property fails."
 		}
 	]
 })

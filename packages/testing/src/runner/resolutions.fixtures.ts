@@ -1,8 +1,17 @@
 import { registerHooks } from "node:module"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Array as Arr, Effect, FileSystem, Option, Schema, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	FileSystem,
+	Option,
+	Path,
+	Record as Rec,
+	Schema,
+	String as Str
+} from "effect"
 import { ChildProcess } from "effect/process"
-import { subset, type Gen } from "#gen.ts"
+import { followed, type Gen, shuffled, subset } from "#gen.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
 import {
@@ -226,6 +235,145 @@ const program = (directory: string, role: Role) =>
 		})
 		yield* fs.writeFileString(`${directory}/ran.json`, ran)
 	})
+
+/**
+ * The test modules of the counted graph (countedGraphIn), by what an import of each loads in a process that loaded
+ * nothing: itself, the loader each names, what it names as it loads and what it only resolves then, counted and never
+ * followed, never what its `act` loads or resolves later.
+ */
+const COUNTED: Readonly<Record<"leafed" | "required" | "awaited", number>> = {
+	leafed: 3,
+	required: 4,
+	awaited: 6
+}
+
+type Counted = keyof typeof COUNTED
+
+const COUNTED_MODULES: ReadonlyArray<Counted> = ["leafed", "required", "awaited"]
+
+/**
+ * A worker's life over the counted graph: one to three of its test modules in the order the worker imports them, and
+ * those of them whose `act` it runs once imported, as a case of the module's property runs.
+ */
+export const countedLives: Gen<
+	readonly [order: ReadonlyArray<Counted>, acted: ReadonlyArray<Counted>]
+> = followed(shuffled(COUNTED_MODULES, { min: 1, max: COUNTED_MODULES.length }), (order) =>
+	subset(order, { min: 0, max: order.length })
+)
+
+/** What an import of each module of `order` loads in a process that loaded nothing, by its name. */
+export const countedAlone = (order: ReadonlyArray<Counted>): Readonly<Record<string, number>> =>
+	Rec.fromEntries(Arr.map(order, (name) => [name, COUNTED[name]] as const))
+
+/**
+ * The counting program (count.mjs of the counted graph): it installs the resolutions of the checkout whose
+ * resolutions.ts its first argument names, then lives a worker's life over the graph beside it: it imports each module
+ * its second argument names, in order, through the graph's loader, as a worker imports each test module through
+ * runner/load.ts; counts the modules that import loads as it settles, as a worker does as it readies a property
+ * (`readied`); runs the module's `act` where its third argument names it; and counts every module's again once all
+ * are done (`ended`). It writes both beside it.
+ */
+const COUNTING_PROGRAM = `import { writeFileSync } from "node:fs"
+const { modulesLoadedBy, resolveKnown } = await import(process.argv[2])
+resolveKnown()
+const { imported } = await import("./loader.js")
+const order = process.argv[3].split(",")
+const acted = process.argv[4].split(",")
+const href = (name) => new URL("./" + name + ".js", import.meta.url).href
+const readied = {}
+for (const name of order) {
+	const module = await imported(href(name))
+	readied[name] = modulesLoadedBy(href(name))
+	if (acted.includes(name)) {
+		await module.act()
+	}
+}
+const ended = Object.fromEntries(order.map((name) => [name, modulesLoadedBy(href(name))]))
+writeFileSync(new URL("./counted.json", import.meta.url), JSON.stringify({ readied, ended }))
+`
+
+/**
+ * Writes the counted graph into `directory`: a loader that imports a module by its URL, as runner/load.ts does, which
+ * every test module names; and three test modules, each with an `act` that loads more once the module is loaded, as a
+ * case does. `leafed` names a leaf, and its act imports a module, `late`, that names a leaf of its own; `required`
+ * names a CommonJS package whose entry requires a part of it as it loads, and its act requires another part through
+ * the entry; `awaited` names `late`, imports the first leaf at its top level and resolves there the package's entry,
+ * which it never loads, and its act resolves the entry's later part. So which modules a process has loaded as it
+ * imports one of them, and from which of them each resolution comes, differ with the order and the acts, and what the
+ * import loads does not.
+ */
+export const countedGraphIn = (directory: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const write = (path: string, text: string) => fs.writeFileString(`${directory}/${path}`, text)
+		yield* fs.makeDirectory(`${directory}/cjs`, { recursive: true })
+		yield* write("package.json", '{ "name": "counted", "type": "module" }\n')
+		yield* write("cjs/package.json", '{ "name": "cjs", "type": "commonjs" }\n')
+		yield* write(
+			"cjs/index.js",
+			'require("./part.js")\nexports.later = () => require("./later.js")\n'
+		)
+		yield* write("cjs/part.js", "exports.part = 1\n")
+		yield* write("cjs/later.js", "exports.later = 1\n")
+		yield* write("loader.js", "export const imported = (href) => import(href)\n")
+		yield* write("leaf.js", "export const leaf = 1\n")
+		yield* write("late-leaf.js", "export const leaf = 2\n")
+		yield* write("late.js", 'import "./late-leaf.js"\nexport const late = 1\n')
+		yield* write(
+			"leafed.js",
+			'import "./loader.js"\nimport "./leaf.js"\nexport const act = () => import("./late.js")\n'
+		)
+		yield* write(
+			"required.js",
+			'import "./loader.js"\nimport cjs from "./cjs/index.js"\nexport const act = async () => cjs.later()\n'
+		)
+		yield* write(
+			"awaited.js",
+			'import "./loader.js"\nimport "./late.js"\nawait import("./leaf.js")\nimport.meta.resolve("./cjs/index.js")\nexport const act = async () => import.meta.resolve("./cjs/later.js")\n'
+		)
+		yield* write("count.mjs", COUNTING_PROGRAM)
+	})
+
+/** What the counting program wrote: each module's count as its import settled, and once every act was done. */
+const Counts = Schema.Struct({
+	readied: Schema.Record(Schema.String, Schema.Finite),
+	ended: Schema.Record(Schema.String, Schema.Finite)
+})
+
+/**
+ * The counting program run over the counted graph in `directory` under the resolutions of the checkout `checkout`,
+ * living the life `order` and `acted` state: what it counted, or none when it wrote nothing.
+ */
+export const countedAs = (
+	checkout: CheckoutDir,
+	directory: string,
+	order: ReadonlyArray<Counted>,
+	acted: ReadonlyArray<Counted>
+) =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
+			const paths = yield* Path.Path
+			const resolutions = yield* paths.toFileUrl(`${checkout}/src/runner/resolutions.ts`)
+			const handle = yield* ChildProcess.make(
+				process.execPath,
+				[
+					...HARDENED_FLAGS,
+					`${directory}/count.mjs`,
+					resolutions.href,
+					Arr.join(order, ","),
+					Arr.join(acted, ",")
+				],
+				{ stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: false }
+			)
+			yield* handle.exitCode
+			const written = yield* Effect.orElseSucceed(
+				fs.readFileString(`${directory}/counted.json`),
+				() => ""
+			)
+			return Option.getSuccess(Schema.decodeResult(Schema.fromJsonString(Counts))(written))
+		})
+	)
 
 if (import.meta.main) {
 	const [directory, role] = process.argv.slice(2)
