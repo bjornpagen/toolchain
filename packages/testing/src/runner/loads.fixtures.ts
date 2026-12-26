@@ -34,8 +34,8 @@ import {
 
 /**
  * How a module can fail to load, or none; or how it loads with a handle left open, which holds no process of the load,
- * since its parent ends each process once it reported. Two faults are of two modules, which a load may load in one
- * process: a fixture that throws imported by both, each failing and named, so no failure hides another's; and a module
+ * since its parent ends each process once it reported. Two faults are of two modules, which the load loads in one
+ * process (loadRun): a fixture that throws imported by both, each failing and named, so no failure hides another's; and a module
  * that sets a global as it loads, sorted before one that throws where no module set it, which fails, as it fails alone
  * (load-child.ts: the global moved the process's ambient state, so the one after it is judged alone).
  */
@@ -235,7 +235,15 @@ const FAILED = ": FAILED TO LOAD: "
 /** A load command: by closure (`toolchain-test load`), or by text (`toolchain-test load-edited`). */
 type LoadCommand = "load" | "load-edited"
 
-/** `toolchain-test <command>` run in the consumer at `directory`, its cache under `cache`, git looking no higher. */
+/**
+ * `toolchain-test <command>` run in the consumer at `directory`, its cache under `cache`, git looking no higher, at an
+ * allowance of two CPUs (workers.ts allowanceVariable), so loadWorkers is 1 and the modules whose closures hold no cycle
+ * share one process, in path order, whatever allowance the worker running the check was given: a fault of two modules
+ * is then one a shared process meets, where a load at an allowance of eight CPUs or more loads each of the package's
+ * four modules alone (loads.ts loadedEach: a share is the modules over the load's width), and neither a process that
+ * vouched for a module after one that set a global nor a load that judged again only the first module a shared process
+ * failed was seen (both kills survived alone on a quiet machine of 64 CPUs, 2026-12-26).
+ */
 const loadRun = (directory: string, cache: string, command: LoadCommand) =>
 	Effect.map(
 		ran(
@@ -244,7 +252,8 @@ const loadRun = (directory: string, cache: string, command: LoadCommand) =>
 			["--disable-warning=ExperimentalWarning", "vendor/testing/src/runner/cli-entry.ts", command],
 			{
 				XDG_CACHE_HOME: cache,
-				GIT_CEILING_DIRECTORIES: Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/")
+				GIT_CEILING_DIRECTORIES: Arr.join(Arr.initNonEmpty(Str.split("/")(directory)), "/"),
+				TOOLCHAIN_CPU_ALLOWANCE: "2"
 			}
 		),
 		([exitCode, stdout, stderr]): LoadRun => {
