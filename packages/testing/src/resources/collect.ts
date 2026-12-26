@@ -1,14 +1,6 @@
-import {
-	Array as Arr,
-	Effect,
-	FileSystem,
-	Option,
-	Predicate,
-	Record as Rec,
-	String as Str
-} from "effect"
+import { Array as Arr, Effect, FileSystem, Option, String as Str } from "effect"
+import { waitingOn } from "#live.ts"
 import { templateClaimsTable } from "#pg/settle.ts"
-import type { Needs } from "#property.ts"
 import {
 	type DatabasePrefix,
 	databaseDroppedOn,
@@ -22,18 +14,7 @@ import {
 	useKey
 } from "#resources/cluster.ts"
 import { type Named, namedOf } from "#resources/names.ts"
-import { DatabaseTemplate } from "#resources/template.ts"
 import type { NeedFailed } from "#runner/services.ts"
-
-/**
- * Whether a property's needs declare a database template: some need over one (database.ts DatabaseNeed), so a run of
- * it clones on the cluster, which collection (collect) clears around it.
- */
-export const declaresTemplate = (needs: Needs): boolean =>
-	Arr.some(
-		Rec.values(needs),
-		(need) => Predicate.hasProperty(need, "template") && need.template instanceof DatabaseTemplate
-	)
 
 /** What collection dropped on one member, by name. */
 export type Collected = Readonly<{ member: string; dropped: ReadonlyArray<string> }>
@@ -210,7 +191,23 @@ export const collectionPhases: ReadonlyArray<CollectionPhase> = [
 	clonesCollected
 ]
 
-/** Drops, on one member, what no run may use again, by `phases` in order on one session (Collector). */
+/**
+ * The advisory-lock key of a prefix's collections on a member, in SQL over its text ($1): the first 64 bits of the
+ * text's SHA-256, an int8 key as a template's gate is (cluster.ts lockKey), the text no template's identity.
+ */
+const collectionKey = lockKey(
+	"pg_catalog.substr(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($1, 'UTF8')), 'hex'), 1, 16)"
+)
+
+/**
+ * Drops, on one member, what no run may use again, by `phases` in order on one session (Collector), the one collection
+ * of the cluster's prefix on the member while it lasts: the session first takes the prefix's collection lock
+ * (collectionKey), waiting in the server for a collection that holds it (a declared wait, live.ts waitingOn: its holder
+ * sits between its own statements), and holds it until it ends. So what a collection leaves standing is claimed or in
+ * use: a template another collection was dropping as this one began, whose gate and use key that collection held and
+ * this one would have passed over, is gone before this one reads the member, and a worker whose collection of the member
+ * has ended (template.ts memberSettled) opens on a member that holds no template a collection could drop as it began.
+ */
 export const collectMemberBy =
 	(phases: ReadonlyArray<CollectionPhase>) =>
 	(member: PgMember): Effect.Effect<Collected, NeedFailed, PgCluster | FileSystem.FileSystem> =>
@@ -219,6 +216,11 @@ export const collectMemberBy =
 				const cluster = yield* PgCluster
 				const fs = yield* FileSystem.FileSystem
 				const admin = yield* cluster.connect(member, cluster.maintenance)
+				yield* waitingOn(`a collection of ${cluster.prefix} on member ${member.name}`)(
+					run(admin, `SELECT pg_catalog.pg_advisory_lock(${collectionKey})::text`, [
+						`@bjornpagen/testing/resources collection of ${cluster.prefix}`
+					])
+				)
 				const collector: Collector = {
 					admin,
 					prefix: cluster.prefix,
@@ -233,7 +235,8 @@ export const collectMemberBy =
  * Collection, on every member of the cluster that runs (PgCluster running; a member stopped holds nothing, its data in
  * memory gone with its stop): the clones of workers that have ended (a crashed worker's included) and the templates no
  * existing checkout claims (templatesCollected), which `toolchain-test` runs before and after a run whose properties
- * declare a template (runner/run.ts collectedAround, declaresTemplate). It brings up no member.
+ * declare a template (runner/run.ts collectedAround, template.ts declaresTemplate). It brings up no member: a member a
+ * worker brings up is collected by that worker before it opens anything there (template.ts memberSettled).
  */
 export const collect: Effect.Effect<
 	ReadonlyArray<Collected>,

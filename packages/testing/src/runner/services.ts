@@ -28,11 +28,18 @@ export class WorkerIndex extends Context.Service<
  * module or anything it loads changed, on disk or under a kill trial's mutant. `hashOf` takes the module's URL
  * (`import.meta.url`); each process hashes a module once. `root` is the directory of the package whose runner's
  * workers these closures are of (its runner config's, under whose conditions they resolve): the runner a template's
- * claim names (resources/template.ts), so two runners of one checkout keep the templates they use apart.
+ * claim names (resources/template.ts), so two runners of one checkout keep the templates they use apart. `mutant` is
+ * whether they are of a kill trial's mutant, the file its module hook serves in place of the checkout's own
+ * (mutate/hook.ts): a hash of theirs is then no hash of the checkout's code, so nothing kept for the checkout is
+ * judged by one (resources/template.ts memberSettled).
  */
 export class ModuleClosure extends Context.Service<
 	ModuleClosure,
-	Readonly<{ root: string; hashOf: (module: string) => Effect.Effect<ClosureHash, NeedFailed> }>
+	Readonly<{
+		root: string
+		mutant: boolean
+		hashOf: (module: string) => Effect.Effect<ClosureHash, NeedFailed>
+	}>
 >()("@bjornpagen/testing/runner/services/ModuleClosure") {}
 
 /**

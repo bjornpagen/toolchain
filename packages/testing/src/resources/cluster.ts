@@ -104,7 +104,10 @@ export type PgClusterSpec = Readonly<{
  * worker's life: every create and drop of the worker's databases there runs on it, and it holds the session-level
  * advisory lock of the worker's owner key, which every clone the worker makes carries in its name. A clone whose owner
  * lock is free belongs to a worker that has ended, so collection drops it (collect.ts); the lock, not a process id, is
- * what tells, so it holds across machines and reused pids.
+ * what tells, so it holds across machines and reused pids. `reached` is what the worker does once on the member before
+ * it opens anything there (template.ts memberSettled): the first caller's `settle`, kept once it succeeds
+ * (resources/kept.ts keptOnceMade), so every open on the member awaits the one attempt, each caller begins at most one,
+ * and a failed attempt answers only the callers that awaited it.
  */
 export type Owner = Readonly<{
 	member: PgMember
@@ -112,6 +115,7 @@ export type Owner = Readonly<{
 	key: OwnerKey
 	serial: Effect.Effect<number>
 	counted: Counted
+	reached: (settle: Effect.Effect<void, NeedFailed>) => Effect.Effect<void, NeedFailed>
 }>
 
 /**
@@ -364,7 +368,22 @@ const openOwner = (
 			template: (name) =>
 				Ref.update(counts.templates, (held) => new Set(held).add(`${member.name} ${name}`))
 		}
-		return { member, session, key, serial: Ref.updateAndGet(serial, Num.increment), counted }
+		const settled = yield* Ref.make(Option.none<Effect.Effect<void, NeedFailed>>())
+		return {
+			member,
+			session,
+			key,
+			serial: Ref.updateAndGet(serial, Num.increment),
+			counted,
+			reached: (settle) =>
+				settled.pipe(
+					Ref.modify((kept) => {
+						const once = Option.getOrElse(kept, () => keptOnceMade(settle, scope))
+						return [once, Option.some(once)]
+					}),
+					Effect.flatten
+				)
+		}
 	})
 
 /**

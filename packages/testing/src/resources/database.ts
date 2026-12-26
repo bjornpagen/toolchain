@@ -46,7 +46,7 @@ const freshPoolDepth = 4
 
 /**
  * A need over a database template, which names its template, so a run reads off a property's needs whether it
- * declares one (collect.ts declaresTemplate), and collects the cluster around a run that does.
+ * declares one (template.ts declaresTemplate), and collects the cluster around a run that does.
  */
 export type DatabaseNeed<A> = Need<A> & Readonly<{ template: DatabaseTemplate }>
 

@@ -16,7 +16,7 @@ import {
 import { Digest } from "effect/crypto"
 import { waitingOn } from "#live.ts"
 import { templateClaimsTable } from "#pg/settle.ts"
-import type { NeedContext } from "#property.ts"
+import type { NeedContext, Needs } from "#property.ts"
 import {
 	type Owner,
 	PgCluster,
@@ -24,6 +24,7 @@ import {
 	type PgMember,
 	type Statements,
 	type DatabaseName,
+	type TextRows,
 	databaseDroppedOn,
 	lockKey,
 	quoteIdent,
@@ -34,6 +35,7 @@ import {
 	templatesListed,
 	useKey
 } from "#resources/cluster.ts"
+import { collectionPhases, collectMemberBy } from "#resources/collect.ts"
 import type { Database, TemplateDatabase } from "#resources/database.ts"
 import {
 	buildName,
@@ -429,16 +431,19 @@ const identityOf = (
 
 /**
  * What a built template's comment keeps (COMMENT ON DATABASE, ensureBuilt): its declaration and its module's closure
- * hash; every read its build made (runner/collected.ts collectedOf), each by its place (traces.ts placeOf: under the
+ * hash; the name of the template it was built from, null where it was built from the cluster's base or template0; every
+ * read its build made (runner/collected.ts collectedOf), each by its place (traces.ts placeOf: under the
  * checkout from its root) with what it found when it was made and the digest of what it read once the build ended
  * (traces.ts standingOf), in order of kind, place, path and what it found; and the first observation past every key its build made (runner/observe.ts), none where it made
- * none.
+ * none. A comment that keeps anything else is no built template's: it never stands (standingOn), and no claim of it is
+ * current (superseded).
  */
 const Kept = Schema.fromJsonString(
 	Schema.Struct({
 		template: Schema.String,
 		declaredIn: Schema.String,
 		closure: Schema.String,
+		origin: Schema.NullOr(Schema.String),
 		reads: Schema.Array(TracedRead),
 		observed: Schema.NullOr(ObservationWire)
 	})
@@ -868,6 +873,10 @@ const ensureBuilt = (
 							template: template.name,
 							declaredIn: template.declaredIn,
 							closure,
+							origin: Option.match(identified.origin, {
+								onNone: () => null,
+								onSome: (origin) => origin.name
+							}),
 							reads: Arr.map(reads.reads, (read) => ({ ...read })),
 							observed: reads.observed === undefined ? null : { ...reads.observed }
 						})
@@ -910,10 +919,11 @@ const holdInUse = (owner: Owner, identified: Identified): Effect.Effect<void, Ne
  * So a runner that moves to a new closure, or whose template's build read anything otherwise, gives up its old template
  * the moment it uses the new one, and only its own claim of it, while another runner of the checkout that uses another
  * digest of it (its conditions resolve a module otherwise) keeps its own: the two runners no longer drop each other's
- * template at every switch (metis, 2026-11-25: 338 s readying and 63.5 s of migrate CPU a switch). Collection keeps a
- * template while any existing checkout claims it (collect.ts), whichever run collects. Made after the template is held
- * in use (holdInUse) and built (ensureBuilt), so no collection finds it unclaimed and unheld between the two. It runs at
- * the owner session's READ COMMITTED (cluster.ts ownerLevel), so claims of two checkouts at once both commit.
+ * template at every switch (metis, 2026-11-25: 338 s readying and 63.5 s of migrate CPU a switch). A claim of a template
+ * no property opens again is given up where a worker of the runner next reaches the member (memberSettled). Collection
+ * keeps a template while any existing checkout claims it (collect.ts), whichever run collects. Made after the template
+ * is held in use (holdInUse) and built (ensureBuilt), so no collection finds it unclaimed and unheld between the two. It
+ * runs at the owner session's READ COMMITTED (cluster.ts ownerLevel), so claims of two checkouts at once both commit.
  */
 const claimed = (
 	owner: Owner,
@@ -939,6 +949,128 @@ const claimed = (
 					built.name,
 					runner
 				]
+			)
+		)
+	)
+
+/**
+ * A runner's claims of templates under the cluster's prefix on a member ($1 its checkout, $2 the runner, $3 the prefix),
+ * each with whether its template is built there (as templatesQuery reads it) and what its comment keeps, in name order:
+ * a claim whose template is gone has neither.
+ */
+const claimsQuery = `SELECT c.template, (d.datistemplate AND NOT d.datallowconn AND d.datconnlimit <> -2)::text, pg_catalog.shobj_description(d.oid, 'pg_database')
+	FROM public.${templateClaimsTable} AS c LEFT JOIN pg_catalog.pg_database AS d ON d.datname = c.template::name
+	WHERE c.checkout = $1 AND c.runner = $2 AND pg_catalog.starts_with(c.template, $3) ORDER BY c.template`
+
+/**
+ * The templates among a runner's `claims` (claimsQuery) that the runner's code no longer opens, by name. A claimed
+ * template is current while all of these hold: it is built on the member and its comment reads as Kept; its declaring
+ * module hashes now, under the runner's closures, to the closure it was built under (a module that no longer hashes
+ * declares nothing); the template it was built from, where it has one, is claimed by the runner as well (claimed claims
+ * a template's origins with it) and current alike; and every read its build made reads alike now in `checkout`
+ * (readsNow). So the claim of a template is superseded once its logical name would be built under another digest or
+ * from another build of its origin, or once no build of its reads stands, whether or not any property opens that name
+ * again: a verdict answered from the cache opens nothing, and keeps no claim current. Each template is judged once,
+ * its closure before its origin and its reads last, the one that reads files. What a declaration takes from outside its
+ * module's closure and its build's reads (a content computed from the environment) is no part of the judgment: a claim
+ * such a change leaves is given up where its declaration is next opened (claimed).
+ */
+const superseded = (
+	checkout: string,
+	closures: ModuleClosure["Service"],
+	claims: TextRows
+): Effect.Effect<ReadonlyArray<string>, never, NeedContext | Digest.Digest> =>
+	Effect.gen(function* () {
+		const kept = new Map<string, typeof Kept.Type>()
+		for (const [name, built, comment] of claims) {
+			if (name === null || name === undefined || built !== "true") {
+				continue
+			}
+			const decoded = yield* Effect.option(decodeKept(comment))
+			if (Option.isSome(decoded)) {
+				kept.set(name, decoded.value)
+			}
+		}
+		const judged = new Map<string, boolean>()
+		const current = (name: string): Effect.Effect<boolean, never, NeedContext | Digest.Digest> =>
+			Effect.suspend(() => {
+				const known = judged.get(name)
+				if (known !== undefined) {
+					return Effect.succeed(known)
+				}
+				const held = kept.get(name)
+				if (held === undefined) {
+					return Effect.succeed(false)
+				}
+				return Effect.gen(function* () {
+					const closure = yield* Effect.option(closures.hashOf(held.declaredIn))
+					if (!Option.exists(closure, (hash) => hash === held.closure)) {
+						return false
+					}
+					if (held.origin !== null && !(yield* current(held.origin))) {
+						return false
+					}
+					const reads = yield* readsNow(checkout, held.reads)
+					return Option.isSome(reads)
+				}).pipe(Effect.tap((is) => Effect.sync(() => judged.set(name, is))))
+			})
+		return yield* Effect.filter(
+			Arr.getSomes(Arr.map(claims, ([name]) => Option.fromNullishOr(name))),
+			(name) => Effect.map(current(name), (is) => !is)
+		)
+	})
+
+/**
+ * `owner`'s member settled for the worker before it opens anything there (Owner reached, openDatabaseTemplate): the
+ * claims of `runner` of `checkout` that its code no longer opens are dropped (superseded), in one statement on the
+ * owner's session, and the member is then collected on a session of its own (collect.ts collectMemberBy,
+ * collectionPhases), so a template no claim holds and no live worker uses, and every clone of an ended worker, is gone
+ * before the worker's first template is resolved there. A run's own collections reach only the members that run
+ * (collect.ts collect), and a member a worker brings up is made from its family's image (pg/settle.ts seededFromImage),
+ * with every template and claim the image holds: the templates of code the checkout has since moved past, which a
+ * property whose verdict the cache answers never opens again, stood on the member through the run with the roles and
+ * every other cluster-wide object their builds made (GRIZZLE-LEAD, 2026-12-26: six properties refused, GZ0935, on
+ * members restored with two templates of an older fixture). A worker that serves a mutant (ModuleClosure mutant) judges
+ * no claim: its closures are the mutant's, under which every template of the checkout's own code in the mutant's
+ * closure reads as superseded; it collects the member as any worker does. A program outside any run (layer.ts
+ * Resources.layer) settles as a worker of its package's runner does, by its own process's closures, so it runs under
+ * the conditions that runner's workers run under: under others every module hashes otherwise, and it gives up every
+ * claim of the runner's. The worker's first open on the member carries the settling: one read of the runner's claims,
+ * the closure of each module that declares a claimed template (the run's own walks, shared by its workers), each
+ * claimed build's reads weighed, and one collection of the member, awaited behind any other of its prefix. It runs as
+ * the runner's own work (runner/infrastructure.ts): the files it weighs are no reads of the property's. A settling that
+ * fails is logged as a warning and the open goes on, as a run goes on past a collection of its own that failed
+ * (runner/run.ts collectedBy): its needs open, or fail, as they would.
+ */
+const memberSettled = (
+	cluster: PgClusterShape,
+	closures: ModuleClosure["Service"],
+	owner: Owner,
+	checkout: string,
+	runner: string
+): Effect.Effect<void, never, NeedContext | Digest.Digest> =>
+	Effect.gen(function* () {
+		const claims = closures.mutant
+			? []
+			: yield* run(owner.session, claimsQuery, [checkout, runner, cluster.prefix])
+		const stale = yield* superseded(checkout, closures, claims)
+		if (Arr.isReadonlyArrayNonEmpty(stale)) {
+			yield* run(
+				owner.session,
+				`DELETE FROM public.${templateClaimsTable} WHERE checkout = $1 AND runner = $2 AND template = ANY (pg_catalog.string_to_array($3, ','))`,
+				[checkout, runner, Arr.join(stale, ",")]
+			)
+		}
+		yield* Effect.provideService(
+			collectMemberBy(collectionPhases)(owner.member),
+			PgCluster,
+			cluster
+		)
+	}).pipe(
+		asInfrastructure,
+		Effect.catch((failed) =>
+			Effect.logWarning(
+				`member ${owner.member.name} was not settled before its first template was opened (templates its checkout no longer opens may stand on it): ${failed.message}`
 			)
 		)
 	)
@@ -981,8 +1113,10 @@ type BuiltTemplate = Readonly<{
 
 /**
  * Opens `template` on the worker's member: the cluster and the closure hashes from the run, the member the worker
- * reaches, the template resolved there (resolved: held in use for the worker's
- * life, and built unless a build of it stands, whose reads are then the opener's), and what each clone gets again. A clone is created in the caller's scope, which drops it when
+ * reaches, settled once for the worker before anything is resolved there (Owner reached, memberSettled: the runner's
+ * claims its code no longer opens dropped, the member collected), the template resolved there (resolved: held in use for
+ * the worker's life, and built unless a build of it stands, whose reads are then the opener's), claimed for the runner
+ * (claimed), and what each clone gets again. A clone is created in the caller's scope, which drops it when
  * it closes, then given its template's privileges and settings, and refused unless they are the template's. The drop is
  * the one drop of a database (cluster.ts databaseDropped): every replication slot made in the clone goes first, and
  * then the clone, its sessions awaited, never ended: the case's own sessions in the clone were closed before it, so it
@@ -1011,18 +1145,21 @@ const openDatabaseTemplate = (
 			Layer.build,
 			Effect.map((services) => Context.get(services, Digest.Digest))
 		)
+		const checkout = yield* cluster.checkout
+		const runner = process.getBuiltinModule("node:path").relative(checkout, closures.root) || "."
+		const context = yield* Effect.context<NeedContext>()
+		yield* owner.reached(
+			Effect.provideContext(
+				memberSettled(cluster, closures, owner, checkout, runner),
+				Context.add(context, Digest.Digest, digest)
+			)
+		)
 		const built = yield* Effect.provideService(
 			resolved(cluster, closures, owner, member, template),
 			Digest.Digest,
 			digest
 		)
-		const checkout = yield* cluster.checkout
-		yield* claimed(
-			owner,
-			built,
-			checkout,
-			process.getBuiltinModule("node:path").relative(checkout, closures.root) || "."
-		)
+		yield* claimed(owner, built, checkout, runner)
 		const name = built.name
 		const replay = yield* replayOf(owner, name)
 		const clone: Effect.Effect<Database, NeedFailed, Scope.Scope> = Effect.gen(function* () {
@@ -1054,6 +1191,16 @@ const openDatabaseTemplate = (
 		})
 		return { member, name, owner, clone }
 	})
+
+/**
+ * Whether a property's needs declare a database template: some need over one (database.ts DatabaseNeed), so a run of
+ * it clones on the cluster, which collection (collect.ts collect) clears around it.
+ */
+export const declaresTemplate = (needs: Needs): boolean =>
+	Arr.some(
+		Rec.values(needs),
+		(need) => Predicate.hasProperty(need, "template") && need.template instanceof DatabaseTemplate
+	)
 
 /** A database template (DatabaseTemplate): `Template.database({ declaredIn: import.meta, name, content, from, build })`. */
 const database = (spec: DatabaseTemplateSpec): DatabaseTemplate => new DatabaseTemplate(spec)

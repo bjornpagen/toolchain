@@ -4,7 +4,7 @@
  * own (a clone, a scratch directory). A program outside any property (a campaign, a script) opens them as a case does,
  * through Resources.layer.
  */
-export { type Collected, collect, declaresTemplate } from "#resources/collect.ts"
+export { type Collected, collect } from "#resources/collect.ts"
 export {
 	DatabasePrefix,
 	type DatabaseName,
@@ -30,6 +30,7 @@ export { cachedScratch, Scratch, type ScratchDir } from "#resources/scratch.ts"
 export {
 	type Content,
 	DatabaseTemplate,
+	declaresTemplate,
 	type Opened,
 	type Origin,
 	Template

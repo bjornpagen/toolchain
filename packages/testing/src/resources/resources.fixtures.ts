@@ -32,6 +32,7 @@ import {
 	type PgClusterSpec,
 	type PgMember,
 	quoteIdent,
+	quoteLiteral,
 	required,
 	run,
 	single,
@@ -420,7 +421,11 @@ export const claimedBy = (
 		})
 	)
 
-/** Drops a template the properties built for one case, as collection would: no longer a template, then gone. */
+/**
+ * Drops a template the properties built for one case, as collection would: no longer a template, then gone. One that is
+ * gone already is left gone: a worker that reached the member since (template.ts memberSettled) has dropped a template
+ * its runner's code no longer opens.
+ */
 export const dropTemplate = (
 	database: TemplateDatabase
 ): Effect.Effect<void, NeedFailed, PgCluster> =>
@@ -428,6 +433,14 @@ export const dropTemplate = (
 		Effect.gen(function* () {
 			const cluster = yield* PgCluster
 			const session = yield* cluster.connect(database.member, cluster.maintenance)
+			const stands = yield* single(
+				session,
+				"SELECT pg_catalog.count(*)::text FROM pg_catalog.pg_database WHERE datname = $1::name",
+				[database.name]
+			)
+			if (stands !== "1") {
+				return
+			}
 			yield* run(session, `ALTER DATABASE ${quoteIdent(database.name)} IS_TEMPLATE false`, [])
 			yield* run(session, `DROP DATABASE IF EXISTS ${quoteIdent(database.name)} WITH (FORCE)`, [])
 		})
@@ -803,6 +816,22 @@ export const freshHex =
 	"SELECT pg_catalog.substr(pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''), 1, 12)"
 
 /**
+ * How many sessions wait, ungranted, on an advisory lock the asking session holds: what the server states of a session
+ * queued behind it, which a wait a process declares around a lock it is granted at once never shows.
+ */
+export const behindItsAdvisoryLocks = Arr.join(
+	[
+		"SELECT count(*)::text",
+		"FROM pg_catalog.pg_locks held",
+		"JOIN pg_catalog.pg_locks asked",
+		"\tON asked.locktype = held.locktype AND asked.database = held.database AND asked.classid = held.classid",
+		"\tAND asked.objid = held.objid AND asked.objsubid = held.objsubid",
+		"WHERE held.locktype = 'advisory' AND held.pid = pg_catalog.pg_backend_pid() AND held.granted AND NOT asked.granted"
+	],
+	"\n"
+)
+
+/**
  * What changes between two opens of a template whose build reads a file: nothing; the file rewritten with the text it
  * held; rewritten with another; or rewritten by another process while the first open's first build ran, after the build
  * read it.
@@ -835,3 +864,90 @@ export const BUILD_READ_CASES: Readonly<
 		builtAgain: false
 	}
 }
+
+/**
+ * What changes between a runner's open of a template built from another, whose build read a file, and the next worker
+ * of the runner to reach the member, which opens neither: nothing; the closure of the module that declares them; the
+ * file the origin's build read, rewritten otherwise; the origin's comment, rewritten as none a build keeps (a former
+ * version's); or the closure, under a worker that serves a mutant.
+ */
+export const REACH_CHANGES = [
+	"the code and the file as they were",
+	"the declaring module's closure moved",
+	"the file its origin's build read rewritten otherwise",
+	"its origin's comment none a build keeps",
+	"the closure moved under a worker that serves a mutant"
+] as const
+
+export type ReachChange = (typeof REACH_CHANGES)[number]
+
+/**
+ * Each change as a case makes it and what the specification says of it: whether the reaching worker's closures are
+ * another module's, whether the file is rewritten otherwise, whether the origin's comment is, whether the worker serves a
+ * mutant, and whether the two templates stand once it has opened another.
+ */
+export const REACH_CASES: Readonly<
+	Record<
+		ReachChange,
+		Readonly<{
+			moved: boolean
+			rewritten: boolean
+			commented: boolean
+			mutant: boolean
+			stand: boolean
+		}>
+	>
+> = {
+	"the code and the file as they were": {
+		moved: false,
+		rewritten: false,
+		commented: false,
+		mutant: false,
+		stand: true
+	},
+	"the declaring module's closure moved": {
+		moved: true,
+		rewritten: false,
+		commented: false,
+		mutant: false,
+		stand: false
+	},
+	"the file its origin's build read rewritten otherwise": {
+		moved: false,
+		rewritten: true,
+		commented: false,
+		mutant: false,
+		stand: false
+	},
+	"its origin's comment none a build keeps": {
+		moved: false,
+		rewritten: false,
+		commented: true,
+		mutant: false,
+		stand: false
+	},
+	"the closure moved under a worker that serves a mutant": {
+		moved: true,
+		rewritten: false,
+		commented: false,
+		mutant: true,
+		stand: true
+	}
+}
+
+/** The comment of `database` rewritten as `comment`, on the owner's session in the member's own database. */
+export const commented = (
+	database: TemplateDatabase,
+	comment: string
+): Effect.Effect<void, NeedFailed, PgCluster> =>
+	Effect.scoped(
+		Effect.gen(function* () {
+			const cluster = yield* PgCluster
+			const session = yield* cluster.connect(database.member, cluster.maintenance)
+			yield* run(
+				session,
+				`COMMENT ON DATABASE ${quoteIdent(database.name)} IS ${quoteLiteral(comment)}`,
+				[]
+			)
+		})
+	)

@@ -96,11 +96,13 @@ const markedTemplate = (token: string) =>
 	})
 
 /**
- * What the planted case writes, as JSON: the template its clone came from, the rows of the mark that template's build
- * wrote, and the mark the case's own worker loads.
+ * What the planted case writes, as JSON: the member its worker's cluster gave it the clone on, by name, which names the
+ * member's family; the template its clone came from; the rows of the mark that template's build wrote; and the mark the
+ * case's own worker loads.
  */
 export const OpenedJson = Schema.fromJsonString(
 	Schema.Struct({
+		member: Schema.String,
 		template: Schema.String,
 		built: Schema.String.pipe(Schema.NullOr, Schema.Array, Schema.Array),
 		loaded: Schema.Int
@@ -112,8 +114,8 @@ export type Opened = typeof OpenedJson.Type
 
 /**
  * A property planted to open a clone of its case's template (markedTemplate, by the token MARK_TOKEN names) on its
- * worker, and write to the file MARK_FILE names the template's name, the mark its build wrote, and the mark the worker
- * itself loads.
+ * worker, and write to the file MARK_FILE names the member the clone stands on, the template's name, the mark its build
+ * wrote, and the mark the worker itself loads.
  */
 export const opensMarked = property.exhaust(finite(int(0, 1)), {
 	box: "two values",
@@ -130,7 +132,12 @@ export const opensMarked = property.exhaust(finite(int(0, 1)), {
 					const template = yield* markedTemplate(token).open
 					const clone = yield* template.clone
 					const built = yield* inDatabase(clone, "SELECT mark::text FROM public.marked", [])
-					const seen: Opened = { template: clone.template, built, loaded: mark }
+					const seen: Opened = {
+						member: clone.member.name,
+						template: clone.template,
+						built,
+						loaded: mark
+					}
 					return seen
 				}).pipe(Effect.scoped, Effect.provideContext(ctx))
 				const fs = yield* FileSystem.FileSystem

@@ -20,8 +20,9 @@ import { failureText } from "#failure.ts"
 import { stopwatch } from "#live.ts"
 import { type PropertyId, type PropertyKind, runNeedsOf } from "#property.ts"
 import { PgCluster, type PgClusterShape } from "#resources/cluster.ts"
-import { collect, declaresTemplate } from "#resources/collect.ts"
+import { collect } from "#resources/collect.ts"
 import { Resources } from "#resources/layer.ts"
+import { declaresTemplate } from "#resources/template.ts"
 import { searchedAlone } from "#runner/alone.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
 import { type RunnerConfig, SMALL_STACK } from "#runner/config.ts"
@@ -529,7 +530,7 @@ const collectedBy = (
  * cluster (collectorOf), whose hold of the family, taken by the first, lasts until the second has ended, so the end of
  * the run's last worker, whose hold was the last other, stops no member under the collection after it (21 gate runs
  * of grizzle's, 2026-12: "the cluster was not collected", its member 0 gone mid-read, "server closed the connection
- * unexpectedly"). A run that declares no template (`declares` false: resources/collect.ts declaresTemplate) builds no
+ * unexpectedly"). A run that declares no template (`declares` false: resources/template.ts declaresTemplate) builds no
  * service and collects nothing, nor does one whose repository provides no cluster.
  */
 export const collectedAround =

@@ -26,9 +26,12 @@ import { Scratch } from "#resources/scratch.ts"
  * or serving a mutant of the module a template's build reads (mark.fixtures.ts) through its workers' module hook, as an
  * in-process kill trial does, each open a clone of one template declaration (templates.fixtures.ts opensMarked). Each
  * run's workers load the mark their image serves, and the clone each opens comes from a template that code built,
- * never one the other run's code built, whichever ran first; and the two runs open one template exactly when their
- * workers load the same text. The check starts pools from the checkout, so the property needs Checkout.dir: its kills
- * run in a worker tree. Oracle: the specification, stated in the check.
+ * never one the other run's code built, whichever ran first; the two runs open one template exactly when their
+ * workers load the same text; and each opens it on the member of the checkout's own cluster the check reads, the one
+ * the lease was made from, where the check drops what still stands of it (a worker that reaches the member meanwhile
+ * may have dropped a mutant's template already, resources/template.ts memberSettled). The check starts pools from the
+ * checkout, so the property needs Checkout.dir: its kills run in a worker tree. Oracle: the specification, stated in
+ * the check.
  */
 import { workerEnvironmentOf } from "#runner/environment.ts"
 import { mutantPoolOf } from "#runner/lease.ts"
@@ -124,10 +127,12 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 				)
 				assert.deepEqual(
 					{
+						members: Arr.map(opened, (run) => run.member),
 						marks: Arr.map(opened, (run) => ({ loaded: run.loaded, built: run.built })),
 						oneTemplate: Arr.dedupe(Arr.map(opened, (run) => run.template)).length === 1
 					},
 					{
+						members: Arr.map(pair, () => member.name),
 						marks: Arr.map(pair, (loads) => ({
 							loaded: markOf(loads),
 							built: [[String(markOf(loads))]]
@@ -138,7 +143,7 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "each run opens a template its own workers' code built, and two runs share one exactly when their workers load the same text"
+		name: "each run opens, on the cluster of the checkout its lease was made from, a template its own workers' code built, and two runs share one exactly when their workers load the same text"
 	},
 	kept: [],
 	kills: [
@@ -164,7 +169,7 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 			file: "packages/testing/src/runner/lease.ts",
 			original: "[checkoutVariable]: origin",
 			replacement: "[checkoutVariable]: packageRoot",
-			why: "A lease names the package root it was made from as its workers' checkout, so a lease made inside a worker tree (a kill trial's run of this property) sends its workers to the tree's own cluster family, which no settle made, and every need on the cluster fails unopened (PGFAMILY, 2026-11-22); this property fails."
+			why: "A lease names the package root it was made from as its workers' checkout, so a lease made inside a worker tree (a kill trial's run of this property) sends its workers to the tree's own cluster family (PGFAMILY, 2026-11-22), which they bring up for themselves: they build and open their templates on a cluster no run of the checkout reaches or collects; this property fails, each run's clone on a member of the tree's family."
 		}
 	]
 })

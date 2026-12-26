@@ -1,7 +1,9 @@
 /**
  * The per-case resources (resources/): a fresh clone holds its template's rows and its case's alone; a template is
  * built once however many open it at once; a template whose module's closure changed is a new one and the old is
- * collected, with the clones of a worker that ended; a pool never hands one clone twice, and clones only as its cases
+ * collected, with the clones of a worker that ended; a worker that reaches a member leaves standing there only the
+ * templates its runner's code would open as they are, and collections of one prefix run in turn; a pool never hands one
+ * clone twice, and clones only as its cases
  * ask, one ahead of its first case where every slot it may have made one at its open; a program outside any property
  * opens templates and clones as a case does (Resources.layer), what a worker holds counting exactly what stands, and
  * what it left is collected once it has ended; a scratch directory is the case's own and gone after it. Run against the PostgreSQL
@@ -46,6 +48,7 @@ import {
 	quoteLiteral,
 	required,
 	run as runIn,
+	type Statements,
 	single
 } from "#resources/cluster.ts"
 import {
@@ -64,6 +67,7 @@ import {
 	caseRunner,
 	claimedBy,
 	claimsGone,
+	commented,
 	derivedTemplate,
 	dropTemplate,
 	exists,
@@ -77,12 +81,16 @@ import {
 	ownCluster,
 	privilegesAndSettingsOf,
 	privilegesStateOf,
+	REACH_CASES,
+	REACH_CHANGES,
+	type ReachChange,
 	roleSettingCases,
 	ownRunner,
 	runsOf,
 	services,
 	backendCpuOf,
 	backendShapes,
+	behindItsAdvisoryLocks,
 	HOLDER_BUSY_MILLIS,
 	busyFor,
 	outsideSession,
@@ -107,7 +115,7 @@ import { collectedAround } from "#runner/run.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { deadlocks, heldFor, pollDeadline, pollOfWaits } from "#runner/work.fixtures.ts"
-import { deadlineBound, firstWindowOf, overrunText, readingOf } from "#runner/work.ts"
+import { deadlineBound, firstWindowOf, overrunText, readingOf, waitedOnNow } from "#runner/work.ts"
 import { testWorkers } from "#workers.ts"
 
 export const freshIsolation = property.explore(array(int(-5, 5), { min: 0, max: 6 }), {
@@ -509,6 +517,7 @@ export const refusedDropCollected = property.exhaust(finite(int(1, 3)), {
 								Context.merge(
 									Context.make(ModuleClosure, {
 										root: runnerClosures.root,
+										mutant: false,
 										hashOf: () => runnerClosures.hashOf(fixturesModule)
 									}),
 									Context.make(WorkerIndex, worker).pipe(Context.add(RunValues, runValuesOf([])))
@@ -715,8 +724,16 @@ export const clonedAsAsked = property.exhaust(finite(int(0, 50)), {
 	]
 })
 
+/**
+ * A claim gives up its runner's other claims of the same logical template the moment it is made (template.ts claimed),
+ * with no worker reaching the member in between (memberSettled): a worker reaches the member under one closure; another
+ * worker of the runner opens a template under that closure, clones it and ends; the first worker then opens the same
+ * declaration under another closure, as a worker does whose template's build reads changed since it reached. The
+ * collection after it drops the ended worker's clones and the template the runner claims no longer, and keeps the one it
+ * claims.
+ */
 export const staleCollected = property.exhaust(finite(int(1, 3)), {
-	box: "one to three clones of an ended worker",
+	box: "one to three clones of an ended worker, whose template a worker that had reached the member then claims another build of",
 	needs: { services },
 	situations: ["one clone of an ended worker", "several clones of an ended worker"],
 	check:
@@ -741,12 +758,27 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 						)
 						const prefix = `tcs${prefixToken ?? ""}_`
 						const template = tokenTemplate(prefix, () => Effect.void)
+						const unrelated = tokenTemplate(`${prefix}unrelated`, () => Effect.void)
 						const runnerClosures = Context.get(ctx, ModuleClosure)
 						const closure = (module: string) =>
 							Context.make(ModuleClosure, {
 								root: runnerClosures.root,
+								mutant: false,
 								hashOf: () => runnerClosures.hashOf(module)
 							}).pipe(Context.add(RunValues, runValuesOf([])))
+						const alive = yield* Scope.make()
+						const live = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(alive))
+						const inLive =
+							(module: string) =>
+							<A, E, R>(effect: Effect.Effect<A, E, R>) =>
+								Effect.provideContext(
+									effect,
+									Context.merge(
+										live,
+										Context.merge(closure(module), Context.make(WorkerIndex, worker))
+									)
+								)
+						yield* unrelated.open.pipe(inLive(fixturesModule), Scope.provide(alive))
 						const ended = yield* Scope.make()
 						const endedCluster = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(ended))
 						const left = yield* Effect.provideContext(
@@ -763,26 +795,16 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 							)
 						)
 						yield* Scope.close(ended, Exit.void)
-						const alive = yield* Scope.make()
-						const live = yield* ownCluster(prefix).pipe(Layer.build, Scope.provide(alive))
-						const inLive = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-							Effect.provideContext(
-								effect,
-								Context.merge(
-									live,
-									Context.merge(closure(import.meta.url), Context.make(WorkerIndex, worker))
-								)
-							)
 						const current = yield* template.open.pipe(
 							Effect.flatMap((opened) => opened.clone),
-							inLive,
+							inLive(import.meta.url),
 							Scope.provide(alive)
 						)
-						const collected = yield* inLive(collect)
-						const gone = yield* inLive(
+						const collected = yield* inLive(import.meta.url)(collect)
+						const gone = yield* inLive(import.meta.url)(
 							Effect.forEach(left, (database) => Effect.map(exists(database), (found) => !found))
 						)
-						const kept = yield* inLive(exists(current))
+						const kept = yield* inLive(import.meta.url)(exists(current))
 						yield* Scope.close(alive, Exit.void)
 						const after = yield* Layer.build(ownCluster(prefix))
 						yield* claimsGone(current.member, prefix).pipe(
@@ -798,7 +820,7 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "collection drops the clones of an ended worker and the template its checkout claims no longer, having claimed a new closure's, and keeps the claimed one"
+		name: "collection drops the clones of an ended worker and the template its runner claims no longer, a worker of the runner's that had reached the member having claimed a new closure's, and keeps the claimed one"
 	},
 	kept: [],
 	kills: [
@@ -806,7 +828,267 @@ export const staleCollected = property.exhaust(finite(int(1, 3)), {
 			file: "packages/testing/src/resources/template.ts",
 			original: `\t\t\t\`WITH superseded AS (DELETE FROM public.\${templateClaimsTable} WHERE checkout = $1 AND runner = $4 AND logical = $2 AND template <> $3) INSERT INTO public.\${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()\`,\n`,
 			replacement: `\t\t\t\`INSERT INTO public.\${templateClaimsTable} (template, checkout, runner, logical) VALUES ($3, $1, $4, $2) ON CONFLICT (template, checkout, runner) DO UPDATE SET claimed = pg_catalog.clock_timestamp()\`,\n`,
-			why: "A checkout that claims a new closure's template keeps its claim of the old one, so a closure it moved past is never collected while the checkout exists, one more template every closure; the property fails, the stale template kept."
+			why: "A worker that claims a new build of a template keeps its runner's claim of the old one, which stands until another worker reaches the member, so a collection in between keeps a template no code of the runner's opens, with every role and other cluster-wide object its build made; the property fails, the stale template kept."
+		}
+	]
+})
+
+/**
+ * A worker settles the member it reaches before it opens anything there (template.ts memberSettled), whatever it then
+ * opens. A runner opens a template whose build reads a file and one built from it, and its worker ends; the code, the
+ * file or the first template's comment then changes, or nothing does; a second worker of the runner reaches the member
+ * and opens a third template alone, as a run does whose properties over the first two are answered from the cache. Once
+ * that open returns, with no collection of a run's, the two templates stand exactly where the runner's code would open
+ * them as they are: both are gone where their declaring module's closure moved, where the file the first's build read
+ * reads otherwise (the second with its origin, its own closure and reads unchanged), and where the first's comment is
+ * none a build keeps; both stand where nothing changed, and where the worker serves a mutant, whose closures are no
+ * judge of the checkout's templates.
+ */
+export const aReachedMemberHoldsNoTemplateItsRunnerNoLongerOpens = property.exhaust(
+	finite((source): ReachChange => source.draw(element(REACH_CHANGES))),
+	{
+		box: "a template whose build reads a file another process wrote and one built from it, opened by a runner whose worker then ends; then nothing changed, their module's closure moved, the file rewritten otherwise, the first's comment rewritten, or the closure moved under a worker serving a mutant; then a second worker of the runner opening a third template alone",
+		needs: { services },
+		situations: [],
+		check:
+			({ services: context }) =>
+			(change) =>
+				Effect.gen(function* () {
+					const ctx = yield* context
+					const worker = Context.get(ctx, WorkerIndex)
+					const runnerClosures = Context.get(ctx, ModuleClosure)
+					const made = REACH_CASES[change]
+					const outcome = yield* Effect.scoped(
+						Effect.gen(function* () {
+							const prefixToken = yield* Effect.provideContext(
+								Effect.gen(function* () {
+									const cluster = yield* PgCluster
+									const member = yield* cluster.memberAt(0)
+									return yield* cluster.connect(member, cluster.maintenance).pipe(
+										Effect.flatMap((session) => single(session, freshHex, [])),
+										Effect.scoped
+									)
+								}),
+								ctx
+							)
+							const prefix = `trm${prefixToken ?? ""}_`
+							const directory = `${process.getBuiltinModule("node:os").tmpdir()}/toolchain-reached-${prefix}`
+							const file = `${directory}/read.txt`
+							yield* Effect.acquireRelease(writtenElsewhere(file, "first"), () =>
+								Effect.ignore(removedElsewhere(directory))
+							)
+							const origin = tokenTemplate(prefix, () =>
+								Effect.sync(() => {
+									process.getBuiltinModule("node:fs").readFileSync(file, "utf8")
+								})
+							)
+							const derived = derivedTemplate(origin, prefix)
+							const unrelated = tokenTemplate(`${prefix}unrelated`, () => Effect.void)
+							/**
+							 * A worker of the runner, its closures of every module `module`'s, serving a mutant or not, on a
+							 * cluster of its own for the effect's life: it reaches the member anew, and what it opened is in use
+							 * by no one once it ends.
+							 */
+							const asWorker =
+								(module: string, mutant: boolean) =>
+								<A, E, R>(effect: Effect.Effect<A, E, R>) =>
+									ownCluster(prefix).pipe(
+										Layer.build,
+										Effect.flatMap((cluster) =>
+											Effect.provide(
+												effect,
+												Context.merge(
+													cluster,
+													Context.make(ModuleClosure, {
+														root: runnerClosures.root,
+														mutant,
+														hashOf: () => runnerClosures.hashOf(module)
+													}).pipe(
+														Context.add(WorkerIndex, worker),
+														Context.add(RunValues, runValuesOf([]))
+													)
+												)
+											)
+										),
+										Effect.scoped
+									)
+							const cloned = (template: DatabaseTemplate) =>
+								Effect.flatMap(template.open, (open) => Effect.scoped(open.clone))
+							const [first, second] = yield* asWorker(
+								fixturesModule,
+								false
+							)(Effect.all([cloned(origin), cloned(derived)]))
+							const built = {
+								origin: { member: first.member, name: first.template },
+								derived: { member: second.member, name: second.template }
+							}
+							if (made.rewritten) {
+								yield* writtenElsewhere(file, "second")
+							}
+							if (made.commented) {
+								yield* Effect.provideContext(
+									commented(built.origin, "a comment no build of this version keeps"),
+									ctx
+								)
+							}
+							const third = yield* asWorker(
+								made.moved ? import.meta.url : fixturesModule,
+								made.mutant
+							)(cloned(unrelated))
+							const standing = yield* Effect.provideContext(
+								Effect.all({
+									origin: exists(built.origin),
+									derived: exists(built.derived),
+									unrelated: exists({ member: third.member, name: third.template })
+								}),
+								ctx
+							)
+							yield* claimsGone(first.member, prefix).pipe(
+								Effect.andThen(collect),
+								asWorker(fixturesModule, false)
+							)
+							return standing
+						})
+					)
+					assert.deepEqual(outcome, { origin: made.stand, derived: made.stand, unrelated: true })
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a worker that reaches a member leaves standing there, before its first open returns, exactly the templates its runner claims that its code would open as they are: one whose module's closure moved, whose build's reads read otherwise, whose origin is no longer current or whose comment no build keeps is gone though no property opens it again, and a worker that serves a mutant drops none of the checkout's"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original:
+					"\t\tyield* owner.reached(\n\t\t\tEffect.provideContext(\n\t\t\t\tmemberSettled(cluster, closures, owner, checkout, runner),\n\t\t\t\tContext.add(context, Digest.Digest, digest)\n\t\t\t)\n\t\t)\n",
+				replacement: "",
+				why: "A worker opens on the member as it finds it, as before: a claim is given up only where a property opens its logical template again, so a template of code the checkout moved past, whose properties the cache answers, stands on a member restored from its family's image through the whole run, with the roles its build made (GRIZZLE-LEAD, 2026-12-26: six properties refused, GZ0935); the property fails, both templates standing after the closure moved."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original: "\t\t\t\t\tif (!Option.exists(closure, (hash) => hash === held.closure)) {\n",
+				replacement: "\t\t\t\t\tif (!Option.exists(closure, () => true)) {\n",
+				why: "A claimed template is current whatever its declaring module hashes to now, so the templates of code the checkout moved past keep their claims; the property fails, both templates standing after the closure moved."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original: "\t\t\t\t\tif (held.origin !== null && !(yield* current(held.origin))) {\n",
+				replacement: "\t\t\t\t\tif (held.origin !== null && false) {\n",
+				why: "A template built from another is current whatever became of its origin, so one built from a build the runner no longer opens keeps its claim, and stands with the cluster-wide objects both builds made; the property fails, the derived template standing after the file its origin read was rewritten."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original: "\t\t\t\t\treturn Option.isSome(reads)\n",
+				replacement: "\t\t\t\t\treturn true\n",
+				why: "A claimed template is current whatever its build's reads read now, so a template of a schema file since rewritten keeps its claim until a property opens it again; the property fails, both templates standing after the file was rewritten."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original: "\t\t\t\t\treturn Effect.succeed(false)\n",
+				replacement: "\t\t\t\t\treturn Effect.succeed(true)\n",
+				why: "A claim of a template that is gone, unbuilt, or commented as no build of this version comments one is current, so every template a former version of this library built keeps its claim for good; the property fails, both templates standing after the origin's comment was rewritten."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original:
+					"\t\tconst claims = closures.mutant\n\t\t\t? []\n\t\t\t: yield* run(owner.session, claimsQuery, [checkout, runner, cluster.prefix])\n",
+				replacement:
+					"\t\tconst claims = yield* run(owner.session, claimsQuery, [checkout, runner, cluster.prefix])\n",
+				why: "A worker that serves a mutant judges the runner's claims by the mutant's closures, under which every template whose closure holds the mutant's file reads as superseded: each kill trial drops the checkout's own templates, which the next unmutated run builds cold again; the property fails, both templates gone under the worker that serves a mutant."
+			},
+			{
+				file: "packages/testing/src/resources/template.ts",
+				original:
+					"\t\tyield* Effect.provideService(\n\t\t\tcollectMemberBy(collectionPhases)(owner.member),\n\t\t\tPgCluster,\n\t\t\tcluster\n\t\t)\n",
+				replacement: "",
+				why: "A worker drops its runner's superseded claims and collects nothing, so the templates they held stand until a run's own collection, which never reaches a member a worker brings up from its family's image mid-run; the property fails, both templates standing after the closure moved."
+			}
+		]
+	}
+)
+
+/**
+ * Collections of one prefix on one member run one at a time (collect.ts collectMemberBy): a collection is held in a
+ * phase of its own, and a second is begun, of one phase that marks its turn. While the first is held, the second's
+ * session waits in the server on a lock the first's session holds, a wait it declares, and marks nothing; once the first
+ * is let go it ends, and the second runs after it.
+ */
+export const collectionsOfAPrefixRunInTurn = property.exhaust(finite(boolean), {
+	box: "two collections of one prefix on one member, the first held in a phase of its own while the second begins: the second of one phase that marks its turn, alone or after the collection's own phases",
+	needs: { services },
+	situations: [],
+	check:
+		({ services: context }) =>
+		(whole) =>
+			Effect.gen(function* () {
+				const ctx = yield* context
+				const outcome = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const cluster = Context.get(ctx, PgCluster)
+						const member = yield* cluster.memberAt(0)
+						const prefixToken = yield* cluster.connect(member, cluster.maintenance).pipe(
+							Effect.flatMap((session) =>
+								Effect.flatMap(single(session, freshHex, []), (drawn) =>
+									Effect.fromOption(Option.fromNullishOr(drawn))
+								)
+							),
+							Effect.scoped
+						)
+						const prefix = `tcl${prefixToken}_`
+						const collecting = yield* Layer.build(ownCluster(prefix))
+						const turns = yield* Ref.make<ReadonlyArray<string>>([])
+						const entered = yield* Deferred.make<Statements>()
+						const released = yield* Deferred.make<void>()
+						const held: CollectionPhase = (collector) =>
+							Deferred.succeed(entered, collector.admin).pipe(
+								Effect.andThen(Deferred.await(released)),
+								Effect.andThen(Ref.update(turns, (ran) => [...ran, "first"])),
+								Effect.as([])
+							)
+						const marking: CollectionPhase = () =>
+							Effect.as(
+								Ref.update(turns, (ran) => [...ran, "second"]),
+								[]
+							)
+						const first = yield* collectMemberBy([held])(member).pipe(
+							Effect.provideContext(collecting),
+							Effect.forkScoped
+						)
+						const holder = yield* Deferred.await(entered)
+						const second = yield* collectMemberBy(
+							whole ? [...collectionPhases, marking] : [marking]
+						)(member).pipe(Effect.provideContext(collecting), Effect.forkScoped)
+						const waited = yield* Effect.gen(function* () {
+							const ran = yield* Ref.get(turns)
+							if (Arr.isReadonlyArrayNonEmpty(ran)) {
+								return Option.some(false)
+							}
+							const behind = yield* single(holder, behindItsAdvisoryLocks, [])
+							return behind !== "0" &&
+								Arr.contains(waitedOnNow(), `a collection of ${prefix} on member ${member.name}`)
+								? Option.some(true)
+								: Option.none()
+						}).pipe(awaitFact)
+						yield* Deferred.succeed(released, undefined)
+						yield* Fiber.join(first)
+						yield* Fiber.join(second)
+						return { waited, turns: yield* Ref.get(turns) }
+					})
+				)
+				assert.deepEqual(outcome, { waited: true, turns: ["first", "second"] })
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a collection of a prefix on a member waits, a declared wait, for one that holds the member's collection of that prefix, and runs its phases only once that one has ended"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/resources/collect.ts",
+			original: `SELECT pg_catalog.pg_advisory_lock(\${collectionKey})::text`,
+			replacement: `SELECT pg_catalog.pg_advisory_lock_shared(\${collectionKey})::text`,
+			why: "Collections of one prefix share the member, as before: one that begins while another is dropping a template passes over it, its gate and use key the other's, and ends with the template still standing, so a worker whose own collection has ended opens beside a template of code its checkout moved past for as long as the other's drop takes; the property fails, the second collection running its phase while the first is held."
 		}
 	]
 })
@@ -932,8 +1214,8 @@ export const aProgramsResourcesAreHeldAndCollected = property.exhaust(finite(int
 		},
 		{
 			file: "packages/testing/src/resources/template.ts",
-			original: "\t\tyield* claimed(\n\t\t\towner,\n",
-			replacement: "\t\tvoid claimed(\n\t\t\towner,\n",
+			original: "\t\tyield* claimed(owner, built, checkout, runner)\n",
+			replacement: "\t\tvoid claimed(owner, built, checkout, runner)\n",
 			why: "A template a program opens is never claimed by its checkout, so once the program has ended the next collection drops it and every program or run after it builds it cold again; the property fails, the template collected."
 		}
 	]
@@ -987,6 +1269,7 @@ export const runnersKeepTheirOwnTemplates = property.exhaust(finite(boolean), {
 												cluster,
 												Context.make(ModuleClosure, {
 													root,
+													mutant: false,
 													hashOf: () => runnerClosures.hashOf(module)
 												}).pipe(
 													Context.add(WorkerIndex, worker),
@@ -1091,6 +1374,7 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 												cluster,
 												Context.make(ModuleClosure, {
 													root: runnerClosures.root,
+													mutant: false,
 													hashOf: () => runnerClosures.hashOf(fixturesModule)
 												}).pipe(
 													Context.add(WorkerIndex, worker),
@@ -1224,6 +1508,7 @@ export const aBuildAndItsTemplateShareAKey = property.exhaust(finite(int(1, 2)),
 											cluster,
 											Context.make(ModuleClosure, {
 												root: runnerClosures.root,
+												mutant: false,
 												hashOf: () => runnerClosures.hashOf(fixturesModule)
 											}).pipe(
 												Context.add(WorkerIndex, worker),

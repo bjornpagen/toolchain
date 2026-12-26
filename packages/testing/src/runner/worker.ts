@@ -17,6 +17,7 @@ import {
 import { CallCounter, processCalls } from "#calls.ts"
 import { cpuOf } from "#cpu.ts"
 import { runsInChildren } from "#mutate/checkout.ts"
+import { serves } from "#mutate/hook.ts"
 import type { Needs } from "#property.ts"
 import {
 	holdingsOf,
@@ -226,7 +227,7 @@ const main = Effect.gen(function* () {
 	const config = yield* configOf(root)
 	const scope = yield* Scope.Scope
 	const platform = yield* Effect.context<NodeServices.NodeServices>()
-	const closures = askedClosuresOf(root, (module) => send({ kind: "closure", module }))
+	const closures = askedClosuresOf(root, serves(), (module) => send({ kind: "closure", module }))
 	reportTo(toParent)
 	const told = yield* nextOrder(RunsOrder)
 	if (Option.isNone(told)) {

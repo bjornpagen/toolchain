@@ -42,7 +42,7 @@ const waitingOnTheWalk = (): number =>
 export const askedAtOnce = (drawn: Asks) =>
 	Effect.gen(function* () {
 		const asked: Array<string> = []
-		const closures = askedClosuresOf("/", (module) =>
+		const closures = askedClosuresOf("/", false, (module) =>
 			Effect.sync(() => {
 				asked.push(module)
 			})

@@ -25,15 +25,20 @@ type AskedClosures = Readonly<{
 	answered: (module: string, answer: ClosureAnswer) => Effect.Effect<void>
 }>
 
-/** The ModuleClosure of a worker that asks the parent through `ask`: one question a module, every caller its answer. */
+/**
+ * The ModuleClosure of a worker that asks the parent through `ask`: one question a module, every caller its answer.
+ * `mutant` is whether the worker serves a mutant (mutate/hook.ts serves), which the parent's answers are then of.
+ */
 export const askedClosuresOf = (
 	root: string,
+	mutant: boolean,
 	ask: (module: string) => Effect.Effect<void>
 ): AskedClosures => {
 	const asked = new Map<string, Deferred.Deferred<ClosureHash, NeedFailed>>()
 	return {
 		service: ModuleClosure.of({
 			root,
+			mutant,
 			hashOf: (module) =>
 				waitingOn(walkOf(module))(
 					Effect.suspend(() => {
