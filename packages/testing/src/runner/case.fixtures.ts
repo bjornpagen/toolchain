@@ -14,6 +14,7 @@ import {
 	Scope,
 	String as Str
 } from "effect"
+import { threadCpuNow } from "#cpu.ts"
 import { element, finite, followed, type Gen, int, map, subarray } from "#gen.ts"
 import { HUNG_CLEANUP_GRACE, liveSleep } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
@@ -661,13 +662,19 @@ const ENDED_KEY = "ended early"
  */
 const OVERSPENT_BUDGET = 20
 
-/** `millis` of this process's CPU, its main thread held until they are spent. */
+/**
+ * `millis` of this thread's CPU, the main thread held until they are spent (cpu.ts threadCpuNow): what a group's judge
+ * charges the open that spends them (cpu.ts forkCharged), whatever the process's other threads spend beside it. Spent
+ * as the process's CPU, the 40 ms of an open on a fresh worker were less than its budget of 20 ms on its own thread,
+ * the rest its process's other threads', and the open opened (lane STARTER, 2026-12-26: this property run alone, red
+ * in each of 5 runs, 2 of them at 56725af, and its two kills unjudged in a census).
+ */
 const heldSpending = (millis: number): Effect.Effect<void> =>
 	Effect.asVoid(
 		Effect.sync(() => {
-			const until = ownCpu() + millis
+			const until = threadCpuNow() + millis
 			let spins = 0
-			while (ownCpu() < until) {
+			while (threadCpuNow() < until) {
 				spins += 1
 			}
 			return spins
