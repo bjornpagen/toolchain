@@ -1229,6 +1229,21 @@ export const CLEANUP_NEVER_ENDS = "src/runner/pool.fixtures.ts#cleanupNeverEnds"
 /** The case deadline the planted property whose cleanup never ends runs under, in milliseconds: short. */
 export const CLEANUP_NEVER_ENDS_DEADLINE = 500
 
+/**
+ * How a pool is asked the unit after one whose case may hang: `with it`, both at once, so the first unit's worker holds
+ * the next unstarted as it answers; or `after it`, once the pool has answered the first.
+ */
+export type NextAsked = "with it" | "after it"
+
+/** A unit whose case hangs, its cleanup never ending, or passes, and how the unit after it is asked. */
+export type StoppedThenNext = Readonly<{ stuck: boolean; next: NextAsked }>
+
+/** Each of the two units' ways, stuck or passing, the next asked with it or after it. */
+export const stoppedThenNext: Gen<StoppedThenNext> = (source) => ({
+	stuck: source.draw(boolean),
+	next: source.draw(element(["with it", "after it"] as const))
+})
+
 /** A property planted to hang, its cleanup, once the case is stopped, never ending, so its worker holds it stopped. */
 export const cleanupNeverEnds = property.exhaust(finite(int(0, 1)), {
 	box: "two values",
@@ -1238,6 +1253,74 @@ export const cleanupNeverEnds = property.exhaust(finite(int(0, 1)), {
 	oracle: {
 		kind: "specification",
 		name: "a property planted to hang, its cleanup never ending once it is stopped"
+	},
+	kept: [],
+	kills: []
+})
+
+/** The variable of a worker's environment naming the file the planted property whose cleanup ends late journals to. */
+export const CLEANUP_JOURNAL = "TOOLCHAIN_TEST_CLEANUP_JOURNAL"
+
+/** What the planted property whose cleanup ends late journals as its stopped case's cleanup ends. */
+export const CLEANED = "cleaned"
+
+/** What the planted property whose cleanup ends late journals as its worker releases the need it holds. */
+export const RELEASED_AFTER = "released"
+
+/** A line appended to the journal CLEANUP_JOURNAL names. */
+const journalled = (line: string) =>
+	Effect.gen(function* () {
+		const file = yield* Config.String(CLEANUP_JOURNAL)
+		const fs = yield* FileSystem.FileSystem
+		yield* fs.writeFileString(file, `${line}\n`, { flag: "a" })
+	}).pipe(Effect.orDie)
+
+/** A need that journals its release: what a worker closes as its scope does, after everything it ran. */
+const releaseJournalled: Need<void> = {
+	key: "pool.fixtures.ts release journalled",
+	budget: plantedBudget,
+	runNeeds: [],
+	open: Effect.addFinalizer(() => journalled(RELEASED_AFTER)).pipe(Effect.as(Effect.void))
+}
+
+/** The identity of the planted property whose case hangs and whose cleanup, once it is stopped, ends past the grace. */
+export const CLEANUP_ENDS_LATE = "src/runner/pool.fixtures.ts#cleanupEndsLate"
+
+/**
+ * How long past the grace a stopped case waits for its cleanup (live.ts HUNG_CLEANUP_GRACE) the planted cleanup ends,
+ * in milliseconds: the case is answered hung at the grace, and the cleanup must still run when its pool reads that
+ * answer and asks its next unit or closes, which a second leaves it time for and no measurement bounds.
+ */
+const CLEANUP_PAST_GRACE = 1000
+
+/**
+ * The case deadline the planted property whose cleanup ends late runs under, in milliseconds: twice what its cleanup
+ * runs past the grace, since the pool watches a stopped case's cleanup under its unit's bound from its answer on
+ * (pool.ts Draining), whose stall leg is this deadline, so the cleanup ends inside it with as long again to spare.
+ */
+export const CLEANUP_ENDS_LATE_DEADLINE = 2 * CLEANUP_PAST_GRACE
+
+/**
+ * A property planted to hang, holding a need that journals its release, its cleanup, once the case is stopped, ending
+ * past the grace and journalling that it did: the journal says which came first.
+ */
+export const cleanupEndsLate = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: { held: releaseJournalled },
+	situations: [],
+	check: () => () =>
+		Effect.never.pipe(
+			Effect.onInterrupt(() =>
+				HUNG_CLEANUP_GRACE.pipe(
+					Duration.sum(Duration.millis(CLEANUP_PAST_GRACE)),
+					liveSleep,
+					Effect.andThen(journalled(CLEANED))
+				)
+			)
+		),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to hang, its cleanup ending past the grace once it is stopped"
 	},
 	kept: [],
 	kills: []

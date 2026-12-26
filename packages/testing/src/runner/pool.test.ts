@@ -43,11 +43,16 @@ import {
 	COUNTED,
 	countsEvery,
 	CHILD_FILE,
+	CLEANED,
+	CLEANUP_ENDS_LATE,
+	CLEANUP_ENDS_LATE_DEADLINE,
+	CLEANUP_JOURNAL,
 	CLEANUP_NEVER_ENDS,
 	CLEANUP_NEVER_ENDS_DEADLINE,
 	countedValues,
 	placedCase,
 	RELEASED,
+	RELEASED_AFTER,
 	releasingRoot,
 	DIED_OPENING,
 	dyingProperty,
@@ -79,6 +84,7 @@ import {
 	silencerOf,
 	silencing,
 	speakerOf,
+	stoppedThenNext,
 	UNREAD_DEADLINE,
 	UNREAD_ORDER_SAID,
 	UNREAD_RUNS,
@@ -1658,23 +1664,26 @@ export const aRetireIsWaitedOnOnlyWhereItsWorkerRunsItAgain = property.exhaust(f
 })
 
 /**
- * A unit's stopped cases (runner/case.ts Stopped) are part of it: a worker drains their cleanups as the unit's last
- * step, inside its window and under the pool's watch of its evaluation, before it answers. So a stopped case whose
- * cleanup never ends holds its unit, whose worker the watch ends, the unit lost, and the next unit runs on the worker
- * that replaced it, where the worker once answered the unit and then drained before its next, holding that next unit
- * neither started nor given back under no watch of its evaluation. A case that passes holds nothing. Oracle: the
- * specification, over the two units' outcomes.
+ * A unit is answered before the cleanups of the cases it stopped as hung (runner/case.ts Stopped) are drained, and
+ * independently of them: its worker answers as its last case ends, saying it drains them still, and the pool gives
+ * that worker nothing and watches its drain under the unit's own bound (pool.ts Draining). So a stopped case whose
+ * cleanup never ends is answered hung, the verdict its own guard gave it, and costs its worker alone, which the watch
+ * ends; the next unit, asked with it (held by that worker, unstarted) or after it, runs on the worker that replaced
+ * it. The worker once drained inside the unit, before its answer, so the pool ended it with the unit unanswered and
+ * reported the hung case lost, a verdict of no one (a kill's trial unjudged where its mutant hung); and before that it
+ * drained after the answer under no watch, holding its next unit for ever. A case that passes holds nothing, and its
+ * worker runs the next unit. Oracle: the specification, over the two units' outcomes and the workers the pool forked.
  */
-export const aStoppedCaseIsDrainedWithinItsUnit = property.exhaust(finite(boolean), {
-	box: "a case that hangs, its cleanup never ending, and one that passes, each before a unit that passes",
+export const aStoppedCaseIsAnsweredBeforeItsDrain = property.exhaust(finite(stoppedThenNext), {
+	box: "a case that hangs, its cleanup never ending, and one that passes, each before a unit that passes, asked with it or after it",
 	needs: { checkout: Checkout.dir },
 	situations: [],
 	check:
 		({ checkout }) =>
-		(stuck) =>
+		({ stuck, next }) =>
 			Effect.gen(function* () {
 				const root = yield* checkout
-				const outcomes = yield* Effect.scoped(
+				const seen = yield* Effect.scoped(
 					Effect.gen(function* () {
 						const pool = yield* poolOf({
 							entry: WORKER_ENTRY,
@@ -1689,35 +1698,147 @@ export const aStoppedCaseIsDrainedWithinItsUnit = property.exhaust(finite(boolea
 							stall: 1000,
 							bounding: "summed"
 						})
-						const evaluated = yield* pool
-							.evaluatorOf("only")
-							.evaluate(
-								[
-									shortCase(stuck ? CLEANUP_NEVER_ENDS : PASSES, CLEANUP_NEVER_ENDS_DEADLINE),
-									shortCase(PASSES, runnerLimits.deadline)
-								],
-								() => false,
-								0
-							)
-						return Arr.flatten(evaluated)
+						const first = shortCase(
+							stuck ? CLEANUP_NEVER_ENDS : PASSES,
+							CLEANUP_NEVER_ENDS_DEADLINE
+						)
+						const second = shortCase(PASSES, runnerLimits.deadline)
+						const evaluated = yield* Effect.forEach(
+							next === "with it" ? [[first, second]] : [[first], [second]],
+							(batches) => pool.evaluatorOf("only").evaluate(batches, () => false, 0)
+						)
+						const usage = yield* pool.usage
+						return {
+							outcomes: Arr.map(
+								Arr.flatten(Arr.flatten(evaluated)),
+								(result) => result.outcome.kind
+							),
+							workers: usage.workers.length
+						}
 					})
 				)
-				assert.deepEqual(
-					Arr.map(outcomes, (result) => result.outcome.kind),
-					[stuck ? "lost" : "passed", "passed"]
-				)
+				assert.deepEqual(seen, {
+					outcomes: [stuck ? "hung" : "passed", "passed"],
+					workers: stuck ? 2 : 1
+				})
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a unit's stopped cases are drained within it, under its watch, so a cleanup that never ends loses that unit and the next runs on a fresh worker"
+		name: "a unit is answered before its stopped cases are drained, so a cleanup that never ends leaves its case hung and costs its worker alone, the next unit run on a fresh one"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/worker.ts",
-			original: "\t\t\tyield* stopped.drained\n\t\t\tconst first = noted(",
-			replacement: "\t\t\tconst first = noted(",
-			why: "A unit's stopped cases are not drained within it: its answer comes before its cleanup ends, as when the worker drained them only before its next unit, so the stuck unit is answered hung while its cleanup runs on; the stuck case fails."
+			original:
+				"\t\t\tconst first = noted(property, made, unit.work, done)\n\t\t\tconst draining = stopped.holding()\n",
+			replacement:
+				"\t\t\tyield* stopped.drained\n\t\t\tconst first = noted(property, made, unit.work, done)\n\t\t\tconst draining = stopped.holding()\n",
+			why: "A unit's stopped cases are drained before its answer, as they once were: a cleanup that never ends holds the answer until the pool's watch of the evaluation ends the worker, and the hung case is reported lost with it; both stuck cases fail."
+		},
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\t\t\tconst draining = stopped.holding()\n",
+			replacement: "\t\t\tconst draining = false\n",
+			why: "The worker's answer never says it drains: the pool takes a worker its cleanup holds for a free one, gives it the unit asked after, watches that unit's import over the drain and loses it with the worker it ends, and a unit asked with it waits unstarted on a worker under no watch; both stuck cases fail."
+		},
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\tOption.isNone(worker.rerunning) &&\n\t\t\tOption.isNone(worker.draining)\n",
+			replacement: "\t\t\tOption.isNone(worker.rerunning)\n",
+			why: "A draining worker counts as free: the unit asked after the stuck one is given to the worker its cleanup holds, and is lost with it as the drain's watch ends it, where it waits for the worker that replaces it; the stuck case asked after fails."
+		}
+	]
+})
+
+/**
+ * A stopped case's cleanup that ends is waited for, by its worker and its pool alike: the worker drains it after the
+ * unit's answer and tells the pool when it has ended (runner/protocol.ts `drained`), which frees the worker for its
+ * next unit, so a slow cleanup costs no worker; and a worker whose pool closes meanwhile drains it before its own
+ * scope closes, so no need is released under a cleanup that may still use it. The planted cleanup ends past the
+ * grace and journals that it did, and the need its property holds journals its release (pool.fixtures.ts
+ * cleanupEndsLate). Oracle: the specification, over the stopped unit's outcome, the next unit's where one is asked,
+ * the workers the pool forked and the journal's order.
+ */
+export const aStoppedCaseIsDrainedBeforeItsWorkerGoesOn = property.exhaust(finite(boolean), {
+	box: "a case stopped as hung whose cleanup ends past the grace, its pool then closed, or asked a next unit first",
+	needs: { checkout: Checkout.dir, directory: Scratch.dir },
+	situations: [],
+	check:
+		({ checkout, directory }) =>
+		(closed) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const scratch = yield* directory
+				const fs = yield* FileSystem.FileSystem
+				const journal = `${scratch}/journal`
+				const seen = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: { ...workerEnvironmentOf([], process.env), [CLEANUP_JOURNAL]: journal },
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
+							served: Option.none(),
+							runs: [],
+							stall: needStallMillis,
+							bounding: "summed"
+						})
+						const evaluated = yield* Effect.forEach(
+							closed
+								? [shortCase(CLEANUP_ENDS_LATE, CLEANUP_ENDS_LATE_DEADLINE)]
+								: [
+										shortCase(CLEANUP_ENDS_LATE, CLEANUP_ENDS_LATE_DEADLINE),
+										shortCase(PASSES, runnerLimits.deadline)
+									],
+							(batch) => pool.evaluatorOf("only").evaluate([batch], () => false, 0)
+						)
+						const usage = yield* pool.usage
+						return {
+							outcomes: Arr.map(
+								Arr.flatten(Arr.flatten(evaluated)),
+								(result) => result.outcome.kind
+							),
+							workers: usage.workers.length
+						}
+					})
+				)
+				const written = yield* fs.readFileString(journal)
+				assert.deepEqual(
+					{ ...seen, journal: Str.split(Str.trim(written), "\n") },
+					{
+						outcomes: closed ? ["hung"] : ["hung", "passed"],
+						workers: 1,
+						journal: [CLEANED, RELEASED_AFTER]
+					}
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a stopped case's cleanup that ends frees its worker for the next unit, and is drained before a closing worker releases its needs"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\tyield* Effect.raceFirst(receive, evaluating)\n\tyield* stopped.drained\n",
+			replacement: "\tyield* Effect.raceFirst(receive, evaluating)\n",
+			why: "A worker whose parent disconnects closes its scope under the stopped cases it still drains: the need is released before the cleanup ends, so the journal reads released first; the closed case fails."
+		},
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original: "\t\t\tif (draining) {\n",
+			replacement: "\t\t\tif (!draining) {\n",
+			why: "The worker never tells its parent the drain ended: the pool holds the drained worker for draining still until the drain's watch ends it as stalled, so the next unit runs on a second worker and the first one's need is never released; the asked case fails."
+		},
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original: "\t\t\t\t\t\t\t\tconst drained = yield* undrain(worker)\n",
+			replacement: "\t\t\t\t\t\t\t\tconst drained = worker.draining\n",
+			why: "The pool hears a drain ended and neither frees the worker nor ends the drain's watch: the watch ends the idle worker as stalled, so the next unit runs on a second worker and the first one's need is never released; the asked case fails."
 		}
 	]
 })

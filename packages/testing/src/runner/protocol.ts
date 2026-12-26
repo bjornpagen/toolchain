@@ -986,7 +986,10 @@ export type FirstNoted = typeof FirstNoted.Type
  * How a worker answered a unit: unsampled, a series of its run's sample come after the sample's cut, answered with no
  * case of it started, its property not readied for it and nothing measured (protocol.ts unsampled); or ran, with what
  * it gave back, whether it was its property's first evaluation there (FirstNoted), its children's CPU while it ran,
- * its session backends' since the worker's last count, and the reads it made (runner/observe.ts Drained).
+ * its session backends' since the worker's last count, the reads it made (runner/observe.ts Drained), and whether the
+ * worker still holds a case of it that it stopped as hung, whose cleanup has not ended (`draining`, runner/case.ts
+ * Stopped): the answer never waits for that cleanup, so a case's verdict reaches its search whatever its cleanup comes
+ * to, and the worker starts nothing until the cleanup has ended, which it then tells its parent (FromWorker `drained`).
  */
 const UnitAnswer = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("unsampled") }),
@@ -996,7 +999,8 @@ const UnitAnswer = Schema.Union([
 		first: FirstNoted,
 		children: ChildrenCpu,
 		backends: Schema.Finite,
-		drained: DrainedWire
+		drained: DrainedWire,
+		draining: Schema.Boolean
 	})
 ])
 
@@ -1018,8 +1022,9 @@ export type UnitAnswer = typeof UnitAnswer.Type
  * computes once for the whole pool; or it began waiting on work other processes do (`waiting`: its first declared
  * wait on work opened, runner/work.ts Waits) or stopped (`waited`: its last one closed), whose wall time the parent's
  * watch of it counts as no stall; an act past every key was made (`observed`: its owner's first, or the first made for
- * a property in a window of its own, `made`, runner/observe.ts guardInstalled); or it retired a property it ran a
- * case of (Rerun), once nothing of it runs there any more.
+ * a property in a window of its own, `made`, runner/observe.ts guardInstalled); it retired a property it ran a
+ * case of (Rerun), once nothing of it runs there any more; or the stopped cases it held as it answered a unit
+ * (UnitAnswer `draining`) have ended (`drained`), with the worker's CPU so far and the reads it made since that answer.
  */
 export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("ready"), cpu: Schema.Finite, millis: Schema.Finite }),
@@ -1065,7 +1070,8 @@ export const FromWorker = Schema.Union([
 		kind: Schema.Literal("observing"),
 		cpu: Schema.Struct({ work: Schema.Finite, ran: Schema.Finite })
 	}),
-	Schema.Struct({ kind: Schema.Literal("retired"), property: Schema.String, rerun: Rerun })
+	Schema.Struct({ kind: Schema.Literal("retired"), property: Schema.String, rerun: Rerun }),
+	Schema.Struct({ kind: Schema.Literal("drained"), cpu: Schema.Finite, drained: DrainedWire })
 ])
 
 export type FromWorker = typeof FromWorker.Type

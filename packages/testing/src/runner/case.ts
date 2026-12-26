@@ -710,9 +710,9 @@ const settledOf = <E>(exit: Exit.Exit<Exit.Exit<void, E>>): Settled => {
 
 /**
  * The cases a process stopped as hung whose cleanup outran HUNG_CLEANUP_GRACE (live.ts): `keep` holds such a case's
- * fiber, and `drained` waits until every fiber held has ended. A worker drains them before it starts its next unit,
- * and the inline evaluator after each batch, so no stopped case's cleanup runs beside a later case or outlives the
- * evaluation that stopped it.
+ * fiber, and `drained` waits until every fiber held has ended. A worker drains them once it has answered the unit that
+ * stopped them, before it starts its next (runner/worker.ts), and the inline evaluator after each batch, so no stopped
+ * case's cleanup runs beside a later case of its process.
  */
 export class Stopped extends Context.Service<
 	Stopped,
@@ -722,18 +722,39 @@ export class Stopped extends Context.Service<
 	}>
 >()("@bjornpagen/testing/runner/case/Stopped") {}
 
-/** A process's stopped cases, none held yet. */
-export const stoppedOf = (): Context.Service.Shape<typeof Stopped> => {
+/**
+ * A process's stopped cases, none held yet, and whether it holds one that has not ended (`holding`), which a worker
+ * tells its parent with the answer of the unit that stopped it. A fiber is held until it has ended, so a drain that
+ * was interrupted leaves it for the next.
+ */
+export const stoppedOf = (): Context.Service.Shape<typeof Stopped> &
+	Readonly<{ holding: () => boolean }> => {
 	const held = new Set<Fiber.Fiber<unknown, unknown>>()
 	return {
 		keep: (fiber) => {
 			held.add(fiber)
 		},
-		drained: Effect.suspend(() => {
-			const waiting = Arr.fromIterable(held)
-			held.clear()
-			return Effect.forEach(waiting, (fiber) => Fiber.await(fiber), { discard: true })
-		})
+		drained: Effect.suspend(() =>
+			Effect.forEach(
+				Arr.fromIterable(held),
+				(fiber) =>
+					Effect.andThen(
+						Fiber.await(fiber),
+						Effect.sync(() => {
+							held.delete(fiber)
+						})
+					),
+				{ discard: true }
+			)
+		),
+		holding: () => {
+			for (const fiber of held) {
+				if (fiber.pollUnsafe() !== undefined) {
+					held.delete(fiber)
+				}
+			}
+			return held.size > 0
+		}
 	}
 }
 

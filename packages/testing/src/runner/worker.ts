@@ -82,9 +82,13 @@ import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
  * until the parent disconnects), before any case of it starts and outside every case's deadline. Its needs read its
  * run's run need values from the parent's first message (runs), which the runner opened once before it forked any
  * worker. A property that could not be readied (its module did not load, a
- * need did not open) gives every case of it here that one outcome. A unit's evaluation ends with its stopped cases'
- * cleanups drained (case.ts Stopped), before its answer, so between units the worker holds nothing: every unit it has
- * not started is one it can give back. When the parent retires a property (its search ended), after the units of it
+ * need did not open) gives every case of it here that one outcome. A unit is answered as its last case ends, and the
+ * cleanups of the cases it stopped as hung (case.ts Stopped) are drained after its answer, before the worker's next
+ * unit: the answer says the worker drains them still, and the worker tells the parent once they have ended
+ * (protocol.ts `draining`, `drained`), so a cleanup that never ends costs the worker, which the parent ends, and never
+ * the verdict of the case it followed; and the worker drains them as its parent disconnects, before its needs close
+ * under them. Between a drain and the next unit the worker holds nothing: every unit it has not started is one it can
+ * give back. When the parent retires a property (its search ended), after the units of it
  * sent before, the worker runs the first evaluation of it here that ran a case again, warm, drains its stopped cases,
  * tells the parent what that first case spent cold beyond what it spends warm (protocol.ts Rerun), and then releases
  * the needs no other property readied here uses; a property whose cases run the repository's code in child processes
@@ -530,9 +534,11 @@ const main = Effect.gen(function* () {
 
 	/**
 	 * A unit evaluated, inside its property's window, its readying among it: whatever the property does past the
-	 * runner's own work, from its readying to its last case here and its stopped cases' cleanups, which end the
-	 * unit before its answer, is watched as the property's, but what its module's import does, the process's, and what
-	 * its needs' opens do, each need's (runner/observe.ts ActOwner); one cut while it runs stops before its next case.
+	 * runner's own work, from its readying to its last case here and its stopped cases' cleanups, is watched as the
+	 * property's, but what its module's import does, the process's, and what its needs' opens do, each need's
+	 * (runner/observe.ts ActOwner); one cut while it runs stops before its next case. The unit is answered before its
+	 * stopped cases' cleanups are drained, the answer saying whether one runs still, and the parent is told once they
+	 * have ended with what they read: a verdict waits on no cleanup, which may never end (pool.ts Draining).
 	 */
 	const evaluated = (unit: Unit) =>
 		Effect.gen(function* () {
@@ -546,8 +552,8 @@ const main = Effect.gen(function* () {
 				() => !cut,
 				(at, printed) => toParent({ kind: "misused", unit: unit.unit, at, printed })
 			)
-			yield* stopped.drained
 			const first = noted(property, made, unit.work, done)
+			const draining = stopped.holding()
 			yield* send({
 				kind: "done",
 				unit: unit.unit,
@@ -556,11 +562,20 @@ const main = Effect.gen(function* () {
 					kind: "ran",
 					done,
 					first,
+					draining,
 					children: childrenSince(children),
 					backends: sessionsSpent(),
 					drained: drainedFor(property)
 				}
 			})
+			yield* stopped.drained
+			if (draining) {
+				yield* send({
+					kind: "drained",
+					cpu: millisOf(process.cpuUsage()),
+					drained: drainedFor(property)
+				})
+			}
 		})
 
 	const evaluating = Effect.gen(function* () {
@@ -588,6 +603,7 @@ const main = Effect.gen(function* () {
 		millis: process.uptime() * millisPerSecond
 	})
 	yield* Effect.raceFirst(receive, evaluating)
+	yield* stopped.drained
 })
 
 /**

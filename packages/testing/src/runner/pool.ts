@@ -198,6 +198,13 @@ type Retiring = Readonly<{
 type Rerunning = Readonly<{ retiring: Retiring; silence: Fiber.Fiber<void> }>
 
 /**
+ * A worker that answered `unit` still holding a case of it that it stopped as hung, whose cleanup had not ended
+ * (protocol.ts UnitAnswer `draining`), under the watch of that cleanup: until the worker says its stopped cases have
+ * ended (FromWorker `drained`) it starts nothing, so the pool gives it nothing.
+ */
+type Draining = Readonly<{ unit: Unit; silence: Fiber.Fiber<void> }>
+
+/**
  * Where a worker stands at its place: forked and not yet ready (`starting`), ready (`live`), or ended by the placing for
  * another kind and not yet exited (`evicting`, runner/schedule.ts placingOf), its place still its own until it exits.
  */
@@ -239,6 +246,7 @@ type Worker = {
 	ran: Map<string, Work>
 	retiring: Array<Retiring>
 	rerunning: Option.Option<Rerunning>
+	draining: Option.Option<Draining>
 }
 
 /** How much of what a worker wrote the parent keeps, to report a lost case with: the end of it. */
@@ -419,7 +427,8 @@ const endGroup = (child: ChildProcess): Effect.Effect<void> =>
 
 /** What happens to a worker, as the pool's one fiber handles it, in order: it was forked, or is still not ready past
  * a load's bound and the grace; units sent to it, a message, its exit, its silence past a phase of a unit's bound and
- * grace, an error of its process or channel (its IPC channel failing as it reads, a message it could not be sent),
+ * grace (or past the bound of a drain it watched, Draining), an error of its process or channel (its IPC channel
+ * failing as it reads, a message it could not be sent),
  * which ends it, the error kept in what it last wrote, so its exit reports its unit lost with it; a retire waiting for
  * it; or its eviction for another kind (evict), whose close the pool then waits on. */
 type Event =
@@ -439,10 +448,14 @@ type Event =
 	| Readonly<{ kind: "retiring"; worker: Worker }>
 	| Readonly<{ kind: "evicting"; worker: Worker }>
 
-/** What a watch of a worker watches: a phase of one of its units, or its retire of a property (Rerunning). */
+/**
+ * What a watch of a worker watches: a phase of one of its units, its retire of a property (Rerunning), or the stopped
+ * cases it held as it answered a unit (Draining).
+ */
 type Watched =
 	| Readonly<{ kind: "unit"; unit: number; phase: Phase }>
 	| Readonly<{ kind: "rerun"; property: string }>
+	| Readonly<{ kind: "drain"; unit: number }>
 
 /**
  * How long past a phase's bound the parent waits before it kills a worker that has not answered: the watchdog's grace
@@ -839,7 +852,7 @@ export const poolOf = <K extends string>(
 			}
 		}
 
-		/** Whether a worker's watch that fired still watches what it was for: the unit's phase, or the retire. */
+		/** Whether a worker's watch that fired still watches what it was for: the unit's phase, the retire, or the drain. */
 		const watching = (worker: Worker, watched: Watched): boolean => {
 			switch (watched.kind) {
 				case "unit":
@@ -852,15 +865,21 @@ export const poolOf = <K extends string>(
 						worker.rerunning,
 						(rerunning) => rerunning.retiring.property === watched.property
 					)
+				case "drain":
+					return Option.exists(worker.draining, (draining) => draining.unit.id === watched.unit)
 			}
 		}
 
-		/** Whether a worker holds no unit and no retire: ready, sent none, waiting for no revocation, running no retire. */
+		/**
+		 * Whether a worker holds no unit and no retire: ready, sent none, waiting for no revocation, running no retire,
+		 * and draining no stopped case.
+		 */
 		const free = (worker: Worker) =>
 			worker.stage === "live" &&
 			worker.sent.length === 0 &&
 			Option.isNone(worker.awaiting) &&
-			Option.isNone(worker.rerunning)
+			Option.isNone(worker.rerunning) &&
+			Option.isNone(worker.draining)
 
 		/**
 		 * Whether a worker takes units now: free, with no retire waiting for it to be (its first evaluation of the property
@@ -1193,7 +1212,8 @@ export const poolOf = <K extends string>(
 				needs: new Map(),
 				ran: new Map(),
 				retiring: [],
-				rerunning: Option.none()
+				rerunning: Option.none(),
+				draining: Option.none()
 			}
 			processes.push(worker.usage)
 			const keep = (chunk: unknown) => {
@@ -1223,6 +1243,36 @@ export const poolOf = <K extends string>(
 					yield* Fiber.interrupt(running.value.silence)
 				}
 				return running
+			})
+
+		/**
+		 * Watches a worker drain the stopped cases it held as it answered `unit` (Draining): their cleanups are the
+		 * property's work past its answer, bounded as the unit's evaluation was, over the worker's work from now. A worker
+		 * silent past that bound is ended (Event "silent"), which costs no verdict: the unit is answered, and every unit
+		 * the worker has not started is given back as it exits. So a cleanup that never ends holds one worker for one
+		 * bound, where it once held its unit's answer until the pool ended the worker and reported the case lost with it,
+		 * a hung case read as an unchecked one (a kill's trial unjudged where its mutant hung, 2026-12-26).
+		 */
+		const drains = (worker: Worker, unit: Unit) =>
+			Effect.gen(function* () {
+				const work = yield* watchedWork(worker)
+				const watched: Watched = { kind: "drain", unit: unit.id }
+				const silence = yield* overrun(work, evaluationBound(unit.work, spec.bounding)).pipe(
+					Effect.flatMap(silentSince(worker, watched, spentByOf(worker))),
+					Effect.forkIn(scope)
+				)
+				worker.draining = Option.some({ unit, silence })
+			})
+
+		/** Ends the watch on a worker's drain, and gives the drain it watched. It reads the worker when it runs. */
+		const undrain = (worker: Worker): Effect.Effect<Option.Option<Draining>> =>
+			Effect.suspend(() => {
+				const draining = worker.draining
+				worker.draining = Option.none()
+				return Option.match(draining, {
+					onNone: () => Effect.succeed(draining),
+					onSome: (was) => was.silence.pipe(Fiber.interrupt, Effect.as(draining))
+				})
 			})
 
 		/**
@@ -1387,6 +1437,16 @@ export const poolOf = <K extends string>(
 								overrun: event.overrun,
 								spentBy: event.spentBy
 							})
+							yield* Option.match(
+								event.watched.kind === "drain" ? worker.draining : Option.none(),
+								{
+									onNone: () => Effect.void,
+									onSome: ({ unit }) =>
+										Console.error(
+											`toolchain-test: worker ${String(worker.index)} still ran the cleanup of a case of ${unit.property} that it had stopped as hung and answered, past that unit's bound, so it is ended and what it had not started is given to another: ${overrunText(event.overrun)}; ${event.spentBy}; what it last wrote:\n${worker.output}`
+										)
+								}
+							)
 							yield* endGroup(worker.child)
 						}
 						return
@@ -1404,6 +1464,7 @@ export const poolOf = <K extends string>(
 						yield* endGroup(worker.child)
 						const wasReady = worker.stage !== "starting"
 						const lost = yield* settle(worker)
+						yield* undrain(worker)
 						const requeued = Arr.filter(worker.sent, (unit) =>
 							Option.match(lost, {
 								onNone: () => true,
@@ -1525,7 +1586,11 @@ export const poolOf = <K extends string>(
 									scheduler.occupied(worker.index, unit.value.property, ranOf(done).cases, held)
 									spent(unit.value.property, { casesWall: held })
 									finish(worker, unit.value, done)
-									scheduler.ran(worker.index, unit.value, view)
+									if (received.answer.kind === "ran" && received.answer.draining) {
+										yield* drains(worker, unit.value)
+									} else {
+										scheduler.ran(worker.index, unit.value, view)
+									}
 									place(Option.some(worker.index))
 									afterFinished(scheduler, view, apply, worker.index, unit.value.module)
 									grow()
@@ -1588,6 +1653,16 @@ export const poolOf = <K extends string>(
 								) {
 									yield* unwatchRerun(worker, Option.none())
 								}
+								feedAll()
+								return
+							}
+							case "drained": {
+								worker.usage.reported = received.cpu
+								const drained = yield* undrain(worker)
+								Option.map(drained, ({ unit }) => {
+									spent(unit.property, { casesWall: heldBy(worker) })
+									answeredOn(worker, unit.property, received.drained)
+								})
 								feedAll()
 								return
 							}
