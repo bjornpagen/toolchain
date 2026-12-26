@@ -287,8 +287,8 @@ export const slowWorkerKept = property.exhaust(finite(boolean), {
 			original:
 				"overrun(\n\t\t\t\t\twork,\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
 			replacement:
-				"overrun(\n\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) },\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
-			why: "The parent's watch reads a worker's work as never moving, so a worker silent past its bound and grace is killed whatever it is doing, as the live clock's watch killed it: the slow worker's unit is lost; the slow-worker property fails."
+				"overrun(\n\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: { ...read.effort, cpu: work.began.cpu, moving: work.began.moving, written: work.began.written } })) },\n\t\t\t\t\tgraced(boundOf(unit.value, phase, spec.stall, spec.bounding))\n\t\t\t\t)",
+			why: "The parent's watch reads a worker's work as never moving, so a worker silent past its bound and grace is killed whatever it is doing, as the live clock's watch killed it: the slow worker's unit is lost; the slow-worker property fails. Only what each process ran, spent and wrote reads as its beginning's: a reading that is its beginning's whole, its threads' waits to run among it, shows every thread runnable then as held from running ever since, so its window never fills and the kill survived (17.0 s held of 17.0 s, 2026-12-26)."
 		}
 	]
 })
@@ -971,10 +971,10 @@ export const closedOnReturn = property.exhaust(finite(boolean), {
 	kills: [
 		{
 			file: "packages/testing/src/runner/run.ts",
-			original: "}).pipe(Effect.scoped, collectedAround(config, request.root, declares))",
+			original: "\t\t\t\t\tconst pool = yield* poolOf({ ...spec, places: placesOf(width) })\n",
 			replacement:
-				"}).pipe(Effect.provideServiceEffect(Scope.Scope, Scope.make()), collectedAround(config, request.root, declares))",
-			why: "A run's pool stays open past its properties, in a scope nothing closes, as it stayed open in its caller's scope before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails."
+				"\t\t\t\t\tconst pool = yield* Effect.provideServiceEffect(poolOf({ ...spec, places: placesOf(width) }), Scope.Scope, Scope.make())\n",
+			why: "A run's pool stays open past its properties, in a scope nothing closes, as it stayed open in its caller's scope before: its workers hold what their services drew (a lease's permit) while the caller goes on, as the kills' trials a run judged after its searches once waited for it (GZ-NETWORK: 32 network modules hung, 64 idle workers holding their leases and five trials waiting on the lease gate); this property fails. The pool is made in a scope of its own inside the run's, so the kill gives the pool its scope: one that left the run's own scope open closed the pool all the same, and survived."
 		}
 	]
 })
@@ -1327,8 +1327,8 @@ export const slowStartKept = property.exhaust(finite(int(0, 1)), {
 			file: "packages/testing/src/runner/pool.ts",
 			original: "overrun(work, graced(loadBoundOf(spec.stall)))",
 			replacement:
-				"overrun({ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) }, graced(loadBoundOf(spec.stall)))",
-			why: "The parent reads a starting worker's work as never moving, so its start is judged by the live clock, as the pool's sleep judged it: a worker past a load's bound and the grace in wall time is ended as one that cannot start whatever it is doing, and the slowly starting package's unit is lost; this property fails."
+				"overrun({ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: { ...read.effort, cpu: work.began.cpu, moving: work.began.moving, written: work.began.written } })) }, graced(loadBoundOf(spec.stall)))",
+			why: "The parent reads a starting worker's work as never moving, so its start is judged by the live clock, as the pool's sleep judged it: a worker past a load's bound and the grace in wall time is ended as one that cannot start whatever it is doing, and the slowly starting package's unit is lost; this property fails. Only what each process ran, spent and wrote reads as its beginning's (slowWorkerKept's kill says why)."
 		}
 	]
 })
