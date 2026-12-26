@@ -386,7 +386,9 @@ export const mutantIn = Effect.fn("testing.mutate.mutantIn")(function* (
 /**
  * A run's worker trees, made as they are first needed and each used by one lease at a time: `take` lends a tree for the
  * enclosing scope, a free one or a new one, so a run makes as many as it ever uses at once, all of one layout and base,
- * read and copied from the checkout when the first tree is made. They live in a directory of toolchain-test's cache
+ * read and copied from the checkout when the first tree is made. A take waits for that base where it can be interrupted,
+ * and only the lending of a tree is held against interruption: a read of the checkout that never ends is then ended by
+ * whoever bounds the take (a case's guard), not held until its process is killed. They live in a directory of toolchain-test's cache
  * (cache-home.ts), on a disk's filesystem, never a tmpfs whose inodes several runs' trees would spend, removed when the
  * run's scope closes or its process ends (processScratch).
  */
@@ -424,24 +426,28 @@ export const treesOf = Effect.fn("testing.mutate.treesOf")(function* (checkout: 
 		})
 	)
 	const free = yield* Ref.make<ReadonlyArray<Tree>>([])
-	const lent = free.pipe(
-		Ref.modify((trees): readonly [Option.Option<Tree>, ReadonlyArray<Tree>] => [
-			Arr.head(trees),
-			Arr.drop(trees, 1)
-		]),
-		Effect.flatMap(
-			Option.match({
-				onNone: () =>
-					Effect.flatMap(Effect.all([base, fresh]), ([of, root]) =>
-						treeOf(of, root, path.join(home, "compile"))
-					),
-				onSome: Effect.succeed
-			})
+	const lentOf = (of: Base) =>
+		free.pipe(
+			Ref.modify((trees): readonly [Option.Option<Tree>, ReadonlyArray<Tree>] => [
+				Arr.head(trees),
+				Arr.drop(trees, 1)
+			]),
+			Effect.flatMap(
+				Option.match({
+					onNone: () =>
+						Effect.flatMap(fresh, (root) => treeOf(of, root, path.join(home, "compile"))),
+					onSome: Effect.succeed
+				})
+			)
 		)
-	)
 	const trees: Trees = {
-		take: Effect.acquireRelease(Effect.provideContext(lent, services), (tree) =>
-			Ref.update(free, Arr.append(tree))
+		take: base.pipe(
+			Effect.provideContext(services),
+			Effect.flatMap((of) =>
+				Effect.acquireRelease(Effect.provideContext(lentOf(of), services), (tree) =>
+					Ref.update(free, Arr.append(tree))
+				)
+			)
 		)
 	}
 	return trees
