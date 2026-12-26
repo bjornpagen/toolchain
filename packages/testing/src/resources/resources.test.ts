@@ -1960,13 +1960,6 @@ export const lockedBehindAWorkingHolderIsWork = property.exhaust(finite(backendS
 			why: "The CPU carrying a backend's wait is no move, as a statement was its client's silence: a case whose statement waits behind a lock another session holds while it works is stalled, as RECORDS-ATTACH's live cases were judged hung behind SSI waits (2026-11-21: 25 ms of CPU over 60 s); the property fails, the locked read judged: a reading of the real work, its carriers named off its server, where work.test.ts othersMoveTheWork's synthetic readings never reach the line (GATE5's kill census at f1e6c800: survived)."
 		},
 		{
-			file: "packages/testing/src/runner/work.ts",
-			original:
-				"\t\t\t\t\t\tcounted: new Set([\n\t\t\t\t\t\t\t...backends(treeOf(descendants())).members,\n\t\t\t\t\t\t\t...helping(helpersLive()).members\n\t\t\t\t\t\t])\n",
-			replacement: "\t\t\t\t\t\tcounted: new Set<string>()\n",
-			why: "A carrier counts only from the first reading that sees it, so a carried wait shows no progress in the window its carrier is first named in, and a case whose statement waits behind a working holder just after a reading is judged stalled; the property fails."
-		},
-		{
 			file: "packages/testing/src/pg/session.ts",
 			original:
 				"\t\tWHERE blockers.waiter = asked.pid AND h.state = 'active' AND h.wait_event_type IS DISTINCT FROM 'Lock'\n",
@@ -2319,6 +2312,13 @@ export const aProcessLeavingOrFirstCountedMovesItsWindow = property.exhaust(
 				original: "\t\t\tmembers: new Set([...work.began.members, ...counted])\n",
 				replacement: "\t\t\tmembers: work.began.members\n",
 				why: "A guard's first window holds its beginning's members alone, so each backend that served the work from before it began, a session the case opened first, reads as first counted at the window's end, and an idle case with a session is judged a whole window late; the property fails, the idle window read as working."
+			},
+			{
+				file: "packages/testing/src/runner/work.ts",
+				original:
+					"\t\t\t\t\t\tcounted: new Set([\n\t\t\t\t\t\t\t...backends(treeOf(descendants())).members,\n\t\t\t\t\t\t\t...helping(helpersLive()).members\n\t\t\t\t\t\t])\n",
+				replacement: "\t\t\t\t\t\tcounted: new Set<string>()\n",
+				why: "A work's refresh says it counts no process beside its tree, so its guard's first window holds none of them and each reads as first counted at the window's end: an idle case with a session is judged a whole window late; the property fails, the idle window read as working. The kill stood with lockedBehindAWorkingHolderIsWork, written when a carrier first counted at a reading showed no progress in its window; since a process first counted moves its window (membersChanged, 2026-12-08) the mutant only lends a window there, and every census since read it as survived."
 			}
 		]
 	}
