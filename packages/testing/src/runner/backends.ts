@@ -71,8 +71,9 @@ const { Socket } = process.getBuiltinModule("node:net")
 /**
  * How many files, directories and links the guards' readings of their works have read in this process so far, this
  * module's and runner/work.ts's (guardReadCounted): what a case's guard costs the process it observes, which
- * runner/case.test.ts holds to none for a case that runs to its end synchronously and to the same number for every case
- * that yields, its first refresh's walk of the process's descriptors (heldBy) among them, a read each.
+ * runner/case.test.ts holds to none for a case that runs to its end synchronously, to none for one that yields in a
+ * quiet process and ends within its guard's turns (live.ts guardedSince), and to the same number for every case its
+ * guard reads, its first refresh's walk of the process's descriptors (heldBy) among them, a read each.
  */
 const readCount = (() => {
 	let reads = 0
@@ -840,6 +841,23 @@ export const backendsIn = (
 /** The backends `pids` are clients of (backendsIn), by the process's own ledger. */
 export const backendsOf = (pids: ReadonlyArray<string>): ReadonlyArray<Backend> =>
 	backendsIn(ledgerOf(), pids)
+
+/**
+ * Whether this process is a client of no backend by what its guard and its ledger hold already, no file read: the guard
+ * knows every socket the process connected (runner/observe.ts guardSockets, the sockets a reading of it reads,
+ * socketsOf), and a reading's scan has classified each one that has its descriptor foreign for its life (Client), so a
+ * reading made now would count no backend for it. False wherever a socket of it is not classified yet or is a
+ * backend's client, or the guard does not know them all: a reading tells then. What lets a guard clear a case that
+ * ends as soon as it has yielded without reading its work (runner/work.ts quietSince).
+ */
+export const clientOfNone = (): boolean => {
+	const own = guardSockets()
+	if (own.kind !== "registered") {
+		return false
+	}
+	const { clients } = ledgerOf()
+	return Arr.every(Arr.fromIterable(own.inodes), (inode) => clients.get(inode)?.kind === "foreign")
+}
 
 /** The pids whose CPU carries `backend`'s wait, as its server last said; none where it waits on nothing or was not asked. */
 export const carriersOf = (backend: Backend): ReadonlyArray<string> =>

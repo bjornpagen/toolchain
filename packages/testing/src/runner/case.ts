@@ -25,14 +25,13 @@ import type { Gen } from "#gen.ts"
 import {
 	abandon,
 	awaitWithinGrace,
-	guardedEnd,
+	guardedSince,
 	begunNow,
 	spansOpenOver,
 	type StoodIn,
 	stopwatch,
 	watchedCase,
-	withinText,
-	workSince
+	withinText
 } from "#live.ts"
 import type { CheckContext, Need, NeedContext, Needs, NeedValue, Resources } from "#property.ts"
 import { fnv1a32 } from "#random.ts"
@@ -734,11 +733,12 @@ export const stoppedOf = (): Context.Service.Shape<typeof Stopped> => {
 }
 
 /**
- * Runs `effect` in a fiber of its own, raced against `deadline` milliseconds of its work, its CPU leg read once more as
- * it ends (live.ts guardedEnd): an effect that runs
- * to its end synchronously arms no timer and reads no file, its work's beginning noted by two system calls (begunNow)
- * and its work made only once it has yielded (workSince), so a yielded effect is read at its end, an effect whose tree
- * spent its deadline in CPU hung however soon it ended. A hung effect is interrupted, and its cleanup awaited for
+ * Runs `effect` in a fiber of its own, guarded under `deadline` milliseconds of its work (live.ts guardedSince): an
+ * effect that runs to its end synchronously arms no timer and reads no file, its work's beginning noted by two system
+ * calls (begunNow); one that yields in a quiet process and ends within the turns of the scheduler its guard gives it
+ * reads none either, cleared on the process's own CPU; every other is raced against its deadline, its work made once
+ * its guard must read it and its CPU leg read once more as it ends (live.ts guardedEnd), so an effect whose tree spent
+ * its deadline in CPU is hung however soon it ended. A hung effect is interrupted, and its cleanup awaited for
  * HUNG_CLEANUP_GRACE (live.ts) before the case is reported; a cleanup that runs longer is held among the process's
  * stopped cases (Stopped), which the process drains before its next unit. From the fork until the race, the evaluation
  * is uninterruptible, so an interruption that arrives in between reaches the race and stops the fiber rather than
@@ -764,19 +764,14 @@ const guarded = <E, R>(
 			if (ranThrough !== undefined) {
 				return settledOf(ranThrough)
 			}
-			const work = yield* workSince(begun)
 			const ended = yield* Effect.onInterrupt(() =>
 				running.pipe(abandon, Effect.andThen(Effect.sync(() => stopped.keep(running))))
 			)(
 				restore(
-					guardedEnd(
-						running.pipe(Fiber.await, Effect.map(settledOf)),
-						work,
-						deadlineBound(deadline)
-					).pipe(
+					guardedSince(running, begun, deadlineBound(deadline)).pipe(
 						Effect.map((end): Settled =>
 							end.kind === "ended"
-								? end.value
+								? settledOf(end.value)
 								: {
 										kind: "hung",
 										overrun: end.overrun,

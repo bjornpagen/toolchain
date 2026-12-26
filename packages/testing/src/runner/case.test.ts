@@ -29,9 +29,11 @@
  *   and opens again when asked.
  * - A choice's member (resources/database.ts Database.oneOf) opens on a process only when a case there takes it, and
  *   once however often its cases take it: a member no case takes never opens.
- * - A case's guard reads no file for a case that runs to its end synchronously, as many for every case that yields,
- *   and none of its process's descriptors, however many the process holds, and as many beside a client of no backend
- *   it holds as beside nothing.
+ * - A case's guard reads no file for a case that runs to its end synchronously, nor for one that yields in a quiet
+ *   process and ends within the turns of the scheduler its guard gives it; it reads every other, as many files for
+ *   each: a case that outlives those turns, one that started a child, one that spent its deadline's CPU, one beside a
+ *   thread of an isolate's or a client no reading has told; and none of its process's descriptors, however many the
+ *   process holds, and as many beside a client of no backend it holds as beside nothing.
  *
  * Oracles are stated per property.
  */
@@ -43,7 +45,6 @@ import { Checkout } from "#mutate/checkout.ts"
 import { property, ReplayToken } from "#property.ts"
 import {
 	CASE_NEED_FAILURES,
-	caseEnds,
 	caseNeedFailures,
 	checkings,
 	CHECKINGS,
@@ -70,6 +71,7 @@ import {
 	openEndedEarly,
 	openEnds,
 	pastTheGrace,
+	quietEnds,
 	readsOver,
 	releasedAt,
 	scheduledBy,
@@ -83,6 +85,8 @@ import {
 	takingAs,
 	UNOPENED_ENDINGS,
 	unopenedEndings,
+	unquietMeasureOf,
+	unquiets,
 	usingLate
 } from "#runner/case.fixtures.ts"
 import { holdingsOf } from "#runner/case.ts"
@@ -232,8 +236,8 @@ export const synchronousCases = property.explore(
 					)
 					assert.deepEqual(
 						{
-							timersPerCase: Math.floor(Math.max(0, twice.timers - once.timers) / cases),
-							hopsPerCase: Math.floor(Math.max(0, twice.hops - once.hops) / cases)
+							timersPerCase: Math.round(Math.max(0, twice.timers - once.timers) / cases),
+							hopsPerCase: Math.round(Math.max(0, twice.hops - once.hops) / cases)
 						},
 						{ timersPerCase: 0, hopsPerCase: 0 }
 					)
@@ -248,7 +252,7 @@ export const synchronousCases = property.explore(
 				file: "packages/testing/src/runner/case.ts",
 				original: "\t\t\t\t{\n\t\t\t\t\tstartImmediately: true\n",
 				replacement: "\t\t\t\t{\n\t\t\t\t\tstartImmediately: false\n",
-				why: "Every case starts in a forked fiber on a later turn, arming its deadline's timer, never inline (sync-case-forked, re-anchored from explore.ts to case.ts guarded); the synchronous case property fails."
+				why: "Every case starts in a forked fiber on a later turn of the scheduler, a hop of the event loop a case, never inline (sync-case-forked, re-anchored from explore.ts to case.ts guarded); the synchronous case property fails."
 			}
 		]
 	}
@@ -819,21 +823,22 @@ export const choiceOpensWhenTaken = property.exhaust(finite(takenMembers), {
 })
 
 /**
- * A yielding case's guard reads none of its process's descriptors, however many the process holds: the process's own
- * sockets are those its guard saw connect and not close (runner/observe.ts guardSockets, runner/backends.ts socketsOf),
- * read in work bounded by its open connections, where each case's first refresh walked /proc/self/fd, a link read a
- * descriptor. Inline searches of 16 yielding cases read as many files with 16 or 48 descriptors more open as with none,
- * in a process of their own (case.fixtures.ts readsOver), which holds what it opened alone and where nothing else
- * guards. In the worker every guard's reads were counted, its own case's among them, over whatever the worker's earlier
- * properties left open: a client of a PostgreSQL server one left open made every yielding case's refresh read the
- * servers' children again, and the machine's processes where its peer was no backend's (runner/backends.ts scanned), so
- * the count followed the machine (lane N-TC-RUNNER's run of the package, 2026-12-09: 14935 files with no descriptor
- * more open, 11905 with 16). A count, never a clock.
+ * A case's guard reads none of its process's descriptors, however many the process holds: the process's own sockets
+ * are those its guard saw connect and not close (runner/observe.ts guardSockets, runner/backends.ts socketsOf), read in
+ * work bounded by its open connections, where each read case's first refresh walked /proc/self/fd, a link read a
+ * descriptor. Inline searches of 16 cases their guard reads, each yielding once more than its guard waits (live.ts
+ * guardedSince), read as many files with 16 or 48 descriptors more open as with none, in a process of their own
+ * (case.fixtures.ts readsOver), which holds what it opened alone and where nothing else guards. In the worker every
+ * guard's reads were counted, its own case's among them, over whatever the worker's earlier properties left open: a
+ * client of a PostgreSQL server one left open made every yielding case's refresh read the servers' children again, and
+ * the machine's processes where its peer was no backend's (runner/backends.ts scanned), so the count followed the
+ * machine (lane N-TC-RUNNER's run of the package, 2026-12-09: 14935 files with no descriptor more open, 11905 with 16).
+ * A count, never a clock.
  */
 export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 	finite((source) => source.draw(element([16, 48] as const))),
 	{
-		box: "searches of 16 planted cases that each yield once, in a process of their own, with no descriptor more open there and with 16 or 48 more, after two searches of 8 that name the runtime's threads and read what a process reads once",
+		box: "searches of 16 planted cases that each yield once more than their guard waits, in a process of their own, with no descriptor more open there and with 16 or 48 more, after two searches of 8 that name the runtime's threads and read what a process reads once",
 		needs: { checkout: Checkout.dir },
 		situations: [],
 		check:
@@ -843,14 +848,21 @@ export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 					const dir = yield* checkout
 					const [none, more] = yield* readsOver(
 						dir,
-						"after a yield",
-						{ cases: 16, holding: { kind: "nothing more" } },
-						{ cases: 16, holding: { kind: "descriptors", count: held } }
+						{
+							cases: 16,
+							end: "after one yield more than its guard waits",
+							holding: { kind: "nothing more" }
+						},
+						{
+							cases: 16,
+							end: "after one yield more than its guard waits",
+							holding: { kind: "descriptors", count: held }
+						}
 					)
-					assert.equal(
-						more,
-						none,
-						`16 yielding cases read ${String(none)} files with no descriptor more open, ${String(more)} with ${String(held)}`
+					assert.deepEqual(
+						{ read: none > 0, more },
+						{ read: true, more: none },
+						`16 cases their guard reads read ${String(none)} files with no descriptor more open, ${String(more)} with ${String(held)}`
 					)
 				}),
 		oracle: {
@@ -865,23 +877,28 @@ export const aCaseReadsNoneOfItsDescriptors = property.exhaust(
 					'\treturn own.kind === "registered" ? Arr.fromIterable(own.inodes) : socketsAt(ledger.root, pid)\n',
 				replacement:
 					'\treturn own.kind === "registered" && own.inodes.size < 0 ? Arr.fromIterable(own.inodes) : socketsAt(ledger.root, pid)\n',
-				why: "A guard reads this process's sockets off its descriptors, a link read a descriptor at each yielding case's first refresh, so a worker holding many descriptors pays each case a read of every one; the cases with more descriptors open read more files, and the property fails."
+				why: "A guard reads this process's sockets off its descriptors, a link read a descriptor at each read case's first refresh, so a worker holding many descriptors pays each such case a read of every one; the cases with more descriptors open read more files, and the property fails."
 			}
 		]
 	}
 )
 
 /**
- * A case's guard costs it no file unless it yields: the bound of a case of a few draws and a check is microseconds of
- * work, and a guard that read /proc as each case began cost an inline case of steer.test.ts#climbs's lock 4.1 ms of
- * its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU reading the runtime's threads at each work's
- * beginning, two works a case). A case that runs to its end synchronously reads none (runner/case.ts guarded makes its
- * work only once it has yielded, and its watchdog judges the main thread's own CPU, live.ts watchedCase); one that
- * yields reads as many as every other, so twice the cases read twice the files. Counted in a process of their own, as
- * aCaseReadsNoneOfItsDescriptors's are. A count, never a clock.
+ * A case's guard costs a quiet case no file within the turns it gives it: the bound of a case of a few draws and a
+ * check is microseconds of work, and a guard that read /proc as each case began cost an inline case of
+ * steer.test.ts#climbs's lock 4.1 ms of its 4.1 (lane TOOLCHAIN2's profile, 2026-11-30: 62.5% of the worker's CPU
+ * reading the runtime's threads at each work's beginning, two works a case), as one that read it as each case first
+ * yielded cost a case that awaits a settled promise 127 files (lane CANON-CLEAN's guard.out, 2026-12-26: 5,000 such
+ * cases 7.2 s of CPU where 5,000 that run through took 0.4 s). A case that runs to its end synchronously reads none
+ * (runner/case.ts guarded makes no work for it, and its watchdog judges the main thread's own CPU, live.ts
+ * watchedCase); one that yields in a process that stays quiet (runner/work.ts quietSince) and ends within the turns of
+ * the scheduler its guard gives it reads none either (live.ts guardedSince, runner/limits.ts yieldGraceTurns), at one
+ * yield and at as many as those turns; one that yields once more is read, as many files as every other read case, so
+ * twice the cases read twice the files. Counted in a process of their own, as aCaseReadsNoneOfItsDescriptors's are. A
+ * count, never a clock.
  */
-export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds), {
-	box: "searches of 16 and 24 planted cases, in a process of their own, each ending synchronously or after one yield, after two searches of 8 that name the runtime's threads and read what a process reads once",
+export const aQuietCaseReadsNoFileWithinItsGuardsTurns = property.exhaust(finite(quietEnds), {
+	box: "searches of 16 and 24 planted cases, in a process of their own that stays quiet, each ending synchronously, after one yield, after as many yields as its guard gives a quiet case turns, or after one yield more, after two searches of 8 that name the runtime's threads and read what a process reads once",
 	needs: { checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -891,30 +908,33 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 				const dir = yield* checkout
 				const [sixteen, twentyFour] = yield* readsOver(
 					dir,
-					end,
-					{ cases: 16, holding: { kind: "nothing more" } },
-					{ cases: 24, holding: { kind: "nothing more" } }
+					{ cases: 16, end, holding: { kind: "nothing more" } },
+					{ cases: 24, end, holding: { kind: "nothing more" } }
 				)
 				assert.deepEqual(
-					end === "synchronously"
-						? { sixteen, twentyFour }
-						: { perCase: sixteen * 3 === twentyFour * 2 },
-					end === "synchronously" ? { sixteen: 0, twentyFour: 0 } : { perCase: true },
-					end === "synchronously"
-						? "a case that runs to its end synchronously reads no file"
-						: `each case that yields reads as many files as every other: ${String(sixteen)} over 16 cases, ${String(twentyFour)} over 24`
+					end === "after one yield more than its guard waits"
+						? { read: sixteen > 0, perCase: sixteen * 3 === twentyFour * 2 }
+						: { sixteen, twentyFour },
+					end === "after one yield more than its guard waits"
+						? { read: true, perCase: true }
+						: { sixteen: 0, twentyFour: 0 },
+					end === "after one yield more than its guard waits"
+						? `each case that outlives its guard's turns is read, as many files as every other: ${String(sixteen)} over 16 cases, ${String(twentyFour)} over 24`
+						: `a quiet case that ends ${end} reads no file`
 				)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "the bound: a guard reads nothing for a case that never yields, and the same for every case that does"
+		name: "the bound: a guard reads nothing for a case that never yields, nor for one that yields in a quiet process and ends within its guard's turns, and the same for every case that outlives them"
 	},
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/runner/case.ts",
-			original: "\t\t\tconst begun = yield* begunNow\n",
-			replacement: "\t\t\tconst begun = yield* begunNow\n\t\t\tyield* workSince(begun)\n",
+			file: "packages/testing/src/live.ts",
+			original:
+				"export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => ({\n\twall,\n\tcpu: ownUsage(),\n\tmark: reapedMark()\n}))\n",
+			replacement:
+				"export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => {\n\townWork(wall, ownUsage(), wall, reapedMark())\n\treturn { wall, cpu: ownUsage(), mark: reapedMark() }\n})\n",
 			why: "The guard makes the case's work as the case begins, as it did, so every case reads /proc before it runs, a synchronous one among them; the property fails, the synchronous cases' reads more than none."
 		},
 		{
@@ -924,6 +944,120 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
 			replacement:
 				"\t\t\t\tconst judge = judgeOf(ownWork(now, ownUsage(), now, reapedMark()), deadlineBound(hangMillis))\n",
 			why: "The watchdog judges the process's whole work, made as each case begins, as it did: every case reads /proc twice over before it runs; the property fails, the synchronous cases' reads more than none."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original: "\t\treturn Option.match(quietSince(begun.mark), {\n",
+			replacement:
+				"\t\treturn Option.match(quietSince(begun.mark).pipe(Option.filter(() => false)), {\n",
+			why: "The guard reads every case's work as the case first yields, as it did, however quiet its process: a case that awaits a turn of the scheduler or a settled promise pays 127 files (lane CANON-CLEAN, 2026-12-26: 7.2 s of CPU over 5,000 such cases); the cases that end after a yield read files, and the property fails."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original: "\t\t\t\treturn turned(yieldGraceTurns)\n",
+			replacement: "\t\t\t\treturn turned(yieldGraceTurns - 1)\n",
+			why: "The guard gives a quiet case one turn fewer than its limit states, so a case that ends at its last turn is read; the cases that yield as many times as their guard waits read files, and the property fails."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original: "\t\t\t\treturn turned(yieldGraceTurns)\n",
+			replacement: "\t\t\t\treturn turned(yieldGraceTurns + 1)\n",
+			why: "The guard gives a quiet case one turn more than its limit states, spinning the scheduler past its bound for a case that only waits; the cases that yield once more than their guard waits read no file, and the property fails."
+		}
+	]
+})
+
+/**
+ * A case its guard cannot clear on its process's own counters is read, however soon it ends: a guard clears a case
+ * unread only where a reading would count nothing but the process's own CPU, all of it under the case's budget
+ * (live.ts guardedSince, runner/work.ts quietSince). So a case that yields once and ends is read where it started a
+ * child, before its yield or after it, whose CPU and whose waits a reading counts; where it spent its deadline's CPU,
+ * which a reading judges; where it held its thread past the moment its guard first reads on its timer, so no turn
+ * delays that reading; where a thread of a property's ran, or started and ended, beside it, whose children this
+ * thread's ledger never hears of; and where the process holds a client no reading has told, a backend's perhaps.
+ * Inline searches of 16 such cases read files, where 16 that yield once in a quiet process read none, in a process of
+ * their own (case.fixtures.ts readsOver). A count, never a clock.
+ */
+export const aCaseNotQuietIsRead = property.exhaust(finite(unquiets), {
+	box: "searches of 16 planted cases that each yield once or twice and end within their guard's turns, in a process of their own: quiet; and not quiet, by a child the case started before its yield or after it, its deadline's CPU spent, its thread held past its deadline, a thread of a property's started and ended, a client of no backend no reading has told, or an isolate's thread running; after two searches of 8 that name the runtime's threads and read what a process reads once",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(unquiet) =>
+			Effect.gen(function* () {
+				const dir = yield* checkout
+				const [quiet, read] = yield* readsOver(
+					dir,
+					{ cases: 16, end: "after a yield", holding: { kind: "nothing more" } },
+					unquietMeasureOf(unquiet)
+				)
+				assert.deepEqual(
+					{ quiet, read: read > 0 },
+					{ quiet: 0, read: true },
+					`16 cases that yield once read ${String(quiet)} files in a quiet process, ${String(read)} with ${unquiet}`
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the bound's other side: a guard reads the work of every case its process's own counters do not hold all of, or that spent its budget, however soon it ended"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original:
+				"const childlessSince = (mark: number): boolean => reapedLedgerOf().charged.length === mark\n",
+			replacement:
+				"const childlessSince = (mark: number): boolean => reapedLedgerOf().charged.length >= mark\n",
+			why: "A case that started a child is childless all the same, so one that yields and ends is cleared unread: its child's CPU is never counted against its deadline, and a case whose tree spent it passes; the cases that started a child read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original:
+				"\t\t\t\t\t\t\treturn quietStill(quiet) && ownUsage().work - begun.cpu.work < bound.cpu\n",
+			replacement:
+				"\t\t\t\t\t\t\treturn (quietStill(quiet) || true) && ownUsage().work - begun.cpu.work < bound.cpu\n",
+			why: "A case quiet as it first yielded is cleared as it ends whatever it did since, so a child it started after its yield, or a property's thread that ran in between, is never read; the cases that start a child after their yield read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original:
+				"\t\t\t\t\t\t\treturn quietStill(quiet) && ownUsage().work - begun.cpu.work < bound.cpu\n",
+			replacement: "\t\t\t\t\t\t\treturn quietStill(quiet)\n",
+			why: "A quiet case that ends within its guard's turns is cleared whatever CPU it spent, so one that spent its deadline before it yielded passes where its end's reading judged it hung (work.test.ts runawayIsHung's fault, 2026-12-14); the cases that spent their deadline's CPU read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/live.ts",
+			original: "\t\t\t\tconst readsAt = begun.wall + Math.min(bound.cpu, bound.stall)\n",
+			replacement: "\t\t\t\tconst readsAt = Number.POSITIVE_INFINITY\n",
+			why: "The guard's turns go on past the moment it first reads on its timer, so a case that holds its thread between its yields delays its own first reading by as many of its holds as the guard has turns; the cases that hold their thread past their deadline are cleared unread, and the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\tOption.exists(quietSince(quiet.mark), (now) => now.threads === quiet.threads)\n",
+			replacement: "\tOption.isSome(quietSince(quiet.mark))\n",
+			why: "A case is quiet still though a thread of a property's started and ended since it yielded, so what that thread's children spent, which this thread's ledger never hears of, is never read; the cases beside such a thread read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original:
+				'\treturn Arr.every(Arr.fromIterable(own.inodes), (inode) => clients.get(inode)?.kind === "foreign")\n',
+			replacement:
+				'\treturn Arr.every(Arr.fromIterable(own.inodes), (inode) => clients.get(inode)?.kind !== "served")\n',
+			why: "A socket no reading has told counts as no backend's client, so a case that waits on a backend through one is cleared unread, its backend's CPU and its waits never counted; the cases beside a client no reading has told read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\treturn childlessSince(mark) && threads.running === 0 && clientOfNone()\n",
+			replacement: "\treturn childlessSince(mark) && clientOfNone()\n",
+			why: "A case is quiet though a thread of a property's runs, so a case an isolate's thread runs, or one beside it, is cleared on the main thread's ledger alone, the children that thread started never read; the cases beside an isolate's thread read no file, and the property fails."
+		},
+		{
+			file: "packages/testing/src/resources/isolate.ts",
+			original: '\tworker.once("exit", threadStarted())\n',
+			replacement: '\tworker.once("exit", () => threadStarted()())\n',
+			why: "An isolate tells the guard of its thread only as the thread ends, so every case beside a running one is quiet by the process's counters and cleared unread; the cases beside an isolate's thread read no file, and the property fails."
 		}
 	]
 })
@@ -933,36 +1067,42 @@ export const aCaseReadsNoFileUnlessItYields = property.exhaust(finite(caseEnds),
  * socket's path while no postmaster's child holds it (a client of another user's server, of a listener of another kind
  * there, of a server stopped since) is foreign once a reading has told it, its backend looked for once
  * (runner/backends.ts clientOf), so no later case's refresh reads the servers' children or the machine's processes for
- * it. Inline searches of 16 or 24 yielding cases read as many files holding such a client as holding nothing more, in a
- * process of their own (case.fixtures.ts readsOver), the client told before them by a guard's reading awaited to its
- * end, as a guard makes one whose case outlives the socket table's reading. Such a client was told a server's, its
- * backend looked for at every reading after: each yielding case's refresh read the servers' children again for it
- * and, its peer no backend's, every process of the machine (at toolchain ae162102, 64,450 files over 16 cases beside
- * one, 432 beside nothing), so a worker one of whose earlier properties left such a client open read hundreds of
- * files at each yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16 cases in
+ * it, and a process that holds no other client is quiet beside it (runner/backends.ts clientOfNone). Inline searches
+ * of 16 or 24 cases, each yielding once, which its guard clears unread in a quiet process, or once more than its guard
+ * waits, which it reads, read as many files holding such a client as holding nothing more, in a process of their own
+ * (case.fixtures.ts readsOver), the client told before them by a guard's reading awaited to its end, as a guard makes
+ * one whose case outlives the socket table's reading. Such a client was told a server's, its backend looked for at
+ * every reading after: each yielding case's refresh read the servers' children again for it and, its peer no
+ * backend's, every process of the machine (at toolchain ae162102, 64,450 files over 16 cases beside one, 432 beside
+ * nothing), so a worker one of whose earlier properties left such a client open read hundreds of files at each
+ * yielding case (lane N-TC-RUNNER's run of the package, 2026-12-09: 14,935 over 16 cases in
  * aCaseReadsNoneOfItsDescriptors), the count following the machine. A count, never a clock.
  */
 export const aCaseReadsAlikeBesideAClientOfNoBackend = property.exhaust(
-	finite((source) => source.draw(element([16, 24] as const))),
+	finite((source) => ({
+		cases: source.draw(element([16, 24] as const)),
+		end: source.draw(
+			element(["after a yield", "after one yield more than its guard waits"] as const)
+		)
+	})),
 	{
-		box: "searches of 16 or 24 planted cases that each yield once, in a process of their own, holding nothing more and holding a client of no backend a guard's reading awaited to its end has told, after two searches of 8 that name the runtime's threads and read what a process reads once",
+		box: "searches of 16 or 24 planted cases that each yield once, or once more than their guard waits, in a process of their own, holding nothing more and holding a client of no backend a guard's reading awaited to its end has told, after two searches of 8 that name the runtime's threads and read what a process reads once",
 		needs: { checkout: Checkout.dir },
 		situations: [],
 		check:
 			({ checkout }) =>
-			(cases) =>
+			({ cases, end }) =>
 				Effect.gen(function* () {
 					const dir = yield* checkout
 					const [nothing, client] = yield* readsOver(
 						dir,
-						"after a yield",
-						{ cases, holding: { kind: "nothing more" } },
-						{ cases, holding: { kind: "a client of no backend" } }
+						{ cases, end, holding: { kind: "nothing more" } },
+						{ cases, end, holding: { kind: "a client of no backend" } }
 					)
 					assert.equal(
 						client,
 						nothing,
-						`${String(cases)} yielding cases read ${String(nothing)} files holding nothing more, ${String(client)} holding a client of no backend`
+						`${String(cases)} cases that end ${end} read ${String(nothing)} files holding nothing more, ${String(client)} holding a client of no backend`
 					)
 				}),
 		oracle: {
@@ -976,7 +1116,7 @@ export const aCaseReadsAlikeBesideAClientOfNoBackend = property.exhaust(
 				original:
 					'\treturn servers.holds(told.peer) ? Option.none() : Option.some({ kind: "foreign" })\n',
 				replacement: "\treturn Option.none()\n",
-				why: "A client whose peer no backend holds is told at no reading: every yielding case's refresh asks the socket table for it again and waits on it past its case's end, its tree's second walk unread; the cases holding it read fewer files, and the property fails."
+				why: "A client whose peer no backend holds is told at no reading: a case beside it is never quiet, so one that yields once is read where beside nothing it reads no file, and every read case's refresh asks the socket table for it again and waits on it past its case's end, its tree's second walk unread; the cases holding it read other than those holding nothing, and the property fails."
 			}
 		]
 	}

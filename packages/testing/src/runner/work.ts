@@ -22,13 +22,14 @@ import {
 import {
 	backendsOf,
 	carriersOf,
+	clientOfNone,
 	guardReadCounted,
 	observerPids,
 	refreshBackends
 } from "#runner/backends.ts"
 import { isCallable } from "#runner/intercept.ts"
 import { stalledShareOfCpu, waitedWindows } from "#runner/limits.ts"
-import { unwatched } from "#runner/observe.ts"
+import { guardThreads, unwatched } from "#runner/observe.ts"
 
 /**
  * What a case's deadline measures: the work the case does, not the time the machine takes to let it. A case is hung when
@@ -1065,7 +1066,7 @@ reapedLedgerOf()
 
 /**
  * The mark a work's reaped CPU is read from (reapedSince): every child started from now on is its, none before. Reads
- * no file, so a case that ends synchronously reads none (case.test.ts aCaseReadsNoFileUnlessItYields).
+ * no file, so a case that ends synchronously reads none (case.test.ts aQuietCaseReadsNoFileWithinItsGuardsTurns).
  */
 export const reapedMark = (): number => {
 	const ledger = reapedLedgerOf()
@@ -1086,6 +1087,39 @@ export const reapedNow = (): void => {
 	ledger.loose = Option.none()
 	chargedLoose(ledger)
 }
+
+/**
+ * Whether this thread has started no child since `mark` (reapedMark), off its ledger's slots, no file read: every start
+ * of a child opens one (ChildProcess's spawn, a synchronous start as it returns), and so does a reading that charged a
+ * child no start had opened one for (chargedLoose), so none opened since is no child started since and no reading made
+ * since of any work's reaped children.
+ */
+const childlessSince = (mark: number): boolean => reapedLedgerOf().charged.length === mark
+
+/**
+ * A work found quiet (quietSince): the mark its reaped children are read from, and how many threads running a
+ * property's code the process had ever started by then.
+ */
+type Quiet = Readonly<{ mark: number; threads: number }>
+
+/**
+ * Whether a work whose reaped children are read from `mark` (reapedMark, taken as it began) is quiet, by this process's
+ * own counters, no file read: nothing a reading of it would count beside the process's own CPU is there. No child
+ * started since the mark (childlessSince), so none of its tree's is live and none was waited for; no thread running a
+ * property's code runs (runner/observe.ts guardThreads), whose children's starts this thread's ledger never hears of;
+ * and the process is a client of no backend (runner/backends.ts clientOfNone). Gives the work as it was found (Quiet),
+ * by which a later reading tells whether it is quiet still (quietStill); none where a reading must tell.
+ */
+export const quietSince = (mark: number): Option.Option<Quiet> => {
+	const threads = guardThreads()
+	return childlessSince(mark) && threads.running === 0 && clientOfNone()
+		? Option.some({ mark, threads: threads.started })
+		: Option.none()
+}
+
+/** Whether a work found `quiet` is quiet still (quietSince), no thread of a property's having started and ended since. */
+export const quietStill = (quiet: Quiet): boolean =>
+	Option.exists(quietSince(quiet.mark), (now) => now.threads === quiet.threads)
 
 /**
  * The moment `millis` ago on the boot clock (BootMillis), off /proc/uptime: the clock a process's start is stated in
@@ -1378,7 +1412,18 @@ export const firstWindowOf = (work: TreeWork): Effect.Effect<StallWindow> =>
  * that thread's own CPU (mainThreadWork).
  */
 export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork =>
-	legWork(processLeg(ownThen), wall, now, mark)
+	legWork(processLeg(ownThen), wall, now, mark, reapedSince)
+
+/**
+ * This process's work as ownWork reads it, made at `now` for a work found quiet when it first yielded (quietSince): no
+ * child of it had started by then, so nothing it has waited for by `now` is taken as its beginning's, and every child
+ * it starts is its own however soon it is waited for, where a work made once its children may have been waited for
+ * (ownWork) counts those of them waited for by then as none of its CPU. What its guard makes when the work outlives the
+ * turns it was given to end in, or ends inside them uncleared (live.ts guardedSince): its runtime's threads' CPU and its
+ * waits to run are read at `now` as ownWork's are, so what its runtime's threads spent before then counts as the work's.
+ */
+export const quietWork = (wall: number, ownThen: Cpu, now: number, mark: number): TreeWork =>
+	legWork(processLeg(ownThen), wall, now, mark, () => noCpu)
 
 /**
  * The work of a group of opens charged to `ledger` (runner/opening.ts judgedGroup), begun now, at `wall` on the live
@@ -1387,7 +1432,7 @@ export const ownWork = (wall: number, ownThen: Cpu, now: number, mark: number): 
  * this process started since it began (chargedLeg), never the rest of the process's.
  */
 export const chargedWork = (ledger: Ledger, wall: number, mark: number): TreeWork =>
-	legWork(chargedLeg(ledger), wall, wall, mark)
+	legWork(chargedLeg(ledger), wall, wall, mark, reapedSince)
 
 /**
  * How a work reads its judged process's own leg, given where the work began on the boot clock: its CPU both ways as the
@@ -1484,13 +1529,23 @@ const threadsStartedSince =
 		return { work: ran, ran }
 	}
 
-/** A work (TreeWork) whose judged process's own leg `leg` reads, as ownWork states for this process's. */
-const legWork = (leg: OwnLeg, wall: number, now: number, mark: number): TreeWork => {
+/**
+ * A work (TreeWork) whose judged process's own leg `leg` reads, as ownWork states for this process's: `reapedThen` what
+ * its beginning takes of the children it started from `mark` on, those waited for as it is made (reapedSince) or none
+ * (quietWork).
+ */
+const legWork = (
+	leg: OwnLeg,
+	wall: number,
+	now: number,
+	mark: number,
+	reapedThen: (mark: number) => Cpu
+): TreeWork => {
 	const since = observedRead(() => bootMillisAgo(now - wall))
 	const own = leg(since)
 	const began = observedRead(() =>
 		effortOf(
-			{ cpu: cpuPlus(own.begun, reapedSince(mark)), held: ownHeld(), runtime: own.runtime() },
+			{ cpu: cpuPlus(own.begun, reapedThen(mark)), held: ownHeld(), runtime: own.runtime() },
 			[]
 		)
 	)

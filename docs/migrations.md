@@ -2,6 +2,24 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## A case that yields and ends at once costs its guard no file (2026-12-26)
+
+Nothing to change: repin. No verdict changes.
+
+A case's guard used to read its work's tree from /proc, 127 files in three readings, as soon as the case yielded,
+however soon it then ended. It now gives a case that yields in a quiet process 16 turns of Effect's scheduler
+(runner/limits.ts `yieldGraceTurns`, a count, not a span of time), and a case found ended at one of them is cleared
+on the process's own counters and reads no file. A process is quiet while no child of the case's work has started,
+no thread of a property's runs (an isolate's, a DOM's) and it holds no client of a database or of a socket the guard
+cannot name. A case awaiting a promise, a yield, an immediate, a fiber it forked or a TestClock it adjusts ends
+within the turns.
+
+On the machine that measured it, 5,000 cases awaiting a promise cost 3.8 to 4.0 s of CPU and now cost 0.2 s; with one
+yield, 3.0 to 3.1 s and now 0.1 to 0.2 s. What keeps its cost: a case that outlives the turns (a sleep on the live
+clock, a wait on input or output), which is read as before after about 0.1 ms more of its thread's CPU; a case of a
+property that holds a database client, starts a child or runs an isolate; and a search's own guard outside the
+runner's cases. A run budget measured before this may be measured again, lower.
+
 ## A DOM for an isolate, `@bjornpagen/testing/dom`, and a realm stated by `isolateOpened` (2026-12-26)
 
 Nothing changes for a repository that renders nothing in its tests: jsdom is an optional peer of the testing package,

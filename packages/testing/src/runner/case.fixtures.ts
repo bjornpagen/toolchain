@@ -27,15 +27,17 @@ import {
 	type Resources
 } from "#property.ts"
 import { Database } from "#resources/database.ts"
+import { probes } from "#resources/isolate-entries.fixtures.ts"
+import { isolateOpened } from "#resources/isolate.ts"
 import { type DatabaseTemplate, Template } from "#resources/template.ts"
 import { guardReads, refreshBackends } from "#runner/backends.ts"
 import { needCacheOf } from "#runner/case.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
-import { needStallMillis } from "#runner/limits.ts"
+import { needStallMillis, runnerLimits, yieldGraceTurns } from "#runner/limits.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
-import { guardInstalled, unwatched } from "#runner/observe.ts"
+import { guardInstalled, threadStarted, unwatched } from "#runner/observe.ts"
 import { runValuesOf } from "#runner/runs.ts"
-import { fullRun, searchedAt, widths } from "#runner/search.fixtures.ts"
+import { fullRun, type InnerRun, searchedAt, widths } from "#runner/search.fixtures.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
 import { ownCpu } from "#runner/work.ts"
 
@@ -43,8 +45,8 @@ import { ownCpu } from "#runner/work.ts"
  * What the meta-tests of a case's evaluation (runner/case.ts) share: inner properties that hang, that use their case
  * after it ended, that run synchronously, whose cases hold a resource with a cleanup of a drawn length, and whose needs
  * take a drawn time to open and end as drawn; and the reads of planted cases' guards, measured in a process of their
- * own, which this module is when run (readsOver), holding nothing more, descriptors more or a client of no backend
- * (Holding).
+ * own, which this module is when run (readsOver), its cases ending as drawn (CaseEnd) while it holds nothing more,
+ * descriptors more, a client of no backend or an isolate's thread (Holding).
  */
 
 /** The oracle of an inner search: a property planted to exercise a case's evaluation. */
@@ -1002,38 +1004,183 @@ export const choosing = (
 }
 
 /**
- * How a planted case's check ends (endingProperty): at once, its effect running to its end synchronously, or once it
- * has yielded to the scheduler, so its guard makes its work.
+ * How a planted case's check ends in a process that stays quiet (endingProperty; runner/work.ts quietSince): at once,
+ * its effect running to its end synchronously; once it has yielded to the scheduler; once it has yielded as many times
+ * as its guard gives a quiet case turns to end in (runner/limits.ts yieldGraceTurns); or once more than that, so its
+ * guard reads its work.
  */
-const CASE_ENDS = ["synchronously", "after a yield"] as const
+const QUIET_ENDS = [
+	"synchronously",
+	"after a yield",
+	"after as many yields as its guard waits",
+	"after one yield more than its guard waits"
+] as const
+
+/** A way a planted case ends in a process that stays quiet (QUIET_ENDS). */
+type QuietEnd = (typeof QUIET_ENDS)[number]
+
+/** Every way a planted case ends in a process that stays quiet (QuietEnd). */
+export const quietEnds: Gen<QuietEnd> = element(QUIET_ENDS)
+
+/**
+ * How a planted case's check ends having done what its process's own counters hold not all of, or more than its guard
+ * clears unread (endingProperty): a child started before its one yield, or after it; its deadline's CPU spent before
+ * it; its thread held, spending nothing, past the moment its guard first reads on its timer, between two yields; or a
+ * thread of a property's started and ended after its one yield.
+ */
+const UNQUIET_ENDS = [
+	"after starting a child and a yield",
+	"after a yield and starting a child",
+	"after spending its deadline's CPU and a yield",
+	"after a yield, its thread held past its deadline and a yield",
+	"after a yield and a thread of a property's started and ended"
+] as const
+
+/** Every way a planted case's check ends (endingProperty). */
+const CASE_ENDS = [...QUIET_ENDS, ...UNQUIET_ENDS] as const
 
 /** A way a planted case's check ends (CASE_ENDS). */
 type CaseEnd = (typeof CASE_ENDS)[number]
 
-/** Every way a planted case ends (CaseEnd). */
-export const caseEnds: Gen<CaseEnd> = element(CASE_ENDS)
+/**
+ * The deadline of the planted cases that spend it or hold their thread past it (CaseEnd), in milliseconds: a test's own
+ * planted work, short so the case costs little, and far under the watchdog's grace (live.ts watchdogGraceMillis), which
+ * a case holding the thread that long never reaches.
+ */
+const SPENT_DEADLINE = 20
 
-/** A planted property of `cases` cases, each one's check ending as `end` says (CaseEnd) and reading nothing. */
-const endingProperty = (end: CaseEnd, cases: number): Property =>
+/** `count` yields to the scheduler, one after another. */
+const yieldsOf = (count: number): Effect.Effect<void> =>
+	count <= 0
+		? Effect.void
+		: Effect.andThen(
+				Effect.yieldNow,
+				Effect.suspend(() => yieldsOf(count - 1))
+			)
+
+/** A child of this process's, as Node's spawn gives it. */
+type StartedChild = ReturnType<typeof unwatched.spawn>
+
+/**
+ * A child of this process's started and kept among `children`, one that holds nothing and runs until it is killed
+ * (childEnded): a `tail` following a file nothing writes, by Node's spawn as it was before the guard wrapped it
+ * (runner/observe.ts unwatched), so only the work's own ledger hears of it. It outlives its search, so none of the
+ * search's reads is its exit's: the ledger reads the process's stat once for each child it waits for (runner/work.ts
+ * ReapedLedger), whether or not any guard reads any work.
+ */
+const childStarted = (children: Array<StartedChild>) =>
+	Effect.sync(() => {
+		children.push(unwatched.spawn("tail", ["-f", "/dev/null"], { stdio: "ignore" }))
+	})
+
+/** `child` killed, its exit awaited: one that had ended already is waited for no longer. */
+const childEnded = (child: StartedChild): Effect.Effect<void> =>
+	Effect.callback<void>((resume) => {
+		if (child.exitCode !== null || child.signalCode !== null) {
+			resume(Effect.void)
+			return
+		}
+		child.once("exit", () => {
+			resume(Effect.void)
+		})
+		child.kill("SIGKILL")
+	})
+
+/** This process's CPU moved by SPENT_DEADLINE (runner/work.ts ownCpu, what a guard reads without a file), held to it. */
+const deadlineSpent = Effect.sync(() => {
+	const until = ownCpu() + SPENT_DEADLINE
+	let spins = 0
+	while (ownCpu() < until) {
+		spins += 1
+	}
+	return spins
+})
+
+/**
+ * This thread held for twice SPENT_DEADLINE of wall time, spending nothing: a wait on a cell no one wakes, which ends
+ * at its timeout and no sooner, so a guard whose turn comes after it is past the moment it first reads on its timer.
+ */
+const threadHeldPastDeadline = Effect.sync(() => {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2 * SPENT_DEADLINE)
+})
+
+/**
+ * A thread of a property's started and ended, as the guard hears of one (runner/observe.ts threadStarted, what an
+ * isolate tells it of its own thread): the two registrations alone, no thread made, since a thread's own start and end
+ * come at no turn a test can name.
+ */
+const threadStartedAndEnded = Effect.sync(() => {
+	const ended = threadStarted()
+	ended()
+})
+
+/** What a planted case's check does to end as `end` says (CaseEnd), the children it starts kept among `children`. */
+const endingBy = (end: CaseEnd, children: Array<StartedChild>): Effect.Effect<void> => {
+	switch (end) {
+		case "synchronously":
+			return Effect.void
+		case "after a yield":
+			return Effect.yieldNow
+		case "after as many yields as its guard waits":
+			return yieldsOf(yieldGraceTurns)
+		case "after one yield more than its guard waits":
+			return yieldsOf(yieldGraceTurns + 1)
+		case "after starting a child and a yield":
+			return Effect.andThen(childStarted(children), Effect.yieldNow)
+		case "after a yield and starting a child":
+			return Effect.andThen(Effect.yieldNow, childStarted(children))
+		case "after spending its deadline's CPU and a yield":
+			return Effect.andThen(deadlineSpent, Effect.yieldNow)
+		case "after a yield, its thread held past its deadline and a yield":
+			return Effect.yieldNow.pipe(
+				Effect.andThen(threadHeldPastDeadline),
+				Effect.andThen(Effect.yieldNow)
+			)
+		case "after a yield and a thread of a property's started and ended":
+			return Effect.andThen(Effect.yieldNow, threadStartedAndEnded)
+	}
+}
+
+/**
+ * A planted property of `cases` cases, each one's check ending as `end` says (CaseEnd) and reading nothing, the
+ * children its cases start kept among `children`.
+ */
+const endingProperty = (end: CaseEnd, cases: number, children: Array<StartedChild>): Property =>
 	property.exhaust(finite(int(1, cases)), {
 		box: `${String(cases)} cases that end ${end}`,
 		needs: {},
 		situations: [],
-		check: () => () => (end === "synchronously" ? Effect.void : Effect.yieldNow),
+		check: () => () => endingBy(end, children),
 		oracle: planted,
 		kept: [],
 		kills: []
 	})
 
 /**
+ * The run of an inline search of planted cases that end as `end` says: a full run at the runner's own limits, the
+ * cases that spend their deadline's CPU or hold their thread past it under a deadline of SPENT_DEADLINE.
+ */
+const endingRun = (end: CaseEnd): InnerRun => {
+	const run = fullRun(`work-reads/${end}`, 0)
+	return end === "after spending its deadline's CPU and a yield" ||
+		end === "after a yield, its thread held past its deadline and a yield"
+		? { ...run, limits: { ...runnerLimits, deadline: SPENT_DEADLINE } }
+		: run
+}
+
+/**
  * The files, directories and links the guards' readings of works read (runner/backends.ts guardReads) over an inline
- * search of `cases` planted cases that end as `end` says.
+ * search of `cases` planted cases that end as `end` says, counted before the children its cases started are ended
+ * (childEnded), each one's exit awaited so no later search counts it.
  */
 const workReadsOver = (end: CaseEnd, cases: number) =>
 	Effect.gen(function* () {
+		const children: Array<StartedChild> = []
 		const before = guardReads()
-		yield* searchedAt(endingProperty(end, cases), fullRun(`work-reads/${end}`, 0))
-		return guardReads() - before
+		yield* searchedAt(endingProperty(end, cases, children), endingRun(end))
+		const reads = guardReads() - before
+		yield* Effect.forEach(children, childEnded, { discard: true })
+		return reads
 	})
 
 /** A count of the program's (readsOver): a whole number. */
@@ -1042,9 +1189,10 @@ const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 /**
  * What the program holds open while it measures (heldWhile): nothing more; `count` descriptors more, this module's own
  * file opened `count` times, so a guard that walked the process's descriptors for its sockets would read `count` links
- * more at each yielding case's first refresh; or a client of no backend, a socket connected to a listener of the
- * program's own at a PostgreSQL socket's path, whose peer no postmaster's child holds, as a client of another user's
- * server's, or of a server stopped since, is, told before the search by a guard's reading awaited to its end.
+ * more at each read case's first refresh; a client of no backend, a socket connected to a listener of the program's own
+ * at a PostgreSQL socket's path, whose peer no postmaster's child holds, as a client of another user's server's, or of
+ * a server stopped since, is, told before the search by a guard's reading awaited to its end; such a client no reading
+ * has told; or an isolate's thread, running (resources/isolate.ts isolateOpened), which runs none of the cases.
  */
 const Holding = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("nothing more") }),
@@ -1052,7 +1200,9 @@ const Holding = Schema.Union([
 		kind: Schema.Literal("descriptors"),
 		count: Schema.Int.check(Schema.isGreaterThan(0))
 	}),
-	Schema.Struct({ kind: Schema.Literal("a client of no backend") })
+	Schema.Struct({ kind: Schema.Literal("a client of no backend") }),
+	Schema.Struct({ kind: Schema.Literal("a client of no backend no reading has told") }),
+	Schema.Struct({ kind: Schema.Literal("an isolate's thread") })
 ])
 
 /** What the program holds open while it measures (Holding). */
@@ -1086,8 +1236,8 @@ const net = process.getBuiltinModule("node:net")
 type NetSocket = InstanceType<typeof net.Socket>
 
 /**
- * A client of no backend as the program holds it (clientOfNoBackendHeld): the directory it made, the listener at its
- * PostgreSQL socket's path (`socket`), the client connected to it and the listener's end of that connection.
+ * A client of no backend as the program holds it (clientOfNoBackendConnected): the directory it made, the listener at
+ * its PostgreSQL socket's path (`socket`), the client connected to it and the listener's end of that connection.
  */
 type NoBackendClient = Readonly<{
 	directory: string
@@ -1098,15 +1248,14 @@ type NoBackendClient = Readonly<{
 }>
 
 /**
- * A client of no backend held open in this process (Holding `a client of no backend`), closed with the scope: a
- * listener of its own at `.s.PGSQL.5432` in a directory it made, and a socket connected to it, held once the listener
- * has accepted it, so the kernel's table states its peer, bound to a PostgreSQL socket's path and held by this process
- * alone; then told by a guard's reading awaited to its end (runner/backends.ts refreshBackends), as a guard makes one
- * whose case outlives the socket table's reading, where a yielding case's refresh is cut short at its case's end.
+ * A client of no backend connected in this process and told by no reading yet (Holding `a client of no backend no
+ * reading has told`), closed with the scope: a listener of its own at `.s.PGSQL.5432` in a directory it made, and a
+ * socket connected to it, held once the listener has accepted it, so the kernel's table states its peer, bound to a
+ * PostgreSQL socket's path and held by this process alone.
  *
  * @formatConstant PostgreSQL's Unix socket `<dir>/.s.PGSQL.<port>`, here at its default port, 5432
  */
-const clientOfNoBackendHeld: Effect.Effect<void, never, Scope.Scope> = Effect.andThen(
+const clientOfNoBackendConnected: Effect.Effect<void, never, Scope.Scope> = Effect.asVoid(
 	Effect.acquireRelease(
 		Effect.callback<NoBackendClient>((resume) => {
 			const directory = process
@@ -1141,9 +1290,28 @@ const clientOfNoBackendHeld: Effect.Effect<void, never, Scope.Scope> = Effect.an
 				process.getBuiltinModule("node:fs").rmSync(held.socket, { force: true })
 				process.getBuiltinModule("node:fs").rmdirSync(held.directory)
 			})
-	),
+	)
+)
+
+/**
+ * A client of no backend held open in this process (Holding `a client of no backend`), closed with the scope: one
+ * connected (clientOfNoBackendConnected), then told by a guard's reading awaited to its end (runner/backends.ts
+ * refreshBackends), as a guard makes one whose case outlives the socket table's reading, where the refresh of a case
+ * that ends first is cut short at its end.
+ */
+const clientOfNoBackendHeld: Effect.Effect<void, never, Scope.Scope> = Effect.andThen(
+	clientOfNoBackendConnected,
 	refreshBackends("self", () => ["self"])
 )
+
+/**
+ * An isolate's thread running in this process (Holding `an isolate's thread`), ended with the scope: the probes'
+ * isolate opened (resources/isolate-entries.fixtures.ts), none of its entries run.
+ */
+const isolatesThreadHeld: Effect.Effect<void, never, Scope.Scope> = isolateOpened(
+	probes.module,
+	"node"
+).pipe(Effect.asVoid, Effect.orDie)
 
 /** What the program holds open while it measures (Holding), held with the scope. */
 const heldWhile = (holding: Holding): Effect.Effect<void, never, Scope.Scope> => {
@@ -1154,44 +1322,107 @@ const heldWhile = (holding: Holding): Effect.Effect<void, never, Scope.Scope> =>
 			return descriptorsHeld(holding.count)
 		case "a client of no backend":
 			return clientOfNoBackendHeld
+		case "a client of no backend no reading has told":
+			return clientOfNoBackendConnected
+		case "an isolate's thread":
+			return isolatesThreadHeld
 	}
 }
 
 /**
- * A measure of the guards' reads (readsOver): an inline search of `cases` planted cases, with what `holding` names held
- * open in the process while it runs (heldWhile).
+ * A measure of the guards' reads (readsOver): an inline search of `cases` planted cases that end as `end` says
+ * (CaseEnd), with what `holding` names held open in the process while it runs (heldWhile).
  */
-const Measure = Schema.Struct({ cases: Whole, holding: Holding })
+const Measure = Schema.Struct({ cases: Whole, end: Schema.Literals(CASE_ENDS), holding: Holding })
 
 /** A measure of the guards' reads (Measure). */
 type Measure = typeof Measure.Type
 
-/** The program's one argument: how its planted cases end and its two measures, in order. */
-const Measures = Schema.fromJsonString(
-	Schema.Struct({ end: Schema.Literals(CASE_ENDS), first: Measure, second: Measure })
-)
+/** The program's one argument: its two measures, in order. */
+const Measures = Schema.fromJsonString(Schema.Struct({ first: Measure, second: Measure }))
 
 /** What the program prints: the reads of its two measures, in order. */
 const Reads = Schema.fromJsonString(Schema.Tuple([Whole, Whole]))
 
 /**
- * The reads of `first` and `second` (Measure), in order, over inline searches of planted cases that end as `end` says,
- * in a process of their own: this module run from the checkout at `checkout` (Checkout.dir, so a kill's mutant is what
- * it loads), its guard installed as a worker's is (runner/worker-entry.ts), after two searches of 8 that name the
- * runtime's threads and read what a process reads once. That process holds what it opened alone and nothing else guards
- * there, where a worker's reads are every guard's of it over whatever its earlier properties left open
- * (case.test.ts aCaseReadsNoneOfItsDescriptors). It is started by Node's spawn as it was before the worker's guard
- * wrapped it (runner/observe.ts unwatched), as blocking.fixtures.ts programRun's is, and killed when its case is
- * interrupted.
+ * How a planted case's process is not quiet as the case yields or as it ends, or the case not one its guard clears
+ * unread (unquietMeasureOf).
+ */
+const UNQUIETS = [
+	"a child the case started before its yield",
+	"a child the case started after its yield",
+	"its deadline's CPU spent before its yield",
+	"its thread held past its deadline between two yields",
+	"a thread of a property's started and ended after its yield",
+	"a client of no backend no reading has told",
+	"an isolate's thread running"
+] as const
+
+/** A way a planted case's process is not quiet (UNQUIETS). */
+type Unquiet = (typeof UNQUIETS)[number]
+
+/** Every way a planted case's process is not quiet (Unquiet). */
+export const unquiets: Gen<Unquiet> = element(UNQUIETS)
+
+/**
+ * A measure of 16 planted cases that each yield and end within the turns their guard gives a quiet case, their process
+ * not quiet, or the case not one to clear, as `unquiet` says.
+ */
+export const unquietMeasureOf = (unquiet: Unquiet): Measure => {
+	switch (unquiet) {
+		case "a child the case started before its yield":
+			return {
+				cases: 16,
+				end: "after starting a child and a yield",
+				holding: { kind: "nothing more" }
+			}
+		case "a child the case started after its yield":
+			return {
+				cases: 16,
+				end: "after a yield and starting a child",
+				holding: { kind: "nothing more" }
+			}
+		case "its deadline's CPU spent before its yield":
+			return {
+				cases: 16,
+				end: "after spending its deadline's CPU and a yield",
+				holding: { kind: "nothing more" }
+			}
+		case "its thread held past its deadline between two yields":
+			return {
+				cases: 16,
+				end: "after a yield, its thread held past its deadline and a yield",
+				holding: { kind: "nothing more" }
+			}
+		case "a thread of a property's started and ended after its yield":
+			return {
+				cases: 16,
+				end: "after a yield and a thread of a property's started and ended",
+				holding: { kind: "nothing more" }
+			}
+		case "a client of no backend no reading has told":
+			return { cases: 16, end: "after a yield", holding: { kind: unquiet } }
+		case "an isolate's thread running":
+			return { cases: 16, end: "after a yield", holding: { kind: "an isolate's thread" } }
+	}
+}
+
+/**
+ * The reads of `first` and `second` (Measure), in order, in a process of their own: this module run from the checkout
+ * at `checkout` (Checkout.dir, so a kill's mutant is what it loads), its guard installed as a worker's is
+ * (runner/worker-entry.ts), after two searches of 8 cases its guard reads, which name the runtime's threads and read
+ * what a process reads once. That process holds what it opened alone and nothing else guards there, where a worker's
+ * reads are every guard's of it over whatever its earlier properties left open (case.test.ts
+ * aCaseReadsNoneOfItsDescriptors). It is started by Node's spawn as it was before the worker's guard wrapped it
+ * (runner/observe.ts unwatched), as blocking.fixtures.ts programRun's is, and killed when its case is interrupted.
  */
 export const readsOver = (
 	checkout: CheckoutDir,
-	end: CaseEnd,
 	first: Measure,
 	second: Measure
 ): Effect.Effect<readonly [number, number]> =>
 	Effect.gen(function* () {
-		const given = yield* Schema.encodeEffect(Measures)({ end, first, second })
+		const given = yield* Schema.encodeEffect(Measures)({ first, second })
 		const run = yield* Effect.callback<Readonly<{ stdout: string; stderr: string }>>((resume) => {
 			const child = unwatched.spawn(
 				process.execPath,
@@ -1224,21 +1455,25 @@ export const readsOver = (
 		)
 	}).pipe(Effect.orDie)
 
-/** The reads of `measure`'s search over planted cases that end as `end` says (Measure), what it holds held through it. */
-const measured = (end: CaseEnd, measure: Measure) =>
-	heldWhile(measure.holding).pipe(Effect.andThen(workReadsOver(end, measure.cases)), Effect.scoped)
+/** The reads of `measure`'s search (Measure), what it holds held through it. */
+const measured = (measure: Measure) =>
+	heldWhile(measure.holding).pipe(
+		Effect.andThen(workReadsOver(measure.end, measure.cases)),
+		Effect.scoped
+	)
 
 /**
- * The program (readsOver): its argument decoded (Measures), two searches of 8 planted cases that end as it says, then
- * its two measures, one after the other (measured), their reads printed (Reads).
+ * The program (readsOver): its argument decoded (Measures), two searches of 8 planted cases that each yield once more
+ * than their guard waits, so it reads them, then its two measures, one after the other (measured), their reads printed
+ * (Reads).
  */
 const measuredAsProgram = (given: unknown) =>
 	Effect.gen(function* () {
-		const { end, first, second } = yield* Schema.decodeUnknownEffect(Measures)(given)
-		yield* workReadsOver(end, 8)
-		yield* workReadsOver(end, 8)
-		const firstReads = yield* measured(end, first)
-		const secondReads = yield* measured(end, second)
+		const { first, second } = yield* Schema.decodeUnknownEffect(Measures)(given)
+		yield* workReadsOver("after one yield more than its guard waits", 8)
+		yield* workReadsOver("after one yield more than its guard waits", 8)
+		const firstReads = yield* measured(first)
+		const secondReads = yield* measured(second)
 		const printed = yield* Schema.encodeEffect(Reads)([firstReads, secondReads])
 		yield* Console.log(printed)
 	})

@@ -235,8 +235,9 @@ type Connected = { inode: string | undefined }
  * The process's guard: its window; whether the window has observed past every key; the observation made outside any
  * window, which the next window is told; how deep in Node's module loader it is; the keyable reads the process made,
  * each once, those not yet drained apart, and who made the windows' keyable reads since the last drain; the watched
- * children that have not ended, by their pid, each by the reading of its record directory so far; and the reader of their records, none until a
- * worker gives it.
+ * children that have not ended, by their pid, each by the reading of its record directory so far; the reader of their records, none until a
+ * worker gives it; and the threads that run a property's code beside the main thread (threadStarted), how many run now
+ * and how many ever started.
  */
 const guard: {
 	window: Window
@@ -261,6 +262,7 @@ const guard: {
 		by: string
 	) => void
 	sockets: Map<object, Connected> | undefined
+	threads: { running: number; started: number }
 } = {
 	window: { kind: "closed" },
 	seen: false,
@@ -279,7 +281,8 @@ const guard: {
 	runnersOwn: () => false,
 	collecting: () => undefined,
 	recorded: () => undefined,
-	sockets: undefined
+	sockets: undefined,
+	threads: { running: 0, started: 0 }
 }
 
 /**
@@ -310,6 +313,24 @@ export const guardSockets = (): OwnSockets => {
 	}
 	return { kind: "registered", inodes }
 }
+
+/**
+ * A thread of this process's that runs a property's code beside its main thread, started now (an isolate's,
+ * resources/isolate.ts, which starts it by `unwatched`'s Worker, so the guard sees none of it): what it gives is called
+ * once the thread has ended. While one runs, what the process's own counters hold is not all its work: a child such a
+ * thread starts opens no slot of the main thread's ledger (runner/work.ts ReapedLedger, each thread's its own), so a
+ * guard that would clear a case on those counters alone reads its work instead (runner/work.ts quietSince).
+ */
+export const threadStarted = (): (() => void) => {
+	guard.threads.running += 1
+	guard.threads.started += 1
+	return () => {
+		guard.threads.running -= 1
+	}
+}
+
+/** The threads that run a property's code beside the main thread (threadStarted): how many run now, how many ever started. */
+export const guardThreads = (): Readonly<{ running: number; started: number }> => guard.threads
 
 /**
  * Opens a property's window (its identity) or closes the window (none): each window's first observation is told, an observation

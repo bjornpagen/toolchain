@@ -4,6 +4,7 @@ import {
 	Clock,
 	Duration,
 	Effect,
+	type Exit,
 	Fiber,
 	Option,
 	Record as Rec,
@@ -12,7 +13,7 @@ import {
 } from "effect"
 import { type Cpu, type Ledger, microsPerMilli, noCpu } from "#cpu.ts"
 import { wrapped } from "#runner/intercept.ts"
-import { stalledShareOfCpu } from "#runner/limits.ts"
+import { stalledShareOfCpu, yieldGraceTurns } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
 import {
 	type Bound,
@@ -30,6 +31,9 @@ import {
 	mainThreadWork,
 	ownWork,
 	processWork,
+	quietSince,
+	quietStill,
+	quietWork,
 	readingOf,
 	reapedMark,
 	reapedNow,
@@ -764,7 +768,8 @@ export const begunNow: Effect.Effect<Begun> = Effect.map(liveMillis, (wall) => (
 
 /**
  * The work that began at `begun`, made now (runner/work.ts ownWork read at the live clock's now): what a case's guard
- * reads once the case has yielded, so a case that runs to its end synchronously reads no file (runner/case.ts guarded).
+ * reads once it must read the case (guardedSince), so a case that runs to its end synchronously reads no file
+ * (runner/case.ts guarded).
  */
 export const workSince = (begun: Begun): Effect.Effect<TreeWork> =>
 	Effect.map(liveMillis, (now) => ownWork(begun.wall, begun.cpu, now, begun.mark))
@@ -938,6 +943,69 @@ export const guardedEnd = <A>(
 			Effect.map(overrun(work, bound), (ran): GuardedEnd<A> => ({ kind: "overran", overrun: ran }))
 		)
 	)
+
+/**
+ * The work that began at `begun`, made now for a work found quiet when it first yielded (runner/work.ts quietWork read
+ * at the live clock's now): what a guard that gave its work turns of the scheduler to end in reads once it stops
+ * waiting (guardedSince).
+ */
+const quietWorkSince = (begun: Begun): Effect.Effect<TreeWork> =>
+	Effect.map(liveMillis, (now) => quietWork(begun.wall, begun.cpu, now, begun.mark))
+
+/**
+ * The end of `running`, the fiber of the work that began at `begun` and has just yielded for the first time, guarded
+ * under `bound` (guardedEnd), its work read no sooner than it must be. A work quiet as it yields (runner/work.ts
+ * quietSince: no child started since it began, no thread of a property's running, the process a client of no backend)
+ * is given turns of the scheduler to end in, each a yield of the guard's own behind the work's (runner/limits.ts
+ * yieldGraceTurns), a count and no clock. Where a turn finds it ended, quiet still, with all the process's CPU since it
+ * began (runner/work.ts ownUsage, a system call and no file) under its budget, it ended as it did and no file is read:
+ * that CPU is no less than what a reading would count of the process, its runtime's threads' not taken out, and with no
+ * child, no backend and no such thread a reading counts nothing else, so the verdict is the one its end's reading
+ * gives. Every other work is read, and judged by its readings as every yielding work was (guardedEnd): one not quiet as
+ * it yields, at once (workSince); one a turn finds ended but not to be cleared, or still running at the last turn or at
+ * the moment a guard first reads on its timer (its beginning plus the least of its budget and its stall window, so the
+ * turns delay no reading of a work that holds the thread between its yields), from that turn (quietWorkSince). Such a
+ * work's beginning is read that many turns later, so what its runtime's threads spent over those turns counts as its
+ * own, as what they spent before its first yield does; a backend older than the work that it first connects to in them
+ * is counted from then; and the processes beside its tree its first window holds are those there then. The turns judge
+ * nothing: they decide only when a work is first read.
+ *
+ * A case's guard (runner/case.ts guarded). A case that yields and ends at once, awaiting a turn of the scheduler or a
+ * promise already settled, cost its guard a reading of its work as it yielded, a refresh for its first window and one
+ * more as it ended, each a walk of the process's threads, its children and the socket table, 127 files a case
+ * (case.fixtures.ts readsOver at toolchain 499da97): 5,000 cases that yield once took 4.9 s of CPU and 5,000 that await
+ * a promise 7.2 s, where 5,000 that run through took 0.4 s (lane CANON-CLEAN's guard.out and its profile, 37 s of 43 in
+ * reading /proc, 2026-12-26).
+ */
+export const guardedSince = <A, E>(
+	running: Fiber.Fiber<A, E>,
+	begun: Begun,
+	bound: Bound
+): Effect.Effect<GuardedEnd<Exit.Exit<A, E>>> =>
+	Effect.suspend(() => {
+		const ended = Fiber.await(running)
+		return Option.match(quietSince(begun.mark), {
+			onNone: () => Effect.flatMap(workSince(begun), (work) => guardedEnd(ended, work, bound)),
+			onSome: (quiet) => {
+				const read = Effect.flatMap(quietWorkSince(begun), (work) => guardedEnd(ended, work, bound))
+				const readsAt = begun.wall + Math.min(bound.cpu, bound.stall)
+				const turned = (left: number): Effect.Effect<GuardedEnd<Exit.Exit<A, E>>> =>
+					Effect.yieldNow.pipe(
+						Effect.andThen(liveMillis),
+						Effect.flatMap((now) => {
+							const exit = running.pollUnsafe()
+							if (exit === undefined) {
+								return left > 1 && now < readsAt ? turned(left - 1) : read
+							}
+							return quietStill(quiet) && ownUsage().work - begun.cpu.work < bound.cpu
+								? Effect.succeed<GuardedEnd<Exit.Exit<A, E>>>({ kind: "ended", value: exit })
+								: read
+						})
+					)
+				return turned(yieldGraceTurns)
+			}
+		})
+	})
 
 /**
  * `effect`'s outcome with the CPU this process's work spent from now to its end, in milliseconds: runner/work.ts

@@ -168,6 +168,48 @@ export const needStallMillis = 300_000
 export const stalledShareOfCpu = 0.001
 
 /**
+ * How many turns of Effect's scheduler a case's guard gives a case that yielded in a quiet process (runner/work.ts
+ * quietSince: no child of the work's started, no thread of a property's running, no client of a backend) before it
+ * reads the case's work: a case found ended at one of them, the process still quiet and its own CPU within the
+ * deadline, is cleared on the process's own counters and costs its guard no file (live.ts guardedSince). A count,
+ * never a span of time: a turn is one hop of the event loop, a busy one, so the turns are also what a case that
+ * outlives them spends before its guard's first reading. The turns judge nothing; a case is first judged when its work
+ * is first read, and no later than the reading the guard made before there were turns (guardedSince `readsAt`).
+ *
+ * @limitKind measured
+ * @owner the testing library's runner (live.ts guardedSince, runner/case.ts guarded)
+ * @unit turns of Effect's scheduler (Effect.yieldNow), each one hop of the event loop
+ * @scope every case of the runner that yields in a quiet process, on every worker and inline
+ * @evidence ~/.cache/starter/yield-grace-evidence/ on metis-box: zz-turns.test.ts and zz-guard.test.ts (the planted
+ *   cases), instrument-turns.patch (a guard that writes the turn each quiet yielding case ended at or was read at,
+ *   its turns set to 256), turns.mjs (their histogram), turns-scratch-1.out and turns-turns-scratch-1/ (the planted
+ *   cases, turns unbounded), turns-suite-clean/, turns-suite-clean.out and turns-suite-clean.log (this package's
+ *   whole suite under the instrumented guard), before-{1,2,3}.out and bef-out-{1,2}.out (toolchain 499da97),
+ *   final-{1,2,3}.out and fin-out-{1,2}.out (this change, final-5.patch over 499da97)
+ * @observed 2026-12-26 02:0x to 02:5x UTC
+ * @environment metis-box, Ubuntu 26.04.1 (Linux 7.0.0-1021-aws) on an AWS Graviton (arm64) instance with 64 logical
+ *   CPUs, Node 26.15.1; load average 27 to 60 from the machine's other lanes; each run a systemd unit of 16 CPUs, 8
+ *   workers
+ * @workload planted: 5,000 cases of each shape, the turn each ended at. The suite: its 430 properties, 930 s, 37,849
+ *   cases that yielded in a quiet process. Cost: 5,000 cases of each shape before and after
+ * @result planted: a case awaiting a promise, eight promises in a chain, one yield, one setImmediate, or a fiber it
+ *   forked ends at turn 1; one of n yields at turn n; one adjusting a TestClock at turn 3; one sleeping 1 ms on the
+ *   live clock at turn 98 to 680. The suite: 24,401 of the 37,849 ended at turn 1 (64.5 %), 25,729 by turn 2,
+ *   26,348 by 8, 27,426 by 16 (72.5 %), 28,299 by 32, 29,285 by 64, 29,926 by 128, 30,331 by 256 (80.1 %); past turn
+ *   2 no turn holds more than 0.7 %. Cost, CPU of 5,000 cases, before then after: awaiting a promise 3.8 to 4.0 s then
+ *   0.2 s; awaiting an immediate 3.6 to 3.8 s then 0.2 s; one yield 3.0 to 3.1 s then 0.1 to 0.2 s; 16 yields 3.7 to
+ *   3.8 s then 0.7 s; 32 yields, which outlive the turns, 3.4 s then 3.6 to 3.9 s; a 1 ms sleep 4.5 to 4.6 s then 4.4
+ *   to 4.6 s. A reading is 127 files and about 0.7 ms of CPU; a turn about 2 to 6 microseconds
+ * @decision 16: every idiomatic short wait (a promise, a yield, an immediate, a fork joined, a clock adjusted) ends
+ *   well inside it, and it holds 72.5 % of this suite's quiet yielding cases. Each doubling past it clears 1 to 3 %
+ *   more of them and doubles what every case that outlives the turns spins before its reading: at 16 that spin is
+ *   about a tenth of the reading it precedes, at 256 it would cost about as much as the reading
+ * @revalidate a suite whose yielding cases mostly end between turn 17 and turn 64; an Effect whose scheduler takes
+ *   more than one hop for a yield, or whose turn costs more; a guard whose reading costs much less than 127 files
+ */
+export const yieldGraceTurns = 16
+
+/**
  * How many stall windows of wall time a piece of work may spend in declared waits on work, in all (runner/work.ts
  * boundOver): past it, it is over its bound however its waits are answered. A declared wait's wall time counts none of
  * the stall window, so a loop of waits one after another, each answered (a poll of a statement with nothing between,

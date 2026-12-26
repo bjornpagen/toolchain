@@ -8,7 +8,7 @@ import type {
 	Realm,
 	Step
 } from "#resources/isolate-protocol.ts"
-import { guardRecorded, unwatched } from "#runner/observe.ts"
+import { guardRecorded, threadStarted, unwatched } from "#runner/observe.ts"
 import { NeedFailed } from "#runner/services.ts"
 
 /**
@@ -129,11 +129,13 @@ type Thread = {
 
 /**
  * A thread of `module`'s in `realm`, started, its module not yet imported: it answers `ready` once it is. Its coverage
- * counts calls where this worker's does (resources/isolate-coverage.ts).
+ * counts calls where this worker's does (resources/isolate-coverage.ts). The guard is told it runs until it has exited
+ * (runner/observe.ts threadStarted), so no case beside it is cleared on the main thread's counters alone.
  */
 const started = (module: string, realm: Realm): Thread => {
 	const coverage = countingOf()?.mode === "calls" ? "calls" : "none"
 	const worker = new unwatched.Worker(THREAD, { workerData: { module, coverage, realm } })
+	worker.once("exit", threadStarted())
 	const thread: Thread = { worker, waiting: undefined, ended: undefined }
 	const end = (message: string): void => {
 		if (thread.ended !== undefined) {
