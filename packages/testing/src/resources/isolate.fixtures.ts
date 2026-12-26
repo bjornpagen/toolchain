@@ -90,7 +90,7 @@ const runOf = <A, B>(isolate: Isolate, entry: Isolated<A, B>, value: A) =>
  */
 export const driven = (act: Act, here: string): Promise<ReadonlyArray<string>> =>
 	Effect.gen(function* () {
-		const isolate = yield* isolateOpened(probes.module)
+		const isolate = yield* isolateOpened(probes.module, "node")
 		switch (act) {
 			case "an entry reads a file's bytes":
 				return [yield* runOf(isolate, readsAFile, `${here}/data.txt`)]

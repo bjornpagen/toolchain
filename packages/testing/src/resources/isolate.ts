@@ -5,6 +5,7 @@ import type {
 	IsolateActs,
 	IsolateAnswer,
 	IsolateRequest,
+	Realm,
 	Step
 } from "#resources/isolate-protocol.ts"
 import { guardRecorded, unwatched } from "#runner/observe.ts"
@@ -93,8 +94,18 @@ const THREAD = new URL("./isolate-thread.ts", import.meta.url)
 /** What every isolate need's key begins with: by it the mutator knows a property whose code an isolate loads. */
 const ISOLATE_KEY = "@bjornpagen/testing/resources isolate "
 
-/** The key of `module`'s isolate need. */
-export const isolateKeyOf = (module: string): string => `${ISOLATE_KEY}${module}`
+/**
+ * The key of `module`'s isolate need in `realm`: a module's thread with a DOM is another thread than its thread
+ * without, so a need of each never shares one.
+ */
+const isolateKeyOf = (module: string, realm: Realm): string => {
+	switch (realm) {
+		case "node":
+			return `${ISOLATE_KEY}${module}`
+		case "dom":
+			return `${ISOLATE_KEY}with a DOM ${module}`
+	}
+}
 
 /**
  * Whether a need is an isolate's (isolateKeyOf): its thread imports the property's code afresh, out of reach of its
@@ -117,12 +128,12 @@ type Thread = {
 }
 
 /**
- * A thread of `module`'s, started, its module not yet imported: it answers `ready` once it is. Its coverage counts calls
- * where this worker's does (resources/isolate-coverage.ts).
+ * A thread of `module`'s in `realm`, started, its module not yet imported: it answers `ready` once it is. Its coverage
+ * counts calls where this worker's does (resources/isolate-coverage.ts).
  */
-const started = (module: string): Thread => {
+const started = (module: string, realm: Realm): Thread => {
 	const coverage = countingOf()?.mode === "calls" ? "calls" : "none"
-	const worker = new unwatched.Worker(THREAD, { workerData: { module, coverage } })
+	const worker = new unwatched.Worker(THREAD, { workerData: { module, coverage, realm } })
 	const thread: Thread = { worker, waiting: undefined, ended: undefined }
 	const end = (message: string): void => {
 		if (thread.ended !== undefined) {
@@ -163,10 +174,13 @@ const answerOf = (
 		})
 	})
 
-/** A thread of `module`'s with its module imported, its import's acts the opening property's; or why it is not. */
-const readied = (module: string, key: string): Effect.Effect<Thread, NeedFailed> =>
+/**
+ * A thread of `module`'s in `realm` with its module imported, its import's acts the opening property's; or why it is
+ * not.
+ */
+const readied = (module: string, realm: Realm, key: string): Effect.Effect<Thread, NeedFailed> =>
 	Effect.gen(function* () {
-		const thread = started(module)
+		const thread = started(module, realm)
 		const answer = yield* answerOf(thread)
 		switch (answer.kind) {
 			case "ready":
@@ -189,13 +203,16 @@ const readied = (module: string, key: string): Effect.Effect<Thread, NeedFailed>
 	})
 
 /**
- * `module`'s isolate opened (IsolateModule need): its thread started and the module imported, ended when the scope
- * closes; a run ending its thread starts the next run's afresh.
+ * `module`'s isolate in `realm` opened (IsolateModule need, or resources/dom.ts's): its thread started and the module
+ * imported, ended when the scope closes; a run ending its thread starts the next run's afresh.
  */
-export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed, Scope.Scope> =>
+export const isolateOpened = (
+	module: string,
+	realm: Realm
+): Effect.Effect<Isolate, NeedFailed, Scope.Scope> =>
 	Effect.gen(function* () {
-		const key = isolateKeyOf(module)
-		let current = yield* readied(module, key)
+		const key = isolateKeyOf(module, realm)
+		let current = yield* readied(module, realm, key)
 		yield* Effect.addFinalizer(() =>
 			Effect.promise(() => current.worker.terminate()).pipe(Effect.asVoid)
 		)
@@ -208,7 +225,7 @@ export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed
 					return yield* failed("threw", `the entry is ${at.module}'s, not the isolate's module's`)
 				}
 				if (current.ended !== undefined) {
-					current = yield* Effect.mapError(readied(module, key), (error) =>
+					current = yield* Effect.mapError(readied(module, realm, key), (error) =>
 						failed("ended", error.message)
 					)
 				}
@@ -243,25 +260,39 @@ export const isolateOpened = (module: string): Effect.Effect<Isolate, NeedFailed
 	})
 
 /**
- * `module`'s isolate (the module's doc): `budget` is the CPU, in milliseconds, its open may spend, its thread started
- * and the module imported in it (property.ts Need budget), the module's owner's measured choice.
+ * The maker of `module`'s entries, each placed after the last made: an entry of `crossing` whose thread runs `step`
+ * (Isolated).
  */
-export const isolate = (module: string, budget: number): IsolateModule => {
+export const placing = (module: string) => {
 	let made = 0
-	const entry = <A, B>(
-		crossing: Crossing<A, B>,
-		run: (value: A) => B | Promise<B>
-	): Isolated<A, B> => {
-		const step: Step = (value) => Promise.resolve(value).then(crossing.value).then(run)
+	return <A, B>(crossing: Crossing<A, B>, step: Step): Isolated<A, B> => {
 		const one: Isolated<A, B> = { module, index: made, crossing, step }
 		made += 1
 		return one
 	}
-	const need: Need<Isolate> = {
-		key: isolateKeyOf(module),
-		budget,
-		runNeeds: [],
-		open: Effect.map(isolateOpened(module), Effect.succeed)
+}
+
+/**
+ * `module`'s need in `realm`: its isolate opened there (isolateOpened), `budget` the CPU, in milliseconds, its open
+ * may spend, its thread started and the module imported in it (property.ts Need budget).
+ */
+export const isolateNeed = (module: string, realm: Realm, budget: number): Need<Isolate> => ({
+	key: isolateKeyOf(module, realm),
+	budget,
+	runNeeds: [],
+	open: Effect.map(isolateOpened(module, realm), Effect.succeed)
+})
+
+/**
+ * `module`'s isolate (the module's doc): `budget` is the CPU, in milliseconds, its open may spend, its thread started
+ * and the module imported in it (property.ts Need budget), the module's owner's measured choice.
+ */
+export const isolate = (module: string, budget: number): IsolateModule => {
+	const placed = placing(module)
+	return {
+		module,
+		need: isolateNeed(module, "node", budget),
+		entry: (crossing, run) =>
+			placed(crossing, (value) => Promise.resolve(value).then(crossing.value).then(run))
 	}
-	return { module, need, entry }
 }

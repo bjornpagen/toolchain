@@ -2,6 +2,42 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## A DOM for an isolate, `@bjornpagen/testing/dom`, and a realm stated by `isolateOpened` (2026-12-26)
+
+Nothing changes for a repository that renders nothing in its tests: jsdom is an optional peer of the testing package,
+so such a repository installs none and states no catalog line for it.
+
+A package whose tests render states jsdom itself. Add the catalog line as this repository's pnpm-workspace.yaml
+states it, `jsdom: ">=31.3.0"`, add `"jsdom": "catalog:"` to that package's devDependencies, name the DOM's types
+among that package's compiler libraries (`"lib": ["ESNext", "DOM", "DOM.Iterable"]`), and update the lockfile. The
+thread loads jsdom from where the package's own module resolves it, never from this library.
+
+A DOM module is a plain module beside the tests, as an isolate's module is: it states its DOM once,
+`export const pages = dom(import.meta.url, budgetMillis)`, and exports each function its thread runs,
+`export const pressed = pages.entry(crossing, async (value, page) => { … })`. A property names the need,
+`needs: { isolate: pages.need }`, and its check runs an entry as an isolate's: `const page = yield* isolate`, then
+`yield* page.run(pressed, value)`.
+The module and everything it imports load with `document` and `window` in reach by their bare names; each run gets a
+fresh page at http://localhost/. What an entry schedules (a timeout, an interval, an immediate, an animation frame)
+runs only when the entry asks, `await page.settled()`, in the page's time and no wall time.
+
+Two rules are strict. An entry that returns with anything still scheduled on its page fails its run, naming each
+timer's kind and where it was set, an interval among them: clear it, or settle the page. An entry in whose page jsdom
+reported anything fails its run too, naming it: an error no listener caught, and what jsdom does not do (a
+navigation, a stylesheet it cannot parse).
+
+Its limits, stated in resources/dom-realm.ts: the pump is explicit, so an entry that awaits what only a timer answers
+without `page.settled()` waits to its case's deadline, Effect's own yields to its scheduler among them, as does a
+chain of timeouts that never ends; `Date` and `performance` read the machine's clock; what a `MessageChannel` or real
+input and output schedule is outside the clock; timer ids are numbers; the thread's global object is Node's with a
+window's names on it, so `window !== globalThis`; jsdom lays nothing out; and the thread stays warm, so a library's
+module state lasts from step to step. Test code that calls `setTimeout` by its bare name is still refused by
+`testing/no-sleep-wait` and the compiler's `globalTimers`; a component's own timers are untouched. A DOM property's
+verdict is kept with a read of the nearest pnpm-lock.yaml above its module, since no import names jsdom.
+
+`isolateOpened(module)` of `@bjornpagen/testing/isolate`, which a harness outside the runner uses to open an
+isolate's thread, takes the realm as its second argument: `isolateOpened(module, "node")` is what it was.
+
 ## fallow 4.0.1, and no second run for a property whose cases run in child processes (2026-12-26)
 
 State the catalog's fallow line as this repository's pnpm-workspace.yaml states it, `">=4.0.1"`, and update the

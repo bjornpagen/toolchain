@@ -276,6 +276,18 @@ export default defineConfig(
 				})
 			},
 			{
+				files: ["packages/testing/src/resources/dom-realm.ts"],
+				rules: active({
+					/** A DOM's realm on an isolate's thread: it loads jsdom from where the module that states the DOM resolves
+					 * it, a package of that module's own and never this library's, which it learns only at run time; and it
+					 * makes a window's names and the page's clock the thread's, on the thread's global object and in the one
+					 * page open on it, the thread's own by Node's design, as its global object is, and installed before the
+					 * module's import, when no runtime exists to hold a Ref (lane STARTER, 2026-12-26). */
+					"devtools/no-dynamic-imports": "off",
+					"devtools/no-module-state": "off"
+				})
+			},
+			{
 				files: ["packages/testing/src/runner/load.ts"],
 				rules: active({
 					/** The runner's one load of a package's test.config.ts and test modules, whose paths it learns only at run

@@ -95,6 +95,7 @@ export default defineRunner({
 		"src/resources/scratch.test.ts",
 		"src/resources/kept.test.ts",
 		"src/resources/isolate.test.ts",
+		"src/resources/dom.test.ts",
 		"src/resources/resources.test.ts",
 		"src/pg/settle.test.ts",
 		"src/pg/throwaway.test.ts",

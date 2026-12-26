@@ -41,6 +41,7 @@
 		"@types/react": "catalog:",
 		"drizzle-orm": "catalog:",
 		"fallow": "catalog:",
+		"jsdom": "catalog:",
 		"oxfmt": "catalog:",
 		"oxlint": "catalog:",
 		"pg": "catalog:",

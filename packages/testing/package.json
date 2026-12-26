@@ -19,6 +19,7 @@
 		"./compile-cache": "./src/runner/compile-cache.ts",
 		"./commands": "./src/commands.ts",
 		"./dictionary": "./src/dictionary.ts",
+		"./dom": "./src/resources/dom.ts",
 		"./enumerate": "./src/enumerate.ts",
 		"./explore": "./src/explore.ts",
 		"./failure": "./src/failure.ts",
@@ -90,6 +91,7 @@
 		"pg": "catalog:"
 	},
 	"peerDependencies": {
+		"jsdom": ">=31.3.0",
 		"oxlint": ">=1.99.0",
 		"pg": ">=8.23.1",
 		"typescript": ">=7.1.2",
@@ -97,6 +99,9 @@
 		"vitest": ">=5.1.2"
 	},
 	"peerDependenciesMeta": {
+		"jsdom": {
+			"optional": true
+		},
 		"oxlint": {
 			"optional": true
 		},

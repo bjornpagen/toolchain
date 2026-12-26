@@ -13,6 +13,12 @@ export type IsolateActs = Readonly<{
 	observed: Observation | undefined
 }>
 
+/**
+ * What a thread's global object is: Node's alone (`node`, resources/isolate.ts), or Node's with a DOM on it (`dom`,
+ * resources/dom.ts), each step then run on a page of its own (resources/dom-realm.ts).
+ */
+export type Realm = "node" | "dom"
+
 /** What a thread sends: its module imported, or a run's outcome, each with what the step did. */
 export type IsolateAnswer =
 	| Readonly<{ kind: "ready"; acts: IsolateActs }>
