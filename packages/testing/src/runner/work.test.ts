@@ -597,7 +597,7 @@ export const aChildsWritesAndWaitsAreRead = property.exhaust(finite(storedSizes)
 })
 
 export const aMainThreadWaitingOnAStarvedSiblingIsHeld = property.exhaust(finite(siblings), {
-	box: "a child whose main thread waits in Atomics.wait on its worker thread, the worker starved (held to one CPU at SCHED_IDLE beside two busy processes) or asleep too, judged as the pool watches a worker over a stall window of a second, read two and a half seconds on",
+	box: "a child whose main thread waits in Atomics.wait on its worker thread, the worker starved (held to one CPU at SCHED_IDLE beside eight busy processes) or asleep too, judged as the pool watches a worker over a stall window of a second, read every half second for two and a half",
 	needs: {},
 	situations: [],
 	check: () => (sibling) =>
@@ -1026,7 +1026,7 @@ export const aCgroupsPressureIsReadOffFilesOpenedOnce = property.exhaust(finite(
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original: "\t\tconst known = opened.get(cgroup)\n",
-			replacement: '\t\tconst known = opened.get(cgroup.concat("/"))\n',
+			replacement: '\t\tconst known = opened.get(Str.concat(cgroup, "/"))\n',
 			why: "A cgroup's pressure files are opened again at every ask, as they were at every reading: each open waits on the cgroup filesystem's lock, and a worker's main thread waited 0.23 s a file under load 215 to 290, judged as its case's stall (mastery-qti's bundle-folder.test.ts#aRunsFolderIsBundledWholeOrNotAtAll hung in 4 of 5 runs, lane BUGFIX-BUNDLE-FOLDER-1214, 2026-12-13); the property fails on the second ask."
 		},
 		{

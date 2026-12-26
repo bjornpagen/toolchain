@@ -13,7 +13,7 @@ import {
 	String as Str
 } from "effect"
 import { type Cpu, noCpu } from "#cpu.ts"
-import { array, element, finite, type Gen, int, map } from "#gen.ts"
+import { array, constant, element, finite, type Gen, int, map, oneOf } from "#gen.ts"
 import {
 	begunNow,
 	boundOver,
@@ -106,6 +106,25 @@ export const slowShapes: Gen<Slow> = map(int(0, 2), (step) => ({
 	burstMillis: 20,
 	stallMillis: 700
 }))
+
+/**
+ * How many stalls a still case makes (pacedShapes): ten deadlines of wall time, where a slow shape ends within two. A
+ * window counts only the time the case could have run (runner/work.ts StallWindow), so under load one comes whole later
+ * than a deadline of wall time; a hung case is interrupted at its first whole window, so the stalls it is given cost
+ * nothing, and a guard that misjudges it lets it end within the runner's own case deadline. A test's own time, no limit.
+ */
+const STILL_STALLS = 43
+
+/**
+ * What a search's guard is shown under SLOW_DEADLINE (explore.test.ts searchSlowIsNotHung): each slow shape, and one
+ * still, a slow shape's stalls with no burst of CPU between them (`burstMillis` 0), which moves no CPU in any window.
+ * The slow and the still differ in their CPU alone, both far past the deadline in wall time, so a guard that tells
+ * them apart reads the case's CPU: one that reads the clock hangs both, and one that reads nothing hangs neither.
+ */
+export const pacedShapes: Gen<Slow> = oneOf([
+	slowShapes,
+	constant<Slow>({ bursts: STILL_STALLS, burstMillis: 0, stallMillis: 700 })
+])
 
 /** A slow case's work: bursts of CPU between stalls on the live clock, then it ends. */
 export const slowWork = (shape: Slow): Effect.Effect<void> =>
@@ -1056,12 +1075,30 @@ type Sibling = "starved" | "asleep"
 export const siblings: Gen<Sibling> = (source) =>
 	source.draw(element(["starved", "asleep"] as const))
 
-/** The stall window over which siblingJudged judges its child, and how long it reads it after its work begins. */
+/**
+ * The stall window over which siblingJudged judges its child, how far apart its readings are, half a window, and how
+ * many it takes, two and a half windows in all. A judge that reads only the wait Linux has counted for a thread
+ * (runner/work.ts threadHeld) reads none of it in any step the thread did not run in, and in a step it did, all its
+ * wait since it last ran, of which a window takes the step's own length at most (StallWindow held): so each step
+ * without a run is time such a judge reads as time the work could have run, and with four steps of five free of one
+ * its window is whole, whenever the runs fall. Read once, two and a half windows on, it read most of the thread's wait
+ * counted whenever a run fell in the last window and a half, and held the child working.
+ */
 const SIBLING_WINDOW = 1000
-const SIBLING_READ_AFTER = 2.5 * SIBLING_WINDOW
+const SIBLING_READ_EVERY = SIBLING_WINDOW / 2
+const SIBLING_READINGS = 5
 
-/** How many busy processes a starved sibling shares its one CPU with (siblingJudged). */
-const SIBLING_RIVALS = 2
+/**
+ * How many busy processes a starved sibling shares its one CPU with (siblingJudged): enough that Linux runs it in one
+ * step of the judge's readings at most. A thread at SCHED_IDLE weighs 3 beside 1,024 for each busy process and is
+ * given a slice about once in the time each of the others takes 1,024 / 3 of them: beside two, 3 ms every 2 s in one
+ * run (at 0.1, 2.25 and 4.2 s after it woke, its wait counted then 68, 2,228 and 4,190 ms) and something in four of
+ * the five steps in another (at 0.2, 0.3, 1.1, 1.4, 1.7 and 2.4 s), where threadHeld's rule for a thread runnable at
+ * two readings was proven by nothing: its kill survived the censuses of 2026-12-26 at 499da97 and 0b17813. Beside
+ * eight it ran once in the 6 s of one run and at no time in ten others of 3 to 6 s, the machine at load 43 to 67
+ * (~/.cache/starter/sibling-starve-evidence/, 2026-12-26).
+ */
+const SIBLING_RIVALS = 8
 
 /**
  * The CPU a starved sibling is held to (siblingJudged): the last this process may run on, off its status's
@@ -1083,11 +1120,14 @@ const lastAllowedCpu = (): string =>
 
 /**
  * A child whose main thread waits in Atomics.wait on its worker thread (SIBLING_PROGRAM), as the pool watches a worker
- * (live.ts processWorkNow), judged under a stall window of SIBLING_WINDOW once SIBLING_READ_AFTER has passed: the
- * standing's kind, `working` where the judge found it within its bound. A `starved` sibling is held to one CPU with
- * SIBLING_RIVALS busy processes of this one's, none of the child's tree, at SCHED_IDLE (sched(7): a thread may lower its
- * own policy to it unprivileged, and its owner may set its affinity), so it always wants a CPU and is given next to
- * none: its CPU short of progress, its wait to run read only as it next runs (runner/work.ts threadHeld).
+ * (live.ts processWorkNow), judged under a stall window of SIBLING_WINDOW by one judge that keeps its window, at
+ * SIBLING_READINGS readings SIBLING_READ_EVERY apart, as a pool's watch reads a worker again within its window
+ * (live.ts overrun): the first verdict's kind, `working` where every reading found it within its bound. A `starved`
+ * sibling is held to one CPU with SIBLING_RIVALS busy processes of this one's, none of the child's tree, at SCHED_IDLE
+ * (sched(7): a thread may lower its own policy to it unprivileged, and its owner may set its affinity), so it always
+ * wants a CPU and is given next to none: its CPU short of progress, its wait to run read only as it next runs
+ * (runner/work.ts threadHeld). The work may begin before the sibling has woken, its first reading then of a thread
+ * asleep: that step alone is read by the wait Linux counted, half a window at most.
  */
 export const siblingJudged = (sibling: Sibling): Effect.Effect<string> =>
 	Effect.scoped(
@@ -1124,12 +1164,17 @@ export const siblingJudged = (sibling: Sibling): Effect.Effect<string> =>
 			child.stdin.write("go\n")
 			const work = yield* processWorkNow(Option.fromUndefinedOr(child.pid), toldLedger())
 			const judge = judgeOf(work, deadlineBound(SIBLING_WINDOW))
-			yield* liveSleep(Duration.millis(SIBLING_READ_AFTER))
-			const now = yield* liveNow
-			return Option.match(judge(now), {
-				onNone: () => "working",
-				onSome: (verdict) => verdict.kind
-			})
+			const judgedOver = (readings: number): Effect.Effect<string> =>
+				liveSleep(Duration.millis(SIBLING_READ_EVERY)).pipe(
+					Effect.andThen(liveNow),
+					Effect.flatMap((now) =>
+						Option.match(judge(now), {
+							onNone: () => (readings > 1 ? judgedOver(readings - 1) : Effect.succeed("working")),
+							onSome: (verdict) => Effect.succeed<string>(verdict.kind)
+						})
+					)
+				)
+			return yield* judgedOver(SIBLING_READINGS)
 		})
 	)
 

@@ -7,14 +7,16 @@
  * (explore.fixtures.ts searchedOnce), each the runner's planted work (runner/work.fixtures.ts):
  *
  * - A case the machine slows is not hung: its CPU comes in bursts between stalls on the live clock, its wall time runs
- *   past its hang limit, its CPU stays a tenth of it and moves in every window, and its search explores.
+ *   past its hang limit, its CPU stays a tenth of it and moves in every window, and its search explores; the same
+ *   stalls with no burst between them, still, are hung at their first whole window, so it is the case's CPU its guard
+ *   reads, never the clock, and never nothing.
  * - A CPU runaway is hung, its report naming the CPU leg: it yields as it spends many limits of CPU, so only the CPU
  *   budget stops it.
  * - A deadlocked case is hung, its report naming the stall leg: it waits on the live clock for many limits, spending
  *   nothing.
  *
- * Budget: each property's space is two or three shapes, exhausted, each one search of one case; the slow shapes take
- * four to five seconds of wall time apiece, almost none of it CPU.
+ * Budget: each property's space is two to four shapes, exhausted, each one search of one case; the slow shapes take
+ * four to five seconds of wall time apiece and the still one three, almost none of it CPU.
  *
  * Oracles are stated per property.
  */
@@ -27,25 +29,32 @@ import {
 	deadlockedWork,
 	deadlocks,
 	allocatingWork,
+	pacedShapes,
 	runaways,
 	runawayWork,
 	SLOW_DEADLINE,
-	slowShapes,
 	slowWork
 } from "#runner/work.fixtures.ts"
 
-export const searchSlowIsNotHung = property.exhaust(finite(slowShapes), {
-	box: "a slow case's bursts of CPU and stalls on the live clock, three shapes past a 3,000 ms hang limit in wall time",
+export const searchSlowIsNotHung = property.exhaust(finite(pacedShapes), {
+	box: "a slow case's bursts of CPU and stalls on the live clock, three shapes past a 3,000 ms hang limit in wall time, and one of the same stalls with no burst between them, ten limits long",
 	needs: {},
 	situations: [],
 	check: () => (shape) =>
 		Effect.gen(function* () {
 			const ended = yield* searchedOnce(slowWork(shape), SLOW_DEADLINE)
-			assert.equal(ended, "explored")
+			const stalled =
+				Str.startsWith("hung: ")(ended) &&
+				Str.includes(": the busiest process of its tree moved ")(ended)
+			assert.equal(
+				stalled ? "hung on the stall leg" : ended,
+				shape.burstMillis > 0 ? "explored" : "hung on the stall leg",
+				`the search ended: ${ended}`
+			)
 		}),
 	oracle: {
 		kind: "specification",
-		name: "a search's case whose CPU moves in every window of its hang limit and stays within it is never hung, however long the machine stretches its wall time"
+		name: "a search's case whose CPU moves in every window of its hang limit and stays within it is never hung, however long the machine stretches its wall time, and the same stalls with no CPU between them are hung on the stall leg: what its guard reads is the case's CPU, so nothing else tells the two apart"
 	},
 	kept: [],
 	kills: [
@@ -55,7 +64,15 @@ export const searchSlowIsNotHung = property.exhaust(finite(slowShapes), {
 				"\t\t\t\t\t\trunning.pipe(Fiber.await, Effect.map(settledOf)),\n\t\t\t\t\t\twork,\n",
 			replacement:
 				"\t\t\t\t\t\trunning.pipe(Fiber.await, Effect.map(settledOf)),\n\t\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: work.began })) },\n",
-			why: "A search's case is judged by work that never moves, so it is hung once a hang limit of wall time passes, as the live clock judged it (pantry's test/inclusion-cycles at load 290): the slow case, whose CPU moves and stays a tenth of its limit, is hung; the slow-search property fails."
+			why: "A search's case is judged by work that never moves, every reading its beginning's: its main thread, which read itself running as the work began, reads as runnable ever since with nothing run, so all of every window is time the machine held it (runner/work.ts threadHeld), no window is ever whole and no CPU is ever spent, and no case of a search is hung. The still case waits to its end and its search explores; the property fails. Until a thread runnable at two readings was read as held between them (9b2b1bd, 2026-12-11) such work was hung once a hang limit of wall time passed and the slow shapes killed this; since then they could not, and it survived the censuses of 2026-12-26 at 499da97 and 0b17813."
+		},
+		{
+			file: "packages/testing/src/explore.ts",
+			original:
+				"\t\t\t\t\t\trunning.pipe(Fiber.await, Effect.map(settledOf)),\n\t\t\t\t\t\twork,\n",
+			replacement:
+				"\t\t\t\t\t\trunning.pipe(Fiber.await, Effect.map(settledOf)),\n\t\t\t\t\t\t{ ...work, refresh: Effect.map(work.refresh, (read) => ({ ...read, effort: { ...work.began, held: { threads: new Map(), stalls: new Map() } } })) },\n",
+			why: "A search's case is judged by work that never moves and by no sign that the machine held it, so it is hung once a hang limit of wall time passes, as the live clock judged it (pantry's test/inclusion-cycles at load 290): the slow case, whose CPU moves and stays a tenth of its limit, is hung; the property fails."
 		}
 	]
 })
