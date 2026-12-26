@@ -1,4 +1,5 @@
-import { Effect, Option, Schema, String as Str } from "effect"
+import { Config, Effect, Option, Schema, String as Str } from "effect"
+import { toolchainTestCache } from "#runner/cache-home.ts"
 
 /**
  * What each module text loads at run time (closure.ts ModuleSyntax), kept on disk by the text's content, so a process
@@ -25,7 +26,22 @@ class StoreUnavailable extends Schema.TaggedError<
 const SPECIFIER_STORE = "specifiers-v1"
 
 /** The store of specifiers in `cache` (toolchain-test's cache directory). */
-export const specifierStoreIn = (cache: string): string => `${cache}/${SPECIFIER_STORE}`
+const specifierStoreIn = (cache: string): string => `${cache}/${SPECIFIER_STORE}`
+
+/**
+ * The variable by which a process's starter names the store the process reads in place of toolchain-test's own. An
+ * entry's key holds the text and the parser, never the code that reads the parse (closure.ts), so a process that runs
+ * a mutant of that code would keep its mutant's reading under the key every later process takes the text by: a worker
+ * started from an image that holds a mutant is given a store of that image's own (mutate/pool.ts Specifiers), and it is
+ * a worker variable (runner/environment.ts), so every pool such a worker starts hands it on to its own workers.
+ */
+export const specifiersVariable = "TOOLCHAIN_TEST_SPECIFIERS"
+
+/** The store this process reads: the one its starter named (specifiersVariable), or toolchain-test's own. */
+export const specifierStoreHere = Effect.all([
+	toolchainTestCache,
+	Config.option(Config.String(specifiersVariable))
+]).pipe(Effect.map(([cache, named]) => Option.getOrElse(named, () => specifierStoreIn(cache))))
 
 /** An entry's key: the hex SHA-256 of the parser's identity, the text's kind and the text's own hash. */
 export const specifierKeyOf = (parser: string, module: string, content: string): string =>

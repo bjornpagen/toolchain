@@ -88,7 +88,8 @@ export const scheduledTrials = property.explore(scheduleGen, {
 								root,
 								served: Option.none(),
 								env: { STAGE: keyOf(t, s) },
-								compile: sharedStore
+								compile: sharedStore,
+								specifiers: { kind: "forker's" } as const
 							})
 						),
 						() => Ref.update(seen, (x) => ({ ...x, open: x.open - 1 }))

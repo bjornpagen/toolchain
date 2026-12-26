@@ -162,8 +162,8 @@ export const trialTemplatesApart = property.exhaust(runPairs, {
 		},
 		{
 			file: "packages/testing/src/runner/lease.ts",
-			original: "env: { ...environment, ...image.env, [checkoutVariable]: origin },",
-			replacement: "env: { ...environment, ...image.env, [checkoutVariable]: packageRoot },",
+			original: "[checkoutVariable]: origin",
+			replacement: "[checkoutVariable]: packageRoot",
 			why: "A lease names the package root it was made from as its workers' checkout, so a lease made inside a worker tree (a kill trial's run of this property) sends its workers to the tree's own cluster family, which no settle made, and every need on the cluster fails unopened (PGFAMILY, 2026-11-22); this property fails."
 		}
 	]

@@ -1,6 +1,6 @@
 import { Array as Arr, type Context, Effect, Option, Stream, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
-import type { MutantPool } from "#mutate/pool.ts"
+import { type MutantPool, specifiersEnvironmentOf } from "#mutate/pool.ts"
 import type { Subject } from "#mutate/schedule.ts"
 import { Property, PropertyId } from "#property.ts"
 import { runnerLimits } from "#runner/limits.ts"
@@ -159,7 +159,8 @@ export const foreignSubject = (module: string): Subject => ({
 /**
  * The pool a foreign command's modules are judged on, the machine's width: a lease's evaluator runs each case's module
  * as the command with the module's path appended, in the command's directory of the lease's image, with the image's
- * environment (its coverage directory): passed when it exits 0, failed otherwise, with the tail of what it printed, and
+ * environment (its coverage directory) and its specifier store, where it has its own (pool.ts Specifiers): passed when
+ * it exits 0, failed otherwise, with the tail of what it printed, and
  * lost when it cannot run.
  */
 export const foreignPool = (
@@ -180,7 +181,7 @@ export const foreignPool = (
 								const [command, ...rest] = foreign.argv
 								const handle = yield* ChildProcess.make(command, [...rest, order.property], {
 									cwd: `${image.root}/${foreign.directory}`,
-									env: image.env,
+									env: { ...image.env, ...specifiersEnvironmentOf(image.specifiers) },
 									extendEnv: true,
 									stdin: "ignore"
 								})

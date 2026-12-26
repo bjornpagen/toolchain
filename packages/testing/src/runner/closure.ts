@@ -19,12 +19,11 @@ import {
 import { Digest } from "effect/crypto"
 import { Yaml } from "effect/encoding"
 import * as ts from "typescript/ast"
-import { toolchainTestCache } from "#runner/cache-home.ts"
 import type { ClosureHash } from "#runner/closure-hash.ts"
 import { asInfrastructure } from "#runner/infrastructure.ts"
 import {
 	specifierKeyOf,
-	specifierStoreIn,
+	specifierStoreHere,
 	storedSpecifiers,
 	storeSpecifiers
 } from "#runner/specifier-store.ts"
@@ -301,7 +300,7 @@ const ParserManifest = Schema.fromJsonString(
  * The parser's identity as the store keys it: TypeScript's package and version, read from the manifest beside the
  * module the library loads it from (typescript/ast). A manifest that does not read is a defect: the parser loaded.
  */
-const parserIdentity = Effect.try({
+export const parserIdentity = Effect.try({
 	try: () =>
 		process
 			.getBuiltinModule("node:fs")
@@ -316,7 +315,7 @@ const parserIdentity = Effect.try({
 /**
  * ModuleSyntax over the store at `store`, read by this process's parser and the library's own reading of its trees
  * (parsedSpecifiers): a text the store holds is taken from it, any other parsed here and kept there. A process's
- * closures read through the one over toolchain-test's store (moduleSyntax); a test of the reading itself reads through
+ * closures read through the one over the store the process reads (moduleSyntax); a test of the reading itself reads through
  * one over a store of its own, empty as it begins, since a store earlier processes filled answers a text they read
  * whatever this process's reading would make of it.
  */
@@ -326,15 +325,17 @@ export const moduleSyntaxOver = (
 	Effect.map(parserIdentity, (parser) => specifiersRead(store, parser, parsedSpecifiers))
 
 /**
- * ModuleSyntax for this process (`specifiersRead` over toolchain-test's store), made at the first closure the process
- * hashes, so every pool of a run, each kill trial's included, parses a module's text once (runner/module-closure.ts),
- * where each pool's own parser parsed its whole closure again, the parent's one thread blocked in each parse.
+ * ModuleSyntax for this process (`specifiersRead` over the store the process reads, specifier-store.ts
+ * specifierStoreHere: toolchain-test's, or the one its starter named, as a mutant's image names its own), made at the
+ * first closure the process hashes, so every pool of a run, each kill trial's included, parses a module's text once
+ * (runner/module-closure.ts), where each pool's own parser parsed its whole closure again, the parent's one thread
+ * blocked in each parse.
  */
 export const moduleSyntax: Layer.Layer<ModuleSyntax> = Layer.effect(
 	ModuleSyntax,
 	Effect.gen(function* () {
-		const cache = yield* Effect.orDie(toolchainTestCache)
-		const syntax = yield* moduleSyntaxOver(specifierStoreIn(cache))
+		const store = yield* Effect.orDie(specifierStoreHere)
+		const syntax = yield* moduleSyntaxOver(store)
 		globalThis.bjornpagenTestingSyntax ??= syntax
 		return globalThis.bjornpagenTestingSyntax
 	})

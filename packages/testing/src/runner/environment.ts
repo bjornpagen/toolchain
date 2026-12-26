@@ -1,5 +1,6 @@
 import { Array as Arr, Order, Record as Rec, Result } from "effect"
 import { type CompileCache, compiledEnvironmentOf } from "#runner/compile-cache.ts"
+import { specifiersVariable } from "#runner/specifier-store.ts"
 import { allowanceVariable, processors } from "#workers.ts"
 
 /**
@@ -15,7 +16,9 @@ import { allowanceVariable, processors } from "#workers.ts"
  * The variables of the runner's environment every worker is given, by what needs them: the account (HOME, USER,
  * LOGNAME, SHELL), where programs are (PATH), the locale and time zone (LANG, LC_ALL, TZ), the places the account's
  * tools keep their files (TMPDIR and the XDG directories), the account's systemd manager, which a cluster's holds and
- * leases ask (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS), and the clusters' certificate authority (PGSSLROOTCERT). No
+ * leases ask (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS), the clusters' certificate authority (PGSSLROOTCERT), and
+ * the specifier store the runner's own starter named (specifier-store.ts specifiersVariable: a mutant's image's,
+ * which every pool started under that mutant then reads, and no other). No
  * compile cache variable is among them: a child's compile cache is the runner's to state (childEnvironmentOf), and the
  * account's switch or folder never reaches one.
  */
@@ -37,7 +40,8 @@ const WORKER_VARIABLES = [
 	"DBUS_SESSION_BUS_ADDRESS",
 	"PGSSLROOTCERT",
 	"TOOLCHAIN_PG_BIN",
-	"PG_BIN"
+	"PG_BIN",
+	specifiersVariable
 ] as const
 
 /**
