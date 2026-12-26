@@ -29,6 +29,7 @@ import {
 	familyOf,
 	type Homes,
 	foreignListeners,
+	hbaFileOf,
 	imagesOf,
 	memberNames,
 	portsClaimed,
@@ -39,6 +40,7 @@ import {
 	stateOf,
 	familiesAt,
 	stateWidth,
+	throwawayFile,
 	unitOf,
 	widthRecorded
 } from "#pg/family.ts"
@@ -132,12 +134,12 @@ const socketOf = (name: string): Effect.Effect<string, ClusterFailed> =>
 
 /**
  * The files a family's state holds (family.ts stateOf, `<statesHome>/<family>`, beside no server's data): its owner's
- * password, its hba file (each member's hba_file), its ident map (each member's ident_file) and its unrelated CA,
- * beside the checkout it records.
+ * password, its hba file (each member's hba_file, family.ts hbaFileOf, which collection reads an image's state by),
+ * its ident map (each member's ident_file) and its unrelated CA, beside the checkout it records.
  */
 const stateFiles = (state: string) => ({
 	password: `${state}/owner.password`,
-	hba: `${state}/pg_hba.conf`,
+	hba: hbaFileOf(state),
 	ident: `${state}/pg_ident.conf`,
 	wrongCa: `${state}/wrong-ca.crt`
 })
@@ -571,14 +573,6 @@ const freedForgotten = (data: string, name: string, step: Step) =>
 		}
 	})
 
-/**
- * The file a throwaway member's folder holds once its settle started it, which the workbench's postgres@ unit reads as
- * the member stops: its files go with its unit, and where its folder holds its list of templates (cluster.ts
- * templatesListed) they are kept as an image of its family's (family.ts imagesOf)
- * (~/Documents/beefy-workspace/workbench/parts/postgres/files/postgres-cluster).
- */
-const throwawayFile = "throwaway"
-
 /** A line of postgresql.auto.conf that sets the port. */
 const portLine = regex("^\\s*port\\s*=")
 
@@ -650,7 +644,7 @@ const seededFromImage = (family: CheckoutFamily, name: string, step: Step) =>
 		})
 	})
 
-/** Member `name` of a throwaway family marked so (throwawayFile), once its unit made its folder; a kept family's is not. */
+/** Member `name` of a throwaway family marked so (family.ts throwawayFile), once its unit made its folder; a kept family's is not. */
 const markedThrowaway = (family: CheckoutFamily, name: string, step: Step) =>
 	family.cluster.durability === "throwaway"
 		? Effect.flatMap(FileSystem.FileSystem, (fs) =>

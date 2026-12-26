@@ -3,11 +3,13 @@ import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { darwinStopFamily, isDarwin } from "#pg/darwin.ts"
 import {
 	claimants,
-	claimsFreed,
+	familiesImaged,
 	familyOfUnit,
 	familyRemoved,
 	familyStates,
 	type Homes,
+	imagedIn,
+	leftoversRemoved,
 	type Recorded,
 	recordedNow,
 	widthGiven,
@@ -19,14 +21,22 @@ import type { UnitName } from "#pg/spec.ts"
 
 /**
  * Collection: what every family's settle does first (settle.ts familySettled), for every repository on the account.
- * A family's state, its members' data, its images and its port claims go once its checkout is gone, and a claim goes
- * once the family it names has no state, whichever repository's settle finds them: a repository's own settle reaches
- * only while it has a checkout to settle from, so a family of a repository settled once from a folder since deleted
- * (a trial's clone, a one-off spec) stayed for good where each settle read its own cluster's families alone, and so
- * did every claim of a family removed by an older pin, which named its family where a claim now names its member
- * (2026-12-26, this account: 13 families of deleted checkouts, of 12 clusters none of which had a family at a live
- * checkout, and 2,342 of the 4,062 port claims naming a family with no state; the first settle on this module removed
- * them all in 9.0 s, where the settle before it took 1.8 s and the one after it 1.4 s).
+ * A family's state, its members' data, its images and its port claims go once its checkout is gone, whichever
+ * repository's settle finds them: a repository's own settle reaches only while it has a checkout to settle from, so a
+ * family of a repository settled once from a folder since deleted (a trial's clone, a one-off spec) stayed for good
+ * where each settle read its own cluster's families alone, and so did every claim of a family removed by an older
+ * pin, which named its family where a claim now names its member (2026-12-26, this account: 13 families of deleted
+ * checkouts, of 12 clusters none of which had a family at a live checkout, and 2,342 of the 4,062 port claims naming a
+ * family with no state; the first settle on this module removed them all in 9.0 s, where the settle before it took
+ * 1.8 s and the one after it 1.4 s).
+ *
+ * What a family with no state left goes too: its claims, the images its state settled, and its throwaway members'
+ * entries in the data home (that first settle left two such families their images, 783 MB, and a link each to a
+ * member's freed data, which no claim named). A states home is a process's own and the data home the account's
+ * (family.ts homesHere), and every test's family has its state in a scratch home and its images in the account's, so
+ * a family with no state here is collected only by what says its state was here: a claim, which is in the states
+ * home, or an image whose settings name the state (family.ts imagedIn). An image's folder alone names every idle
+ * family of every other states home.
  *
  * A family is removed only by the process that holds its settle (settleTaken), and only where nothing uses it:
  *
@@ -108,9 +118,9 @@ const inUse = (name: string) =>
 	)
 
 /**
- * Whether a family whose state records `now` (family.ts Recorded) is collected: one with no state, whose claims are no
- * family's; one whose checkout is gone, whichever cluster's; and one made at a place inside a checkout only where it is
- * of the settling cluster (`own`), whose pin this is: another repository's pin may reach its families there still.
+ * Whether a family whose state records `now` (family.ts Recorded) is collected: one with no state, what it left being
+ * no family's; one whose checkout is gone, whichever cluster's; and one made at a place inside a checkout only where it
+ * is of the settling cluster (`own`), whose pin this is: another repository's pin may reach its families there still.
  */
 const collectible = (now: Recorded, own: boolean): boolean => {
 	switch (now) {
@@ -128,10 +138,12 @@ const collectible = (now: Recorded, own: boolean): boolean => {
 /**
  * The family `name` in `homes` collected, if it is to be (collectible) and nothing uses it: its settle taken
  * (settleTaken), its state read again under it, unsettled (family.ts widthTaken), its units read (inUse), and then
- * everything of it removed (family.ts familyRemoved), or, where it has no state, its claims at `ports` alone (family.ts
- * claimsFreed): the data home is the workbench's, and a folder there named as a member of a family with no state is
- * not known to be a family's. Whether it was removed: not where its settle is taken already, it is a checkout's again,
- * or a unit of it is in use, its width then given back.
+ * everything of it removed (family.ts familyRemoved), or, where it has no state, what it left (family.ts
+ * leftoversRemoved: its claims at `ports`, the images its state settled, and its members' entries that are a
+ * throwaway's; the data home is the workbench's, and a folder there that is no throwaway's is its owner's data, which
+ * no state says is unreached).
+ * Whether it was removed: not where its settle is taken already, it is a checkout's again, or a unit of it is in use,
+ * its width then given back.
  */
 const collected = (homes: Homes, name: string, own: boolean, ports: ReadonlyArray<number>) =>
 	Effect.gen(function* () {
@@ -148,7 +160,7 @@ const collected = (homes: Homes, name: string, own: boolean, ports: ReadonlyArra
 			})
 			return false
 		}
-		yield* now === "absent" ? claimsFreed(homes, name, ports) : familyRemoved(homes, name)
+		yield* now === "absent" ? leftoversRemoved(homes, name, ports) : familyRemoved(homes, name)
 		return true
 	}).pipe(
 		Effect.scoped,
@@ -158,13 +170,16 @@ const collected = (homes: Homes, name: string, own: boolean, ports: ReadonlyArra
 /**
  * Every family in `homes` that no checkout reaches removed, as the settle of a family of the cluster `unit` finds them:
  * each state named as a family whose recorded checkout is gone, whichever cluster's, or, of `unit`'s own families, a
- * place inside a checkout (collectible), and each family a claim names that has no state, its claims; each one by one,
- * under its own settle and only where nothing uses it (collected). A state that records no checkout (a cluster of
- * before families) is never touched. Returns the names removed.
+ * place inside a checkout (collectible), and each family with no state that a claim names or whose state settled an
+ * image that is there still (family.ts claimants, imagedIn), what it left; each one by one, under its own settle and
+ * only where nothing uses it (collected). A state that records no checkout (a cluster of before families) is never
+ * touched; neither is an image another states home's family settled, nor a folder of the data home that neither a
+ * state, a claim nor such an image names a family for: its name alone does not say it is a member's. Returns the
+ * names removed.
  *
  * On macOS, where no systemd names a family's settle or lists its units, collection is what it was: the families of
- * `unit` alone whose checkout is gone or a place inside one, each stopped (darwin.ts darwinStopFamily) and removed, no
- * claim of a family with no state read. No property runs there.
+ * `unit` alone whose checkout is gone or a place inside one, each stopped (darwin.ts darwinStopFamily) and removed,
+ * nothing a family with no state left read. No property runs there.
  */
 export const familiesCollected = (
 	homes: Homes,
@@ -187,14 +202,18 @@ export const familiesCollected = (
 		}
 		const claimed = yield* claimants(homes)
 		const ports = new Map(claimed)
+		const imaged = yield* familiesImaged(homes.data)
 		const recorded = yield* Effect.filter(states, (name) =>
 			Effect.map(recordedNow(homes, name), (now) => collectible(now, own(name)))
 		)
 		const stateless = Arr.filter(
-			Arr.map(claimed, ([family]) => family),
+			Arr.dedupe([...Arr.map(claimed, ([family]) => family), ...imaged]),
 			(family) => !Arr.contains(states, family)
 		)
-		const removed = yield* Effect.forEach([...recorded, ...stateless], (name) =>
+		const left = yield* Effect.filter(stateless, (family) =>
+			ports.has(family) ? Effect.succeed(true) : imagedIn(homes, family)
+		)
+		const removed = yield* Effect.forEach([...recorded, ...left], (name) =>
 			Effect.map(
 				collected(
 					homes,

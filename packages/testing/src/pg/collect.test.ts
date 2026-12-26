@@ -11,17 +11,28 @@
  * that is kept and every claim that names no family, and every family in homes it was not given (a second scratch home
  * standing in for the account's). And a family whose checkout is gone is left whole, settled as it was, while a
  * process holds it, while its settle or a member's runs, and where its folder is made again once collection has
- * listed it; one nothing uses is unsettled before its units are read, then removed. Oracle: the specification, stated
- * in the checks.
+ * listed it; one nothing uses is unsettled before its units are read, then removed. And what a family with no state
+ * left in the data home goes where a claim names the family or its state settled an image that is there, and nothing
+ * uses it: its claims, the images its state settled (their folder too, once it holds none), and its members' entries
+ * that are a throwaway's (a link to freed data, a folder marked a throwaway's); never a kept member's folder, a link to
+ * data that is there, an image the family's state in another states home settled, nor one no settle wrote settings
+ * for; a family that only its members' entries and such images name is left, and so is a folder of the images' home
+ * that is no family's. Oracle: the specification, stated in the checks.
  */
 import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { element, finite } from "#gen.ts"
+import { boolean, element, finite } from "#gen.ts"
 import { assertThat, multisetOf } from "#matcher.ts"
 import {
 	claimsPlanted,
 	claimsThere,
 	collectedWatched,
+	entriesThere,
+	imagePlanted,
+	memberSettling,
+	membersPlanted,
+	type Naming,
+	namings,
 	REMOVED,
 	type Use,
 	usedAs,
@@ -37,7 +48,7 @@ import {
 	scratchHomes,
 	step
 } from "#pg/family.fixtures.ts"
-import { claimsFreed, portsHeld, stateWidth, widthRecorded } from "#pg/family.ts"
+import { claimsFreed, imagesOf, portsHeld, stateWidth, widthRecorded } from "#pg/family.ts"
 import { clusterOf, removedAtEnd } from "#pg/settle.fixtures.ts"
 import { property } from "#property.ts"
 
@@ -120,7 +131,7 @@ export const goneFamiliesCollected = property.exhaust(
 			{
 				file: "packages/testing/src/pg/collect.ts",
 				original:
-					'\t\tyield* now === "absent" ? claimsFreed(homes, name, ports) : familyRemoved(homes, name)\n',
+					'\t\tyield* now === "absent" ? leftoversRemoved(homes, name, ports) : familyRemoved(homes, name)\n',
 				replacement: "",
 				why: "Collection removes nothing, so every lane's family outlives its workspace and every claim its family; the property fails."
 			},
@@ -282,6 +293,163 @@ export const aFamilyInUseIsLeftWhole = property.exhaust(
 				original: "\t\tif (!collectible(now, own)) {\n",
 				replacement: "\t\tif (false) {\n",
 				why: "A family is removed by what was read of it before its settle was taken, so one whose folder was made again meanwhile, its owner back in it, loses its state and data; the property fails."
+			}
+		]
+	}
+)
+
+export const whatAFamilyWithNoStateLeftGoes = property.exhaust(
+	finite((source): { named: Naming; beside: boolean; used: boolean } => ({
+		named: source.draw(element(namings)),
+		beside: source.draw(boolean),
+		used: source.draw(boolean)
+	})),
+	{
+		box: "another cluster's family with no state that left four members' entries in the data home (a link to freed data, a folder marked a throwaway's, a kept member's folder, a link to data that is there), named by a claim, by an image its state settled, by both or by neither; beside two more images of its name or none (one its state in another states home settled, one no settle wrote settings for); a member's settle of it running or nothing using it; beside a folder of the images' home that is no family's, holding an image settled as a family's is",
+		needs: {},
+		situations: [],
+		check:
+			() =>
+			({ named, beside, used }) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const cluster = yield* clusterOf({ tls: true, spread: false, room: true })
+						yield* removedAtEnd(cluster)
+						const other = yield* clusterOf({ tls: true, spread: false, room: true })
+						yield* removedAtEnd(other)
+						const homes = yield* scratchHomes
+						const account = yield* scratchHomes
+						const name = `${other.unit}-0123abcd`
+						const claimed = named === "a claim" || named === "both"
+						const imaged = named === "its images" || named === "both"
+						const members = yield* membersPlanted(homes, name)
+						const ports = yield* claimsPlanted(homes, claimed ? [`${name}-0`] : [])
+						const images = imagesOf(homes.data, name)
+						if (imaged) {
+							yield* imagePlanted(homes, name, "own", Option.some(homes.states))
+						}
+						if (beside) {
+							yield* imagePlanted(homes, name, "another", Option.some(account.states))
+							yield* imagePlanted(homes, name, "unsettled", Option.none())
+						}
+						const stray = yield* imagePlanted(
+							homes,
+							`${other.unit}-stray`,
+							"own",
+							Option.some(homes.states)
+						)
+						if (used) {
+							yield* memberSettling(name)
+						}
+						const collected = yield* familiesCollected(homes, cluster.unit)
+						const entries = yield* entriesThere([
+							...members,
+							`${images}/own`,
+							`${images}/another`,
+							`${images}/unsettled`,
+							images,
+							stray
+						])
+						const claims = yield* claimsThere(homes, ports)
+						const goes = named !== "neither" && !used
+						const own = imaged && !goes
+						assert.deepEqual(
+							{ collected, entries, claims },
+							{
+								collected: goes ? [name] : [],
+								entries: [!goes, !goes, true, true, own, beside, beside, own || beside, true],
+								claims: claimed ? [!goes] : []
+							}
+						)
+					})
+				),
+		oracle: {
+			kind: "specification",
+			name: "what a family with no state left is removed where a claim names the family or its state settled an image that is there, and nothing uses it: its claim, the images its state settled and their folder once it holds none, its link to freed data and its folder marked a throwaway's; its kept member's folder and its link to data that is there are left, and so are an image its state in another states home settled and one no settle wrote settings for; a family that only its members' entries and such images name, and one a member's settle of which runs, are left with everything they left, and so is a folder of the images' home that is no family's"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/pg/collect.ts",
+				original: "\t\t\tArr.dedupe([...Arr.map(claimed, ([family]) => family), ...imaged]),\n",
+				replacement: "\t\t\tArr.map(claimed, ([family]) => family),\n",
+				why: "A family with no state is read by its claims alone, so one whose claims are gone keeps its images for good (2026-12-26: two families' on this account, 783 MB); the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\tyield* entriesRemoved(disposed)\n",
+				replacement: "",
+				why: "No member's entry of a family with no state is removed, so each link to a member's freed data stays in the data home under a name no family has; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\tconst disposed = yield* Effect.filter(members, disposable)\n",
+				replacement: "\t\tconst disposed = members\n",
+				why: "Every member's entry of a family with no state is removed, so a kept member's data goes, a development database's, though no state says its checkout is gone; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\t\treturn !(yield* exists(entry))\n",
+				replacement: "\t\t\treturn true\n",
+				why: "A link to data that is there is removed, so a member in memory loses its link while its data stays in memory, which nothing then frees; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\treturn yield* exists(`${entry}/${throwawayFile}`)\n",
+				replacement: "\t\treturn false\n",
+				why: "A folder marked a throwaway's is left, so the files of a throwaway member whose unit ended without removing them stay for good once its family's state is gone; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\tyield* entriesRemoved(images)\n",
+				replacement: "",
+				why: "The images of a family with no state are left, so a cluster's worth of templates stays in the data home for each family whose state is gone; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original:
+					'\t\t\tEffect.map((text) =>\n\t\t\t\tArr.contains(Str.split(text, "\\n"), settingLine(["hba_file", hbaFileOf(state)]))\n\t\t\t),\n',
+				replacement: '\t\t\tEffect.map((text) => Str.includes("hba_file = ")(text)),\n',
+				why: "An image any state settled reads as this state's, so a settle whose states home is not the account's, as every test's is, removes the images of every idle family on the account, each of which has no state in that home; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original:
+					'\t\t\t\tArr.contains(Str.split(text, "\\n"), settingLine(["hba_file", hbaFileOf(state)]))\n\t\t\t),\n\t\t\tEffect.orElseSucceed(() => false)\n',
+				replacement:
+					'\t\t\t\tArr.contains(Str.split(text, "\\n"), settingLine(["hba_file", hbaFileOf(state)]))\n\t\t\t),\n\t\t\tEffect.orElseSucceed(() => true)\n',
+				why: "An image with no settings file, which no state says it settled, reads as this state's and is removed with the family's entries; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/collect.ts",
+				original: "\t\t\tports.has(family) ? Effect.succeed(true) : imagedIn(homes, family)\n",
+				replacement: "\t\t\tEffect.succeed(true)\n",
+				why: "A family with no state is collected for its images' folder alone, whichever states home settled them, so a settle whose states home is not the account's removes the throwaway members' entries of every idle family on the account; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\tif (emptied) {\n",
+				replacement: "\t\tif (false) {\n",
+				why: "The folder of a family's images stays once every image in it is removed, an empty folder for each family whose state is gone, which every later settle reads; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original: "\t\tif (emptied) {\n",
+				replacement: "\t\tif (true) {\n",
+				why: "The folder of a family's images is removed with whatever it holds, so an image the family's state in another states home settled goes with those this state settled; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/family.ts",
+				original:
+					"\t\t\tEffect.map((entries) => Arr.filter(entries, (name) => familyName.test(name)))\n",
+				replacement: "\t\t\tEffect.map((entries) => entries)\n",
+				why: "Every folder of the images' home is read as a family's, so one that is no family's is removed as a family with no state left it; the property fails."
+			},
+			{
+				file: "packages/testing/src/pg/collect.ts",
+				original: "\t\tif (yield* inUse(name)) {\n",
+				replacement: "\t\tif (false) {\n",
+				why: "What a family left is removed whatever uses the family, so the images of a family whose state is gone are removed under the units of its members that still run, which keep an image as they stop; the property fails."
 			}
 		]
 	}

@@ -327,8 +327,14 @@ their 23 fail with a member a worker.
   loopback of two.
 - Every settle first collects the account's families whose checkout is gone, whichever cluster's (collect.ts): the
   folder deleted, or a workspace forgotten whose folder lingers (its `.git` file names a git directory that `jj
-  workspace forget` or `git worktree prune` removed). Their data, images, claims and state are removed, and so is every
-  port claim that names a family with no state. A family is collected under its own settle's unit, which the
+  workspace forget` or `git worktree prune` removed). Their data, images, claims and state are removed, and so is what
+  a family with no state left, where a port claim names it or its state settled an image that is still there: its
+  claims, those images, and its members' entries in the data home that are a throwaway's (a link to data its unit
+  freed, a folder marked `throwaway`). The data home is the account's and a states home a process's own
+  (`XDG_STATE_HOME`; every test's is a scratch one), so a folder of images does not say whose family's it is: an image
+  is a state's where its `postgresql.auto.conf` sets `hba_file` to that state's, and one another states home's family
+  settled is left. A kept member's folder is never removed without a state that says its checkout is gone, and neither
+  is a folder whose name alone suggests a member. A family is collected under its own settle's unit, which the
   collecting settle takes, and only while none of its units is in use (a hold, a lease, a member, a member's settle):
   one a process still uses is left whole for a later settle. Collection never touches a cluster made before families,
   nor another cluster's family at a package inside a workspace; on macOS, with no systemd to name a family's units, a

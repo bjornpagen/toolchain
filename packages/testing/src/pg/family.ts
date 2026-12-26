@@ -14,7 +14,7 @@ import {
 } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { ClusterFailed, failed, ran, type Step, succeeded } from "#pg/server.ts"
-import { membersOf } from "#pg/settings.ts"
+import { membersOf, settingLine } from "#pg/settings.ts"
 import { type LocalCluster, UnitName } from "#pg/spec.ts"
 import { LISTENING, portOf, socketOf, tcpSocketsOf, tcpTablesAt } from "#runner/backends.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -290,6 +290,13 @@ const widthFile = "width"
 
 /** A family's state directory: `<states>/<family>`. */
 export const stateOf = (family: CheckoutFamily): string => `${family.homes.states}/${family.name}`
+
+/**
+ * The hba file of the family state at `state`, which the settle of each of its members sets the member's hba_file to
+ * (settle.ts stateFiles, expectedSettings): so a member's settings, and an image kept of its folder, name the state
+ * that settled it (settledWith).
+ */
+export const hbaFileOf = (state: string): string => `${state}/pg_hba.conf`
 
 /**
  * The checkout `family` records, in its state directory (made if absent), written by settle so collection can tell when
@@ -888,20 +895,47 @@ const recordedCheckout = (state: string) =>
 		)
 	)
 
-/** Every member directory of the family `name` in `home` (`<home>/<name>-<i>`) removed, a link as itself. */
-const membersRemoved = (home: string, name: string) =>
+/** The member entries of the family `name` in `home` (`<home>/<name>-<i>`), each as its path. */
+const membersIn = (home: string, name: string) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		fs.readDirectory(home).pipe(
+			Effect.orElseSucceed((): ReadonlyArray<string> => []),
+			Effect.map((entries) =>
+				Arr.map(Arr.filter(entries, memberOf(name)), (member) => `${home}/${member}`)
+			)
+		)
+	)
+
+/** Each of `entries` removed, a link as itself, a folder with what it holds; one already gone is no error. */
+const entriesRemoved = (entries: ReadonlyArray<string>) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		Effect.forEach(entries, (entry) => Effect.ignore(fs.remove(entry, { recursive: true })), {
+			discard: true
+		})
+	)
+
+/**
+ * The file a throwaway member's folder holds once its settle started it (settle.ts markedThrowaway), which the
+ * workbench's postgres@ unit reads as the member stops: its files go with its unit, and where its folder holds its list
+ * of templates (cluster.ts templatesListed) they are kept as an image of its family's (imagesOf)
+ * (~/Documents/beefy-workspace/workbench/parts/postgres/files/postgres-cluster).
+ */
+export const throwawayFile = "throwaway"
+
+/**
+ * Whether a member's entry in a data home is the harness's to remove with no state to say whose family it is of: a link
+ * whose target is gone, what is left of a member whose data its unit freed (settle.ts freedForgotten), or a folder
+ * marked a throwaway member's (throwawayFile), whose files go with its unit. A kept member's folder is neither: its
+ * data is its owner's, and without a state nothing says its checkout is gone.
+ */
+const disposable = (entry: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const entries = yield* Effect.orElseSucceed(
-			fs.readDirectory(home),
-			(): ReadonlyArray<string> => []
-		)
-		const members = Arr.filter(entries, memberOf(name))
-		yield* Effect.forEach(
-			members,
-			(member) => Effect.ignore(fs.remove(`${home}/${member}`, { recursive: true })),
-			{ discard: true }
-		)
+		const exists = (path: string) => Effect.orElseSucceed(fs.exists(path), () => false)
+		if (yield* Effect.isSuccess(fs.readLink(entry))) {
+			return !(yield* exists(entry))
+		}
+		return yield* exists(`${entry}/${throwawayFile}`)
 	})
 
 /** Where every family's images are, beside the members' data directories in `data`: `<data>/.templates`. */
@@ -923,7 +957,8 @@ export const imagesOf = (data: string, family: string): string => `${imagesHomeO
 export const familyRemoved = (homes: Homes, name: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		yield* membersRemoved(homes.data, name)
+		const members = yield* membersIn(homes.data, name)
+		yield* entriesRemoved(members)
 		yield* Effect.ignore(fs.remove(imagesOf(homes.data, name), { recursive: true }))
 		const claims = yield* claimsIn(homes)
 		yield* claimsFreed(
@@ -934,16 +969,89 @@ export const familyRemoved = (homes: Homes, name: string) =>
 		yield* Effect.ignore(fs.remove(`${homes.states}/${name}`, { recursive: true }))
 	})
 
-/** The states in `homes` named as a family is (familyName), whatever cluster's: what collection reads. */
-export const familyStates = (
-	homes: Homes
+/** The file of a member's folder that holds what its settle set by ALTER SYSTEM, kept with the folder in an image of it. */
+const settingsFile = "postgresql.auto.conf"
+
+/**
+ * Whether the image at `image` is of a member the state at `state` settled: its postgresql.auto.conf sets hba_file to
+ * that state's (hbaFileOf), in the line the server writes for ALTER SYSTEM (settings.ts settingLine). The data home is
+ * the account's, and a states home is a process's own (homesHere: XDG_STATE_HOME, and every test's is a scratch one),
+ * so a family with no state in one states home may be whole in another, and an image's folder does not say which
+ * settled it; this line does. An image with no such file, or one of another state, is not this state's.
+ */
+const settledWith = (image: string, state: string) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		fs.readFileString(`${image}/${settingsFile}`).pipe(
+			Effect.map((text) =>
+				Arr.contains(Str.split(text, "\n"), settingLine(["hba_file", hbaFileOf(state)]))
+			),
+			Effect.orElseSucceed(() => false)
+		)
+	)
+
+/**
+ * The images in `homes`' data that the family `name`'s state in `homes` settled (settledWith), each as its path: what
+ * that state left there once it is gone, among the images of the family's folder (imagesOf).
+ */
+const imagesSettledIn = (homes: Homes, name: string) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const folder = imagesOf(homes.data, name)
+		const images = yield* Effect.orElseSucceed(
+			fs.readDirectory(folder),
+			(): ReadonlyArray<string> => []
+		)
+		return yield* Effect.filter(
+			Arr.map(images, (image) => `${folder}/${image}`),
+			(image) => settledWith(image, `${homes.states}/${name}`)
+		)
+	})
+
+/** Whether the family `name`'s state in `homes` settled an image that is in `homes`' data (imagesSettledIn). */
+export const imagedIn = (homes: Homes, name: string) =>
+	Effect.map(imagesSettledIn(homes, name), Arr.isReadonlyArrayNonEmpty)
+
+/**
+ * What the family `name`, which has no state in `homes`, left there, removed: each member's entry in the data home
+ * that is the harness's to remove (disposable); the images its state settled (imagesSettledIn), and their folder
+ * where none is left in it; and its claims at `ports` (claimsFreed). A member's folder that is not a throwaway's is
+ * left where it is, and so is an image another states home's family of the name settled.
+ */
+export const leftoversRemoved = (homes: Homes, name: string, ports: ReadonlyArray<number>) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const members = yield* membersIn(homes.data, name)
+		const disposed = yield* Effect.filter(members, disposable)
+		yield* entriesRemoved(disposed)
+		const images = yield* imagesSettledIn(homes, name)
+		yield* entriesRemoved(images)
+		const folder = imagesOf(homes.data, name)
+		const emptied = yield* fs.readDirectory(folder).pipe(
+			Effect.map(Arr.isReadonlyArrayEmpty),
+			Effect.orElseSucceed(() => false)
+		)
+		if (emptied) {
+			yield* Effect.ignore(fs.remove(folder, { recursive: true }))
+		}
+		yield* claimsFreed(homes, name, ports)
+	})
+
+/** The entries of `directory` named as a family is (familyName), whatever cluster's. */
+const familiesNamedIn = (
+	directory: string
 ): Effect.Effect<ReadonlyArray<string>, never, FileSystem.FileSystem> =>
 	Effect.flatMap(FileSystem.FileSystem, (fs) =>
-		fs.readDirectory(homes.states).pipe(
+		fs.readDirectory(directory).pipe(
 			Effect.orElseSucceed((): ReadonlyArray<string> => []),
 			Effect.map((entries) => Arr.filter(entries, (name) => familyName.test(name)))
 		)
 	)
+
+/** The families with a folder of images in `data` (imagesHomeOf), whatever cluster's and whichever states home's. */
+export const familiesImaged = (data: string) => familiesNamedIn(imagesHomeOf(data))
+
+/** The states in `homes` named as a family is (familyName), whatever cluster's: what collection reads. */
+export const familyStates = (homes: Homes) => familiesNamedIn(homes.states)
 
 /**
  * What the checkout a family's state records is now: `absent` where the family has no state; `unrecorded` where its
