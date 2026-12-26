@@ -18,6 +18,7 @@ import {
 	type Isolated
 } from "#resources/isolate.ts"
 import { ran } from "#runner/consumer.fixtures.ts"
+import { guardWindow } from "#runner/observe.ts"
 
 /**
  * What the isolate property (isolate.test.ts) runs: one act of an entry in its isolate, made in a unit's window of a
@@ -26,12 +27,14 @@ import { ran } from "#runner/consumer.fixtures.ts"
  */
 
 /**
- * One act: an entry reading a file's bytes, or its status; an entry counting the probes its isolate holds, run twice,
- * while the process holds many of its own; an entry throwing; an entry interrupted as it runs, then another run.
+ * One act: an entry reading a file's bytes, or its status, or its status once in each of two units' windows, one
+ * thread serving both; an entry counting the probes its isolate holds, run twice, while the process holds many of its
+ * own; an entry throwing; an entry interrupted as it runs, then another run.
  */
 const ACTS = [
 	"an entry reads a file's bytes",
 	"an entry reads a file's status",
+	"an entry reads a file's status in each of two units",
 	"an entry counts its probes beside its worker's",
 	"an entry throws",
 	"an entry is interrupted, then another runs"
@@ -42,14 +45,18 @@ export type Act = (typeof ACTS)[number]
 /** Every case: each act. */
 export const acts = finite((source): Act => source.draw(element(ACTS)))
 
+/** The property whose window the program opens for an act, and the one whose window an act of two units opens next. */
+const UNIT = "planted"
+const NEXT_UNIT = "planted next"
+
 /**
- * What came of an act: the keyable reads the process's guard drained of the case's own directory, by kind; the
- * observation it told, by its kind, if any; and each run's outcome, in order (`returned <answer>`, `threw <its first
- * line>`, `ended`, `interrupted`).
+ * What came of an act: the keyable reads the process's guard drained of the case's own directory, by kind; every
+ * observation it told, by its kind, in order; and each run's outcome, in order (`returned <answer>`, `threw <its
+ * first line>`, `ended`, `interrupted`).
  */
 type Made = Readonly<{
 	reads: ReadonlyArray<string>
-	observed: string | null
+	observed: ReadonlyArray<string>
 	outcomes: ReadonlyArray<string>
 }>
 
@@ -57,7 +64,7 @@ type Made = Readonly<{
 const Printed = Schema.fromJsonString(
 	Schema.Struct({
 		reads: Schema.Array(Schema.String),
-		observed: Schema.NullOr(Schema.String),
+		observed: Schema.Array(Schema.String),
 		outcomes: Schema.Array(Schema.String)
 	})
 )
@@ -86,7 +93,9 @@ const runOf = <A, B>(isolate: Isolate, entry: Isolated<A, B>, value: A) =>
 
 /**
  * What the program does for `act`, in its unit's window, with the probes' isolate opened in a scope of its own (closed
- * before it returns), `here` the case's directory: each run's outcome.
+ * before it returns), `here` the case's directory: each run's outcome. An act of two units closes the window its first
+ * run was made in and opens the next unit's for its second, as a worker does between two properties that hold one
+ * isolate.
  */
 export const driven = (act: Act, here: string): Promise<ReadonlyArray<string>> =>
 	Effect.gen(function* () {
@@ -96,6 +105,12 @@ export const driven = (act: Act, here: string): Promise<ReadonlyArray<string>> =
 				return [yield* runOf(isolate, readsAFile, `${here}/data.txt`)]
 			case "an entry reads a file's status":
 				return [yield* runOf(isolate, statsAFile, `${here}/data.txt`)]
+			case "an entry reads a file's status in each of two units": {
+				const first = yield* runOf(isolate, statsAFile, `${here}/data.txt`)
+				guardWindow({ kind: "closed" })
+				guardWindow({ kind: "open", property: NEXT_UNIT })
+				return [first, yield* runOf(isolate, statsAFile, `${here}/data.txt`)]
+			}
 			case "an entry counts its probes beside its worker's": {
 				const own = Array.from({ length: workersProbes }, () => new Probe())
 				const outcomes = [
@@ -116,8 +131,8 @@ export const driven = (act: Act, here: string): Promise<ReadonlyArray<string>> =
 	}).pipe(Effect.scoped, Effect.runPromise)
 
 /**
- * The program a case runs: the checkout's guard installed first, then one unit's window, `act` driven in it (driven,
- * from the checkout), the reads drained, and what came of it printed as JSON.
+ * The program a case runs: the checkout's guard installed first, told every observation it tells; then one unit's
+ * window, `act` driven in it (driven, from the checkout), the reads drained, and what came of it printed as JSON.
  */
 const programOf = (checkout: CheckoutDir, act: Act): string => {
 	const url = process.getBuiltinModule("node:url")
@@ -126,11 +141,11 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 	return Arr.join(
 		[
 			`import { guardInstalled, guardWindow, guardDrain } from "${observe}"`,
-			"let observed = null",
-			"guardInstalled((observation) => { observed = observed ?? observation.kind })",
+			"const observed = []",
+			"guardInstalled((observation) => { observed.push(observation.kind) })",
 			"const here = process.argv[2]",
 			`const { driven } = await import("${fixtures}")`,
-			"guardWindow({ kind: 'open', property: 'planted' })",
+			`guardWindow({ kind: 'open', property: '${UNIT}' })`,
 			`const outcomes = await driven(\`${act}\`, here)`,
 			"const reads = guardDrain().reads.filter((read) => read.path.startsWith(here)).map((read) => read.kind + ' ' + read.path.replace(here, '<here>'))",
 			"guardWindow({ kind: 'closed' })",
@@ -185,21 +200,28 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 
 /**
  * What must come of `act`, by the specification: a file's bytes read in the isolate a keyable read of the process, as
- * its own would be; its status an observation; the probes counted in the isolate those its entry made, none of the
- * process's thousand, each time; a throw the run's failure, by its error's text; an interrupted run's thread ended and
- * the next run answered by a thread started afresh.
+ * its own would be; its status an observation, and one of each unit in whose window it is read, the thread that
+ * served the first serving the next; the probes counted in the isolate those its entry made, none of the process's
+ * thousand, each time; a throw the run's failure, by its error's text; an interrupted run's thread ended and the next
+ * run answered by a thread started afresh.
  */
 export const expectedOf = (act: Act): Made => {
 	switch (act) {
 		case "an entry reads a file's bytes":
-			return { reads: ["file <here>/data.txt"], observed: null, outcomes: ["returned null"] }
+			return { reads: ["file <here>/data.txt"], observed: [], outcomes: ["returned null"] }
 		case "an entry reads a file's status":
-			return { reads: [], observed: "read", outcomes: ["returned null"] }
+			return { reads: [], observed: ["read"], outcomes: ["returned null"] }
+		case "an entry reads a file's status in each of two units":
+			return {
+				reads: [],
+				observed: ["read", "read"],
+				outcomes: ["returned null", "returned null"]
+			}
 		case "an entry counts its probes beside its worker's":
-			return { reads: [], observed: null, outcomes: ["returned 3", "returned 3"] }
+			return { reads: [], observed: [], outcomes: ["returned 3", "returned 3"] }
 		case "an entry throws":
-			return { reads: [], observed: null, outcomes: ["threw Error: boom"] }
+			return { reads: [], observed: [], outcomes: ["threw Error: boom"] }
 		case "an entry is interrupted, then another runs":
-			return { reads: [], observed: null, outcomes: ["interrupted", "returned 2"] }
+			return { reads: [], observed: [], outcomes: ["interrupted", "returned 2"] }
 	}
 }

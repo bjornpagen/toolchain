@@ -1,10 +1,11 @@
 /**
  * A case's isolate (resources/isolate.ts) is a V8 isolate of its own whose acts are its case's: an entry's read of a
  * file's bytes in it is a keyable read of the worker's process, its read of a file's status an observation past every
- * key, as the worker's own would be; what it counts on its heap (a census, resources/census.ts) is what its isolate holds and
- * none of the worker's; a throw fails its run with the error's text; and a run interrupted ends its thread, the next
- * run answered by a thread started afresh. Each case makes one act in a fresh Node process that installs the
- * checkout's guard as a worker does and opens the probes' isolate (Checkout.dir, so a kill's mutant is what it loads).
+ * key, as the worker's own would be, and an observation of each unit in whose window it is read, though one thread
+ * serves them all; what it counts on its heap (a census, resources/census.ts) is what its isolate holds and none of the
+ * worker's; a throw fails its run with the error's text; and a run interrupted ends its thread, the next run answered
+ * by a thread started afresh. Each case makes one act in a fresh Node process that installs the checkout's guard as a
+ * worker does and opens the probes' isolate (Checkout.dir, so a kill's mutant is what it loads).
  * Oracle: the specification, stated per act (isolate.fixtures.ts expectedOf).
  */
 import { Array as Arr, Effect } from "effect"
@@ -25,7 +26,7 @@ import { acts, expectedOf, madeOf } from "#resources/isolate.fixtures.ts"
 import { Scratch } from "#resources/scratch.ts"
 
 export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
-	box: "one act of an entry in its isolate: a file's bytes read, a file's status read, its probes counted beside a thousand of its worker's, a throw, an interrupted run and the run after it",
+	box: "one act of an entry in its isolate: a file's bytes read, a file's status read, a file's status read once in each of two units' windows, its probes counted beside a thousand of its worker's, a throw, an interrupted run and the run after it",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -39,7 +40,7 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "an isolate's reads are its worker's keyable reads and its status read an observation; its heap holds its own probes alone; a throw fails the run by its text; an interrupted run's thread is replaced for the next"
+		name: "an isolate's reads are its worker's keyable reads and its status read an observation, of each unit that makes one; its heap holds its own probes alone; a throw fails the run by its text; an interrupted run's thread is replaced for the next"
 	},
 	kept: [],
 	kills: [
@@ -53,7 +54,7 @@ export const anIsolatesActsAreItsCasesOwn = property.exhaust(acts, {
 			file: "packages/testing/src/resources/isolate-thread.ts",
 			original: '\t\tguardWindow({ kind: "open", property: "isolate" })\n',
 			replacement: "",
-			why: "The thread's guard never opens a window, so nothing its entries do is seen; the file's bytes and status cases fail."
+			why: "The thread's guard opens no window at a step, so what its entries do is the thread's own, whose first observation is told once its life: a status read a second unit makes in a thread that served one before is never told, and that unit's verdict is cached past it; the two units' case fails."
 		},
 		{
 			file: "packages/testing/src/resources/isolate.ts",
