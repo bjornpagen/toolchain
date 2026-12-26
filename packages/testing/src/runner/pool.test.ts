@@ -79,7 +79,9 @@ import {
 	shortCase,
 	declaredWaitDeadlines,
 	legSaid,
+	SPENDS,
 	SPENT_FIRST_BY_ITS_MAIN_THREAD,
+	SPENT_MILLIS,
 	silenceSpace,
 	silencerOf,
 	silencing,
@@ -1659,6 +1661,110 @@ export const aRetireIsWaitedOnOnlyWhereItsWorkerRunsItAgain = property.exhaust(f
 			replacement:
 				'\t\t\t\tcase "unsampled":\n\t\t\t\t\tworker.ran.set(unit.property, unit.work)\n\t\t\t\t\treturn unsampled\n',
 			why: "The pool takes an unsampled series for its property's first evaluation on its worker, as finish's firstEvaluationOf of the unit's work did: its retire waits on an answer the worker never sends, until the watch ends that healthy worker and the retire is reported lost; the cut case fails."
+		}
+	]
+})
+
+/**
+ * The CPU a pool holds of its workers is never less than the parts it holds of them (their starts', their properties'
+ * readyings', cases' and runs again): every message of a worker that tells its pool a part tells the worker's CPU so
+ * far beside it (runner/protocol.ts FromWorker), whichever message was the worker's last. A worker's whole was once
+ * told by its ready, its units' answers and its drains alone, so the CPU of a run again (told by a retire's answer) and
+ * of a readying whose unit was never answered (its worker ended in the case) were parts of no whole, and a run's
+ * report stated its workers' rest (runner/usage.ts workersOther) as less than nothing. Oracle: the specification, over
+ * the pool's usage once a property whose case spends SPENT_MILLIS of its worker's CPU is run and retired, and once a
+ * property's worker is ended in its first case.
+ */
+export const aWorkersCpuHoldsEveryPartItsPoolHolds = property.exhaust(finite(boolean), {
+	box: "a worker whose last message is a retire's answer, its run again spending its CPU, and one whose last is a readying's, ended in its first case",
+	needs: { checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ checkout }) =>
+		(retired) =>
+			Effect.gen(function* () {
+				const root = yield* checkout
+				const seen = yield* Effect.scoped(
+					Effect.gen(function* () {
+						const pool = yield* poolOf({
+							entry: WORKER_ENTRY,
+							root,
+							cwd: root,
+							env: workerEnvironmentOf([], process.env),
+							compile: sharedStore,
+							places: placesOf(widthOf(1)),
+							kinds: { only: { execArgv: process.execArgv, coverage: "none" } },
+							served: Option.none(),
+							runs: [],
+							stall: 1000,
+							bounding: "summed"
+						})
+						const evaluated = yield* pool
+							.evaluatorOf("only")
+							.evaluate(
+								[
+									retired
+										? shortCase(SPENDS, runnerLimits.deadline)
+										: shortCase(speakerOf(true), UNREAD_DEADLINE)
+								],
+								() => true,
+								0
+							)
+						const reports = retired ? yield* pool.retire(SPENDS) : []
+						const usage = yield* pool.usage
+						return {
+							outcomes: Arr.map(Arr.flatten(evaluated), (result) => result.outcome.kind),
+							reports,
+							usage
+						}
+					})
+				)
+				const whole = Num.sumAll(Arr.map(seen.usage.workers, (worker) => worker.reported))
+				const starts = Num.sumAll(Arr.map(seen.usage.workers, (worker) => worker.started))
+				const readyings = Num.sumAll(Arr.map(seen.usage.properties, (one) => one.readyingCpu))
+				const cases = Num.sumAll(Arr.map(seen.usage.properties, (one) => one.casesCpu))
+				assert.deepEqual(
+					{
+						outcomes: seen.outcomes,
+						reports: seen.reports,
+						workers: seen.usage.workers.length,
+						started: starts > 0,
+						readied: readyings > 0,
+						spent: readyings + cases >= (retired ? 2 * SPENT_MILLIS : 0)
+					},
+					{
+						outcomes: [retired ? "passed" : "lost"],
+						reports: [],
+						workers: 1,
+						started: true,
+						readied: true,
+						spent: true
+					}
+				)
+				assert.ok(
+					whole >= starts + readyings + cases,
+					`the pool holds ${whole} ms of its workers' CPU, less than the parts it holds of it: their starts' ${starts} ms, their readyings' ${readyings} ms and their cases' ${cases} ms`
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the CPU a pool holds of its workers is at least their starts', their properties' readyings' and their cases', whichever message was a worker's last"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original:
+				"\t\t\t\t\t\t\t\tworker.usage.reported = received.total\n\t\t\t\t\t\t\t\tconst rerun = received.rerun\n",
+			replacement: "\t\t\t\t\t\t\t\tconst rerun = received.rerun\n",
+			why: "A retire's answer tells the pool its run again's CPU and not the worker's so far, as it did: a worker whose last message it is holds the run again in its parts and not in its whole, so the workers' rest is stated as less than nothing; the retired case fails, its whole a run again's SPENT_MILLIS short of its parts."
+		},
+		{
+			file: "packages/testing/src/runner/pool.ts",
+			original:
+				"\t\t\t\t\t\t\t\tworker.usage.reported = received.total\n\t\t\t\t\t\t\t\tOption.map(\n",
+			replacement: "\t\t\t\t\t\t\t\tOption.map(\n",
+			why: "A readying's message tells the pool the readying's CPU and not the worker's so far, as it did: a worker ended before its unit's answer holds that readying in its parts and not in its whole, which stays its start's; the case of the worker ended in its first case fails, its whole less than its parts by the readying."
 		}
 	]
 })

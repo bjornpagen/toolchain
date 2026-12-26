@@ -1025,6 +1025,11 @@ export type UnitAnswer = typeof UnitAnswer.Type
  * a property in a window of its own, `made`, runner/observe.ts guardInstalled); it retired a property it ran a
  * case of (Rerun), once nothing of it runs there any more; or the stopped cases it held as it answered a unit
  * (UnitAnswer `draining`) have ended (`drained`), with the worker's CPU so far and the reads it made since that answer.
+ *
+ * Every message that tells the parent a part of the worker's CPU (its start's, a readying's, a unit's cases', a run
+ * again's) tells the worker's CPU so far beside it (`cpu` of `ready`, `done` and `drained`; `total` of `readied` and
+ * `retired`, whose `cpu` is the part), so the whole the parent holds of a worker is never less than the parts it
+ * holds of it, whichever message was the worker's last (runner/usage.ts workersOther).
  */
 export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("ready"), cpu: Schema.Finite, millis: Schema.Finite }),
@@ -1038,6 +1043,7 @@ export const FromWorker = Schema.Union([
 		importedCpu: Schema.Finite,
 		importedModules: Schema.Finite,
 		cpu: Schema.Finite,
+		total: Schema.Finite,
 		children: ChildrenCpu,
 		backends: Schema.Finite,
 		drained: DrainedWire
@@ -1070,7 +1076,12 @@ export const FromWorker = Schema.Union([
 		kind: Schema.Literal("observing"),
 		cpu: Schema.Struct({ work: Schema.Finite, ran: Schema.Finite })
 	}),
-	Schema.Struct({ kind: Schema.Literal("retired"), property: Schema.String, rerun: Rerun }),
+	Schema.Struct({
+		kind: Schema.Literal("retired"),
+		property: Schema.String,
+		rerun: Rerun,
+		total: Schema.Finite
+	}),
 	Schema.Struct({ kind: Schema.Literal("drained"), cpu: Schema.Finite, drained: DrainedWire })
 ])
 

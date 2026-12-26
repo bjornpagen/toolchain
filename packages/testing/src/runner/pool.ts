@@ -1550,6 +1550,7 @@ export const poolOf = <K extends string>(
 								})
 								return
 							case "readied":
+								worker.usage.reported = received.total
 								Option.map(
 									Arr.findFirst(worker.sent, (sent) => sent.id === received.unit),
 									(unit) => {
@@ -1636,6 +1637,7 @@ export const poolOf = <K extends string>(
 								worker.told.observing(received.cpu)
 								return
 							case "retired": {
+								worker.usage.reported = received.total
 								const rerun = received.rerun
 								answeredOn(worker, received.property, rerun.drained)
 								spent(received.property, {

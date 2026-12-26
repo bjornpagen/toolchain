@@ -178,7 +178,15 @@ export const timelineOf = (usage: PropertyUsage): Timeline => ({
  */
 type Landed = Readonly<{ id: string; stack: Stack }>
 
-/** One worker process: the CPU it took to start (ms), and its CPU when it last reported (ms). */
+/**
+ * One worker process: the CPU it took to start (ms), and its CPU when it last reported (ms), which every message that
+ * told its pool a part of it told (protocol.ts FromWorker), so it holds every part its pool holds of it: its start's,
+ * its properties' readying there, their cases' and their runs again. What a report states as the workers' rest
+ * (workersOther), the workers' CPU less those parts, is therefore none or more, where a worker whose last message was a
+ * retire's answer once left its run again in the parts and out of the whole (a run of resources.test.ts
+ * pollLoopIsHung alone, 2026-12-26: workers 513.3 ms, starting 170.5 ms, readying 197.5 ms, cases 172.5 ms, the rest
+ * stated as -27.2 ms; the same run since: 502.7 ms, 186.6 ms, 192.7 ms, 91.2 ms, the rest 32.3 ms).
+ */
 type WorkerUsage = Readonly<{ started: number; reported: number }>
 
 /**

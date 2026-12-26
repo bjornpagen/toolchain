@@ -439,7 +439,8 @@ const main = Effect.gen(function* () {
 	/**
 	 * Retires a property: no unit of it comes again, so its first evaluation here that ran a case, where one did, is run
 	 * again warm, its stopped cases drained within it, the parent told what the run again found (protocol.ts Rerun) once
-	 * nothing of the property runs here, and then the needs only it held here released, which is the worker's own work,
+	 * nothing of the property runs here, with this worker's CPU so far, which holds the run again's, and then the needs
+	 * only it held here released, which is the worker's own work,
 	 * watched by the pool as the next unit it sends (a release that never ends loses that unit, saying the worker's last
 	 * message was this retire's answer: pool.test.ts lostNamesItsLeg).
 	 */
@@ -457,7 +458,13 @@ const main = Effect.gen(function* () {
 			)
 			yield* Option.match(rerun, {
 				onNone: () => Effect.void,
-				onSome: (ran) => send({ kind: "retired", property: label, rerun: ran })
+				onSome: (ran) =>
+					send({
+						kind: "retired",
+						property: label,
+						rerun: ran,
+						total: millisOf(process.cpuUsage())
+					})
 			})
 			yield* cache.release(holdings.retired(label))
 		})
@@ -508,6 +515,7 @@ const main = Effect.gen(function* () {
 						importedCpu: made.importedCpu,
 						importedModules: made.importedModules,
 						cpu: millisOf(process.cpuUsage(cpu)),
+						total: millisOf(process.cpuUsage()),
 						children: childrenSince(children),
 						backends: sessionsSpent(),
 						drained: drainedFor(first.property)

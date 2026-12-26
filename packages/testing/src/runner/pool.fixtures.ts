@@ -387,15 +387,19 @@ step(${SLOW_BURSTS})`
 /** The program a slow planted case's child runs: the bursts and stalls of the case itself, then it exits. */
 const SLOW_CHILD_PROGRAM = slowSteps("")
 
+/** `millis` of this process's own CPU spent in a loop. */
+const burst = (millis: number) =>
+	Effect.sync(() => {
+		const until = ownCpu() + millis
+		let spins = 0
+		while (ownCpu() < until) {
+			spins += 1
+		}
+		return spins
+	})
+
 /** One burst of a slow planted case's own CPU. */
-const slowBurst = Effect.sync(() => {
-	const until = ownCpu() + SLOW_BURST_MILLIS
-	let spins = 0
-	while (ownCpu() < until) {
-		spins += 1
-	}
-	return spins
-})
+const slowBurst = burst(SLOW_BURST_MILLIS)
 
 /** A slow planted case's work in its worker: its bursts, each followed by its stall on the live clock. */
 const slowInWorker = Effect.forEach(
@@ -612,6 +616,31 @@ export const passesAtOnce = property.exhaust(finite(int(0, 1)), {
 	situations: [],
 	check: () => () => Effect.void,
 	oracle: { kind: "specification", name: "a property planted to pass at once" },
+	kept: [],
+	kills: []
+})
+
+/**
+ * The CPU a case of the property planted to spend its worker's spends, in milliseconds: many times what a worker
+ * spends between two of its reports outside every part it tells its pool of (pool.test.ts
+ * aWorkersCpuHoldsEveryPartItsPoolHolds measures that rest), so a whole that lacks one run of the case is less than
+ * its parts whatever that rest came to.
+ */
+export const SPENT_MILLIS = 200
+
+/** The identity of the planted property whose case spends SPENT_MILLIS of its worker's CPU and passes. */
+export const SPENDS = "src/runner/pool.fixtures.ts#spendsItsWorkersCpu"
+
+/** A property planted to spend its worker's CPU in its case (SPENT_MILLIS), then pass. */
+export const spendsItsWorkersCpu = property.exhaust(finite(int(0, 1)), {
+	box: "two values",
+	needs: {},
+	situations: [],
+	check: () => () => Effect.asVoid(burst(SPENT_MILLIS)),
+	oracle: {
+		kind: "specification",
+		name: "a property planted to spend its worker's CPU in its case"
+	},
 	kept: [],
 	kills: []
 })
