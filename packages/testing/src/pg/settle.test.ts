@@ -37,6 +37,8 @@ import {
 	handshakes,
 	holdTaken,
 	leftCluster,
+	leftUnder,
+	leftUnders,
 	lefts,
 	memoryLeftBy,
 	memberStopped,
@@ -775,7 +777,7 @@ export const leftClustersSwept = property.exhaust(finite(lefts), {
 		),
 	oracle: {
 		kind: "specification",
-		name: "once the next case draws its cluster, no case cluster is left that no process holds (gone, or held by a sweep still removing it), and one its live case holds is kept whole: each member's unit active and its data there"
+		name: "once the next case of its process draws its cluster, no case cluster that process drew is left that no process holds (gone, or held by a sweep still removing it), and one its live case holds is kept whole: each member's unit active and its data there"
 	},
 	kept: [],
 	kills: [
@@ -791,13 +793,70 @@ export const leftClustersSwept = property.exhaust(finite(lefts), {
 			original:
 				"\t\t\t\t\tEffect.when(clusterRemoved(unit), Effect.succeed(Option.isSome(hold)))\n",
 			replacement: "\t\t\t\t\tclusterRemoved(unit)\n",
-			why: "A sweep removes every case cluster it finds, held or not, so a case's draw stops another live case's servers under it; the property fails, the live case's cluster removed."
+			why: "A sweep removes every case cluster it reaches, held or not, so a case's draw stops another live case's servers under it; the property fails, the live case's cluster removed."
 		},
 		{
 			file: "packages/testing/src/pg/settle.fixtures.ts",
 			original: "\t\tconst hold = yield* holdTaken(unit)\n",
 			replacement: "\t\tconst hold = Option.some(unit)\n",
 			why: "A case's cluster is held by no process, so the next case's sweep takes it for one left and removes it while its case runs; the property fails, the live case's cluster removed."
+		}
+	]
+})
+
+/**
+ * A draw's sweep reaches the case clusters of its own process and of processes that have ended, and no other's: a
+ * cluster left in the account's homes under this process's name or an ended process's, as a member's data directory
+ * and a family's state directory, is one this process's sweep reaches, and where no process holds it all it left is
+ * gone once this process draws its next; one a live case of another process that lives holds is none the sweep
+ * reaches, and is still there. So nothing a sweep does, whatever it does to what it reaches, touches a cluster of
+ * another live process: until 2026-12-26 a sweep reached every case cluster on the account and spared those held, and
+ * the kill of leftClustersSwept whose sweep spares none stopped the live cases of every other run on the account
+ * while its trial ran, another checkout's gate's among them. And a process that has drawn is held as a drawer, which
+ * is what tells other processes' sweeps it lives. Oracle: the specification.
+ */
+export const aSweepReachesItsOwnProcessAndTheEnded = property.exhaust(leftUnders, {
+	box: "a case cluster's data directory and state directory left under this process's name or an ended process's, held by none, or under another's that lives, held as its live case holds it, then a cluster drawn by this process",
+	needs: {},
+	situations: [],
+	check: () => (under) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const left = yield* leftUnder(under)
+				const lives = under === "another process that lives"
+				assert.deepEqual(left, { reached: !lives, kept: [lives, lives], held: true })
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "a sweep reaches the case clusters its own process and ended processes drew, and its draw removes all an unheld one left in the account's homes; it reaches none a living process drew; and a process that has drawn is held as a drawer"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/pg/settle.fixtures.ts",
+			original: "\t\tconst living = yield* Effect.filter(others, drawerLives)\n",
+			replacement: "\t\tconst living = yield* Effect.filter(others, () => Effect.succeed(false))\n",
+			why: "A sweep takes every other process for ended and so reaches every case cluster on the account, whoever drew it, as it did until 2026-12-26, when a kill's sweep that spared no held cluster stopped another checkout's gate's case; the property fails, the living process's cluster reached."
+		},
+		{
+			file: "packages/testing/src/pg/settle.fixtures.ts",
+			original: "\t\tconst living = yield* Effect.filter(others, drawerLives)\n",
+			replacement: "\t\tconst living = Arr.fromIterable(others)\n",
+			why: "A sweep takes every other process for living and so reaches its own process's clusters alone: one a worker the pool ended mid-case left keeps its servers running until a person stops them; the property fails, the ended process's cluster not reached and left."
+		},
+		{
+			file: "packages/testing/src/pg/settle.fixtures.ts",
+			original: "\t\tyield* drawerHeld\n",
+			replacement: "\t\tyield* Effect.when(drawerHeld, Effect.succeed(false))\n",
+			why: "A process that draws is held as no drawer, so every other process's sweep takes it for ended and reaches its live cases' clusters; the property fails, this process not held."
+		},
+		{
+			file: "packages/testing/src/pg/settle.fixtures.ts",
+			original:
+				"\t\t\t(state) => Effect.ignore(fs.remove(`${homes.states}/${state}`, { recursive: true })),\n",
+			replacement: "\t\t\t() => Effect.void,\n",
+			why: "A cluster's removal leaves what its families kept in the account's states home, which names the cluster to every later sweep and is removed by none (seven such directories were there, 2026-12-09 to 12-25, each a kill trial's); the property fails, the state directory left."
 		}
 	]
 })

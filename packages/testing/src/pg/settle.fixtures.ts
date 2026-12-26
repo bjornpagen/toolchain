@@ -58,7 +58,8 @@ import { allowanceVariable, testWorkers } from "#workers.ts"
  * states home of its own, both in a scratch directory, so no case reads or writes the account's families' state or
  * port claims, its members' data in the workbench's data home, where their units keep it; the members' units, stopped
  * by name and their data removed as the case's scope closes; and every case cluster a process ended with its scope open
- * left, removed as the next case draws its own.
+ * left, removed as the next case of any process draws its own, a cluster's name carrying the process that drew it, so
+ * a draw reaches no cluster of another process that lives.
  */
 
 /** The account's homes, which only the workbench's units' data of a case's members is kept in. */
@@ -222,11 +223,16 @@ export const freePorts = (count: number): Effect.Effect<number, never, FileSyste
 	})
 
 /**
- * A case's cluster's unit name (`tcs-` and 8 random hex digits, clusterOf; `tck-` for a kept one, keptCluster; `tcd-`
- * for a throwaway one on disk), a family's of it (`-` and its key's 8 hex digits after it, its images' folder's too) or
- * a member's or its data directory's (the family's name and `-<i>`): `cluster` is the cluster's.
+ * A case's cluster's unit name (`tcs-`, the process that drew it and 8 random hex digits, clusterOf; `tck-` for a kept
+ * one, keptCluster; `tcd-` for a throwaway one on disk), a family's of it (`-` and its key's 8 hex digits after it,
+ * its images' folder's too) or a member's or its data directory's (the family's name and `-<i>`): `cluster` is the
+ * cluster's, `drawer` the process that drew it (drawerOf). A name that carries no drawer is none of these: a checkout
+ * from before 2026-12-26 drew it, whose own sweeps know that shape and not this one, so neither's sweep removes what
+ * the other's cases run on.
  */
-const CASE_NAME = regex("^(?<cluster>tc[skd]-[0-9a-f]{8})(?:-[0-9a-f]{8})?(?:-[0-9]+)?$")
+const CASE_NAME = regex(
+	"^(?<cluster>tc[skd]-(?<drawer>p[0-9a-f]+)-[0-9a-f]{8})(?:-[0-9a-f]{8})?(?:-[0-9]+)?$"
+)
 
 /**
  * The name a case's cluster is held by: an abstract Unix socket's (Linux's unix(7): a name in no directory, its first
@@ -248,6 +254,67 @@ export const holdTaken = (unit: string) =>
 		),
 		(listener) => listener.pipe(Option.toArray, closedAll)
 	)
+
+/**
+ * The process of id `pid` as the name of a cluster it drew carries it (CASE_NAME `drawer`): `p` and the id in hex. An
+ * id is one process's while it lives; a process the kernel later gives an ended one's id finds what that one left
+ * under its own name, and removes it as its own (swept).
+ */
+const drawerOf = (pid: number) => `p${pid.toString(16)}`
+
+/**
+ * The name a drawer is held by while its process lives (drawerOf): an abstract Unix socket's, as a cluster's is
+ * (holdOf), so the kernel frees it as the process ends, however it ends.
+ */
+const drawerHoldOf = (drawer: string) => `\0toolchain-settle-drawer/${drawer}`
+
+/**
+ * A listener at `drawer`'s name (drawerHoldOf), which ends whatever connects to it (a sweep's question, drawerLives,
+ * asks nothing more) and never keeps its process alive; or none where a socket holds the name already.
+ */
+const drawerListening = (drawer: string) =>
+	Effect.map(
+		listenerAt({ path: drawerHoldOf(drawer) }),
+		Option.map((listener) =>
+			listener.unref().on("connection", (socket) => {
+				socket.destroy()
+			})
+		)
+	)
+
+/**
+ * This process held as a drawer from now until it ends (drawerListening, its listener never closed): taken before it
+ * draws a name, so a cluster under its name is never there while no socket holds the name unless the process has
+ * ended. Where a socket holds the name already it is this process's own, from an earlier draw: no other process has
+ * its id while it lives, and a sweep asks whether a drawer lives by connecting to its name, never by taking it.
+ */
+const drawerHeld = Effect.asVoid(Effect.suspend(() => drawerListening(drawerOf(process.pid))))
+
+/**
+ * `drawer` held for the enclosing scope as its process holds it while it lives (drawerHeld), by this process in its
+ * place: what a case that leaves a cluster under another process's name states of that process, that it lives until
+ * the scope closes.
+ */
+const drawerHeldHere = (drawer: string) =>
+	Effect.acquireRelease(drawerListening(drawer), (listener) =>
+		listener.pipe(Option.toArray, closedAll)
+	)
+
+/**
+ * Whether `drawer`'s process lives (drawerHeld): whether a socket listens at its name, asked by a connection that is
+ * ended as soon as it is made, or refused where none listens.
+ */
+const drawerLives = (drawer: string) =>
+	Effect.callback<boolean>((resume) => {
+		const socket = net.connect({ path: drawerHoldOf(drawer) })
+		socket.once("error", (error: NodeJS.ErrnoException) => {
+			resume(error.code === "ECONNREFUSED" ? Effect.succeed(false) : Effect.die(error))
+		})
+		socket.once("connect", () => {
+			socket.destroy()
+			resume(Effect.succeed(true))
+		})
+	})
 
 /**
  * What case cluster `unit`'s families keep in the account's states home: each state directory named after it, none
@@ -279,7 +346,10 @@ const namesIn = (directory: string) =>
  * unit has stopped: the stop of the leases alone returned as each lease stopped, its member's stop still running
  * (PropagatesStopTo=, as memberStopped states), so the link was removed under the member's last step, which then found
  * no link and left its files in memory for good (267 members' folders in /dev/shm/postgres, 19 GB, their units stopped,
- * 2026-11-30, lane TOOLCHAIN2). Its families' state and claims are in the case's scratch directory, gone with it.
+ * 2026-11-30, lane TOOLCHAIN2). Its families' state and claims are in the case's scratch directory, gone with it; a
+ * state directory of its families' in the account's states home, which only a settle that kept its state there leaves
+ * (a kill trial's mutant's, runner/reuse.fixtures.ts), is removed here as well, since it names the cluster to every
+ * later sweep (seven were there, 2026-12-09 to 12-25, named by every sweep since and removed by none).
  */
 const clusterRemoved = (unit: string) =>
 	Effect.gen(function* () {
@@ -302,6 +372,12 @@ const clusterRemoved = (unit: string) =>
 			(member) => Effect.ignore(fs.remove(`${homes.data}/${member}`, { recursive: true })),
 			{ discard: true }
 		)
+		const states = yield* namesIn(homes.states)
+		yield* Effect.forEach(
+			Arr.filter(states, Str.startsWith(`${unit}-`)),
+			(state) => Effect.ignore(fs.remove(`${homes.states}/${state}`, { recursive: true })),
+			{ discard: true }
+		)
 		const families = yield* namesIn(imagesHomeOf(homes.data))
 		yield* Effect.forEach(
 			Arr.filter(families, Str.startsWith(`${unit}-`)),
@@ -311,20 +387,54 @@ const clusterRemoved = (unit: string) =>
 	})
 
 /**
- * Every case cluster no process holds (holdOf) removed (clusterRemoved): one a case's process left as it ended with its
- * scope open, a worker the pool ended mid-case or a run's unit stopped (lane TOOLCHAIN6's stopped runs left four,
- * 2026-11-21, their servers running until a person stopped them). The clusters are named by what they leave, their
- * members' data directories and their state directories; each is held while it is removed, so a cluster a live case
- * holds is never touched and two sweeps never remove one at once.
+ * Every name the account's homes hold now, which a case cluster leaves there: its members' data directories, its
+ * families' state directories and its images' folders.
  */
-const swept = Effect.gen(function* () {
+const namesLeft = Effect.gen(function* () {
 	const homes = yield* machineHomes
 	const names = yield* Effect.forEach([homes.data, homes.states, imagesHomeOf(homes.data)], namesIn)
-	const clusters = new Set(
-		Arr.filterMap(Arr.flatten(names), (name) =>
-			Result.fromNullishOr(CASE_NAME.exec(name)?.groups.cluster, () => name)
+	return Arr.flatten(names)
+})
+
+/**
+ * The case clusters a sweep of this process's reaches among `names` read from the account's homes (namesLeft), each
+ * by its cluster's name: those whose drawer is this process or a process that has ended (drawerLives, asked once the
+ * names are read, so a name read is of a drawer held before it). One a process that lives drew is its own to remove,
+ * held or not, and no other's: a sweep that reached every cluster on the account and spared those held reached,
+ * under the kill that removes the held ones too (settle.test.ts leftClustersSwept), every live case of every run of
+ * the account, a kills census's other trials and another checkout's gate among them (37 holds stopped in one minute
+ * across a dozen clusters, one a gate's case, which failed, 2026-12-26, lane STARTER).
+ */
+const reachedAmong = (names: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const found = Arr.filterMap(names, (name) =>
+			Result.fromNullishOr(CASE_NAME.exec(name)?.groups, () => name)
 		)
-	)
+		const here = drawerOf(process.pid)
+		const others = new Set(
+			Arr.filter(
+				Arr.map(found, (name) => name.drawer),
+				(drawer) => drawer !== here
+			)
+		)
+		const living = yield* Effect.filter(others, drawerLives)
+		return new Set<string>(
+			Arr.map(
+				Arr.filter(found, (name) => !Arr.contains(living, name.drawer)),
+				(name) => name.cluster
+			)
+		)
+	})
+
+/**
+ * Every case cluster this process's sweep reaches (reachedAmong, of the names the account's homes hold now) that no
+ * process holds (holdOf) removed (clusterRemoved): one a case's process left as it ended with its scope open, a worker
+ * the pool ended mid-case or a run's unit stopped (lane TOOLCHAIN6's stopped runs left four, 2026-11-21, their servers
+ * running until a person stopped them), or one this process's own earlier case left. Each is held while it is
+ * removed, so a cluster a live case of this process holds is never touched and two sweeps never remove one at once.
+ */
+const swept = Effect.gen(function* () {
+	const clusters = yield* Effect.flatMap(namesLeft, reachedAmong)
 	yield* Effect.forEach(
 		clusters,
 		(unit) =>
@@ -339,15 +449,18 @@ const swept = Effect.gen(function* () {
 })
 
 /**
- * A case cluster's unit name of its own, `prefix` and 8 random hex digits (`tcs`, a throwaway case's, in memory;
- * `tck`, a kept case's; `tcd`, a throwaway case's on disk, whose members' folders the workbench's postgres@ unit takes
- * as they stop), held by this process for the enclosing scope (holdTaken). Drawing it first removes every case cluster no
- * process holds (swept): the cluster of a case here (clusterSized, keptCluster), or of a consumer whose runs make it in
- * processes of their own (runner/reuse.fixtures.ts), which the case removes at its end (unitRemovedAtEnd).
+ * A case cluster's unit name of its own: `prefix` (`tcs`, a throwaway case's, in memory; `tck`, a kept case's; `tcd`,
+ * a throwaway case's on disk, whose members' folders the workbench's postgres@ unit takes as they stop), this process
+ * as its drawer (drawerOf, held from its first draw until it ends, drawerHeld) and 8 random hex digits, held by this
+ * process for the enclosing scope (holdTaken). Drawing it first removes every case cluster no process holds that this
+ * process's sweep reaches (swept): the cluster of a case here (clusterSized, keptCluster), or of a consumer whose runs
+ * make it in processes of their own (runner/reuse.fixtures.ts), which the case removes at its end (unitRemovedAtEnd).
  */
 export const caseUnit = (prefix: "tcs" | "tck" | "tcd") =>
 	Effect.gen(function* () {
-		const unit = `${prefix}-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}`
+		yield* drawerHeld
+		const random = process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")
+		const unit = `${prefix}-${drawerOf(process.pid)}-${random}`
 		const hold = yield* holdTaken(unit)
 		if (Option.isNone(hold)) {
 			return yield* Effect.die(`a case's cluster's name, ${unit}, is held by another process`)
@@ -737,6 +850,75 @@ export const claimsRemoved = (family: CheckoutFamily, name: string) =>
 export const heldPortCases = finite((source) =>
 	source.draw(element(["throwaway, one member", "throwaway, two members", "kept"] as const))
 )
+
+/** Whose name a case cluster no process holds is left under: this process's, another's that lives, or one's that has ended. */
+const LEFT_UNDER = [
+	"this process",
+	"another process that lives",
+	"a process that has ended"
+] as const
+
+/** One of them (LEFT_UNDER). */
+type LeftUnder = (typeof LEFT_UNDER)[number]
+
+/** Every drawer's case, one each. */
+export const leftUnders = finite((source): LeftUnder => source.draw(element(LEFT_UNDER)))
+
+/** Eight random hex digits, as a cluster's name and a family's key end. */
+const randomHex = () => process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")
+
+/**
+ * A drawer no process of this machine is or will be: an id past the kernel's largest (2^22, proc(5)'s pid_max on a
+ * 64-bit machine), by 31 random bits, so no two cases name one.
+ */
+const noProcess = () =>
+	drawerOf(
+		2 ** 22 + 1 + (process.getBuiltinModule("node:crypto").randomBytes(4).readUInt32BE(0) >>> 1)
+	)
+
+/**
+ * What this process's sweep makes of a case cluster left under `under`'s name as what a cluster leaves in the
+ * account's homes, a member's data directory and a family's state directory (empty ones, of no unit): whether the
+ * sweep reaches it (`reached`, reachedAmong of the two names), whether each directory is still there, the data
+ * directory then the state directory, once this process has drawn a cluster's name of its own, which sweeps
+ * (`kept`, caseUnit), and whether this process is held as a drawer by then (`held`, drawerLives). Under this process
+ * and under one that has ended, an id no process has (noProcess) held by none, no process holds the cluster. Another
+ * process that lives is held here in its place while the enclosing scope is open (drawerHeldHere), under such an id,
+ * and its cluster is held as its live case would hold it, so no sweep of any process removes it, one that takes
+ * every process for ended (a kill of this property, in a census's other trial) among them. Each directory is removed
+ * as the scope closes, where it is there.
+ */
+export const leftUnder = (under: LeftUnder) =>
+	Effect.gen(function* () {
+		const fs = yield* FileSystem.FileSystem
+		const drawer = under === "this process" ? drawerOf(process.pid) : noProcess()
+		const cluster = `tcd-${drawer}-${randomHex()}`
+		if (under === "another process that lives") {
+			const lives = yield* drawerHeldHere(drawer)
+			const hold = yield* holdTaken(cluster)
+			if (Option.isNone(lives) || Option.isNone(hold)) {
+				return yield* Effect.die(
+					`a drawer no process is, ${drawer}, or its cluster is held already`
+				)
+			}
+		}
+		const homes = yield* machineHomes
+		const family = `${cluster}-${randomHex()}`
+		const left = [`${homes.data}/${family}-0`, `${homes.states}/${family}`]
+		yield* Effect.forEach(
+			left,
+			(directory) =>
+				Effect.acquireRelease(Effect.orDie(fs.makeDirectory(directory, { recursive: true })), () =>
+					Effect.ignore(fs.remove(directory, { recursive: true, force: true }))
+				),
+			{ discard: true }
+		)
+		const reach = yield* reachedAmong([`${family}-0`, family])
+		yield* caseUnit("tcd")
+		const kept = yield* Effect.forEach(left, (directory) => Effect.orDie(fs.exists(directory)))
+		const held = yield* drawerLives(drawerOf(process.pid))
+		return { reached: reach.has(cluster), kept, held }
+	})
 
 /** A left cluster's case: one member or two, over its socket, and whether the process that drew it is still alive. */
 type Left = Readonly<{ spread: boolean; alive: boolean }>
