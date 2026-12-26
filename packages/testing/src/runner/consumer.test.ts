@@ -93,9 +93,9 @@ export const consumersRunInEveryLayout = property.exhaust(layouts, {
 		{
 			file: "packages/testing/src/runner/affected.ts",
 			original:
-				"({ searched }) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.result\n",
+				'\t\t\treturn {\n\t\t\t\tkind: "unkeyed",\n\t\t\t\twhy: Inspectable.toStringUnknown(weighing.failure, 0)\n\t\t\t} satisfies RunKeying\n\t\t}\n\t\tconst { weighed, searched } = weighing.success\n',
 			replacement:
-				"({ searched }) => ({ weighed, searched })\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t),\n\t\t\tEffect.map(Result.succeed)\n",
+				"\t\t\treturn yield* Effect.die(weighing.failure)\n\t\t}\n\t\tconst { weighed, searched } = weighing.success\n",
 			why: "a package with no lockfile, or in no git repository, fails its run, where it records nothing and says why"
 		},
 		{
