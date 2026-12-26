@@ -22,7 +22,7 @@ import {
 	type ClosureFailure,
 	closuresOf,
 	ModuleSyntax,
-	moduleSyntax,
+	moduleSyntaxOver,
 	type RepoPath,
 	repoPathOf,
 	type Files,
@@ -730,19 +730,28 @@ export const closuresIn = (
 		Effect.provideService(Digest.Digest, hashing.digest)
 	)
 
-/** The native parser and Node's SHA-256, opened once per evaluating process. */
+/**
+ * The native parser and Node's SHA-256, opened once per evaluating process, the parser's readings kept in a store of
+ * the process's own, empty as it opens and gone with its worker (closure.ts moduleSyntaxOver): every module text a
+ * case's closure reads is parsed in this process, by the reading the process loaded. Over toolchain-test's store, as
+ * the need opened since that store was made (29971bd, 2026-12-10), a text any earlier process had read was taken from
+ * it, and the generated workspaces' texts are the same on every run, so no case's closure was read by its own
+ * process's reading: a defect in the reading, or a mutant of it, reached no check, and the kills of an `import type`
+ * and an `export type` held in the closure survived in both properties that state them (lane STARTER, 2026-12-26: the
+ * census at e9cdede, and alone on a quiet machine at ab35120).
+ */
 export const hashing: Need<Hashing> = {
 	key: "@bjornpagen/testing/runner/closure.fixtures/hashing",
 	budget: plantedBudget,
 	runNeeds: [],
-	open: moduleSyntax.pipe(
-		Layer.merge(layerDigest),
-		Layer.build,
-		Effect.map((built) =>
-			Effect.succeed({
-				syntax: Context.get(built, ModuleSyntax),
-				digest: Context.get(built, Digest.Digest)
-			})
+	open: Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		fs.makeTempDirectoryScoped({ prefix: "toolchain-closure-store-" }).pipe(
+			Effect.mapError((failure) => NeedFailed.make({ need: "hashing", message: failure.message })),
+			Effect.flatMap(moduleSyntaxOver),
+			Effect.zip(Layer.build(layerDigest)),
+			Effect.map(([syntax, built]) =>
+				Effect.succeed({ syntax, digest: Context.get(built, Digest.Digest) })
+			)
 		)
 	)
 }

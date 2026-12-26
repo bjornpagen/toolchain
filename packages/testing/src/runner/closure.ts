@@ -314,6 +314,18 @@ const parserIdentity = Effect.try({
 )
 
 /**
+ * ModuleSyntax over the store at `store`, read by this process's parser and the library's own reading of its trees
+ * (parsedSpecifiers): a text the store holds is taken from it, any other parsed here and kept there. A process's
+ * closures read through the one over toolchain-test's store (moduleSyntax); a test of the reading itself reads through
+ * one over a store of its own, empty as it begins, since a store earlier processes filled answers a text they read
+ * whatever this process's reading would make of it.
+ */
+export const moduleSyntaxOver = (
+	store: string
+): Effect.Effect<Context.Service.Shape<typeof ModuleSyntax>> =>
+	Effect.map(parserIdentity, (parser) => specifiersRead(store, parser, parsedSpecifiers))
+
+/**
  * ModuleSyntax for this process (`specifiersRead` over toolchain-test's store), made at the first closure the process
  * hashes, so every pool of a run, each kill trial's included, parses a module's text once (runner/module-closure.ts),
  * where each pool's own parser parsed its whole closure again, the parent's one thread blocked in each parse.
@@ -322,12 +334,8 @@ export const moduleSyntax: Layer.Layer<ModuleSyntax> = Layer.effect(
 	ModuleSyntax,
 	Effect.gen(function* () {
 		const cache = yield* Effect.orDie(toolchainTestCache)
-		const parser = yield* parserIdentity
-		globalThis.bjornpagenTestingSyntax ??= specifiersRead(
-			specifierStoreIn(cache),
-			parser,
-			parsedSpecifiers
-		)
+		const syntax = yield* moduleSyntaxOver(specifierStoreIn(cache))
+		globalThis.bjornpagenTestingSyntax ??= syntax
 		return globalThis.bjornpagenTestingSyntax
 	})
 )
