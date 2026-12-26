@@ -325,11 +325,15 @@ their 23 fail with a member a worker.
   before it starts each member and refuses one whose port anything but the member's own unit holds, naming each
   holder by its unit and pid (settle.ts portFree), where the member's server would fail to bind it, or bind one
   loopback of two.
-- Every settle first collects its cluster's families whose checkout is gone: the folder deleted, or a workspace
-  forgotten whose folder lingers (its `.git` file names a git directory that `jj workspace forget` or `git worktree
-  prune` removed). Their units are stopped, and their data, claims and state removed. It reads only its own cluster's
-  families (`<unit>-<8 hex digits>`) and never a cluster made before families. A live checkout's family keeps its state
-  between runs; its members stop with their last run.
+- Every settle first collects the account's families whose checkout is gone, whichever cluster's (collect.ts): the
+  folder deleted, or a workspace forgotten whose folder lingers (its `.git` file names a git directory that `jj
+  workspace forget` or `git worktree prune` removed). Their data, images, claims and state are removed, and so is every
+  port claim that names a family with no state. A family is collected under its own settle's unit, which the
+  collecting settle takes, and only while none of its units is in use (a hold, a lease, a member, a member's settle):
+  one a process still uses is left whole for a later settle. Collection never touches a cluster made before families,
+  nor another cluster's family at a package inside a workspace; on macOS, with no systemd to name a family's units, a
+  settle collects its own cluster's families alone. A live checkout's family keeps its state between runs; its members
+  stop with their last run.
 - A member whose name a pattern of `~/.config/postgres/memory` matches (the workbench's postgres part) is running or
   absent: its data is in `/dev/shm/postgres/<member>`, its data directory a link there, and the workbench's postgres@
   unit removes both as it stops, but not as it restarts (`postgres-cluster --stopped`). A family no process holds runs

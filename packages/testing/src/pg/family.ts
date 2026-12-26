@@ -8,11 +8,11 @@ import {
 	Formatter,
 	Option,
 	Order,
+	Record as Rec,
 	Result,
 	String as Str
 } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { darwinStopFamily, isDarwin } from "#pg/darwin.ts"
+import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { ClusterFailed, failed, ran, type Step, succeeded } from "#pg/server.ts"
 import { membersOf } from "#pg/settings.ts"
 import { type LocalCluster, UnitName } from "#pg/spec.ts"
@@ -25,7 +25,7 @@ import { unwatched } from "#runner/observe.ts"
  * and each lane's workspace another. So the workers one member serves are its own run's, as its spec sizes them, never
  * those of every run on the machine at once (2026-11-22: trunk's 32-worker pg tier and every lane's run on grizzle's
  * one family, 54 to 75% of its busy backends waiting on SSI's cluster-wide LWLocks). A family's state lives as long as
- * its checkout and goes with it (familiesCollected); its members' data lives as long as their units run, its templates
+ * its checkout and goes with it (collect.ts familiesCollected); its members' data lives as long as their units run, its templates
  * kept between the checkout's runs while it does. A member in memory (a pattern of ~/.config/postgres/memory matching
  * its name) runs with its spec or holds no memory: the workbench's postgres@ unit removes its data as it stops, but not
  * as it restarts, and refuses to start it bare, without the spec that went with its files
@@ -174,6 +174,22 @@ const keyDigits = 8
 /** A family's name after its cluster's unit and a hyphen: its key's 8 hexadecimal digits (keyDigits). */
 const familyKey = regex("^[0-9a-f]{8}$")
 
+/** Whether `name` names a family of the cluster `unit`: `<unit>-<key>` (familyNameOf). */
+export const familyOfUnit =
+	(unit: string) =>
+	(name: string): boolean =>
+		Str.startsWith(`${unit}-`)(name) && familyKey.test(Str.slice(unit.length + 1)(name))
+
+/**
+ * A family's name, whatever its cluster: a spec's unit name (spec.ts specUnitPattern), a hyphen and its key (familyKey).
+ * What collection reads the states home and the port claims by, where the families of every repository on the account
+ * are (collect.ts familiesCollected).
+ */
+const familyName = regex("^[a-z][a-z0-9-]{0,35}-[0-9a-f]{8}$")
+
+/** A member's name, whatever its cluster: its family's name (familyName), a hyphen and its index in decimal. */
+const memberName = regex("^(?<family>[a-z][a-z0-9-]{0,35}-[0-9a-f]{8})-[0-9]+$")
+
 /**
  * What a family is named by, by what its cluster's data is worth (spec.ts Durability). A kept family, a person's own data,
  * by its checkout alone, the name every family had before a family was named by its settings: so a change of its
@@ -277,7 +293,7 @@ export const stateOf = (family: CheckoutFamily): string => `${family.homes.state
 
 /**
  * The checkout `family` records, in its state directory (made if absent), written by settle so collection can tell when
- * it is gone (familiesCollected).
+ * it is gone (recordedNow).
  */
 export const checkoutRecorded = (family: CheckoutFamily, step: Step) =>
 	Effect.gen(function* () {
@@ -321,6 +337,28 @@ export const stateWidth = (family: CheckoutFamily) =>
 	)
 
 /**
+ * The width the family `name`'s state in `homes` records (widthRecorded) taken from it: its file's text, the file
+ * removed, or none where its state records none. Without it the state is one never settled: every read of the family
+ * and every member's settle refuses it (settle.ts familyState), and a worker's first need asks for the family's settle
+ * before its member's (settle.ts memberBroughtUp), so a process that reaches the family after this starts no member of
+ * it from the state as it was. What collection does to a family before it reads what uses it (collect.ts).
+ */
+export const widthTaken = (homes: Homes, name: string) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) => {
+		const file = `${homes.states}/${name}/${widthFile}`
+		return fs.readFileString(file).pipe(
+			Effect.tap(() => fs.remove(file)),
+			Effect.option
+		)
+	})
+
+/** The width `text` given back to the family `name`'s state in `homes`, as widthTaken took it. */
+export const widthGiven = (homes: Homes, name: string, text: string) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		Effect.ignore(fs.writeFileString(`${homes.states}/${name}/${widthFile}`, text))
+	)
+
+/**
  * The families of `cluster` at `checkout` in `homes`, one for each width a run of the checkout settled one for: each
  * state whose recorded checkout is `checkout`, at the width it records, whose name is that width's under the cluster's
  * spec now (familyNameOf), in their states' order.
@@ -336,12 +374,7 @@ export const familiesAt = (
 			fs.readDirectory(homes.states),
 			(): ReadonlyArray<string> => []
 		)
-		const named = Arr.filter(
-			Arr.sort(entries, Order.String),
-			(name) =>
-				Str.startsWith(`${cluster.unit}-`)(name) &&
-				familyKey.test(Str.slice(cluster.unit.length + 1)(name))
-		)
+		const named = Arr.filter(Arr.sort(entries, Order.String), familyOfUnit(cluster.unit))
 		const found = yield* Effect.forEach(named, (name) =>
 			Effect.gen(function* () {
 				const recorded = yield* recordedCheckout(`${homes.states}/${name}`)
@@ -371,11 +404,8 @@ const memberIndex = regex("^[0-9]+$")
 const memberOf = (family: string) => (text: string) =>
 	Str.startsWith(`${family}-`)(text) && memberIndex.test(Str.slice(family.length + 1)(text))
 
-/**
- * The claims of the family `family`'s members in `homes`, ascending by port: each claim file holding the name of one of
- * its members (memberOf), as that member's name and its port.
- */
-const claimsOf = (homes: Homes, family: string) =>
+/** Every claim in `homes`: the text its file holds, trimmed, and its port. */
+const claimsIn = (homes: Homes) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
 		const directory = `${homes.states}/${claimsDirectory}`
@@ -383,24 +413,89 @@ const claimsOf = (homes: Homes, family: string) =>
 			fs.readDirectory(directory),
 			(): ReadonlyArray<string> => []
 		)
-		const held = yield* Effect.forEach(
+		return yield* Effect.forEach(
 			Arr.filter(files, (file) => claimName.test(file)),
 			(file) =>
 				fs.readFileString(`${directory}/${file}`).pipe(
 					Effect.orElseSucceed(() => ""),
-					Effect.map((text) =>
-						Option.map(
-							Option.liftPredicate(Str.trim(text), memberOf(family)),
-							(member): readonly [member: string, port: number] => [member, Number(file)]
-						)
-					)
+					Effect.map((text): readonly [text: string, port: number] => [
+						Str.trim(text),
+						Number(file)
+					])
 				)
 		)
-		return Arr.sort(
-			Arr.getSomes(held),
+	})
+
+/**
+ * The claims of the family `family`'s members in `homes`, ascending by port: each claim file holding the name of one of
+ * its members (memberOf), as that member's name and its port.
+ */
+const claimsOf = (homes: Homes, family: string) =>
+	Effect.map(claimsIn(homes), (claims) =>
+		Arr.sort(
+			Arr.filter(claims, ([text]) => memberOf(family)(text)),
 			Order.mapInput(Order.Number, ([, port]: readonly [string, number]) => port)
 		)
-	})
+	)
+
+/**
+ * The family a claim's text names: the text itself where it is a family's name (familyName: a claim an older pin wrote,
+ * which held its family's name), else the family of the member it names (memberName), and none where it names neither.
+ * A family's name is read first: a member's index is never a key's 8 digits.
+ */
+const claimantOf = (text: string): Option.Option<string> =>
+	familyName.test(text)
+		? Option.some(text)
+		: Option.fromNullishOr(memberName.exec(text)?.groups.family)
+
+/** The families the claims in `homes` name (claimantOf), each once, with the ports its claims are at. */
+export const claimants = (
+	homes: Homes
+): Effect.Effect<
+	ReadonlyArray<readonly [family: string, ports: ReadonlyArray<number>]>,
+	never,
+	FileSystem.FileSystem
+> =>
+	Effect.map(claimsIn(homes), (claims) =>
+		Arr.map(
+			Rec.toEntries(
+				Arr.groupBy(
+					Arr.flatMap(claims, ([text, port]) =>
+						Option.match(claimantOf(text), {
+							onNone: () => [],
+							onSome: (family) => [{ family, port }]
+						})
+					),
+					(claim) => claim.family
+				)
+			),
+			([family, held]): readonly [family: string, ports: ReadonlyArray<number>] => [
+				family,
+				Arr.map(held, (claim) => claim.port)
+			]
+		)
+	)
+
+/**
+ * The claims at `ports` in `homes` that name the family `name` (claimantOf) removed: each read again as it is removed,
+ * so a port another family claimed since `ports` was read stays that family's.
+ */
+export const claimsFreed = (homes: Homes, name: string, ports: ReadonlyArray<number>) =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		Effect.forEach(
+			ports,
+			(port) => {
+				const file = `${homes.states}/${claimsDirectory}/${port}`
+				return fs.readFileString(file).pipe(
+					Effect.flatMap((text) =>
+						Option.contains(claimantOf(Str.trim(text)), name) ? fs.remove(file) : Effect.void
+					),
+					Effect.ignore
+				)
+			},
+			{ discard: true }
+		)
+	)
 
 /** Node's sockets. */
 const net = process.getBuiltinModule("node:net")
@@ -429,7 +524,8 @@ const portMax = 65_535
  * A port member `name` claims in `homes`, the lowest from `from` that no member claims and nothing listens at on either
  * loopback: its claim file (`<states>/ports/<port>`, holding the member's name) created only where none is (O_EXCL,
  * flag `wx`), so of two members claiming at once one takes each port and the other goes on to the next. A claim is no
- * lock: nothing waits on one, and it is removed with its family (familyRemoved) or as its member moves (portMoved).
+ * lock: nothing waits on one, and it is removed with its family (familyRemoved), as its member moves (portMoved), or by
+ * collection where its family has no state (collect.ts familiesCollected).
  */
 const claimed = (
 	homes: Homes,
@@ -819,7 +915,8 @@ export const imagesOf = (data: string, family: string): string => `${imagesHomeO
 
 /**
  * Everything of the family `name` in `homes` gone: each member's data directory (`<data>/<name>-<i>`), its images
- * (imagesOf), its port claims (only the files holding its members' names) and its state directory removed. No member of it runs: a member runs only while a
+ * (imagesOf), its port claims (the files that name it, claimantOf: its members' and its own, as an older pin wrote one)
+ * and its state directory removed. No member of it runs: a member runs only while a
  * process holds its family (pg/hold.ts), and the workbench's postgres@ unit starts no member unheld (beefy da1e9fc), so
  * nothing is stopped here. What is already gone is no error.
  */
@@ -828,56 +925,53 @@ export const familyRemoved = (homes: Homes, name: string) =>
 		const fs = yield* FileSystem.FileSystem
 		yield* membersRemoved(homes.data, name)
 		yield* Effect.ignore(fs.remove(imagesOf(homes.data, name), { recursive: true }))
-		const ports = yield* claimsOf(homes, name)
-		yield* Effect.forEach(
-			ports,
-			([, port]) => Effect.ignore(fs.remove(`${homes.states}/${claimsDirectory}/${port}`)),
-			{ discard: true }
+		const claims = yield* claimsIn(homes)
+		yield* claimsFreed(
+			homes,
+			name,
+			Arr.flatMap(claims, ([text, port]) => (Option.contains(claimantOf(text), name) ? [port] : []))
 		)
 		yield* Effect.ignore(fs.remove(`${homes.states}/${name}`, { recursive: true }))
 	})
 
+/** The states in `homes` named as a family is (familyName), whatever cluster's: what collection reads. */
+export const familyStates = (
+	homes: Homes
+): Effect.Effect<ReadonlyArray<string>, never, FileSystem.FileSystem> =>
+	Effect.flatMap(FileSystem.FileSystem, (fs) =>
+		fs.readDirectory(homes.states).pipe(
+			Effect.orElseSucceed((): ReadonlyArray<string> => []),
+			Effect.map((entries) => Arr.filter(entries, (name) => familyName.test(name)))
+		)
+	)
+
 /**
- * Every family of the cluster `unit` in `homes` (a state named `<unit>-<8 hex digits>`, familyOf's) whose recorded
- * checkout is no checkout now (checkoutLive: its folder deleted, or a workspace forgotten whose folder lingers), or a
- * place inside one, which no process reaches a family at (checkoutOfPath: a package of a workspace, where a family was
- * made at each package root before checkouts were workspaces) removed (familyRemoved): no run reaches it again, and each member holds its shared memory while it runs. Only the settling
- * repository's own families are read; a state that records no checkout (a cluster of before families, another unit's)
- * is never touched. Returns the names removed.
+ * What the checkout a family's state records is now: `absent` where the family has no state; `unrecorded` where its
+ * state records no checkout (a state of no family this module made: a cluster of before families); `live` where it is a
+ * checkout still; `gone` where it is none (checkoutLive: its folder deleted, or a workspace forgotten whose folder
+ * lingers); and `within` where it is a place inside a checkout (checkoutOfPath: a package of a workspace, where a family
+ * was made at each package root before checkouts were workspaces), which no process of this pin reaches a family at.
  */
-export const familiesCollected = (
+export type Recorded = "absent" | "unrecorded" | "live" | "gone" | "within"
+
+/** What the checkout the family `name`'s state in `homes` records is now (Recorded). */
+export const recordedNow = (
 	homes: Homes,
-	unit: UnitName
-): Effect.Effect<
-	ReadonlyArray<string>,
-	never,
-	FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-> =>
+	name: string
+): Effect.Effect<Recorded, never, FileSystem.FileSystem> =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem
-		const entries = yield* Effect.orElseSucceed(
-			fs.readDirectory(homes.states),
-			(): ReadonlyArray<string> => []
-		)
-		const families = Arr.filter(
-			entries,
-			(name) => Str.startsWith(`${unit}-`)(name) && familyKey.test(Str.slice(unit.length + 1)(name))
-		)
-		const gone = yield* Effect.filter(families, (name) =>
-			Effect.flatMap(recordedCheckout(`${homes.states}/${name}`), (recorded) =>
-				Option.match(recorded, {
-					onNone: () => Effect.succeed(false),
-					onSome: (checkout) =>
-						Effect.map(
-							Effect.all([checkoutLive(checkout), checkoutOfPath(checkout)]),
-							([live, root]) => !live || root !== checkout
-						)
-				})
-			)
-		)
-		if (isDarwin) {
-			yield* Effect.forEach(gone, (name) => darwinStopFamily(homes.data, name), { discard: true })
+		const state = `${homes.states}/${name}`
+		if (!(yield* Effect.orElseSucceed(fs.exists(state), () => false))) {
+			return "absent"
 		}
-		yield* Effect.forEach(gone, (name) => familyRemoved(homes, name), { discard: true })
-		return gone
+		const recorded = yield* recordedCheckout(state)
+		return yield* Option.match(recorded, {
+			onNone: () => Effect.succeed<Recorded>("unrecorded"),
+			onSome: (checkout) =>
+				Effect.map(
+					Effect.all([checkoutLive(checkout), checkoutOfPath(checkout)]),
+					([live, root]): Recorded => (live ? (root === checkout ? "live" : "within") : "gone")
+				)
+		})
 	})

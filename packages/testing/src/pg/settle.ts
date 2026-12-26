@@ -13,6 +13,7 @@ import {
 	String as Str
 } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
+import { familiesCollected, settleNameOf } from "#pg/collect.ts"
 import {
 	darwinCaFile,
 	darwinSocketOf,
@@ -25,7 +26,6 @@ import {
 	type CheckoutFamily,
 	checkoutRecorded,
 	checkoutVariable,
-	familiesCollected,
 	familyOf,
 	type Homes,
 	foreignListeners,
@@ -869,8 +869,8 @@ export const membersRunning = (
 	})
 
 /**
- * `family`'s state settled for its width, its members' own parts aside (memberSettled): first every family of its
- * cluster whose checkout is gone removed (family.ts familiesCollected), then its state (the checkout it records; the
+ * `family`'s state settled for its width, its members' own parts aside (memberSettled): first every family on the
+ * account that no checkout reaches removed (collect.ts familiesCollected), then its state (the checkout it records; the
  * owner's password, kept once made; its hba file and ident map; its unrelated CA) and the ports of all the members its width gives
  * (portsOf), claimed at once, so each member's port stays its own however many of them run, and last the width it is
  * settled for (family.ts widthRecorded), which every read then requires of its own family. A state settled for a
@@ -1159,7 +1159,7 @@ export const settleUnit = (
 	stdio: "inherit" | "pipe"
 ): Readonly<{ unit: string; command: ChildProcess.Command }> => {
 	const named = target.kind === "family" ? family.name : `${family.name}-${target.index}`
-	const unit = `${named}-settle`
+	const unit = settleNameOf(named)
 	return {
 		unit,
 		command: ChildProcess.make(

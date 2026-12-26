@@ -103,6 +103,7 @@ export default defineRunner({
 		"src/pg/hold.test.ts",
 		"src/pg/monitor.test.ts",
 		"src/pg/family.test.ts",
+		"src/pg/collect.test.ts",
 		"src/pg/settings.test.ts",
 		"src/pg/server.test.ts",
 		"src/core.test.ts",

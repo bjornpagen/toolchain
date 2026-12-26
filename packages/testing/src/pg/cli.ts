@@ -123,7 +123,7 @@ const ranWithFirstMember = (family: CheckoutFamily, command: Arr.NonEmptyReadonl
 const usage = Arr.join(
 	[
 		"usage: toolchain-pg <command>, for this checkout's family of the cluster the working directory's pg.config.ts states",
-		"  settle                             remove the cluster's families whose checkout is gone, settle the family's state",
+		"  settle                             remove the account's families whose checkout is gone, settle the family's state",
 		"                                     and its first member (postgres@<family>-0), as the unit <family>-settle: a",
 		"                                     second settle of the family is refused; a run's worker brings up its own member",
 		"  settle <member>                    start that member by its lease and give it its spec, as the unit",

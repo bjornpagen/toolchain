@@ -78,31 +78,33 @@ const HOLDER = "echo held; while read -r _; do :; done"
 const spawned = (args: ReadonlyArray<string>) =>
 	childProcesses.spawn("systemd-run", args, { detached: true, stdio: ["pipe", "pipe", "pipe"] })
 
-/** A hold's process as Node holds it, and its scope's name. */
+/** A shell that reads a pipe of this process's, as Node holds its systemd-run, and the name of the unit it runs in. */
 type Holder = Readonly<{ unit: string; child: ReturnType<typeof spawned> }>
 
 /**
- * `family`'s hold made: systemd-run makes the scope `<family>-hold-<8 random hex digits>.scope` in the family's
- * repository's slice, wanting every member's lease, then runs HOLDER in it, whose first line says so. Its shell leads a
- * session of its own, so a signal to this process's group (the pool ending a worker's group) never ends it first: it
- * ends as its input does.
+ * The unit `unit` made by systemd-run, given `args`, to run the shell line `script`, for `step`: handed out once the
+ * script's first line is read, which says systemd-run made the unit and runs the shell in it. The shell leads a session
+ * of its own, so a signal to this process's group (the pool ending a worker's group) never ends it first: it ends as
+ * its input does, the pipe this process alone writes. Fails where systemd-run ends before that line, with what it said:
+ * a unit of that name is loaded already, or the manager refused it.
  */
-const holderMade = (family: CheckoutFamily): Effect.Effect<Holder, ClusterFailed> =>
+export const pipeHeld = (
+	step: Step,
+	unit: string,
+	args: ReadonlyArray<string>,
+	script: string
+): Effect.Effect<Holder, ClusterFailed> =>
 	Effect.callback<Holder, ClusterFailed>((resume) => {
-		const unit = `${family.name}-hold-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}.scope`
-		const step: Step = { cluster: family.name, doing: `holding it as ${unit}` }
 		const child = spawned([
 			"--user",
-			"--scope",
 			"--quiet",
 			"--collect",
 			`--unit=${unit}`,
-			`--slice=${sliceOf(family.cluster)}`,
-			...Arr.flatMap(memberNames(family), (name) => ["-p", `Wants=${leaseOf(name)}`]),
+			...args,
 			"--",
 			"/bin/sh",
 			"-c",
-			HOLDER
+			script
 		])
 		let said = ""
 		let complained = ""
@@ -131,8 +133,27 @@ const holderMade = (family: CheckoutFamily): Effect.Effect<Holder, ClusterFailed
 		child.once("close", unmade)
 	})
 
-/** A hold let go: its shell's input ended, and its exit, with which its scope ends, waited on. */
-const holderEnded = (holder: Holder): Effect.Effect<void> =>
+/**
+ * `family`'s hold made (pipeHeld): the scope `<family>-hold-<8 random hex digits>.scope` in the family's repository's
+ * slice, wanting every member's lease, running HOLDER, whose first line says it is made.
+ */
+const holderMade = (family: CheckoutFamily): Effect.Effect<Holder, ClusterFailed> =>
+	Effect.suspend(() => {
+		const unit = `${family.name}-hold-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}.scope`
+		return pipeHeld(
+			{ cluster: family.name, doing: `holding it as ${unit}` },
+			unit,
+			[
+				"--scope",
+				`--slice=${sliceOf(family.cluster)}`,
+				...Arr.flatMap(memberNames(family), (name) => ["-p", `Wants=${leaseOf(name)}`])
+			],
+			HOLDER
+		)
+	})
+
+/** A held shell let go (pipeHeld): its input ended, and its exit, with which its unit ends, waited on. */
+export const holderEnded = (holder: Holder): Effect.Effect<void> =>
 	Effect.callback<void>((resume) => {
 		const { child } = holder
 		if (child.exitCode !== null || child.signalCode !== null) {
