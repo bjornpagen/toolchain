@@ -867,14 +867,6 @@ export const aWorkerKeptToASearchIsFreedAsItEnds = property.exhaust(finite(boole
 			original: "\t\tEffect.ensuring(ran, run.evaluator.ended(run.id))\n",
 			replacement: "\t\tran\n",
 			why: "A search ends without telling its evaluator, so the worker that ran its shrink's last round keeps to it for good and the next search's units wait; the property fails."
-		},
-		{
-			file: "packages/testing/src/runner/pool.ts",
-			original:
-				"\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tplace(Option.some(worker.index))\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n",
-			replacement:
-				"\t\t\t\t\t\t\t\t\tanswer(unit.value, done)\n\t\t\t\t\t\t\t\t\tscheduler.ran(worker.index, unit.value, view)\n\t\t\t\t\t\t\t\t\tplace(Option.some(worker.index))\n\t\t\t\t\t\t\t\t\tafterFinished(scheduler, view, apply, worker.index, unit.value.module)\n\t\t\t\t\t\t\t\t\tgrow()\n",
-			why: "The pool answers a finished unit's search before it settles what the unit changed, as it did before: the search reads its shrink's last round and ends within the answer, and the keep the pool records after it, on the one worker, outlives the search; the next search's units wait; the property fails."
 		}
 	]
 })

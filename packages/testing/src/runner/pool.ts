@@ -1133,11 +1133,13 @@ export const poolOf = <K extends string>(
 
 		/**
 		 * Gives `unit`'s search its answer. The search reads it at once, before this returns (Deferred.doneUnsafe resumes
-		 * it): its next round is queued, or its end told, within the call. So a unit that finished is answered only once
-		 * the pool has settled what it changed (its worker's keep, Scheduler.ran; the worker's next units and its module's
-		 * spread, afterFinished; the forks), and a keep always comes before the round or the end that releases it. A unit
-		 * answered after its search ended, sent before a failure stopped the search, is read by no search and keeps no
-		 * worker (Scheduler.ran), since nothing would release that keep.
+		 * it): its next round is queued, or its end told, within the call. A unit that finished is answered once the pool
+		 * has settled what it changed (its worker's keep, Scheduler.ran; the worker's next units and its module's spread,
+		 * afterFinished; the forks), so the worker's keep is there when its search queues the round that continues it.
+		 * Nothing rests on that order: a keep asked for after the answer was read is refused by the scheduler itself
+		 * (Scheduler.ran), the search's next round queued or sent by then, or its end told, as is the keep of a unit
+		 * answered after its search ended (sent before a failure stopped the search, read by no search), since nothing
+		 * would release either.
 		 */
 		const answer = (unit: Unit, done: Done) => {
 			Deferred.doneUnsafe(unit.done, Effect.succeed(done))
