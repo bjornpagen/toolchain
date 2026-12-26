@@ -14,6 +14,7 @@ import { failureText } from "#failure.ts"
 import type { Need, NeedContext } from "#property.ts"
 import type { DatabaseName, PgMember } from "#resources/cluster.ts"
 import type { DatabaseTemplate, Opened } from "#resources/template.ts"
+import { needOwned, openingOf } from "#runner/collected.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { judgedGroup } from "#runner/opening.ts"
 import { NeedFailed } from "#runner/services.ts"
@@ -75,37 +76,44 @@ const slot = (opened: Opened<Database>, ready: Queue.Queue<Ready>): Effect.Effec
  * where every slot opened with the need made a clone at once, and made it again after each case it served, for cases
  * that may never come (SS-CONV: four standby clones and their drops at 19.2 ms of PostgreSQL's CPU each, for a worker
  * of one property's few batches). A clone a case takes was made while earlier cases ran wherever the cases leave a
- * slot the time to, and its drop runs after the case, in the slot, never in the case's time.
+ * slot the time to, and its drop runs after the case, in the slot, never in the case's time. What a slot does past
+ * every key is the need's, every property's that holds it on the worker, whichever case's take added the slot
+ * (runner/collected.ts needOwned).
  */
-const fresh = (template: DatabaseTemplate): DatabaseNeed<Database> => ({
-	key: `@bjornpagen/testing/resources Database.fresh ${template.key}`,
-	template,
-	budget: template.budget,
-	runNeeds: [],
-	open: Effect.map(
-		Effect.gen(function* () {
-			const opened = yield* template.open
-			const scope = yield* Effect.scope
-			const ready = yield* Queue.unbounded<Ready>()
-			const slots = yield* Ref.make(0)
-			const grown = slots.pipe(
-				Ref.modify((open): readonly [boolean, number] =>
-					open < freshPoolDepth ? [true, open + 1] : [false, open]
-				),
-				Effect.flatMap((started) =>
-					started ? slot(opened, ready).pipe(Effect.forkIn(scope), Effect.asVoid) : Effect.void
+const fresh = (template: DatabaseTemplate): DatabaseNeed<Database> => {
+	const key = `@bjornpagen/testing/resources Database.fresh ${template.key}`
+	return {
+		key,
+		template,
+		budget: template.budget,
+		runNeeds: [],
+		open: Effect.map(
+			Effect.gen(function* () {
+				const opened = yield* template.open
+				const scope = yield* Effect.scope
+				const ready = yield* Queue.unbounded<Ready>()
+				const slots = yield* Ref.make(0)
+				const grown = slots.pipe(
+					Ref.modify((open): readonly [boolean, number] =>
+						open < freshPoolDepth ? [true, open + 1] : [false, open]
+					),
+					Effect.flatMap((started) =>
+						started
+							? slot(opened, ready).pipe(needOwned(key), Effect.forkIn(scope), Effect.asVoid)
+							: Effect.void
+					)
 				)
-			)
-			yield* grown
-			return { ready, grown }
-		}),
-		({ ready, grown }) =>
-			Queue.size(ready).pipe(
-				Effect.flatMap((waiting) => (waiting === 0 ? grown : Effect.void)),
-				Effect.andThen(takeReady(ready))
-			)
-	)
-})
+				yield* grown
+				return { ready, grown }
+			}),
+			({ ready, grown }) =>
+				Queue.size(ready).pipe(
+					Effect.flatMap((waiting) => (waiting === 0 ? grown : Effect.void)),
+					Effect.andThen(takeReady(ready))
+				)
+		)
+	}
+}
 
 /** One case's clone from a worker's pool: the next ready clone, handed back to its slot when the case ends. */
 const takeReady = (ready: Queue.Queue<Ready>): Effect.Effect<Database, NeedFailed, Scope.Scope> =>
@@ -150,7 +158,8 @@ export const rowsEmptied = (tables: ReadonlyArray<string>): ReadonlyArray<string
  * template's build, the clone it holds) once, with the services and in the need's own scope that readying gave it, on a
  * fiber of its own, so the case that first takes it cannot cut it short and a later take reuses what it opened; that
  * open is judged alone, by `need`'s budget and the stall window (runner/opening.ts judgedGroup), as a need opened alone
- * when readied is. Its budget is `need`'s, so a readying that opens it among others counts what its first take may
+ * when readied is, and what it does past every key is the need's, every property's that holds it on the process, as an
+ * open made at a readying is, though one case's take begins it (runner/collected.ts openingOf). Its budget is `need`'s, so a readying that opens it among others counts what its first take may
  * spend. Every take awaits that open: one that fails, or dies (its defect's text the failure's message), fails every
  * take with NeedFailed, as a need that does not open when readied fails its property once, never a case. Opened when readied,
  * every member of a choice built its template at once on the worker's one connection lease: grizzle's
@@ -169,7 +178,10 @@ const chosen = <A>(need: DatabaseNeed<A>): DatabaseNeed<A> => ({
 		const open = judgedGroup([need], needStallMillis).pipe(
 			Effect.flatMap((judged) =>
 				Effect.ensuring(
-					judged.within(need.key, Effect.provideContext(need.open, context)),
+					judged.within(
+						need.key,
+						need.open.pipe(Effect.provideContext(context), openingOf(need.key))
+					),
 					judged.ended
 				)
 			),

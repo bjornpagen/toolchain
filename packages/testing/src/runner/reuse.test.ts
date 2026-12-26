@@ -67,8 +67,8 @@ export const aRunAnswersFromItsKeyAlone = property.exhaust(changes, {
 		},
 		{
 			file: "packages/testing/src/runner/pool.ts",
-			original: "\t\t\t\t\t\t([worker, upTo]): WorkerReads => ({ reads: worker.traces, upTo })\n",
-			replacement: "\t\t\t\t\t\t([worker]): WorkerReads => ({ reads: worker.traces, upTo: 0 })\n",
+			original: "\t\t\t\t\t\t([reads, upTo]): WorkerReads => ({ reads, upTo })\n",
+			replacement: "\t\t\t\t\t\t([reads]): WorkerReads => ({ reads, upTo: 0 })\n",
 			why: "A pass keeps no trace of what it read, so a property that reads a fixture at run time is answered from the cache after the fixture changed; the property fails."
 		},
 		{

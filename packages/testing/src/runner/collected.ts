@@ -1,5 +1,5 @@
 import { Context, Effect, Fiber } from "effect"
-import type { CollectedActs } from "#runner/observe.ts"
+import { type CollectedActs, type OpeningNow, openBegun } from "#runner/observe.ts"
 
 /**
  * The collection the running fiber's acts go to beside its window (runner/observe.ts CollectedActs): a database template's
@@ -37,4 +37,48 @@ export const collectedOf = <A, E, R>(
 export const collectingNow = (): CollectedActs | undefined => {
 	const fiber = Fiber.getCurrent()
 	return fiber === undefined ? undefined : Context.get(fiber.context, Collecting)
+}
+
+/**
+ * The need whose open the running fiber is in, by its key (runner/observe.ts ActOwner): none outside one. A fiber the
+ * open forks carries it too, for as long as it runs, so what a need's open leaves running (a watcher, a server's
+ * reader) acts as the need.
+ */
+const Opening = Context.Reference<string | undefined>(
+	"@bjornpagen/testing/runner/collected/Opening",
+	{ defaultValue: () => undefined }
+)
+
+/**
+ * `effect` as the work of the need of key `key` (Opening), and every fiber it forks: what a need does for every
+ * property that holds it once it is open, on a fiber no open forked (a pool's slot a case's take adds,
+ * resources/database.ts fresh), whichever property's case began it.
+ */
+export const needOwned =
+	(key: string) =>
+	<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+		Effect.provideService(effect, Opening, key)
+
+/**
+ * `open`, a need's open by the need's `key`, as the guard is to see it: every act of its fiber and of those it forks
+ * the need's own (needOwned), and the guard told an open is in flight until it ends (runner/observe.ts openBegun), so
+ * an act no fiber makes meanwhile is no property's alone.
+ */
+export const openingOf =
+	(key: string) =>
+	<A, E, R>(open: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+		Effect.acquireUseRelease(
+			Effect.sync(openBegun),
+			() => needOwned(key)(open),
+			(ended) => Effect.sync(ended)
+		)
+
+/** What runs now (runner/observe.ts OpeningNow): what the guard asks of each act (runner/observe.ts guardOpening). */
+export const openingNow = (): OpeningNow => {
+	const fiber = Fiber.getCurrent()
+	if (fiber === undefined) {
+		return "outside"
+	}
+	const need = Context.get(fiber.context, Opening)
+	return need === undefined ? "none" : { need }
 }

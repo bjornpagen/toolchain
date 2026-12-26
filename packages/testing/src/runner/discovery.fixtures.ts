@@ -156,8 +156,9 @@ export const lastOf = (directory: string, library: string, change: Change) =>
  * What the specification decides of how the last run went (Last), the whole of it where nothing changed: whether it
  * passed, how many properties it named, which modules its load's processes imported; and, where nothing changed, how
  * many it answered cached and ran and which modules its own process imported. Where something changed, which
- * properties run again depends on what shared a worker with what in the first run (a pass's trace holds every read its
- * worker made by then, runner/traces.ts), which the verdicts' own properties judge (reuse.test.ts).
+ * properties run again depends on what shared a worker with what in the first run (a pass's trace holds every read a
+ * module's import made on its worker by then, runner/observe.ts ActOwner), which the verdicts' own properties judge
+ * (reuse.test.ts, owners.test.ts).
  */
 export const comparedLastOf = (change: Change, last: Option.Option<Last>) =>
 	Option.map(last, (run) =>

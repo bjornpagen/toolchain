@@ -2,6 +2,39 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## What a property's cases read or observe is its own alone (2026-12-26)
+
+Nothing to change: repin.
+
+Until now every act a worker made past a verdict's key (a file read, a child started, a path's status) was the
+worker's for the rest of its life. Every property the worker answered afterwards took the read into its trace, and an
+observation left all of them uncached. A pure property that had shared a worker with one that started a compiler
+could run again when what the compiler read changed, and was not cached where the other one observed.
+
+Each act now has one owner (runner/observe.ts `ActOwner`):
+
+- The property owns what its cases do and what a child it started does. No other property takes it.
+- The need owns what its open does. Every property that holds the need on that worker takes it. This holds for a
+  database need opened at its first take, a pool's clones made as cases ask and an isolate's thread started again
+  too.
+- The worker owns what a test module does as it is imported, and anything done outside a property's window. Every
+  property the worker answers afterwards takes it, as before.
+
+So a property is answered from the cache while what its own cases, its needs' opens and its modules' imports read
+stands, whatever ran beside it. Workers are still dealt by conduct (clean, reading, spawning, observing); that now
+confines only what imports do.
+
+One thing is assumed that the old rule covered: no value computed from a read made in one property's case is kept
+for another property's case. Such a value is a lazy module-level memo, an in-process cache, a state a need's value
+fills at its first use, or a module first loaded inside a case whose top level reads a file. The second property's
+trace would lack the read. Repositories under this toolchain's lint hold no module state
+(`devtools/no-module-state`) and load no module dynamically (`devtools/no-dynamic-imports`); a third-party library
+could do either. Where a property rests on such a value, read the file at the module's top level or in a need's open
+instead.
+
+An isolate's or a DOM's module that observes as it is imported is now reported with its need's open, when its
+thread is ready, where it used to be reported with the thread's first step.
+
 ## A case that yields and ends at once costs its guard no file (2026-12-26)
 
 Nothing to change: repin. No verdict changes.
@@ -22,8 +55,10 @@ runner's cases. A run budget measured before this may be measured again, lower.
 
 ## A DOM for an isolate, `@bjornpagen/testing/dom`, and a realm stated by `isolateOpened` (2026-12-26)
 
-Nothing changes for a repository that renders nothing in its tests: jsdom is an optional peer of the testing package,
-so such a repository installs none and states no catalog line for it.
+A repository that renders nothing in its tests states nothing: jsdom is an optional peer of the testing package, so
+it needs no catalog line for it. Where the testing package is a member of the repository's own workspace (a
+submodule), its lockfile gains jsdom all the same, since pnpm installs a workspace package's peers, optional ones
+among them (superstarter at this pin: jsdom 31.3.0, about 240 lockfile lines); nothing loads it.
 
 A package whose tests render states jsdom itself. Add the catalog line as this repository's pnpm-workspace.yaml
 states it, `jsdom: ">=31.3.0"`, add `"jsdom": "catalog:"` to that package's devDependencies, name the DOM's types

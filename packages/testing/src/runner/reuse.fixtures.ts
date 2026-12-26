@@ -335,7 +335,7 @@ const databaseProperty = (child: "none" | "the member's socket directory"): stri
  * @unit milliseconds of CPU, the run's parent's outside its run needs' opens and its cases', their children's and
  *   backends' among it (runner/usage.ts UsageReport run)
  * @scope each `toolchain-test run` of the reuse property's plain consumer, and of the discovery property's
- *   (discovery.fixtures.ts), whose modules import as its does
+ *   (discovery.fixtures.ts) and the owners properties' (owners.fixtures.ts), whose modules import as its does
  * @evidence ~/.cache/metis/METIS-DBOPT/runs/budget/3b/dbopt-3b-measure.jsonl in lane METIS-DBOPT's tree: one line per
  *   runPackage of any runner config during a whole run of the testing package (instrument3b.patch.py over runner/run.ts,
  *   read by budget-measure3b.py, beside it), each with its config's placeholder budget and its report's parts
@@ -358,7 +358,7 @@ export const REUSE_PLAIN_RUN_BUDGET = 10_177
  * @unit modules, a test module's import on a worker: itself and every module it reaches but Node's builtins
  *   (runner/usage.ts PropertyUsage modules, runner/resolutions.ts modulesLoadedBy)
  * @scope each import of a test module on a worker of the reuse property's plain consumer, and of the discovery
- *   property's (discovery.fixtures.ts)
+ *   property's (discovery.fixtures.ts) and the owners properties' (owners.fixtures.ts)
  * @evidence ~/.cache/toolchain/N-TC-RUNNER-tmp/modules-2026-12-09.jsonl in lane N-TC-RUNNER's tree: one line per package or
  *   consumer, what measure.mjs beside it printed, every test module its config includes imported in one Node process
  *   under runner/resolutions.ts's hooks and the modules each import loads (modulesLoadedBy) counted; the consumer's test
@@ -418,7 +418,7 @@ const REUSE_DATABASE_RUN_BUDGET = 116_078
 const REUSE_DATABASE_IMPORT_BUDGET = 740
 
 /** The runner config of a consumer whose property needs nothing: its include, and GIVEN given its workers. */
-const PLAIN_CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(REUSE_PLAIN_RUN_BUDGET)}, modules: ${String(REUSE_PLAIN_IMPORT_BUDGET)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: ["${GIVEN}"], layer: Layer.empty, mutation: noMutation })\n`
+export const PLAIN_CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { Layer } from "effect"\n\nexport default defineRunner({ budget: { run: ${String(REUSE_PLAIN_RUN_BUDGET)}, modules: ${String(REUSE_PLAIN_IMPORT_BUDGET)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: ["${GIVEN}"], layer: Layer.empty, mutation: noMutation })\n`
 
 /** The runner config of a consumer with a cluster of its own (pg.config.ts): its databases under `r_`. */
 const DATABASE_CONFIG = `import { defineRunner, noMutation } from "@bjornpagen/testing/runner"\nimport { pgOwnerSession, pgSuperuserSession } from "@bjornpagen/testing/pg-session"\nimport { DatabasePrefix, pgClusterLayer } from "@bjornpagen/testing/resources"\nimport cluster from "./pg.config.ts"\n\nexport default defineRunner({ budget: { run: ${String(REUSE_DATABASE_RUN_BUDGET)}, modules: ${String(REUSE_DATABASE_IMPORT_BUDGET)} }, include: ["test/*.test.ts"], smallStack: [], conditions: [], environment: ["${GIVEN}"], layer: pgClusterLayer({ prefix: DatabasePrefix("r_"), cluster, connect: pgOwnerSession("reuse"), superuser: pgSuperuserSession("reuse superuser") }), mutation: noMutation })\n`
@@ -512,7 +512,7 @@ const filesOf = (property: ConsumerProperty) =>
 	}))
 
 /** A run's summary: whether it passed, and how many properties it answered cached and ran. */
-type Summary = Readonly<{ passed: boolean; cached: number; ran: number }>
+export type Summary = Readonly<{ passed: boolean; cached: number; ran: number }>
 
 /**
  * How the second run went, as the check compares it: its summary, what the case's cluster left in the account's states
@@ -574,7 +574,7 @@ export const unitIn = (
 	).pipe(waitingOn(`a consumer's ${entry} in a unit of its own`))
 
 /** `toolchain-test run` in the consumer at `directory` (unitIn): its summary, or none when it printed none. */
-const runIn = (directory: string, env: Readonly<Record<string, string>>) =>
+export const runIn = (directory: string, env: Readonly<Record<string, string>>) =>
 	Effect.map(unitIn(directory, env, "runner/cli-entry.ts", ["run"]), ([exitCode, stdout]) =>
 		Option.map(Option.fromNullishOr(SUMMARY.exec(stdout)), (found): Summary => ({
 			passed: exitCode === 0,

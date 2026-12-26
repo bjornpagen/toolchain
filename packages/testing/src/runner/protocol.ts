@@ -919,11 +919,26 @@ export const TraceWire = Schema.Union([
 	})
 ])
 
-/** A worker's reads since its last drain as they cross to its parent (runner/observe.ts Drained). */
+/** Who owns an act as it crosses from a worker to its parent (runner/observe.ts ActOwner). */
+const OwnerWire = Schema.Union([
+	Schema.Struct({ kind: Schema.Literal("property"), property: Schema.String }),
+	Schema.Struct({ kind: Schema.Literal("need"), need: Schema.String }),
+	Schema.Struct({ kind: Schema.Literal("worker") })
+])
+
+/**
+ * A worker's reads since its last drain as they cross to its parent with a property's answer (runner/observe.ts
+ * Drained): each owner's (`owned`), who made its windows' (`by`), and the keys of the needs the answered property
+ * holds on the worker (`holds`, runner/case.ts Holdings), whose reads so far the property takes with its own
+ * (runner/pool.ts answeredOn).
+ */
 const DrainedWire = Schema.Struct({
-	reads: Schema.Array(TraceWire),
-	by: Schema.Literals(["none", "process", "children"])
+	owned: Schema.Array(Schema.Struct({ owner: OwnerWire, reads: Schema.Array(TraceWire) })),
+	by: Schema.Literals(["none", "process", "children"]),
+	holds: Schema.Array(Schema.String)
 })
+
+export type DrainedWire = typeof DrainedWire.Type
 
 /**
  * An observation as it crosses from a worker to its parent (runner/observe.ts Observation), and as a database template
@@ -1002,8 +1017,9 @@ export type UnitAnswer = typeof UnitAnswer.Type
  * unit it ran is lost with this as the last it wrote); it asks for a module's closure hash, which the parent
  * computes once for the whole pool; or it began waiting on work other processes do (`waiting`: its first declared
  * wait on work opened, runner/work.ts Waits) or stopped (`waited`: its last one closed), whose wall time the parent's
- * watch of it counts as no stall; a property's window made its first observation past every key (runner/observe.ts
- * guardWindow); or it retired a property it ran a case of (Rerun), once nothing of it runs there any more.
+ * watch of it counts as no stall; an act past every key was made (`observed`: its owner's first, or the first made for
+ * a property in a window of its own, `made`, runner/observe.ts guardInstalled); or it retired a property it ran a
+ * case of (Rerun), once nothing of it runs there any more.
  */
 export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("ready"), cpu: Schema.Finite, millis: Schema.Finite }),
@@ -1039,7 +1055,8 @@ export const FromWorker = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("closure"), module: Schema.String }),
 	Schema.Struct({
 		kind: Schema.Literal("observed"),
-		property: Schema.String,
+		owner: OwnerWire,
+		made: Schema.NullOr(Schema.String),
 		observation: ObservationWire
 	}),
 	Schema.Struct({ kind: Schema.Literal("waiting") }),

@@ -32,7 +32,7 @@ import {
 } from "#runner/case.ts"
 import { childReader } from "#runner/child-record.ts"
 import { askedClosuresOf } from "#runner/closure-requests.ts"
-import { collectingNow } from "#runner/collected.ts"
+import { collectingNow, openingNow } from "#runner/collected.ts"
 import { asInfrastructure, inInfrastructure } from "#runner/infrastructure.ts"
 import { needStallMillis } from "#runner/limits.ts"
 import { configOf, pointedOf, propertyAt } from "#runner/load.ts"
@@ -41,12 +41,15 @@ import {
 	guardChildrenSettled,
 	guardCollecting,
 	guardDrain,
+	guardImporting,
+	guardOpening,
 	guardRunnerOwn,
 	guardWindow
 } from "#runner/observe.ts"
 import { Perception, perceptionOf } from "#runner/perceive.ts"
 import {
 	type Done,
+	type DrainedWire,
 	type FirstNoted,
 	type FromWorker,
 	firstCaseCpuOf,
@@ -183,6 +186,7 @@ const main = Effect.gen(function* () {
 	guardChildren(childReader)
 	guardRunnerOwn(inInfrastructure)
 	guardCollecting(collectingNow)
+	guardOpening(openingNow)
 	const inbox = yield* Queue.unbounded<Inbound>()
 	process.on("message", (payload: unknown) => {
 		Queue.offerUnsafe(inbox, { kind: "message", payload })
@@ -244,6 +248,15 @@ const main = Effect.gen(function* () {
 	const pending: Array<Next> = []
 	let cut = false
 	const holdings = holdingsOf()
+	/**
+	 * What the guard drained (runner/observe.ts guardDrain) as it crosses with an answer of `property`'s: each owner's
+	 * reads since the last drain, and the keys of the needs the property holds here, whose reads so far it takes with
+	 * its own.
+	 */
+	const drainedFor = (property: string): DrainedWire => {
+		const { owned, by } = guardDrain()
+		return { owned, by, holds: holdings.held(property) }
+	}
 	const work = Latch.makeUnsafe(false)
 
 	const receive = Effect.gen(function* () {
@@ -299,7 +312,9 @@ const main = Effect.gen(function* () {
 	/**
 	 * A property readied here for `unit`, its module imported (the modules that import loads, `importedModules`, what the
 	 * run's import budget bounds, runner/resolutions.ts modulesLoadedBy; and this process's own CPU in it, `importedCpu`,
-	 * the observer's left out, information the run prints), then the parent told the budget of the needs it opens now and those needs opened at once,
+	 * the observer's left out, information the run prints; what the import does past every key is the process's, every
+	 * later property's here, never this one's alone, runner/observe.ts guardImporting), then the parent told the budget of
+	 * the needs it opens now and those needs opened at once,
 	 * before any case of it; its needs' keys are held for it until it retires, and what they say of its retire is held
 	 * with it (hereOf).
 	 */
@@ -312,7 +327,11 @@ const main = Effect.gen(function* () {
 		Effect.gen(function* () {
 			const before = ownCpu()
 			const id = runOfLabel(label).id
-			const [importing, loaded] = yield* propertyAt(root, id).pipe(Effect.result, Effect.timed)
+			const [importing, loaded] = yield* Effect.acquireUseRelease(
+				Effect.sync(() => guardImporting(true)),
+				() => Effect.result(propertyAt(root, id)),
+				() => Effect.sync(() => guardImporting(false))
+			).pipe(Effect.timed)
 			const imported = Duration.toMillis(importing)
 			const importedCpu = ownCpu() - before
 			const importedModules = Option.match(pointedOf(id), {
@@ -410,7 +429,7 @@ const main = Effect.gen(function* () {
 					cpu: millisOf(process.cpuUsage(cpu)),
 					children: childrenSince(children),
 					backends: sessionsSpent(),
-					drained: guardDrain()
+					drained: drainedFor(property)
 				}
 			})
 		)
@@ -489,7 +508,7 @@ const main = Effect.gen(function* () {
 						cpu: millisOf(process.cpuUsage(cpu)),
 						children: childrenSince(children),
 						backends: sessionsSpent(),
-						drained: guardDrain()
+						drained: drainedFor(first.property)
 					})
 					return readied
 				})
@@ -513,8 +532,9 @@ const main = Effect.gen(function* () {
 
 	/**
 	 * A unit evaluated, inside its property's window, its readying among it: whatever the property does past the
-	 * runner's own work, from its module's import to its last case here and its stopped cases' cleanups, which end the
-	 * unit before its answer, is watched as the property's; one cut while it runs stops before its next case.
+	 * runner's own work, from its readying to its last case here and its stopped cases' cleanups, which end the
+	 * unit before its answer, is watched as the property's, but what its module's import does, the process's, and what
+	 * its needs' opens do, each need's (runner/observe.ts ActOwner); one cut while it runs stops before its next case.
 	 */
 	const evaluated = (unit: Unit) =>
 		Effect.gen(function* () {
@@ -540,7 +560,7 @@ const main = Effect.gen(function* () {
 					first,
 					children: childrenSince(children),
 					backends: sessionsSpent(),
-					drained: guardDrain()
+					drained: drainedFor(property)
 				}
 			})
 		})

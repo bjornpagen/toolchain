@@ -31,7 +31,13 @@ import { childCompileCacheOf, type CompileStore } from "#runner/compile-cache.ts
 import { childEnvironmentOf } from "#runner/environment.ts"
 import { workerLaunchOf } from "#runner/intercept.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
-import { type Drained, type Observation, type ReadBy, unwatched, widerOf } from "#runner/observe.ts"
+import {
+	type Observation,
+	type ActOwner,
+	type ReadBy,
+	unwatched,
+	widerOf
+} from "#runner/observe.ts"
 import { loadBoundOf } from "#runner/opening.ts"
 import {
 	type UnitAnswer,
@@ -40,6 +46,7 @@ import {
 	type Listed,
 	listedOf,
 	type Done,
+	type DrainedWire,
 	deadlinesOf,
 	doneWith,
 	type Evaluator,
@@ -72,7 +79,7 @@ import {
 	schedulerOf,
 	type View
 } from "#runner/schedule.ts"
-import type { KeyedRead } from "#runner/strace.ts"
+import { type KeyedRead, readKeyOf } from "#runner/strace.ts"
 import type { WorkerReads } from "#runner/traces.ts"
 import {
 	type ChildrenStated,
@@ -196,6 +203,19 @@ type Rerunning = Readonly<{ retiring: Retiring; silence: Fiber.Fiber<void> }>
  */
 type Stage = "starting" | "live" | "evicting"
 
+/**
+ * The keyable reads one owner made (runner/observe.ts ActOwner), as its drains gave them, each once (runner/strace.ts
+ * readKeyOf), in the order it first made them: a trace's list, of which a property takes a prefix (runner/traces.ts
+ * WorkerReads).
+ */
+type Reads = { readonly reads: Array<KeyedRead>; readonly keys: Set<string> }
+
+/** An owner's reads, none yet. */
+const noReads = (): Reads => ({ reads: [], keys: new Set() })
+
+/** What a need did on one worker past every key (runner/observe.ts ActOwner): its reads, and its first observation. */
+type NeedActs = { readonly traces: Reads; observed: Option.Option<Observation> }
+
 type Worker = {
 	readonly index: number
 	readonly of: string
@@ -214,7 +234,8 @@ type Worker = {
 	occupiedSince: number
 	readyingMillis: number
 	observed: Option.Option<Observation>
-	traces: Array<KeyedRead>
+	traces: Reads
+	needs: Map<string, NeedActs>
 	ran: Map<string, Work>
 	retiring: Array<Retiring>
 	rerunning: Option.Option<Rerunning>
@@ -333,13 +354,16 @@ type Pool<K extends string> = Readonly<{
 }>
 
 /**
- * What a property's run observed past its key (runner/observe.ts), as a pool saw it: `unclean`, the first observation
- * of a worker that had made one by the time it answered a readying or a unit of the property, so its verdict depends on
- * something its key does not hold, none when every worker that ran it had observed nothing up to its last unit there;
- * `traces`, every keyable read (runner/strace.ts KeyedRead) of every worker that ran it up to its last unit there (each
- * worker's reads and how many of them, runner/traces.ts WorkerReads), which its verdict may depend on through a value a
- * module kept as much as through its own reads; `own`, the first observation a window of its own made, none when none
- * did; and `readBy`, the widest reader of its own windows' keyable reads (runner/observe.ts ReadBy).
+ * What a property's run did past its key (runner/observe.ts), as a pool saw it. `unclean`: the first observation that
+ * leaves its verdict depending on something no key holds, as it stood at an answer of its (a readying, a unit, a
+ * retire): one made for it (its own, or a need's open's or its module's import's in a window of its own), else one its
+ * worker owned by then (a module's import's, an act outside any window), else one of a need it held there; none when
+ * there was none up to its last answer on every worker that ran it. `traces`: the keyable reads (runner/strace.ts
+ * KeyedRead) its verdict may rest on, each a list and how many of its first reads (runner/traces.ts WorkerReads): its
+ * own, on whichever workers, and for each worker that ran it the worker's own and those of each need it held there,
+ * each up to its last answer there. What another property read or observed in its cases on the same worker is none of
+ * them (runner/observe.ts ActOwner). `own`: the first observation made for it, none when none was; and `readBy`, the
+ * widest reader of its own windows' keyable reads (runner/observe.ts ReadBy).
  */
 export type Observed = Readonly<{
 	unclean: Option.Option<Observation>
@@ -619,26 +643,83 @@ export const poolOf = <K extends string>(
 		const uncleanBy = new Map<string, Observation>()
 		const ownBy = new Map<string, Observation>()
 		const readBy = new Map<string, ReadBy>()
-		const tracedUpTo = new Map<string, Map<Worker, number>>()
+		const owned = new Map<string, Reads>()
+		const tracedUpTo = new Map<string, Map<ReadonlyArray<KeyedRead>, number>>()
+
+		/** What the need of key `key` did on `worker` (NeedActs): nothing yet where the worker told none of it. */
+		const needOn = (worker: Worker, key: string): NeedActs => {
+			const known = worker.needs.get(key)
+			if (known !== undefined) {
+				return known
+			}
+			const fresh: NeedActs = { traces: noReads(), observed: Option.none() }
+			worker.needs.set(key, fresh)
+			return fresh
+		}
+
+		/** The reads the property `label` owns, whichever workers made them: none yet where none told any. */
+		const ownedBy = (label: string): Reads => {
+			const known = owned.get(label)
+			if (known !== undefined) {
+				return known
+			}
+			const fresh = noReads()
+			owned.set(label, fresh)
+			return fresh
+		}
+
+		/** The list an owner's reads on `worker` are kept in: a property's own, a need's there, or the worker's. */
+		const readsOf = (worker: Worker, owner: ActOwner): Reads => {
+			switch (owner.kind) {
+				case "property":
+					return ownedBy(owner.property)
+				case "need":
+					return needOn(worker, owner.need).traces
+				case "worker":
+					return worker.traces
+			}
+		}
 
 		/**
-		 * A property answered on `worker`, what the worker drained with it (Drained: its reads since, and who made its
-		 * window's): unclean when the worker had observed by then, the worker's first observation why, and its traces every
-		 * keyable read the worker had made by then.
+		 * A property answered on `worker`, what the worker drained with it (protocol.ts DrainedWire). Each owner's reads
+		 * since the worker's last drain join the owner's list, each once: the answered property's, another property's
+		 * whose child's record the drain read, a need's there, the worker's own. The property's trace is its own list,
+		 * the worker's and each need's it holds there, each as far as it reaches now, so what any of them reads after the
+		 * property's last answer is none of its trace; and it is unclean by the first observation made for it (ownBy),
+		 * else the worker's, else one of a need it holds there.
 		 */
-		const answeredOn = (worker: Worker, label: string, drained: Drained) => {
-			for (const trace of drained.reads) {
-				worker.traces.push(trace)
+		const answeredOn = (worker: Worker, label: string, drained: DrainedWire) => {
+			for (const { owner, reads } of drained.owned) {
+				const into = readsOf(worker, owner)
+				for (const read of reads) {
+					const key = readKeyOf(read)
+					if (!into.keys.has(key)) {
+						into.keys.add(key)
+						into.reads.push(read)
+					}
+				}
 			}
 			readBy.set(label, widerOf(readBy.get(label) ?? "none", drained.by))
-			const marks = tracedUpTo.get(label) ?? new Map<Worker, number>()
-			marks.set(worker, worker.traces.length)
-			tracedUpTo.set(label, marks)
-			Option.map(worker.observed, (observation) => {
-				if (!uncleanBy.has(label)) {
-					uncleanBy.set(label, observation)
+			const held = Arr.map(drained.holds, (key) => needOn(worker, key))
+			const marks = tracedUpTo.get(label) ?? new Map<ReadonlyArray<KeyedRead>, number>()
+			const lists = Arr.appendAll(
+				[ownedBy(label), worker.traces],
+				Arr.map(held, (need) => need.traces)
+			)
+			for (const list of lists) {
+				if (list.reads.length > 0) {
+					marks.set(list.reads, list.reads.length)
 				}
-			})
+			}
+			tracedUpTo.set(label, marks)
+			if (uncleanBy.has(label)) {
+				return
+			}
+			Option.fromUndefinedOr(ownBy.get(label)).pipe(
+				Option.orElse(() => worker.observed),
+				Option.orElse(() => Arr.findFirst(held, (need) => need.observed)),
+				Option.map((observation) => uncleanBy.set(label, observation))
+			)
 		}
 
 		let childrenStated: ChildrenStated = "stated"
@@ -1106,7 +1187,8 @@ export const poolOf = <K extends string>(
 				occupiedSince: now,
 				readyingMillis: 0,
 				observed: Option.none(),
-				traces: [],
+				traces: noReads(),
+				needs: new Map(),
 				ran: new Map(),
 				retiring: [],
 				rerunning: Option.none()
@@ -1455,14 +1537,28 @@ export const poolOf = <K extends string>(
 								lateUses.set(received.unit, marks)
 								return
 							}
-							case "observed":
-								if (!ownBy.has(received.property)) {
-									ownBy.set(received.property, received.observation)
+							case "observed": {
+								const made = received.made
+								if (made !== null && !ownBy.has(made)) {
+									ownBy.set(made, received.observation)
 								}
-								worker.observed = Option.orElse(worker.observed, () =>
-									Option.some(received.observation)
-								)
-								return
+								switch (received.owner.kind) {
+									case "property":
+										return
+									case "need": {
+										const need = needOn(worker, received.owner.need)
+										need.observed = Option.orElse(need.observed, () =>
+											Option.some(received.observation)
+										)
+										return
+									}
+									case "worker":
+										worker.observed = Option.orElse(worker.observed, () =>
+											Option.some(received.observation)
+										)
+										return
+								}
+							}
 							case "waiting":
 								yield* worker.told.entered
 								return
@@ -1753,8 +1849,8 @@ export const poolOf = <K extends string>(
 				Effect.sync((): Observed => ({
 					unclean: Option.fromUndefinedOr(uncleanBy.get(label)),
 					traces: Arr.map(
-						Arr.fromIterable(tracedUpTo.get(label) ?? new Map<Worker, number>()),
-						([worker, upTo]): WorkerReads => ({ reads: worker.traces, upTo })
+						Arr.fromIterable(tracedUpTo.get(label) ?? new Map<ReadonlyArray<KeyedRead>, number>()),
+						([reads, upTo]): WorkerReads => ({ reads, upTo })
 					),
 					own: Option.fromUndefinedOr(ownBy.get(label)),
 					readBy: readBy.get(label) ?? "none"

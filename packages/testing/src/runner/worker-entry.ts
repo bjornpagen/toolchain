@@ -20,7 +20,7 @@ const worker = (): Promise<unknown> => import("#runner/worker.ts")
 handedFrom(0)
 resolveKnown()
 const { guardInstalled } = await import("#runner/observe.ts")
-guardInstalled((observation, property) => {
-	toParent({ kind: "observed", property, observation })
+guardInstalled((observation, owner, made) => {
+	toParent({ kind: "observed", owner, made: made ?? null, observation })
 })
 await worker()

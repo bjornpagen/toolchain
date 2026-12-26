@@ -68,11 +68,23 @@ import type { ContentKind } from "#traces.ts"
  * keys; and none when it reads the process's own data: a path under a directory the process (or a child it traced)
  * made or a file it wrote, whatever made it; nor when it reads the substrate's state, a path one of the run's own
  * servers holds (guardServers: a member's socket directory, its password file, its CA), which the database it is
- * accounts for. In a property's window (a unit of it, from its readying to its last case and its stopped cases'
- * cleanups, or its first evaluation run again at its retire: guardWindow) an act is that property's; outside any window (the worker's start, its runner config's modules evaluated, a
- * property's work that outlives its window) a keyable read joins the process's reads all the same, which every later
- * trace of the worker takes, and an observation is the next window's first, so its property and every later one of the
- * worker are unclean. The guard is installed as a worker's first act once its resolutions are (runner/worker-entry.ts),
+ * accounts for. Each act has one owner (ActOwner), decided as it is made:
+ *
+ * - the property, for an act in its window (a unit of it, from its readying to its last case and its stopped cases'
+ *   cleanups, or its first evaluation run again at its retire: guardWindow) outside its module's import and outside
+ *   a need's open, and for every act of a child it started so, whenever the child's record is read: a child's exit
+ *   read while another property's window is open is still its starter's;
+ * - the need, for an act made in its open (the fiber its open runs on and every fiber that one forks, guardOpening)
+ *   and for every act of a child started there, for as long as the process holds the need: every property that holds
+ *   the need on the process takes the need's acts so far each time it answers (runner/pool.ts answeredOn), as every
+ *   opener of a database template takes its build's;
+ * - the process, for what has no better owner: an act made while a test module is imported (guardImporting), since
+ *   every property of the module rests on what its top level read; an act outside any window (the worker's start,
+ *   its runner config's modules evaluated, a need's release); and an act no fiber made (a callback of Node's, a
+ *   promise's continuation) while a need's open is in flight, which may be that open's. Its keyable reads join every
+ *   later trace of the worker, and its observation leaves every property the worker answers after unclean.
+ *
+ * The guard is installed as a worker's first act once its resolutions are (runner/worker-entry.ts),
  * after only its coverage's modules, its resolutions' and its own (the runner's and Effect's) load, so every module of
  * the process takes the wrapped functions, whenever it reads them; the runner's own acts in a
  * window are no property's: its modules use Node's functions as they were before the guard (unwatched: live.ts's
@@ -83,10 +95,11 @@ import type { ContentKind } from "#traces.ts"
  * keyable read of the PostgreSQL that serves it, the runner's or a property's alike, never an observation: the server's
  * state is the run's own, clones of templates its closures declare.
  *
- * A process that observed once is unclean for the rest of its life, so every property it runs a unit of after is
- * unclean too, and every keyable read it made is in the trace of every property it runs a unit of after: a module may
- * keep what it read for a later property (a memo, a module-level value), which that property then reads through it
- * without reading anything itself (runner/pool.ts Observed). A child's stat is keyed by what it names (the path's
+ * A property's trace is then its own reads, its needs' and the process's, and it is unclean by its own observation, a
+ * need's it holds or the process's (runner/pool.ts Observed): what one property reads or observes in its cases is no
+ * other's, whichever properties share its worker. Until 2026-12-26 every act was the process's for the rest of its
+ * life, which covered a value a module computes from a read made in one property's case and keeps for another's (a
+ * lazy module-level memo, a module first loaded in a case); that is now assumed absent, below. A child's stat is keyed by what it names (the path's
  * presence and kind, and its bytes where the child reads them), not by its times or inode, and its reads of the
  * machine's live state are none: tsgo, a compiler's tools and the libraries they load read no time to decide a verdict.
  *
@@ -105,7 +118,13 @@ import type { ContentKind } from "#traces.ts"
  * node:os or process (load, memory, a process's id); the cluster's identities (OIDs, transaction ids, backend pids, as
  * a file's inode); other sessions' activity on the cluster (autovacuum, statistics, the plans they lead to, other runs'
  * roles in its shared catalogs); a value one property leaves in a module's state for another without reading
- * anything; and the checkout's absolute path, which a key cannot hold without ending every reuse across checkouts. Properties draw their randomness from their tapes, results leave the database in canonical order, tests
+ * anything, and a value a module, a library or a need's value computes from what one property's case read and keeps
+ * for another property's case: a lazy module-level memo, an in-process cache, a state a need's value fills at its
+ * first use, a module first loaded in one property's case whose top level reads a file, which Node keeps loaded. The
+ * second property's trace lacks the read. Repositories under this toolchain's lint hold no module state
+ * (devtools/no-module-state) and load no module in a case (devtools/no-dynamic-imports); a third-party library could
+ * do either. And the checkout's absolute path, which a key cannot hold without ending every reuse across checkouts.
+ * Properties draw their randomness from their tapes, results leave the database in canonical order, tests
  * move their clocks, and verdicts do not depend on the machine's load or which properties shared their worker: the
  * runner already schedules any unit on any worker.
  */
@@ -152,6 +171,41 @@ export const unwatched = Object.freeze({
  * retire, runner/worker.ts), or none.
  */
 type Window = Readonly<{ kind: "open"; property: string }> | Readonly<{ kind: "closed" }>
+
+/**
+ * Who owns an act (the module's doc): the property whose window it was made in, by its identity; the need whose open
+ * made it, by its key; or the process itself.
+ */
+export type ActOwner =
+	| Readonly<{ kind: "property"; property: string }>
+	| Readonly<{ kind: "need"; need: string }>
+	| Readonly<{ kind: "worker" }>
+
+/** An owner as the key the guard keeps its acts under. */
+const ownerKeyOf = (owner: ActOwner): string => {
+	switch (owner.kind) {
+		case "property":
+			return `property ${owner.property}`
+		case "need":
+			return `need ${owner.need}`
+		case "worker":
+			return "worker"
+	}
+}
+
+/**
+ * What runs now, as a worker tells the guard (guardOpening, runner/collected.ts openingNow): a fiber in a need's open,
+ * by the need's key; a fiber in none (`none`); or no fiber at all (`outside`: a callback of Node's, a promise's
+ * continuation).
+ */
+export type OpeningNow = Readonly<{ need: string }> | "none" | "outside"
+
+/** The keyable reads one owner made since the last drain, each once (readKeyOf), in the order it made them. */
+type OwnedReads = {
+	readonly owner: ActOwner
+	readonly reads: Array<KeyedRead>
+	readonly keys: Set<string>
+}
 
 /**
  * The tracer of this process, as /proc/self/status states it: 0 for none. A process already traced (a child of a traced
@@ -232,26 +286,29 @@ export type OwnSockets =
 type Connected = { inode: string | undefined }
 
 /**
- * The process's guard: its window; whether the window has observed past every key; the observation made outside any
- * window, which the next window is told; how deep in Node's module loader it is; the keyable reads the process made,
- * each once, those not yet drained apart, and who made the windows' keyable reads since the last drain; the watched
- * children that have not ended, by their pid, each by the reading of its record directory so far; the reader of their records, none until a
- * worker gives it; and the threads that run a property's code beside the main thread (threadStarted), how many run now
- * and how many ever started.
+ * The process's guard: its window; whether a test module is being imported in it (guardImporting); who has been told
+ * an observation (told: an owner by its key, once the process's life, and a property one was made for, by its own,
+ * once each of its windows); how deep in Node's module loader it is; the keyable reads the process made since the last
+ * drain, by their owner, each once an owner, and who made the windows' keyable reads since then; what tells a need's
+ * open from the rest (guardOpening) and how many opens are in flight; the watched children that have not ended, by
+ * their pid, each by the reading of its record directory so far; the reader of their records, none until a worker
+ * gives it; and the threads that run a property's code beside the main thread (threadStarted), how many run now and
+ * how many ever started.
  */
 const guard: {
 	window: Window
-	seen: boolean
-	pending: Observation | undefined
+	importing: boolean
+	told: Set<string>
 	loading: number
-	traced: Set<string>
-	undrained: Array<KeyedRead>
+	owned: Map<string, OwnedReads>
 	by: ReadBy
+	opening: () => OpeningNow
+	opens: number
 	live: Map<number, () => void>
 	reader: ChildReader | undefined
 	readerStarted: () => void
 	readerSettled: () => void
-	observed: (observation: Observation, property: string) => void
+	observed: (observation: Observation, owner: ActOwner, made: string | undefined) => void
 	servers: Set<string>
 	held: Set<string>
 	runnersOwn: () => boolean
@@ -265,12 +322,13 @@ const guard: {
 	threads: { running: number; started: number }
 } = {
 	window: { kind: "closed" },
-	seen: false,
-	pending: undefined,
+	importing: false,
+	told: new Set(),
 	loading: 0,
-	traced: new Set(),
-	undrained: [],
+	owned: new Map(),
 	by: "none",
+	opening: () => "none",
+	opens: 0,
 	live: new Map(),
 	reader: undefined,
 	readerStarted: () => undefined,
@@ -333,18 +391,43 @@ export const threadStarted = (): (() => void) => {
 export const guardThreads = (): Readonly<{ running: number; started: number }> => guard.threads
 
 /**
- * Opens a property's window (its identity) or closes the window (none): each window's first observation is told, an observation
- * made outside any window since the last being the first of the window that opens next.
+ * Opens a property's window (its identity) or closes the window (none): the first observation made for a property in
+ * each of its windows is told, so a window that opens forgets its property was told one.
  */
 export const guardWindow = (window: Window): void => {
 	guard.window = window
-	guard.seen = false
-	if (window.kind === "closed" || guard.pending === undefined) {
-		return
+	if (window.kind === "open") {
+		guard.told.delete(ownerKeyOf({ kind: "property", property: window.property }))
 	}
-	guard.seen = true
-	guard.observed(guard.pending, window.property)
-	guard.pending = undefined
+}
+
+/**
+ * Tells the guard a test module's import begins (`true`) or has ended (`false`), in the window of the property a
+ * worker readies (runner/worker.ts ready): what the module's top level and the modules it loads do as they are
+ * evaluated is the process's, every later property's of the worker, never the readied property's alone, since each
+ * property of the module, and of every module that shares one of those, rests on it.
+ */
+export const guardImporting = (importing: boolean): void => {
+	guard.importing = importing
+}
+
+/**
+ * Gives the guard what tells a need's open from the rest of the process's work (runner/collected.ts openingNow): the
+ * need whose open the running fiber is in, none, or that no fiber runs.
+ */
+export const guardOpening = (probe: () => OpeningNow): void => {
+	guard.opening = probe
+}
+
+/**
+ * A need's open, begun now (runner/case.ts needCacheOf): what it gives is called once the open has ended. While one is
+ * in flight, an act no fiber made may be its own, so it is the process's (the module's doc).
+ */
+export const openBegun = (): (() => void) => {
+	guard.opens += 1
+	return () => {
+		guard.opens -= 1
+	}
 }
 
 /**
@@ -444,12 +527,20 @@ export const widerOf = (left: ReadBy, right: ReadBy): ReadBy =>
 			? "process"
 			: "none"
 
+/** The keyable reads one owner made since the last drain (Drained `owned`), each once, in the order it made them. */
+type Owned = Readonly<{ owner: ActOwner; reads: ReadonlyArray<KeyedRead> }>
+
 /**
- * What a drain gives: the keyable reads (KeyedRead) the process made since the last drain, each read once over the
- * process's life, and who made the windows' keyable reads since then (ReadBy), each counted whether or not it read
- * anew.
+ * What a drain gives: the keyable reads (KeyedRead) the process made since the last drain, by their owner (`owned`,
+ * each read once an owner a drain: a read two properties make is each one's) and all of them together (`reads`, what
+ * a process with one window at a time and no need, a module's load or an isolate's thread, takes whole); and who made
+ * the windows' keyable reads since then (ReadBy), each counted whether or not it read anew.
  */
-export type Drained = Readonly<{ reads: ReadonlyArray<KeyedRead>; by: ReadBy }>
+type Drained = Readonly<{
+	reads: ReadonlyArray<KeyedRead>
+	owned: ReadonlyArray<Owned>
+	by: ReadBy
+}>
 
 /**
  * The process's reads since the last drain (Drained): what a worker sends its parent with each readying and unit it
@@ -470,8 +561,16 @@ export const guardDrain = (): Drained => {
 	if (failure !== undefined) {
 		throw failure
 	}
-	const drained: Drained = { reads: guard.undrained, by: guard.by }
-	guard.undrained = []
+	const owned: Array<Owned> = []
+	const reads: Array<KeyedRead> = []
+	for (const one of guard.owned.values()) {
+		owned.push({ owner: one.owner, reads: one.reads })
+		for (const read of one.reads) {
+			reads.push(read)
+		}
+	}
+	const drained: Drained = { reads, owned, by: guard.by }
+	guard.owned = new Map()
 	guard.by = "none"
 	return drained
 }
@@ -479,14 +578,17 @@ export const guardDrain = (): Drained => {
 /**
  * Installs this process's guard (the module's doc): wraps node:fs's reading and making calls, node:fs/promises',
  * node:child_process's, node:net's and node:tls's connections, fetch and worker_threads' Worker, and brackets Node's
- * module loader so its reads are no observation; `observed` is told each window's first observation past every key and
- * the property whose window it is. A file's bytes read, a directory listed or a path probed in a window is a keyable read
- * (KeyedRead), drained by guardDrain; a child a window starts is watched when the guard has its reader (a Node child
- * under its own recorder, runner/recorder.ts, any other under strace, runner/strace.ts), its reads keyable as the
- * process's own, and is an observation otherwise. Called once, as a worker's first act (runner/worker-entry.ts).
+ * module loader so its reads are no observation; `observed` is told an observation past every key with its owner
+ * (ActOwner) and the property it was made for (`made`: its owner where a property owns it, else the property whose
+ * window was open, none outside any), the first of each owner and the first made for a property in each of its
+ * windows. A file's bytes read, a directory listed or a path probed is a keyable read (KeyedRead), its owner's,
+ * drained by guardDrain; a child a window starts is watched when the guard has its reader (a Node child under its own
+ * recorder, runner/recorder.ts, any other under strace, runner/strace.ts), its reads keyable as the process's own and
+ * its starter's owner's, and is an observation otherwise. Called once, as a worker's first act
+ * (runner/worker-entry.ts).
  */
 export const guardInstalled = (
-	observed: (observation: Observation, property: string) => void
+	observed: (observation: Observation, owner: ActOwner, made: string | undefined) => void
 ): void => {
 	guard.observed = observed
 	const ownDirectories = new Set<string>()
@@ -569,31 +671,58 @@ export const guardInstalled = (
 	/** Whether an act now is a property's (acting), in its window. */
 	const watching = (): boolean => guard.window.kind === "open" && acting()
 	/**
-	 * A property's act past every key: the window's first is told with its property; one outside any window (a worker's
-	 * start, a property's work that outlives its window) is told as the next window's first.
+	 * Who owns an act made now (ActOwner, the module's doc): the need whose open the running fiber is in; the process,
+	 * where no fiber runs while a need's open is in flight, where a test module is being imported, or where no window
+	 * is open; else the open window's property.
 	 */
+	const ownerNow = (): ActOwner => {
+		const opening = guard.opening()
+		if (typeof opening === "object") {
+			return { kind: "need", need: opening.need }
+		}
+		if (opening === "outside" && guard.opens > 0) {
+			return { kind: "worker" }
+		}
+		return guard.window.kind === "open" && !guard.importing
+			? { kind: "property", property: guard.window.property }
+			: { kind: "worker" }
+	}
+	/** An act past every key made now, its owner whoever owns an act now (ownerNow); nothing where it is no property's. */
 	const saw = (observation: Observation): void => {
 		if (!acting()) {
 			return
 		}
-		told(observation, guard.collecting())
+		told(observation, guard.collecting(), ownerNow())
 	}
 	/**
-	 * An act past every key the property made, told to the collection `into` it goes to (if any) and to its window, as
-	 * saw tells it: what a watched child's outcome observed, told once the child has ended.
+	 * An act past every key `owner` made, told to the collection `into` it goes to (if any) and to the process's parent
+	 * (guardInstalled `observed`) with the property it was made for: its owner where a property owns it (a child's
+	 * observation is its starter's whatever window is open as its record is read), else the property whose window is
+	 * open, none outside any. The first of each owner is told, and the first made for a property in each of its
+	 * windows.
 	 */
-	const told = (observation: Observation, into: CollectedActs | undefined): void => {
+	const told = (
+		observation: Observation,
+		into: CollectedActs | undefined,
+		owner: ActOwner
+	): void => {
 		if (into !== undefined && into.observed === undefined) {
 			into.observed = observation
 		}
-		if (guard.window.kind === "closed") {
-			guard.pending = guard.pending ?? observation
+		const made =
+			owner.kind === "property"
+				? owner.property
+				: guard.window.kind === "open"
+					? guard.window.property
+					: undefined
+		const owning = ownerKeyOf(owner)
+		const making = made === undefined ? owning : ownerKeyOf({ kind: "property", property: made })
+		if (guard.told.has(owning) && guard.told.has(making)) {
 			return
 		}
-		if (!guard.seen) {
-			guard.seen = true
-			observed(observation, guard.window.property)
-		}
+		guard.told.add(owning)
+		guard.told.add(making)
+		observed(observation, owner, made)
 	}
 	const made = (file: string | undefined, directory: boolean): void => {
 		if (file !== undefined) {
@@ -602,49 +731,57 @@ export const guardInstalled = (
 	}
 	/**
 	 * A read of `file` a property made: nothing where the file is the process's own or a run's server holds it
-	 * (isOwn); an observation where the file is the machine's live state; else a keyable read (kept), told once the
-	 * call has answered.
+	 * (isOwn); an observation where the file is the machine's live state, which `seen` is told; else a keyable read
+	 * (kept), told once the call has answered.
 	 */
-	const reading = (file: string, call: string): "kept" | "none" => {
+	const reading = (
+		file: string,
+		call: string,
+		seen: (observation: Observation) => void
+	): "kept" | "none" => {
 		if (isOwn(file)) {
 			return "none"
 		}
 		if (isLive(file)) {
-			saw({ kind: "read", call, path: file })
+			seen({ kind: "read", call, path: file })
 			return "none"
 		}
 		return "kept"
 	}
 	/**
-	 * A keyable read the property made, with what it found (`read`), told to the collection `into` its act went to (if
-	 * any), kept once over the process's life (readKeyOf: a path found both ways is kept both ways).
+	 * A keyable read `owner` made, with what it found (`read`), told to the collection `into` its act went to (if any)
+	 * and kept as its owner's, once an owner between two drains (readKeyOf: a path found both ways is kept both ways).
 	 */
-	const traced = (read: KeyedRead, into: CollectedActs | undefined): void => {
+	const traced = (read: KeyedRead, into: CollectedActs | undefined, owner: ActOwner): void => {
 		into?.reads.push(read)
 		if (guard.window.kind === "open") {
 			guard.by = widerOf(guard.by, "process")
 		}
+		const owning = ownerKeyOf(owner)
+		const kept = guard.owned.get(owning) ?? { owner, reads: [], keys: new Set<string>() }
+		guard.owned.set(owning, kept)
 		const key = readKeyOf(read)
-		if (!guard.traced.has(key)) {
-			guard.traced.add(key)
-			guard.undrained.push(read)
+		if (!kept.keys.has(key)) {
+			kept.keys.add(key)
+			kept.reads.push(read)
 		}
 	}
 	/**
 	 * A call of node:fs named `name` (its FS_ACTS name) reading `kind` of its path, its arguments `args`: a keyable read
 	 * told with what the call found there (intercept.ts outcomeOf) once it has answered, to the collection its call was
-	 * made in; nothing where the act is no property's or the call names no path.
+	 * made in and the owner it was made for; nothing where the act is no property's or the call names no path.
 	 */
 	const readOf =
 		(name: string, readBy: (file: string, answer: Answer) => KeyedRead) =>
 		(call: string, args: Array<unknown>): After => {
 			const read = pathOf(args[0])
-			if (!acting() || read === undefined || reading(read, call) === "none") {
+			if (!acting() || read === undefined || reading(read, call, saw) === "none") {
 				return undefined
 			}
 			const into = guard.collecting()
+			const owner = ownerNow()
 			return answering(name, args, (answer) => {
-				traced(readBy(read, answer), into)
+				traced(readBy(read, answer), into, owner)
 			})
 		}
 	/**
@@ -715,8 +852,12 @@ export const guardInstalled = (
 					return undefined
 				case "copies": {
 					const source = pathOf(args[0])
-					if (acting() && source !== undefined && reading(source, call) === "kept") {
-						traced(contentReadOf(original, "file", source, "present"), guard.collecting())
+					if (acting() && source !== undefined && reading(source, call, saw) === "kept") {
+						traced(
+							contentReadOf(original, "file", source, "present"),
+							guard.collecting(),
+							ownerNow()
+						)
 					}
 					made(pathOf(args[1]), name === "cp")
 					return undefined
@@ -739,7 +880,7 @@ export const guardInstalled = (
 	/**
 	 * What a watched child is to the process: its record directory read so far at each drain while it runs (`drained`),
 	 * and once it has ended, read on to its end and gone (`ended`, the reader thread's whole-life reading of it, never a
-	 * whole file), its acts the process's own (its makings the process's own data,
+	 * whole file), its acts its starter's owner's (its makings the process's own data,
 	 * its reads keyable reads, its first observation told), or gone unread where it never started (`dropped`).
 	 */
 	type Watch = Readonly<{
@@ -788,6 +929,7 @@ export const guardInstalled = (
 			return undefined
 		}
 		const into = guard.collecting()
+		const owner = ownerNow()
 		original.mkdirSync(ready.root, { recursive: true })
 		const directory = original.mkdtempSync(
 			path.join(ready.root, `${CHILD_PREFIX}${String(process.pid)}-`)
@@ -831,21 +973,25 @@ export const guardInstalled = (
 				original.closeSync(sink)
 			}
 		}
+		/** An observation of the child's, its starter's owner's (`owner`, whoever owned an act as the child started). */
+		const seen = (observation: Observation): void => {
+			told(observation, into, owner)
+		}
 		/**
-		 * A child's acts the process's own: its makings the process's own data, its reads keyable reads (those not of the
-		 * process's own data), and its first observation told.
+		 * A child's acts its starter's owner's, whatever window is open as its record is read: its makings the process's
+		 * own data, its reads keyable reads (those not of the process's own data), and its first observation told.
 		 */
 		const applied = (acts: ChildOutcome["acts"], observation: Observation | undefined): void => {
 			for (const one of acts.made) {
 				made(one.path, one.directory)
 			}
 			for (const one of acts.reads) {
-				if (reading(one.path, by) === "kept") {
-					traced(one, into)
+				if (reading(one.path, by, seen) === "kept") {
+					traced(one, into, owner)
 				}
 			}
 			if (observation !== undefined) {
-				told(observation, into)
+				seen(observation)
 			}
 		}
 		/**
@@ -878,8 +1024,8 @@ export const guardInstalled = (
 				const read = now.ended ?? { lines: [], traces: [] }
 				const outcome = reader.outcome({ node: isNode, lines: read.lines, traces: read.traces })
 				closed()
-				if (isNode && runs !== undefined && reading(runs, by) === "kept") {
-					traced(contentReadOf(original, "file", runs, "present"), into)
+				if (isNode && runs !== undefined && reading(runs, by, seen) === "kept") {
+					traced(contentReadOf(original, "file", runs, "present"), into, owner)
 				}
 				applied(outcome.acts, outcome.observation)
 				guard.by = "children"
@@ -998,7 +1144,7 @@ export const guardInstalled = (
 		(args) => {
 			const target = connectionTargetOf(args)
 			if (guard.loading === 0 && guard.servers.has(target)) {
-				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())
+				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting(), ownerNow())
 				return registered
 			}
 			if (isOwn(target)) {
@@ -1034,8 +1180,8 @@ export const guardInstalled = (
 			return
 		}
 		for (const read of reads) {
-			if (read.kind === "postgres" || reading(read.path, by) === "kept") {
-				traced(read, guard.collecting())
+			if (read.kind === "postgres" || reading(read.path, by, saw) === "kept") {
+				traced(read, guard.collecting(), ownerNow())
 			}
 		}
 		if (observation !== undefined) {

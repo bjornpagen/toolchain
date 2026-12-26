@@ -131,10 +131,12 @@ export const answersForItsKey = (ran: PropertyRun): boolean =>
 /**
  * What a property is known to do past its key (runner/observe.ts), as its last run did in windows of its own: nothing
  * (`clean`); keyable reads of its process alone (`reading`: a fixture, a prelude, a catalog), or through a child it
- * starts too (`spawning`: a compiler's sources and libraries, thousands of files), each of which every later trace of
- * its worker takes; or an act no key holds (`observing`), which leaves its worker unclean. Each takes workers of its own
- * kind (Workers), so a reader's reads reach no clean property's trace, a child's sources no mere reader's, and an
- * observer leaves no reader's worker unclean.
+ * starts too (`spawning`: a compiler's sources and libraries, thousands of files); or an act no key holds
+ * (`observing`). What its cases do is its own alone (runner/observe.ts ActOwner), but what its module does as it is
+ * imported is its worker's: every later trace of that worker takes those reads, and an observation among them leaves
+ * the worker unclean. Each takes workers of its own kind (Workers), so what a reader's import reads reaches no clean
+ * property's trace, what a child of a spawner's import reads no mere reader's, and an observer's import leaves no
+ * reader's worker unclean.
  */
 export type Conduct = "clean" | "reading" | "spawning" | "observing"
 
@@ -216,8 +218,8 @@ export const WORKER_ENTRY = `${import.meta.dirname}/worker-entry.ts`
  * Which workers a run's cases go to: its stack, the mode their coverage starts in before they load any module (its
  * property's, coverage.ts CoverageMode), so only a guided property's workers pay for counting blocks and only a
  * property that counts calls runs where they are counted, and what its properties are known to
- * do past their keys (Conduct), so a worker an observer makes unclean runs no property whose verdict could be kept, and
- * a reader's reads join no clean property's trace.
+ * do past their keys (Conduct), so a worker an observer's import makes unclean runs no property whose verdict could be
+ * kept, and what a reader's import reads joins no clean property's trace.
  */
 type Workers = readonly [stack: Stack, coverage: CoverageMode, conduct: Conduct]
 

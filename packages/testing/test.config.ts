@@ -84,6 +84,7 @@ export default defineRunner({
 		"src/runner/norun.test.ts",
 		"src/vitest/timeouts.test.ts",
 		"src/runner/reuse.test.ts",
+		"src/runner/owners.test.ts",
 		"src/runner/discovery.test.ts",
 		"src/runner/claims.test.ts",
 		"src/runner/affected.test.ts",

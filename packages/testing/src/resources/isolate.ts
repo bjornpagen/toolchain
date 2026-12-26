@@ -8,6 +8,7 @@ import type {
 	Realm,
 	Step
 } from "#resources/isolate-protocol.ts"
+import { openingOf } from "#runner/collected.ts"
 import { guardRecorded, threadStarted, unwatched } from "#runner/observe.ts"
 import { NeedFailed } from "#runner/services.ts"
 
@@ -28,7 +29,9 @@ import { NeedFailed } from "#runner/services.ts"
  * and what it returns crosses back and is read by its own, or what it threw fails the run. Its module is imported by
  * the property's own module, so it is in the property's closure, which keys its verdict; its acts in the
  * thread are watched by a guard of the thread's own (runner/observe.ts guardInstalled), and every keyable read and
- * first observation of a run is made the running property's (guardRecorded), as if its worker's process had made it.
+ * first observation of a run is made the running property's (guardRecorded), as if its worker's process had made it;
+ * what its module's import does there is the need's, every property's that holds the isolate on the worker, at the
+ * need's open and each time a take starts the thread again (runner/collected.ts openingOf).
  *
  * The thread is the runner's own (runner/observe.ts unwatched): one per worker and module, started when the need opens,
  * its module imported in the open, and kept warm for every later case of every property that takes it; one run at a
@@ -177,8 +180,8 @@ const answerOf = (
 	})
 
 /**
- * A thread of `module`'s in `realm` with its module imported, its import's acts the opening property's; or why it is
- * not.
+ * A thread of `module`'s in `realm` with its module imported, its import's acts the need's whose open, or whose
+ * thread's restart, runs it (runner/collected.ts openingOf); or why it is not.
  */
 const readied = (module: string, realm: Realm, key: string): Effect.Effect<Thread, NeedFailed> =>
 	Effect.gen(function* () {
@@ -227,8 +230,9 @@ export const isolateOpened = (
 					return yield* failed("threw", `the entry is ${at.module}'s, not the isolate's module's`)
 				}
 				if (current.ended !== undefined) {
-					current = yield* Effect.mapError(readied(module, realm, key), (error) =>
-						failed("ended", error.message)
+					current = yield* readied(module, realm, key).pipe(
+						openingOf(key),
+						Effect.mapError((error) => failed("ended", error.message))
 					)
 				}
 				const thread = current

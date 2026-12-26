@@ -15,19 +15,22 @@ import {
 } from "#traces.ts"
 
 /**
- * A pass's verifying trace: every keyable read (runner/strace.ts KeyedRead) the workers that ran a property made up to its
- * last unit there (runner/pool.ts Observed's traces), each with the digest of what it read as the read stands once the
- * run ended, checked whenever its key is read: the pass answers while some trace of it reads alike. So a property that
- * reads a fixture, a program's prelude, the PostgreSQL build's catalog, or what a child process reads at run time
- * (tsgo's sources, a compiler's libraries) is answered from the cache exactly while all of it stands, which no closure
- * hash can hold, since nothing imports it. A worker's reads up to a unit are every trace's that ran a unit there by
- * then, a value a module kept from them among what a later property may read through it.
+ * A pass's verifying trace: every keyable read (runner/strace.ts KeyedRead) its verdict may rest on (runner/pool.ts
+ * Observed's traces: its property's own, those of each need it held on a worker that ran it and that worker's own, a
+ * module's import's among them, each up to the property's last answer there), each with the digest of what it read as
+ * the read stands once the run ended, checked whenever its key is read: the pass answers while some trace of it reads
+ * alike. So a property that reads a fixture, a program's prelude, the PostgreSQL build's catalog, or what a child
+ * process reads at run time (tsgo's sources, a compiler's libraries) is answered from the cache exactly while all of
+ * it stands, which no closure hash can hold, since nothing imports it. A worker's own reads up to a unit are every
+ * trace's that ran a unit there by then, a value a module kept from them among what a later property may read through
+ * it; what one property's cases read is no other's (runner/observe.ts ActOwner).
  *
  * A run keeps its reads once, whatever number of passes it keeps: its reads file (`reads/<digest>.reads` in the cache's
- * verdicts) holds each distinct read with its digest once, and each worker's reads in the order it made them, as
- * indices of those; a pass's trace (`<record>.<the reads file's digest>.trace`, beside the pass's record) names the
- * reads file and, for each worker that ran the property, how many of its reads, from its first, the trace takes. A
- * run's traces cost its distinct reads and its workers' orders, not its passes times its reads, and a lookup weighs each
+ * verdicts) holds each distinct read with its digest once, and each list of reads some pass takes (an owner's: a
+ * property's, a need's on a worker, a worker's) in the order they were made, as indices of those; a pass's trace
+ * (`<record>.<the reads file's digest>.trace`, beside the pass's record) names the reads file and, for each list the
+ * property takes, how many of its reads, from its first, the trace takes. A run's traces cost its distinct reads and
+ * its lists' orders, not its passes times its reads, and a lookup weighs each
  * read once (TraceLookup), however many traces hold it. Two checkouts whose runs read unlike at one key (a fixture
  * changed in one) each keep a trace, and each finds its own.
  *
@@ -46,8 +49,9 @@ import {
 const TracedRead = TracedReadOf(RUNNER_CONTENT_KINDS)
 
 /**
- * A run's reads as its reads file holds them: each distinct read once, with its digest; and each worker's reads in the
- * order it made them, as indices of those, as far as some trace the run kept takes them.
+ * A run's reads as its reads file holds them: each distinct read once, with its digest; and each list of reads (an
+ * owner's on a worker, WorkerReads) in the order they were made, as indices of those, as far as some trace the run
+ * kept takes them.
  */
 const ReadsFile = Schema.fromJsonString(
 	Schema.Struct({
@@ -61,8 +65,8 @@ const encodeReadsFile = Schema.encodeEffect(ReadsFile)
 const decodeReadsFile = Schema.decodeUnknownEffect(ReadsFile)
 
 /**
- * A pass's trace as its file holds it: the digest naming its run's reads file, and for each worker that ran the
- * property, its index in the reads file and how many of its reads, from its first, the trace takes.
+ * A pass's trace as its file holds it: the digest naming its run's reads file, and for each list of reads the property
+ * takes, its index in the reads file and how many of its reads, from its first, the trace takes.
  */
 const TraceFile = Schema.fromJsonString(
 	Schema.Struct({
@@ -76,8 +80,9 @@ const encodeTraceFile = Schema.encodeEffect(TraceFile)
 const decodeTraceFile = Schema.decodeUnknownEffect(TraceFile)
 
 /**
- * A worker's keyable reads as a property's trace takes them: the worker's reads in the order it made them (the list the
- * pool keeps for it, which every trace of the worker shares), and how many of them, from its first, the trace takes.
+ * One owner's keyable reads as a property's trace takes them (runner/observe.ts ActOwner: the property's own, a need's on
+ * a worker, a worker's own; a load's process's, runner/loads.ts): its reads in the order it made them (the list the
+ * pool keeps for it, which every trace that takes it shares), and how many of them, from its first, the trace takes.
  */
 export type WorkerReads = Readonly<{ reads: ReadonlyArray<KeyedRead>; upTo: number }>
 
@@ -152,7 +157,7 @@ const nameOf = (text: string) =>
 		return Str.slice(0, 16)(hex)
 	})
 
-/** A pass a run would keep: its record file, and its trace's reads (WorkerReads), one for each worker that ran it. */
+/** A pass a run would keep: its record file, and its trace's reads (WorkerReads), one for each list it takes. */
 type Kept = Readonly<{ record: string; traces: ReadonlyArray<WorkerReads> }>
 
 /**

@@ -58,7 +58,7 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 		{
 			file: "packages/testing/src/runner/observe.ts",
 			original:
-				'\t\t\t\ttraced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting())\n',
+				'\t\t\t\ttraced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting(), ownerNow())\n',
 			replacement: "",
 			why: "A connection to the run's own server keeps no read of the PostgreSQL that serves it, so a pass is kept across a rebuild of the server; the property fails."
 		},

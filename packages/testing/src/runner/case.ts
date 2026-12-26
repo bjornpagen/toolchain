@@ -36,6 +36,7 @@ import {
 import type { CheckContext, Need, NeedContext, Needs, NeedValue, Resources } from "#property.ts"
 import { fnv1a32 } from "#random.ts"
 import { type Drawn, replayTokenOf } from "#replay.ts"
+import { openingOf } from "#runner/collected.ts"
 import type { RunnerServicesFailed } from "#runner/config.ts"
 import {
 	budgetOf,
@@ -196,7 +197,8 @@ export const needCacheOf = (
 		 * its judge fails it as it ends (its group's CPU read then, runner/opening.ts judgedGroup), so what a failed open
 		 * acquired waits for no release. The judge holds the open alone (Judged within), so the scope's making and its
 		 * slot's filling are the runner's, none of the group's work, and a judge's failure as the open ends is the open's
-		 * own, closing its scope where the open's own failure does.
+		 * own, closing its scope where the open's own failure does. What the open does past every key is the need's
+		 * (runner/collected.ts openingOf), every property's that holds it here, whichever readying opened it.
 		 */
 		const openOf = <A>(
 			need: Need<A>,
@@ -223,9 +225,9 @@ export const needCacheOf = (
 												restore(
 													judged.within(
 														need.key,
-														Effect.provideContext(
-															need.open,
-															Context.add(context, Scope.Scope, scope)
+														need.open.pipe(
+															Effect.provideContext(Context.add(context, Scope.Scope, scope)),
+															openingOf(need.key)
 														)
 													)
 												),
@@ -358,6 +360,8 @@ export const needCacheOf = (
 type Holdings = Readonly<{
 	/** A property readied here uses these need keys. */
 	readied: (property: string, keys: ReadonlyArray<string>) => void
+	/** The need keys a property readied here and not retired uses, none for any other. */
+	held: (property: string) => ReadonlyArray<string>
 	/** A property retired: the keys no property readied here and not retired uses any more, to release. */
 	retired: (property: string) => ReadonlyArray<string>
 }>
@@ -373,6 +377,7 @@ export const holdingsOf = (): Holdings => {
 				users.set(key, (users.get(key) ?? new Set()).add(property))
 			}
 		},
+		held: (property) => keysOf.get(property) ?? [],
 		retired: (property) => {
 			const keys = keysOf.get(property) ?? []
 			keysOf.delete(property)

@@ -707,9 +707,9 @@ export const clonedAsAsked = property.exhaust(finite(int(0, 50)), {
 	kills: [
 		{
 			file: "packages/testing/src/resources/database.ts",
-			original: "\t\t\tyield* grown\n\t\t\treturn { ready, grown }",
+			original: "\t\t\t\tyield* grown\n\t\t\t\treturn { ready, grown }",
 			replacement:
-				"\t\t\tyield* grown\n\t\t\tyield* grown\n\t\t\tyield* grown\n\t\t\tyield* grown\n\t\t\treturn { ready, grown }",
+				"\t\t\t\tyield* grown\n\t\t\t\tyield* grown\n\t\t\t\tyield* grown\n\t\t\t\tyield* grown\n\t\t\t\treturn { ready, grown }",
 			why: "A pool opens every slot it may have with its need, as before, each making a clone at once and again after each case it serves, for cases that may never come (SS-CONV: four standby clones at 19.2 ms of PostgreSQL's CPU each for a worker of a few batches); this property fails."
 		}
 	]
@@ -1148,7 +1148,7 @@ export const aTemplateStandsWhileWhatItsBuildReadStands = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/runner/observe.ts",
-				original: "\t\t\t\ttraced(read, guard.collecting())\n",
+				original: "\t\t\t\ttraced(read, guard.collecting(), ownerNow())\n",
 				replacement: "\t\t\t\tvoid read\n",
 				why: "An open that finds its template standing is given none of its build's reads, so a verdict cached over a template another worker or run built answers after a file its build read changed; the open after the file was left is given no read of it, and the property fails."
 			},
