@@ -6,7 +6,9 @@
  * on the disk (runner/limits.ts traceHeldBytes) under toolchain-test's cache, never the temporary directory, and its end
  * is read on from where the last reading stopped, never whole (a 3.45 GB trace read whole passed V8's longest string,
  * ISEE-PARTS 2026-12-05; three gates' traces of 26 to 31 GB filled /tmp the same day); and a file past its bound fails
- * its child loudly: its tree killed, the reading throwing TraceBound with the file, its bytes and the child. Oracle: the
+ * its child loudly: its tree killed, the reading throwing TraceBound with the file, its bytes and the child. The programs
+ * these properties run are units of systemd's, which hold nothing of their starter's environment: each is given the
+ * cache its starter reads, so a case finds its child's records whichever cache its run was given. Oracle: the
  * specification, stated per property.
  */
 import { Effect } from "effect"
@@ -15,7 +17,9 @@ import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 import {
+	caches,
 	junkOf,
+	rootOf,
 	standings,
 	stormOf,
 	storms,
@@ -98,6 +102,41 @@ export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(st
 			original: `export const childRecordRoot = (): string => \`\${Effect.runSync(toolchainTestCache)}/children\`\n`,
 			replacement: `export const childRecordRoot = (): string => \`\${process.getBuiltinModule("node:os").tmpdir()}/children\`\n`,
 			why: "A child's record directory is made in the temporary directory, a tmpfs here, where three gates' traces filled /tmp; the property fails, its directory not under toolchain-test's cache."
+		}
+	]
+})
+
+export const aProgramsUnitKeepsItsRecordsInItsStartersCache = property.exhaust(caches, {
+	box: "a program these fixtures run as a unit of systemd's, printing where the checkout's guard keeps its children's record directories, its starter reading its run's cache or one under the case's directory",
+	needs: { directory: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ directory, checkout }) =>
+		(cache) =>
+			Effect.gen(function* () {
+				const scratch = yield* directory
+				const library = yield* checkout
+				const root = yield* rootOf(scratch, library, cache)
+				assert.deepEqual(root.saw, root.expected, root.detail)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the unit's record root is the children directory of the cache its starter reads"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/trace-reader.fixtures.ts",
+			original:
+				"\t\t\t\t\t...Arr.map(\n\t\t\t\t\t\tRec.toEntries(environment),\n\t\t\t\t\t\t([variable, value]) => `--setenv=${variable}=${value}`\n\t\t\t\t\t),\n",
+			replacement: "",
+			why: "A program's unit is given nothing of its starter's environment, as before: its children's records go to the account's cache, where a case whose run was given another (a kills trial under a cache of its own) never finds them, and aChattyTracedChildHoldsItsTraceWithinItsBound went red with no mutant; the case naming its own cache fails."
+		},
+		{
+			file: "packages/testing/src/runner/cache-home.ts",
+			original: "(home) => ({ XDG_CACHE_HOME: home })",
+			replacement: "(home) => ({ XDG_CACHE_HOME: `${home}/other` })",
+			why: "The variables a unit is given name a cache its starter does not read; every case fails, the unit's record root under another directory."
 		}
 	]
 })

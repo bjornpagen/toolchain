@@ -1,9 +1,9 @@
 import { regex } from "arkregex"
-import { Array as Arr, Effect, Schema, String as Str } from "effect"
+import { Array as Arr, ConfigProvider, Effect, Record as Rec, Schema, String as Str } from "effect"
 import { element, finite } from "#gen.ts"
 import { waitingOn } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
-import { toolchainTestCache } from "#runner/cache-home.ts"
+import { cacheEnvironment, toolchainTestCache } from "#runner/cache-home.ts"
 import { ran } from "#runner/consumer.fixtures.ts"
 import { traceHeldBytes, traceReadChunkBytes } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -391,12 +391,16 @@ const Junk = Schema.fromJsonString(
 /**
  * Runs `program` in `directory` as a transient unit of systemd's, no descendant of the worker that runs the case, whose
  * own guard would trace it (a process has one tracer), its wait declared (live.ts waitingOn: the case's own tree does
- * nothing while it waits), the unit stopped as the case ends; what it printed.
+ * nothing while it waits), the unit stopped as the case ends; what it printed. A unit holds nothing of its starter's
+ * environment, so the program is given the cache the case's own process reads (cache-home.ts cacheEnvironment): the
+ * record directories its children's traces are written to are the ones the case looks for, whichever cache the run
+ * that holds the case was given.
  */
 const printedOf = (directory: string, name: string, program: string, on: string) =>
 	Effect.gen(function* () {
 		process.getBuiltinModule("node:fs").writeFileSync(`${directory}/${name}.mjs`, program)
 		const unit = `trace-reader-fixtures-${process.getBuiltinModule("node:crypto").randomBytes(4).toString("hex")}.service`
+		const environment = yield* cacheEnvironment
 		const [, stdout, stderr] = yield* waitingOn(on)(
 			ran(
 				directory,
@@ -409,6 +413,10 @@ const printedOf = (directory: string, name: string, program: string, on: string)
 					"--collect",
 					`--unit=${unit}`,
 					`--working-directory=${directory}`,
+					...Arr.map(
+						Rec.toEntries(environment),
+						([variable, value]) => `--setenv=${variable}=${value}`
+					),
 					"--",
 					process.execPath,
 					"--disable-warning=ExperimentalWarning",
@@ -512,3 +520,51 @@ export const junkOf = (directory: string, checkout: CheckoutDir, writer: Writer)
 			expected: { named: true, pastBound: true, killed: true }
 		}
 	}).pipe(Effect.orDie)
+
+/**
+ * The cache the case's own process reads as it starts a program's unit: the one its run was given, or one under the
+ * case's own directory, as a run started with a cache of its own reads (a trial's, a consumer's).
+ */
+const CACHES = ["its run's", "one of the case's own"] as const
+
+type Cache = (typeof CACHES)[number]
+
+/** Every case: each cache. */
+export const caches = finite((source): Cache => source.draw(element(CACHES)))
+
+/** The root program: prints where the checkout's guard keeps its children's record directories. */
+const rootProgramOf = (checkout: CheckoutDir): string =>
+	Arr.join(
+		[
+			`const { childRecordRoot } = await import("${process.getBuiltinModule("node:url").pathToFileURL(`${checkout}/src/runner/trace-reading.ts`).href}")`,
+			"process.stdout.write(childRecordRoot())",
+			""
+		],
+		"\n"
+	)
+
+/**
+ * Where the root program (rootProgramOf), run as these fixtures run every program, keeps its children's record
+ * directories, against where the case's own process, reading `cache`, looks for them.
+ */
+export const rootOf = (directory: string, checkout: CheckoutDir, cache: Cache) => {
+	const seen = Effect.gen(function* () {
+		const printed = yield* printedOf(
+			directory,
+			"root",
+			rootProgramOf(checkout),
+			"a unit printing where it keeps its children's records"
+		)
+		const own = yield* toolchainTestCache
+		return { saw: printed.stdout, expected: `${own}/children`, detail: printed.stderr }
+	})
+	const named =
+		cache === "its run's"
+			? seen
+			: Effect.provideService(
+					seen,
+					ConfigProvider.ConfigProvider,
+					ConfigProvider.fromEnvRecord({ HOME: directory, XDG_CACHE_HOME: `${directory}/cache` })
+				)
+	return Effect.orDie(named)
+}
