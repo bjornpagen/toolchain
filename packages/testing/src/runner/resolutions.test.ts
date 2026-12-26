@@ -77,11 +77,9 @@ export const resolvedAsHanded = property.exhaust(finite(kindSets), {
 		},
 		{
 			file: "packages/testing/src/runner/resolutions.ts",
-			original:
-				'url: bytes.toString("utf8", third + 1, fourth),\n\t\t\t\t\tformat: bytes.toString("utf8", fourth + 1, stop)\n',
-			replacement:
-				'url: bytes.toString("utf8", fourth + 1, stop),\n\t\t\t\t\tformat: bytes.toString("utf8", third + 1, fourth)\n',
-			why: "A handed resolution is read with its URL and format swapped, so a worker resolves a module to its format's name and cannot load it; this property fails."
+			original: "text += `${key}\\t${answer.url}\\t${answer.format}\\n`",
+			replacement: "text += `${key}\\t${answer.format}\\t${answer.url}\\n`",
+			why: "A resolution is handed with its URL and format swapped, so the worker handed it resolves a module to its format's name and cannot load it; this property fails. The swap is stated where a parent writes what it hands, not where a worker reads it: a kill's trial runs on workers that read what their own pool handed them through the mutant before they are ready, so a swap in the reading ends every such worker as it starts and no case judges it (unjudged, red by its run, in every census since kills were judged by their checks alone, 9972d36)."
 		}
 	]
 })
