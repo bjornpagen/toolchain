@@ -138,16 +138,41 @@ export type Monitor = Readonly<{
 	held: () => boolean
 }>
 
-/** A monitor's connection while it is open: its client, and the turn its next statement waits for. */
-type Opened = { readonly client: pg.Client; turn: Promise<unknown> }
+/** Node's sockets, as the process holds them: a monitor's connection runs over one of its own (Opened). */
+const { Socket } = process.getBuiltinModule("node:net")
+
+/**
+ * A monitor's connection while it is open: its client, the socket the client runs over, which the monitor made and so
+ * can end itself, and the turn its next statement waits for.
+ */
+type Opened = {
+	readonly client: pg.Client
+	readonly socket: InstanceType<typeof Socket>
+	turn: Promise<unknown>
+}
+
+/**
+ * Ends a monitor's connection, waiting on nothing its member does: node-postgres's end sends its Terminate where the
+ * connection takes one and then waits for the member to close its side, so the monitor destroys the socket itself, and
+ * the end follows at once. A member that took the connection and never answered held that end for good while the
+ * connection was still opening, and the close of the monitor's scope with it: a case its guard had judged hung on such
+ * an ask never ended its cleanup, so its worker never reported it and was ended by its pool, the guard's verdict lost
+ * with it (pg/monitor.test.ts deadMemberWedgesNoCheck's first kill, unjudged so until 2026-12-26).
+ */
+const closed = (opened: Opened): Promise<void> => {
+	const ending = opened.client.end().catch(() => undefined)
+	opened.socket.destroy()
+	return ending
+}
 
 /**
  * A monitor connection to `member` for the scope, made the first time a check asks it and kept until the scope closes,
  * as the bootstrap superuser over the member's socket, its statements one at a time (pg 8 refuses a statement sent while
  * another runs, and the hardened flags make that fatal); its open and each statement bounded by `bound` (node-postgres's
  * connectionTimeoutMillis and query_timeout), and a connection that fails or overruns is dropped and ended, so the next
- * check makes it again. As the scope closes the connection is ended, the close waiting for its end, and every ask after
- * it answers as one that cannot be made, so nothing of the monitor holds the process open past its scope.
+ * check makes it again. As the scope closes the connection is ended and its socket destroyed (closed), the close
+ * waiting on nothing the member does, and every ask after it answers as one that cannot be made, so nothing of the
+ * monitor holds the process open past its scope.
  */
 export const monitorOf = (
 	member: PgMember,
@@ -168,24 +193,27 @@ const monitorOver = (
 ): Readonly<{ monitor: Monitor; end: () => Promise<void> }> => {
 	let open: Option.Option<Opened> = Option.none()
 	let ended = false
-	const dropped = (client: pg.Client) => {
-		if (Option.exists(open, (opened) => opened.client === client)) {
+	const dropped = (failed: Opened) => {
+		if (Option.exists(open, (opened) => opened === failed)) {
 			open = Option.none()
-			void client.end().catch(() => undefined)
+			void closed(failed)
 		}
 	}
 	const opening = (): Opened => {
+		const socket = new Socket()
 		const client = new pg.Client({
 			host: member.socket,
 			port: member.port,
 			user: bootstrapSuperuser(),
 			database: "postgres",
 			application_name: "toolchain carrier ask",
+			stream: () => socket,
 			connectionTimeoutMillis: bound,
 			query_timeout: bound
 		})
-		client.on("error", () => dropped(client))
-		const turn = client
+		const opened: Opened = { client, socket, turn: Promise.resolve() }
+		client.on("error", () => dropped(opened))
+		opened.turn = client
 			.connect()
 			.then(() =>
 				client.query<[number]>({ text: "SELECT pg_catalog.pg_backend_pid()", rowMode: "array" })
@@ -193,7 +221,6 @@ const monitorOver = (
 			.then((own) => {
 				observeBackend(String(own.rows[0]?.[0] ?? ""))
 			})
-		const opened: Opened = { client, turn }
 		open = Option.some(opened)
 		return opened
 	}
@@ -223,7 +250,7 @@ const monitorOver = (
 							])
 						),
 					(cause: unknown) => {
-						dropped(opened.client)
+						dropped(opened)
 						throw cause
 					}
 				)
@@ -236,7 +263,7 @@ const monitorOver = (
 				onNone: () => Promise.resolve(),
 				onSome: (opened) => {
 					open = Option.none()
-					return opened.client.end().catch(() => undefined)
+					return closed(opened)
 				}
 			})
 		}

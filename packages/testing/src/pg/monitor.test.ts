@@ -46,12 +46,12 @@ export const deadMemberWedgesNoCheck = property.exhaust(finite(boolean), {
 			file: "packages/testing/src/pg/session.ts",
 			original: "\t\t\tconnectionTimeoutMillis: bound,\n",
 			replacement: "",
-			why: "The monitor's open is unbounded, as the claim check's connect was: a member that takes the connection and never answers holds the ask, and every ask after it, for good (a kill trial's guard waited 69 minutes so at e8b7ecec, 2026-11-22); the property fails, the ask never ending."
+			why: "The monitor's open is unbounded, as the claim check's connect was: a member that takes the connection and never answers holds the ask, and every ask after it, for good (a kill trial's guard waited 69 minutes so at e8b7ecec, 2026-11-22); the property fails, the ask never ending, its case judged hung by its guard, which the case's cleanup must end for: the monitor's close destroys its own socket (pg/session.ts closed), where node-postgres's end waited on the silent member for good and the trial lost its worker, unjudged."
 		},
 		{
 			file: "packages/testing/src/pg/session.ts",
-			original: "\t\t\topen = Option.none()\n\t\t\tvoid client.end().catch(() => undefined)\n",
-			replacement: "\t\t\tvoid client.end().catch(() => undefined)\n",
+			original: "\t\t\topen = Option.none()\n\t\t\tvoid closed(failed)\n",
+			replacement: "\t\t\tvoid closed(failed)\n",
 			why: "A failed monitor is kept, so every ask after a dead member's first asks the same dead connection; the property fails, the monitor still held."
 		}
 	]
