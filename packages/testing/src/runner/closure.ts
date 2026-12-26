@@ -326,7 +326,7 @@ export const moduleSyntaxOver = (
 
 /**
  * ModuleSyntax for this process (`specifiersRead` over the store the process reads, specifier-store.ts
- * specifierStoreHere: toolchain-test's, or the one its starter named, as a mutant's image names its own), made at the
+ * specifierStoreHere: the one in its toolchain-test cache, which a mutant's image names its own), made at the
  * first closure the process hashes, so every pool of a run, each kill trial's included, parses a module's text once
  * (runner/module-closure.ts), where each pool's own parser parsed its whole closure again, the parent's one thread
  * blocked in each parse.

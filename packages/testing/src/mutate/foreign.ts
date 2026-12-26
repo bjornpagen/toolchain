@@ -1,8 +1,9 @@
 import { Array as Arr, type Context, Effect, Option, Stream, String as Str } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
-import { type MutantPool, specifiersEnvironmentOf } from "#mutate/pool.ts"
+import { cacheEnvironmentOf, type MutantPool } from "#mutate/pool.ts"
 import type { Subject } from "#mutate/schedule.ts"
 import { Property, PropertyId } from "#property.ts"
+import { workerEnvironmentOf } from "#runner/environment.ts"
 import { runnerLimits } from "#runner/limits.ts"
 import {
 	type Batch,
@@ -159,7 +160,8 @@ export const foreignSubject = (module: string): Subject => ({
 /**
  * The pool a foreign command's modules are judged on, the machine's width: a lease's evaluator runs each case's module
  * as the command with the module's path appended, in the command's directory of the lease's image, with the image's
- * environment (its coverage directory) and its specifier store, where it has its own (pool.ts Specifiers): passed when
+ * environment (its coverage directory) and its toolchain-test cache, where it has its own (pool.ts Cache), named for
+ * the cache home this process's environment gives the command: passed when
  * it exits 0, failed otherwise, with the tail of what it printed, and
  * lost when it cannot run.
  */
@@ -179,9 +181,13 @@ export const foreignPool = (
 						Effect.scoped(
 							Effect.gen(function* () {
 								const [command, ...rest] = foreign.argv
+								const named = yield* cacheEnvironmentOf(image.cache, {
+									...workerEnvironmentOf([], process.env),
+									...image.env
+								})
 								const handle = yield* ChildProcess.make(command, [...rest, order.property], {
 									cwd: `${image.root}/${foreign.directory}`,
-									env: { ...image.env, ...specifiersEnvironmentOf(image.specifiers) },
+									env: { ...image.env, ...named },
 									extendEnv: true,
 									stdin: "ignore"
 								})

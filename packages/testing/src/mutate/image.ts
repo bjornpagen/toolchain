@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Number as Num, Option, Path, Ref, type Scope } from "effect"
 import type { Loading } from "#mutate/checkout.ts"
 import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
-import type { Specifiers, WorkerImage } from "#mutate/pool.ts"
+import type { Cache, WorkerImage } from "#mutate/pool.ts"
 import { mutantIn, type TreeFailed, type Trees } from "#mutate/tree.ts"
 import { processScratch } from "#resources/scratch.ts"
 import { sharedStore } from "#runner/compile-cache.ts"
@@ -44,7 +44,7 @@ export type Images = Readonly<{
  * tree, it is written into a tree lent for the enclosing scope (Trees.take), and the tree's own text is back when the
  * scope closes, before the tree is lent again: the image provides the file system and paths alone to what it holds,
  * never a context taken before its scope, whose Scope would hold the mutant to the run's end. An image that holds a
- * mutant, however it is loaded, reads and writes a specifier store of its own (pool.ts Specifiers), a directory of the
+ * mutant, however it is loaded, reads and writes a toolchain-test cache of its own (pool.ts Cache), a directory of the
  * run's that goes when the enclosing scope closes; an image of the checkout as it is reads its forker's. A coverage
  * pass's image is the checkout as it is, with NODE_V8_COVERAGE naming the directory its dumps
  * go to, which every child process a check starts inherits, and each worker marked as it starts
@@ -72,13 +72,13 @@ export const imagesOf = Effect.fn("testing.mutate.imagesOf")(function* (
 		served: Option.none(),
 		env: {},
 		compile: sharedStore,
-		specifiers: { kind: "forker's" }
+		cache: { kind: "forker's" }
 	}
-	const ownStore = Effect.gen(function* () {
+	const ownCache = Effect.gen(function* () {
 		const index = yield* Ref.getAndUpdate(written, Num.increment)
-		const directory = path.join(texts, `specifiers-${String(index)}`)
+		const directory = path.join(texts, `cache-${String(index)}`)
 		yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(directory, { recursive: true })))
-		const own: Specifiers = { kind: "own", directory }
+		const own: Cache = { kind: "own", directory }
 		return own
 	})
 	const loaded = (
@@ -119,11 +119,11 @@ export const imagesOf = Effect.fn("testing.mutate.imagesOf")(function* (
 	): Effect.Effect<WorkerImage, TreeFailed, Scope.Scope> =>
 		Effect.gen(function* () {
 			const image = yield* loaded(loading, mutant)
-			const specifiers = yield* Option.match(mutant, {
-				onNone: () => Effect.succeed(plain.specifiers),
-				onSome: () => ownStore
+			const cache = yield* Option.match(mutant, {
+				onNone: () => Effect.succeed(plain.cache),
+				onSome: () => ownCache
 			})
-			return { ...image, specifiers }
+			return { ...image, cache }
 		})
 	const images: Images = {
 		open,

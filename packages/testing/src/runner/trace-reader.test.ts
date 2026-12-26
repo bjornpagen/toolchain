@@ -107,7 +107,7 @@ export const aChattyTracedChildHoldsItsTraceWithinItsBound = property.exhaust(st
 })
 
 export const aProgramsUnitKeepsItsRecordsInItsStartersCache = property.exhaust(caches, {
-	box: "a program these fixtures run as a unit of systemd's, printing where the checkout's guard keeps its children's record directories, its starter reading its run's cache or one under the case's directory",
+	box: "a program these fixtures run as a unit of systemd's, printing where the checkout's guard keeps its children's record directories, its starter reading its run's cache, one under a cache home of the case's own, or one named for that home",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -130,13 +130,19 @@ export const aProgramsUnitKeepsItsRecordsInItsStartersCache = property.exhaust(c
 			original:
 				"\t\t\t\t\t...Arr.map(\n\t\t\t\t\t\tRec.toEntries(environment),\n\t\t\t\t\t\t([variable, value]) => `--setenv=${variable}=${value}`\n\t\t\t\t\t),\n",
 			replacement: "",
-			why: "A program's unit is given nothing of its starter's environment, as before: its children's records go to the account's cache, where a case whose run was given another (a kills trial under a cache of its own) never finds them, and aChattyTracedChildHoldsItsTraceWithinItsBound went red with no mutant; the case naming its own cache fails."
+			why: "A program's unit is given nothing of its starter's environment, as before: its children's records go to the account's cache, where a case whose run was given another (a kills trial under a cache of its own) never finds them, and aChattyTracedChildHoldsItsTraceWithinItsBound went red with no mutant; the cases under a cache home of their own fail."
 		},
 		{
 			file: "packages/testing/src/runner/cache-home.ts",
-			original: "(home) => ({ XDG_CACHE_HOME: home })",
-			replacement: "(home) => ({ XDG_CACHE_HOME: `${home}/other` })",
-			why: "The variables a unit is given name a cache its starter does not read; every case fails, the unit's record root under another directory."
+			original: "\treturn { XDG_CACHE_HOME: home, ...named }\n",
+			replacement: "\treturn { XDG_CACHE_HOME: `${home}/other`, ...named }\n",
+			why: "The variables a unit is given name a cache home its starter does not read; every case fails, the unit's record root under another directory."
+		},
+		{
+			file: "packages/testing/src/runner/cache-home.ts",
+			original: "\treturn { XDG_CACHE_HOME: home, ...named }\n",
+			replacement: "\treturn { XDG_CACHE_HOME: home }\n",
+			why: "A unit is given its starter's cache home and not the cache its starter was given for it, so under a mutant's image, whose workers keep a cache of the image's own, a unit keeps its children's records under the home, where no case of the image looks; the case naming a cache for its home fails."
 		}
 	]
 })

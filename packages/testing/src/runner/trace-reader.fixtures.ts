@@ -3,7 +3,12 @@ import { Array as Arr, ConfigProvider, Effect, Record as Rec, Schema, String as 
 import { element, finite } from "#gen.ts"
 import { waitingOn } from "#live.ts"
 import type { CheckoutDir } from "#mutate/checkout.ts"
-import { cacheEnvironment, toolchainTestCache } from "#runner/cache-home.ts"
+import {
+	cacheEnvironment,
+	cacheNamedFor,
+	cacheVariable,
+	toolchainTestCache
+} from "#runner/cache-home.ts"
 import { ran } from "#runner/consumer.fixtures.ts"
 import { traceHeldBytes, traceReadChunkBytes } from "#runner/limits.ts"
 import { unwatched } from "#runner/observe.ts"
@@ -522,10 +527,15 @@ export const junkOf = (directory: string, checkout: CheckoutDir, writer: Writer)
 	}).pipe(Effect.orDie)
 
 /**
- * The cache the case's own process reads as it starts a program's unit: the one its run was given, or one under the
- * case's own directory, as a run started with a cache of its own reads (a trial's, a consumer's).
+ * The cache the case's own process reads as it starts a program's unit: the one its run was given; one under a cache
+ * home of the case's own, as a run started with a cache home of its own reads (a trial's, a consumer's); or one named
+ * for such a home (cache-home.ts cacheVariable), as a worker of a mutant's image reads.
  */
-const CACHES = ["its run's", "one of the case's own"] as const
+const CACHES = [
+	"its run's",
+	"one under a cache home of the case's own",
+	"one named for a cache home of the case's own"
+] as const
 
 type Cache = (typeof CACHES)[number]
 
@@ -545,26 +555,42 @@ const rootProgramOf = (checkout: CheckoutDir): string =>
 
 /**
  * Where the root program (rootProgramOf), run as these fixtures run every program, keeps its children's record
- * directories, against where the case's own process, reading `cache`, looks for them.
+ * directories, against where the case's own process, reading `cache`, looks for them: the children directory of its
+ * run's cache, of the cache under the case's cache home, or of the directory named for that home.
  */
-export const rootOf = (directory: string, checkout: CheckoutDir, cache: Cache) => {
-	const seen = Effect.gen(function* () {
-		const printed = yield* printedOf(
+export const rootOf = (directory: string, checkout: CheckoutDir, cache: Cache) =>
+	Effect.gen(function* () {
+		const homes = { HOME: directory, XDG_CACHE_HOME: `${directory}/cache` }
+		const named = yield* cacheNamedFor(homes, `${directory}/named`)
+		const printed = printedOf(
 			directory,
 			"root",
 			rootProgramOf(checkout),
 			"a unit printing where it keeps its children's records"
 		)
-		const own = yield* toolchainTestCache
-		return { saw: printed.stdout, expected: `${own}/children`, detail: printed.stderr }
-	})
-	const named =
-		cache === "its run's"
-			? seen
-			: Effect.provideService(
-					seen,
-					ConfigProvider.ConfigProvider,
-					ConfigProvider.fromEnvRecord({ HOME: directory, XDG_CACHE_HOME: `${directory}/cache` })
-				)
-	return Effect.orDie(named)
-}
+		const under = (environment: Readonly<Record<string, string>>) =>
+			Effect.provideService(
+				printed,
+				ConfigProvider.ConfigProvider,
+				ConfigProvider.fromEnvRecord(environment)
+			)
+		switch (cache) {
+			case "its run's": {
+				const own = yield* toolchainTestCache
+				const root = yield* printed
+				return { saw: root.stdout, expected: `${own}/children`, detail: root.stderr }
+			}
+			case "one under a cache home of the case's own": {
+				const root = yield* under(homes)
+				return {
+					saw: root.stdout,
+					expected: `${directory}/cache/toolchain-test/children`,
+					detail: root.stderr
+				}
+			}
+			case "one named for a cache home of the case's own": {
+				const root = yield* under({ ...homes, [cacheVariable]: named })
+				return { saw: root.stdout, expected: `${directory}/named/children`, detail: root.stderr }
+			}
+		}
+	}).pipe(Effect.orDie)

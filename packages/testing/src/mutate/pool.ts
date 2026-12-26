@@ -1,10 +1,10 @@
-import { type Effect, Option, Schema, type Scope, String as Str } from "effect"
+import { Effect, Option, Schema, type Scope, String as Str } from "effect"
 import type { CoverageMode } from "#coverage.ts"
 import type { MutatedFile, RealPath } from "#mutate/mutated.ts"
 import type { RunNeed } from "#property.ts"
+import { cacheNamedFor, cacheVariable } from "#runner/cache-home.ts"
 import type { CompileStore } from "#runner/compile-cache.ts"
 import type { Evaluator } from "#runner/protocol.ts"
-import { specifiersVariable } from "#runner/specifier-store.ts"
 import type { Width } from "#workers.ts"
 
 /**
@@ -42,24 +42,31 @@ export const servedArgv = (served: Option.Option<Served>): ReadonlyArray<string>
 	})
 
 /**
- * The specifier store (runner/specifier-store.ts) an image's workers read and write, and every process they start:
+ * The toolchain-test cache (runner/cache-home.ts) an image's workers read and write, and every process they start:
  * the one the process that forks them reads ("forker's"), for an image that holds the checkout as it is; or one of the
- * image's own, empty as the image opens and gone with it ("own"), for an image that holds a mutant. The store keys a
- * text's reading by the text and the parser, never by the code that reads the parse, so a mutant of that code, served
- * to a worker or written into its tree, would keep its reading where the next run of the unmutated code takes it; and a
- * mutant would take from the store what the unmutated code read, never reading it itself. An image is made with its
- * store stated, so no mutant's image shares one.
+ * image's own, empty as the image opens and gone with it ("own"), for an image that holds a mutant. What the cache
+ * holds is keyed by what was run, never by the code that ran it (a verdict, a module's specifiers, a run's report), so
+ * a mutant of the code that writes an entry, served to a worker or written into its tree, would keep its entry where
+ * the next run of the unmutated code takes it; and a mutant would take from the cache what the unmutated code kept,
+ * never doing the work itself. An image is made with its cache stated, so no mutant's image shares one.
  */
-export type Specifiers =
-	| Readonly<{ kind: "forker's" }>
-	| Readonly<{ kind: "own"; directory: string }>
+export type Cache = Readonly<{ kind: "forker's" }> | Readonly<{ kind: "own"; directory: string }>
 
 /**
- * What an image's store adds to its workers' environment: the variable naming its own store, or nothing for the
+ * What an image's cache adds to the environment its workers are started with, `environment`: the variable naming its
+ * own cache for the cache home that environment gives them (runner/cache-home.ts cacheNamedFor), or nothing for the
  * forker's, which the workers then read as their forker does (a worker variable, runner/environment.ts).
  */
-export const specifiersEnvironmentOf = (specifiers: Specifiers): Readonly<Record<string, string>> =>
-	specifiers.kind === "own" ? { [specifiersVariable]: specifiers.directory } : {}
+export const cacheEnvironmentOf = (
+	cache: Cache,
+	environment: Readonly<Record<string, string>>
+): Effect.Effect<Readonly<Record<string, string>>> =>
+	cache.kind === "own"
+		? cacheNamedFor(environment, cache.directory).pipe(
+				Effect.map((named) => ({ [cacheVariable]: named })),
+				Effect.orDie
+			)
+		: Effect.succeed({})
 
 /**
  * How a fresh worker starts. `root` is the repository root its modules load from: the checkout's, or a worker tree's
@@ -69,15 +76,16 @@ export const specifiersEnvironmentOf = (specifiers: Specifiers): Readonly<Record
  * its mutant on disk. `env` is what the worker's environment adds to the runner's: NODE_V8_COVERAGE for a coverage
  * pass, whose dump the worker writes as it exits, so a lease ends its workers by letting them exit, never by a signal.
  * `compile` is the store its workers keep Node's compile cache in (runner/compile-cache.ts): toolchain-test's for the
- * checkout, whose later runs reuse it, and the run's own for a worker tree, whose path no later run has. `specifiers`
- * is the store its workers read module specifiers from (Specifiers).
+ * checkout, whose later runs reuse it, and the run's own for a worker tree, whose path no later run has: the process
+ * that leases the image names it, and Node, which checks each entry against its module's source, writes it. `cache`
+ * is the toolchain-test cache its workers read and write (Cache).
  */
 export type WorkerImage = Readonly<{
 	root: RealPath
 	served: Option.Option<Served>
 	env: Readonly<Record<string, string>>
 	compile: CompileStore
-	specifiers: Specifiers
+	cache: Cache
 }>
 
 /**

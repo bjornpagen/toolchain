@@ -1,10 +1,10 @@
 import type { NodeServices } from "@effect/platform-node/NodeServices"
 import { Array as Arr, Effect, Semaphore } from "effect"
 import {
+	cacheEnvironmentOf,
 	type MutantPool,
 	rebasedTo,
 	type Serves,
-	specifiersEnvironmentOf,
 	type WorkerImage
 } from "#mutate/pool.ts"
 import { checkoutHere, checkoutVariable } from "#pg/family.ts"
@@ -52,7 +52,8 @@ export const placesLeased = (width: Width) => {
  * is the checkout itself in a repository whose package is its root) is taken in the image's root instead (rebasedTo),
  * so a worker tree's workers load the tree's modules and its test.config.ts, and run in the tree's package directory;
  * its workers take this process's flags and serve the image's mutant (PoolSpec served), and its environment adds to
- * this process's, naming the image's own specifier store where it has one (mutate/pool.ts Specifiers; an image without
+ * this process's, naming the image's own toolchain-test cache where it has one, for the cache home its workers are
+ * given (mutate/pool.ts Cache, cacheEnvironmentOf; an image without
  * one leaves the variable as `environment` holds it, its forker's), and naming this process's own checkout as theirs
  * (pg/family.ts checkoutHere, read once as the pool is
  * made: the workspace root of the package it runs from, or the checkout it was itself given in a tree), so a worker in
@@ -94,14 +95,15 @@ export const mutantPoolOf = (
 						openedRuns(serves.runs, root, needStallMillis),
 						platform
 					)
+					const given = { ...environment, ...image.env }
+					const named = yield* cacheEnvironmentOf(image.cache, given)
 					const pool = yield* poolOf({
 						entry: rebased(WORKER_ENTRY),
 						root,
 						cwd: root,
 						env: {
-							...environment,
-							...image.env,
-							...specifiersEnvironmentOf(image.specifiers),
+							...given,
+							...named,
 							[checkoutVariable]: origin
 						},
 						compile: image.compile,
