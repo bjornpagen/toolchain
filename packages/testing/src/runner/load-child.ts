@@ -7,7 +7,6 @@ import { endReportOf, type ModuleVerdict, verdictReportOf } from "#runner/load-r
 import { discover, exhaustibleRefusals } from "#runner/load.ts"
 import {
 	guardChildren,
-	guardChildrenSettled,
 	guardDrain,
 	guardInstalled,
 	guardWindow,
@@ -154,7 +153,6 @@ const main = Effect.gen(function* () {
 		told.push(observation)
 	})
 	guardChildren(childReader)
-	guardChildrenSettled()
 	const [root, ...modules] = Arr.drop(process.argv, 2)
 	if (root === undefined || !Arr.isReadonlyArrayNonEmpty(modules)) {
 		return yield* LoadUnasked.make({

@@ -325,7 +325,6 @@ const guard: {
 	live: Map<number, () => void>
 	reader: ChildReader | undefined
 	readerStarted: () => void
-	readerSettled: () => void
 	observed: (observation: Observation, owner: ActOwner, made: string | undefined) => void
 	servers: Set<string>
 	held: Set<string>
@@ -350,7 +349,6 @@ const guard: {
 	live: new Map(),
 	reader: undefined,
 	readerStarted: () => undefined,
-	readerSettled: () => undefined,
 	observed: () => undefined,
 	servers: new Set(),
 	held: new Set(),
@@ -481,23 +479,14 @@ export const guardServers = (
 /**
  * Gives the guard the reader of its children's record directories (runner/child-record.ts childOutcomeOf), and starts
  * the reader thread that reads them (runner/trace-reader.ts), as the worker readies: until then a child is no keyable act.
+ * The thread, a Node environment of its own, 7 to 10 ms of CPU to boot, boots beside the worker's readying and is
+ * waited for where it is first needed, as a child is first watched (trace-reader.ts ready). Its boot is no group of
+ * needs' work wherever it falls: a group is charged its opens' own fibers and the threads started since it began
+ * (runner/work.ts chargedLeg), and this thread started before any.
  */
 export const guardChildren = (reader: ChildReader): void => {
 	guard.reader = reader
 	guard.readerStarted()
-}
-
-/**
- * Waits until the reader thread guardChildren started has stated its task, or failed to (runner/trace-reader.ts ready,
- * whose failure a watched child's reading reports), so the thread's start, a Node environment of its own booted on a
- * thread of the worker's, 7 to 10 ms of CPU, is spent before any need opens. Started and left to boot beside the
- * worker's readying, it ran on into the first group of needs a fresh worker opened, whose judge counts every thread's
- * CPU but the runtime's: at toolchain cc7ac44 each of 3 replays of calls.test.ts aPropertyCountsCallsOnWorkersThatCountThem
- * failed, @bjornpagen/testing/calls callCounting's open (budget 1 ms) judged at 3.3 to 7.7 ms, 7.0 to 9.7 ms of it
- * on that thread (lane S-RUNNER3, 2026-12-09).
- */
-export const guardChildrenSettled = (): void => {
-	guard.readerSettled()
 }
 
 /**
@@ -652,11 +641,6 @@ export const guardInstalled = (
 	guard.readerStarted = () => {
 		if (watches) {
 			traces.start()
-		}
-	}
-	guard.readerSettled = () => {
-		if (watches) {
-			traces.ready()
 		}
 	}
 	/** This process's own Node, by its real path: a child running it is a Node child, which records its own reads. */
