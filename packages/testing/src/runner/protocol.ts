@@ -462,8 +462,9 @@ export const longestDeadlineOf = (work: Work): number => {
 
 /**
  * A unit's first evaluation, as a worker runs it again warm when it retires the unit's property (runner/worker.ts
- * retire): a batch is one evaluation, so a batch's unit is its own; a series', its source's first `group` cases (a
- * batched property's batch, one case otherwise); a count runs no case, none.
+ * retire; never for a property whose cases run in child processes, worker.ts Again): a batch is one evaluation, so a
+ * batch's unit is its own; a series', its source's first `group` cases (a batched property's batch, one case
+ * otherwise); a count runs no case, none.
  */
 export const firstEvaluationOf = (work: Work): Option.Option<Work> => {
 	switch (work.kind) {
@@ -496,6 +497,8 @@ const firstGroupOf = (from: SeriesFrom, group: number): SeriesFrom => {
  * worker, each worker's pools sized to its share), so a run on more workers runs more cases cold: the worker runs the
  * unit's first evaluation again as it retires the property (firstEvaluationOf), and what that first case spent cold
  * beyond what it spends warm is the property's readying on that worker, never its cases' work (runner/worker.ts retire).
+ * A property whose cases run in child processes has no evaluation run again (worker.ts Again): what its first case
+ * spends is its children's, as much the second time, so all of it counts as its cases' work.
  */
 export const firstCaseCpuOf = (done: Done): number => {
 	switch (done.kind) {
@@ -954,7 +957,8 @@ export type Rerun = typeof Rerun.Type
 /**
  * Whether a unit a worker answered was its property's first evaluation there that ran a case of it, which its retire
  * runs again (runner/worker.ts retire): noted, with that evaluation (firstEvaluationOf), so the parent waits on the
- * retire's answer (FromWorker `retired`) exactly where the worker gives one; or not.
+ * retire's answer (FromWorker `retired`) exactly where the worker gives one; or not (it ran no case, it was not the
+ * first, or the property's cases run in child processes and nothing of it is run again, worker.ts Again).
  */
 const FirstNoted = Schema.Union([
 	Schema.Struct({ kind: Schema.Literal("noted"), again: Work }),

@@ -62,14 +62,20 @@ export const Checkout: Readonly<{ dir: Need<CheckoutDir> }> = {
  */
 export type Loading = "in-process" | "tree"
 
+/**
+ * Whether a property with these needs runs the repository's code in child processes: it needs Checkout.dir, which is
+ * how it says so. What a case of it spends it spends there, in processes it starts anew each time, so no case of it is
+ * warmer than its first on a worker and a worker has no first evaluation of it to run again (runner/worker.ts noted).
+ */
+export const runsInChildren = (needs: Needs): boolean =>
+	Arr.some(Rec.values(needs), (need) => need.key === CHECKOUT_DIR)
+
 /** How the workers of a property with these needs load the repository's code. */
 export const loadingOf = (needs: Needs): Loading =>
+	runsInChildren(needs) ||
 	Arr.some(
 		Rec.values(needs),
-		(need) =>
-			need.key === CHECKOUT_DIR ||
-			isIsolateKey(need.key) ||
-			Arr.isReadonlyArrayNonEmpty(need.runNeeds)
+		(need) => isIsolateKey(need.key) || Arr.isReadonlyArrayNonEmpty(need.runNeeds)
 	)
 		? "tree"
 		: "in-process"

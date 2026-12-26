@@ -571,3 +571,76 @@ export const warmUpRun = (directory: string, library: string, burn: number) =>
 		const spent = yield* recordOn(directory, consumer, 1)
 		return spent.run
 	})
+
+/** How many cases the counting consumer's property runs: one to three. */
+export const countedCases = finite((source) => source.draw(int(1, 3)))
+
+/** The file the counting consumer's property writes a line to each time its check runs, in the consumer's directory. */
+const COUNTED_FILE = "ran.txt"
+
+/**
+ * The counting consumer's files: its manifest, its runner config (unjudgedConfig), and a test module of one property
+ * over the numbers 1 to `cases` whose check writes a line to COUNTED_FILE in the directory its worker runs in, each time
+ * it runs: one that needs Checkout.dir (`inChildren`), as a property whose cases run the repository's code in child
+ * processes does, or one that needs nothing.
+ */
+const countedFiles = (
+	cases: number,
+	inChildren: boolean
+): ReadonlyArray<readonly [string, string]> => [
+	["package.json", manifestOf(layout)],
+	["test.config.ts", unjudgedConfig],
+	[
+		"test/counted.test.ts",
+		Arr.join(
+			[
+				'import { appendFileSync } from "node:fs"',
+				'import { Effect } from "effect"',
+				...(inChildren ? ['import { Checkout } from "@bjornpagen/testing/checkout"'] : []),
+				'import { finite, int } from "@bjornpagen/testing/gen"',
+				'import { property } from "@bjornpagen/testing/property"',
+				"",
+				`const written = (directory: string, a: number): void => appendFileSync(directory + "/${COUNTED_FILE}", String(a) + "\\n")`,
+				"",
+				`export const counted = property.exhaust(finite(int(1, ${String(cases)})), {`,
+				`\tbox: "the numbers 1 to ${String(cases)}",`,
+				inChildren ? "\tneeds: { checkout: Checkout.dir }," : "\tneeds: {},",
+				"\tsituations: [],",
+				inChildren
+					? "\tcheck: ({ checkout }) => (a) => Effect.map(checkout, (directory) => written(directory, a)),"
+					: "\tcheck: () => (a) => Effect.sync(() => written(process.cwd(), a)),",
+				'\toracle: { kind: "specification", name: "every number is written" },',
+				"\tkept: [],",
+				"\tkills: []",
+				"})",
+				""
+			],
+			"\n"
+		)
+	]
+]
+
+/**
+ * Writes the counting consumer of `cases` cases into `directory` from the library at `library`, its property one that
+ * runs in child processes or not (`inChildren`), runs it on one worker, and answers how many times its check ran: the
+ * lines its property wrote.
+ */
+export const countedRun = (
+	directory: string,
+	library: string,
+	cases: number,
+	inChildren: boolean
+) =>
+	Effect.gen(function* () {
+		const consumer = `${directory}/consumer`
+		yield* consumerIn(consumer, layout, library, countedFiles(cases, inChildren))
+		yield* ran(consumer, runCommand[0], Arr.drop(runCommand, 1), {
+			XDG_CACHE_HOME: `${directory}/cache`,
+			GIT_CEILING_DIRECTORIES: directory,
+			NO_COLOR: "1",
+			[allowanceVariable]: String(CPUS_A_WORKER)
+		})
+		const fs = yield* FileSystem.FileSystem
+		const written = yield* fs.readFileString(`${consumer}/${COUNTED_FILE}`)
+		return Arr.filter(Str.split("\n")(written), Str.isNonEmpty).length
+	})

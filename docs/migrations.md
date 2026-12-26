@@ -2,6 +2,20 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## fallow 4.0.1, and no second run for a property whose cases run in child processes (2026-12-26)
+
+State the catalog's fallow line as this repository's pnpm-workspace.yaml states it, `">=4.0.1"`, and update the
+lockfile; fallow 4.0.1 judges as 4.0.0 does, so no configuration changes. The root's `devEngines` states Node
+`>=26.15.1`, the runtime every gate here ran on; nothing reads a consumer's.
+
+A worker runs a property's first evaluation again as it retires the property, to hold what the first case spent cold
+out of the run's part. A property that needs `Checkout.dir` runs the repository's code in child processes, which
+start as cold the second time, so that run again measured nothing and doubled the property's cost where it has one
+case (superstarter's worker boot: 6.7 s and 8.4 s of children's CPU for its case, 6.3 s and 7.8 s more in its
+readying). Such a property is no longer run again: each of its cases runs once, and its whole cost is its cases'.
+Nothing changes in a consumer's source. A check that counted on running twice (none known) would see one run, and a
+package whose run budget was measured with such properties spends less of it.
+
 ## Effect 4.2.2, @effect/tsgo 0.80.0, oxlint 1.99.0 and fallow 4 (2026-12-25)
 
 Update the workspace and lockfile together. Align Effect, platform-node and the Vitest adapter at 4.2.2, exact; this

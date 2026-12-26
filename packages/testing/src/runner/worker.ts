@@ -16,6 +16,8 @@ import {
 } from "effect"
 import { CallCounter, processCalls } from "#calls.ts"
 import { cpuOf } from "#cpu.ts"
+import { runsInChildren } from "#mutate/checkout.ts"
+import type { Needs } from "#property.ts"
 import {
 	holdingsOf,
 	LateUses,
@@ -83,7 +85,8 @@ import { helpersStated, ownCpu, reportTo, sessionsSpent } from "#runner/work.ts"
  * not started is one it can give back. When the parent retires a property (its search ended), after the units of it
  * sent before, the worker runs the first evaluation of it here that ran a case again, warm, drains its stopped cases,
  * tells the parent what that first case spent cold beyond what it spends warm (protocol.ts Rerun), and then releases
- * the needs no other property readied here uses. Its first message from the parent is its run's run need values
+ * the needs no other property readied here uses; a property whose cases run the repository's code in child processes
+ * (it needs Checkout.dir) has no evaluation run again (Again). Its first message from the parent is its run's run need values
  * (protocol.ts RunsOrder), which it holds before it says it is ready; a message that does not decode as the protocol
  * says fails the worker, saying so, as only the channel's end ends it cleanly. Its coverage started in the mode it was forked for, before it loaded any module
  * (runner/coverage-entry.ts), and every check it runs counts calls under its counter (calls.ts CallCounter).
@@ -101,21 +104,37 @@ type Unit = Readonly<{ unit: number; work: Work }>
 type First = Readonly<{ work: Work; cold: number }>
 
 /**
+ * What a ready property's retire runs again here: its first evaluation here that ran a case, awaited until one has; or
+ * never one, for a property whose cases run the repository's code in child processes (mutate/checkout.ts
+ * runsInChildren). The run again measures what this process spent cold on the first case beyond what it spends warm,
+ * and such a case spends its CPU in processes it starts anew, as cold on its last case as on its first, so running it
+ * again starts them all once more to learn nothing: superstarter's worker boot, one case that builds a worker and
+ * boots it in workerd, took 6.7 s and 8.4 s of its children's CPU, and its readying, the run again but for an import
+ * of 2 ms, 6.3 s and 7.8 s more (/nvme/var/tmp/ws9-successor/starter/budgets/web-run-1617086145.json, 2026-12-25).
+ */
+type Again =
+	| Readonly<{ kind: "awaited" }>
+	| Readonly<{ kind: "first"; first: First }>
+	| Readonly<{ kind: "never" }>
+
+/**
  * A property as this worker readied it, until it retires: refused, every case of it here given that one result; or
- * ready, with its first evaluation here that ran a case, none until one has. A refused property has no first, so its
- * retire runs nothing again.
+ * ready, with what its retire runs again (Again). A refused property has no first, so its retire runs nothing again.
  */
 type Here =
 	| Extract<Readied, { kind: "refused" }>
-	| (Extract<Readied, { kind: "ready" }> & Readonly<{ first: Option.Option<First> }>)
+	| (Extract<Readied, { kind: "ready" }> & Readonly<{ again: Again }>)
 
-/** A property just readied here, as Here holds it: no first evaluation of it yet. */
-const hereOf = (readied: Readied): Here => {
+/**
+ * A property just readied here with `needs`, as Here holds it: no first evaluation of it yet, and never one where its
+ * cases run in child processes.
+ */
+const hereOf = (readied: Readied, needs: Needs): Here => {
 	switch (readied.kind) {
 		case "refused":
 			return readied
 		case "ready":
-			return { ...readied, first: Option.none() }
+			return { ...readied, again: runsInChildren(needs) ? { kind: "never" } : { kind: "awaited" } }
 	}
 }
 
@@ -281,13 +300,14 @@ const main = Effect.gen(function* () {
 	 * A property readied here for `unit`, its module imported (the modules that import loads, `importedModules`, what the
 	 * run's import budget bounds, runner/resolutions.ts modulesLoadedBy; and this process's own CPU in it, `importedCpu`,
 	 * the observer's left out, information the run prints), then the parent told the budget of the needs it opens now and those needs opened at once,
-	 * before any case of it; its needs' keys are held for it until it retires.
+	 * before any case of it; its needs' keys are held for it until it retires, and what they say of its retire is held
+	 * with it (hereOf).
 	 */
 	const ready = (
 		label: string,
 		unit: number
 	): Effect.Effect<
-		Readonly<{ readied: Readied; imported: number; importedCpu: number; importedModules: number }>
+		Readonly<{ readied: Here; imported: number; importedCpu: number; importedModules: number }>
 	> =>
 		Effect.gen(function* () {
 			const before = ownCpu()
@@ -305,7 +325,7 @@ const main = Effect.gen(function* () {
 					)
 			})
 			if (Result.isFailure(loaded)) {
-				const refused: Readied = {
+				const refused: Here = {
 					kind: "refused",
 					result: lostResult(loaded.failure.message, {
 						kind: "import",
@@ -323,7 +343,12 @@ const main = Effect.gen(function* () {
 			const opened = yield* readiedOf(loaded.success.ready).pipe(
 				Effect.provideService(NeedCache, cache)
 			)
-			return { readied: opened, imported, importedCpu, importedModules }
+			return {
+				readied: hereOf(opened, loaded.success.needs),
+				imported,
+				importedCpu,
+				importedModules
+			}
 		}).pipe(Effect.provideContext(platform))
 
 	/**
@@ -403,8 +428,8 @@ const main = Effect.gen(function* () {
 			here.delete(label)
 			const rerun = yield* retiring.pipe(
 				Option.flatMap((readied) =>
-					readied.kind === "ready"
-						? Option.map(readied.first, (first) => rerunOf(label, readied, first))
+					readied.kind === "ready" && readied.again.kind === "first"
+						? Option.some(rerunOf(label, readied, readied.again.first))
 						: Option.none()
 				),
 				Effect.transposeOption
@@ -417,12 +442,13 @@ const main = Effect.gen(function* () {
 		})
 
 	/**
-	 * A unit's work noted as its property's first evaluation here when its property is ready here, none before it ran a
-	 * case of it, and this one did: what the parent is told with its answer (FirstNoted), so the parent waits on a
-	 * retire's answer exactly where the worker runs one.
+	 * A unit's work noted as its property's first evaluation here when its property is ready here and awaits one (Again),
+	 * and this one ran a case of it: what the parent is told with its answer (FirstNoted), so the parent waits on a
+	 * retire's answer exactly where the worker runs one. A property whose cases run in child processes awaits none, so
+	 * no unit of it is noted.
 	 */
 	const noted = (property: string, made: Here, evaluation: Work, done: Done): FirstNoted => {
-		if (made.kind === "refused" || Option.isSome(made.first) || ranOf(done).cases === 0) {
+		if (made.kind === "refused" || made.again.kind !== "awaited" || ranOf(done).cases === 0) {
 			return { kind: "unnoted" }
 		}
 		return Option.match(firstEvaluationOf(evaluation), {
@@ -430,7 +456,7 @@ const main = Effect.gen(function* () {
 			onSome: (again): FirstNoted => {
 				here.set(property, {
 					...made,
-					first: Option.some({ work: again, cold: firstCaseCpuOf(done) })
+					again: { kind: "first", first: { work: again, cold: firstCaseCpuOf(done) } }
 				})
 				return { kind: "noted", again }
 			}
@@ -451,7 +477,7 @@ const main = Effect.gen(function* () {
 					const cpu = process.cpuUsage()
 					const children = childrenCpuNow()
 					const [took, made] = yield* Effect.timed(ready(first.property, unit.unit))
-					const readied = hereOf(made.readied)
+					const readied = made.readied
 					here.set(first.property, readied)
 					yield* send({
 						kind: "readied",

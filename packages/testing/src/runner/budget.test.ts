@@ -9,6 +9,8 @@ import {
 	budgets,
 	burnedCpuOf,
 	burnedImportRun,
+	countedCases,
+	countedRun,
 	importBurns,
 	modulesOf,
 	readyingBurns,
@@ -411,6 +413,57 @@ export const aRunsPartHoldsNoWarmUp = property.exhaust(warmUpBurns, {
 			original: "\t\t\t\t\t\t\t\t\tcasesCpu: -rerun.warmUp,\n",
 			replacement: "",
 			why: "Each worker's first case of each property counts as the run's at what it spent cold, so a run on more workers runs more cases cold in its run part (metis's mastery-narration, 13.6 s on one worker, 57.4 s on fourteen); the property fails on a first case of 2 or 4 s."
+		}
+	]
+})
+
+/**
+ * A worker runs a property's first evaluation again as it retires the property, but for a property whose cases run the
+ * repository's code in child processes, which says so by needing Checkout.dir: the counting consumer's property over
+ * one to three numbers writes a line each time its check runs, and its run on one worker leaves as many lines as it has
+ * cases where it needs Checkout.dir and more where it needs nothing (its first evaluation's, run again). Each run
+ * writes the consumer from the checkout's own library (Checkout.dir). Oracle: the specification.
+ */
+export const aPropertyRunInChildrenIsNeverRunAgain = property.exhaust(countedCases, {
+	box: "a consumer of one property over 1 to 3 numbers whose check writes a line each time it runs, one that needs Checkout.dir beside one that needs nothing, each run on one worker",
+	needs: { inChildren: Scratch.dir, inProcess: Scratch.dir, checkout: Checkout.dir },
+	situations: [],
+	check:
+		({ inChildren, inProcess, checkout }) =>
+		(cases) =>
+			Effect.gen(function* () {
+				const library = yield* checkout
+				const childrenDirectory = yield* inChildren
+				const processDirectory = yield* inProcess
+				const children = yield* countedRun(childrenDirectory, library, cases, true)
+				const twin = yield* countedRun(processDirectory, library, cases, false)
+				assert.deepEqual(
+					{
+						inChildren: children,
+						inProcess: twin > cases ? "more than its cases" : `${String(twin)} of ${String(cases)}`
+					},
+					{ inChildren: cases, inProcess: "more than its cases" }
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a property that needs Checkout.dir runs each case once, and one that needs nothing runs its first evaluation on a worker once more as it retires"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original:
+				'\t\t\treturn { ...readied, again: runsInChildren(needs) ? { kind: "never" } : { kind: "awaited" } }\n',
+			replacement: '\t\t\treturn { ...readied, again: { kind: "awaited" } }\n',
+			why: "A property whose cases run in child processes has its first evaluation run again as every other has, so superstarter's worker boot builds and boots its worker twice for one case; the property that needs Checkout.dir writes more lines than it has cases."
+		},
+		{
+			file: "packages/testing/src/runner/worker.ts",
+			original:
+				'\t\t\treturn { ...readied, again: runsInChildren(needs) ? { kind: "never" } : { kind: "awaited" } }\n',
+			replacement: '\t\t\treturn { ...readied, again: { kind: "never" } }\n',
+			why: "No property's first evaluation is run again, so no property's cold first case is measured against a warm one and each worker's warm-up counts as its run's; the property that needs nothing writes as many lines as it has cases."
 		}
 	]
 })
