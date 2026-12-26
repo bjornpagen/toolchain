@@ -106,7 +106,7 @@ import { collectedOf } from "#runner/collected.ts"
 import { collectedAround } from "#runner/run.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, RunValues, WorkerIndex } from "#runner/services.ts"
-import { deadlocks, heldFor, pollOfWaits } from "#runner/work.fixtures.ts"
+import { deadlocks, heldFor, pollDeadline, pollOfWaits } from "#runner/work.fixtures.ts"
 import { deadlineBound, firstWindowOf, overrunText, readingOf } from "#runner/work.ts"
 import { testWorkers } from "#workers.ts"
 
@@ -1872,6 +1872,7 @@ export const pollLoopIsHung = property.exhaust(finite(deadlocks), {
 	box: "a case whose declared waits follow one another for good, each of them ending, under a deadline of 150 or 300 ms",
 	needs: {},
 	situations: [],
+	caseDeadline: pollDeadline,
 	check: () => (shape) =>
 		Effect.scoped(
 			Effect.gen(function* () {

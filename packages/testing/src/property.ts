@@ -260,7 +260,9 @@ type Stated<S, F extends string, N extends Needs, E> = Readonly<{
 	show?: (value: S) => string
 	/**
 	 * How long one of its cases may run, in milliseconds, when the runner's case deadline (caseDeadlineMillis) is too
-	 * short for its honest work: a Limit, with the evidence that its cases take that long. Without one, the runner's.
+	 * short for its honest work, or so much longer than it that a case no guard of its own worker ends (a kill's, whose
+	 * mutant stopped that guard) holds its trial many times what the honest case takes: a Limit, with the evidence of
+	 * what its cases take. Without one, the runner's.
 	 */
 	caseDeadline?: number
 }>

@@ -388,8 +388,14 @@ export const runawayCase = (shape: Runaway): Property =>
 /** A deadlocked case's deadline and how many deadlines it waits, spending nothing, before it passes. */
 type Deadlock = Readonly<{ deadline: number; deadlines: number }>
 
-export const deadlocks: Gen<Deadlock> = map(int(0, 1), (step) => ({
-	deadline: 150 + 150 * step,
+/** The last of the steps a deadlocked case's deadline is drawn over. */
+const LAST_DEADLOCK_STEP = 1
+
+/** A deadlocked case's deadline at a step (ms): 150, and 150 more a step. */
+const deadlockDeadlineAt = (step: number): number => 150 + 150 * step
+
+export const deadlocks: Gen<Deadlock> = map(int(0, LAST_DEADLOCK_STEP), (step) => ({
+	deadline: deadlockDeadlineAt(step),
 	deadlines: 6
 }))
 
@@ -1341,6 +1347,38 @@ export const holdingOf = (first: string, steps: ReadonlyArray<WaitStep>): Readon
  */
 export const pollOfWaits = (on: string) =>
 	Duration.millis(50).pipe(liveSleep, waitingOn(on), Effect.forever)
+
+/**
+ * How many of the longest deadline its inner guard is drawn a poll's case is given as its own (pollDeadline).
+ *
+ * @limitKind derived
+ * @owner the waited leg's meta-test (resources.test.ts pollLoopIsHung)
+ * @unit times the inner guard's longest deadline
+ * @scope one pollLoopIsHung case
+ * @derivation the package's own margin over a measured run, so one machine's load delays the inner guard's verdict no
+ *   further past its bound than it delays the run
+ * @from test.config.ts testingRunBudget
+ */
+const pollHeadroom = 2
+
+/**
+ * A pollLoopIsHung case's deadline, in milliseconds, cited in place of the runner's minute (runner/limits.ts
+ * caseDeadlineMillis): the longest deadline its inner guard is drawn (deadlocks), twice (pollHeadroom). The case
+ * holds a poll of declared waits until its inner guard judges it by them, at waitedWindows of the drawn deadline
+ * (runner/work.ts boundOver: 9 s at 300 ms), and its own guard and its pool's watch bound the same waits at
+ * waitedWindows of its own deadline. Under the runner's minute that is 30 minutes, which is what a kill that stops the
+ * judging of waits held its trial, the mutated worker's own guard judging nothing and the parent's watch alone ending
+ * it; at twice the inner guard's longest deadline it is 18 s, and the case's own guard still reads its waits 9 s
+ * after the inner one has judged them.
+ *
+ * @limitKind derived
+ * @owner the waited leg's meta-test (resources.test.ts pollLoopIsHung)
+ * @unit milliseconds of CPU, and of wall time outside declared waits, per case
+ * @scope each pollLoopIsHung case
+ * @derivation the longest deadline deadlocks draws × pollHeadroom
+ * @from {@link deadlockDeadlineAt}, {@link LAST_DEADLOCK_STEP}, {@link pollHeadroom}
+ */
+export const pollDeadline = deadlockDeadlineAt(LAST_DEADLOCK_STEP) * pollHeadroom
 
 /** A case's hold of what it took, `millis` on the live clock: a sibling's concurrency, the subject a guard reads. */
 export const heldFor = (millis: number) => liveSleep(Duration.millis(millis))
