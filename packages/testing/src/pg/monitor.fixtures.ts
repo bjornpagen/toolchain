@@ -1,4 +1,4 @@
-import { Effect, Redacted, type Scope } from "effect"
+import { Array as Arr, Effect, Redacted, type Scope } from "effect"
 import type { CheckoutDir } from "#mutate/checkout.ts"
 import { bootstrapSuperuser } from "#pg/server.ts"
 import { memberRegistered, pgSuperuserSession } from "#pg/session.ts"
@@ -56,6 +56,40 @@ export const silentMember: Effect.Effect<PgMember, never, Scope.Scope> = Effect.
 	}),
 	(opened) => Effect.sync(() => opened.close())
 ).pipe(Effect.map((opened) => opened.member))
+
+/**
+ * The bound of a monitor whose asks are to be in flight as its scope closes, in milliseconds: a case's whole deadline
+ * (runner/limits.ts, 60 s), so no ask of the case's ends by its bound, only by its monitor's end.
+ */
+export const UNREACHED_BOUND = 60_000
+
+/** What an ask that has not settled is read as (endsWithinATurn). */
+const IN_FLIGHT = "in flight still"
+
+/**
+ * What an ask comes to, read from the moment it is made, so its failure is never one nothing handles: answered, or
+ * failed saying why.
+ */
+export const endOf = (ask: Promise<unknown>): Promise<string> =>
+	ask.then(
+		() => "answered",
+		(cause: unknown) => `failed: ${String(cause)}`
+	)
+
+/**
+ * What each of `ends` (endOf) says once the event loop has turned once, every promise job queued before that turn
+ * run: what its ask came to, or that it is in flight still (IN_FLIGHT). Each is raced against the turn as this starts,
+ * before the turn, so one settled by then is read as what it came to.
+ */
+export const endsWithinATurn = (
+	ends: ReadonlyArray<Promise<string>>
+): Effect.Effect<ReadonlyArray<string>> =>
+	Effect.suspend(() => {
+		const turned = Promise.withResolvers<string>()
+		setImmediate(() => turned.resolve(IN_FLIGHT))
+		const raced = Arr.map(ends, (end) => Promise.race([end, turned.promise]))
+		return Effect.forEach(raced, (end) => Effect.promise(() => end))
+	})
 
 /** The program's path in a checkout of the testing package (this module, run). */
 export const askingProgram = (checkout: CheckoutDir): string =>

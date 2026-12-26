@@ -3,14 +3,21 @@
  * never answers (monitor.fixtures.ts silentMember): an ask ends within its bound, answering as a member that cannot be
  * asked does, carrying nothing, and the monitor is dropped, so a dead member wedges neither the ask nor the ones after
  * it. And a process that registered a member and asked its carriers, its registration's scope closed, ends with its
- * work (monitor.fixtures.ts askedAsProgram), so a worker ends on its own once its services close. Oracles: stated per
- * property.
+ * work (monitor.fixtures.ts askedAsProgram), so a worker ends on its own once its services close. And an ask in flight
+ * as its monitor's scope closes fails with the close, where one waiting on a connection still opening once never
+ * settled. Oracles: stated per property.
  */
 import { Config, Effect } from "effect"
 import { assert } from "#assert.ts"
 import { boolean, finite, int } from "#gen.ts"
 import { Checkout } from "#mutate/checkout.ts"
-import { askingProgram, silentMember } from "#pg/monitor.fixtures.ts"
+import {
+	askingProgram,
+	endOf,
+	endsWithinATurn,
+	silentMember,
+	UNREACHED_BOUND
+} from "#pg/monitor.fixtures.ts"
 import { carriersWithin, monitorOf } from "#pg/session.ts"
 import { property } from "#property.ts"
 import { PgCluster } from "#resources/cluster.ts"
@@ -53,6 +60,48 @@ export const deadMemberWedgesNoCheck = property.exhaust(finite(boolean), {
 			original: "\t\t\topen = Option.none()\n\t\t\tvoid closed(failed)\n",
 			replacement: "\t\t\tvoid closed(failed)\n",
 			why: "A failed monitor is kept, so every ask after a dead member's first asks the same dead connection; the property fails, the monitor still held."
+		}
+	]
+})
+
+export const anAskInFlightAsItsMonitorEndsFailsWithIt = property.exhaust(finite(int(0, 2)), {
+	box: "a monitor of a member that never answers, its scope closed with no ask in flight on it, one, or two, and asked once more after",
+	needs: {},
+	situations: [],
+	check: () => (asks) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const member = yield* silentMember
+				const made = yield* Effect.scoped(
+					monitorOf(member, UNREACHED_BOUND).pipe(
+						Effect.map((monitor) => ({
+							monitor,
+							inFlight: Array.from({ length: asks }, () => endOf(monitor.ask(["1"])))
+						}))
+					)
+				)
+				const ends = yield* endsWithinATurn([...made.inFlight, endOf(made.monitor.ask(["1"]))])
+				assert.deepEqual(
+					ends,
+					Array.from(
+						{ length: asks + 1 },
+						() => `failed: Error: the monitor of member ${member.name} has ended with its scope`
+					)
+				)
+			})
+		),
+	oracle: {
+		kind: "specification",
+		name: "an ask in flight on a monitor as its scope closes fails with the close, saying the monitor has ended with its scope, as an ask after it does: none is in flight a turn of the event loop later"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/pg/session.ts",
+			original:
+				"\t\t\tfor (const fail of inFlight) {\n\t\t\t\tfail(endedWithItsScope())\n\t\t\t}\n",
+			replacement: "",
+			why: "The monitor's end fails no ask in flight, as it did: node-postgres settles no connect of a connection ended while it opens, so an ask waiting on that open never settles, and whatever waits on it waits for good; the property fails, each ask made before the close in flight still."
 		}
 	]
 })

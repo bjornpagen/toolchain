@@ -171,8 +171,11 @@ const closed = (opened: Opened): Promise<void> => {
  * another runs, and the hardened flags make that fatal); its open and each statement bounded by `bound` (node-postgres's
  * connectionTimeoutMillis and query_timeout), and a connection that fails or overruns is dropped and ended, so the next
  * check makes it again. As the scope closes the connection is ended and its socket destroyed (closed), the close
- * waiting on nothing the member does, and every ask after it answers as one that cannot be made, so nothing of the
- * monitor holds the process open past its scope.
+ * waiting on nothing the member does, and every ask in flight on it and every ask after it fails as one that cannot be
+ * made, so nothing of the monitor holds the process open past its scope and no ask waits past it: node-postgres
+ * settles no connect of a connection it is told to end while it opens (its end clears the open's bound and calls
+ * nothing back), so an ask made while its monitor's connection was opening, its scope then closed, once never
+ * settled, and whatever waited on it waited for good (pg/monitor.test.ts anAskInFlightAsItsMonitorEndsFailsWithIt).
  */
 export const monitorOf = (
 	member: PgMember,
@@ -186,13 +189,19 @@ export const monitorOf = (
 		(made) => made.monitor
 	)
 
-/** A monitor of `member` bounded by `bound` (monitorOf), and its end. */
+/**
+ * A monitor of `member` bounded by `bound` (monitorOf), and its end, which fails every ask in flight (`inFlight`, what
+ * fails each) before it ends the connection.
+ */
 const monitorOver = (
 	member: PgMember,
 	bound: number
 ): Readonly<{ monitor: Monitor; end: () => Promise<void> }> => {
 	let open: Option.Option<Opened> = Option.none()
 	let ended = false
+	const inFlight = new Set<(cause: Error) => void>()
+	const endedWithItsScope = () =>
+		new Error(`the monitor of member ${member.name} has ended with its scope`)
 	const dropped = (failed: Opened) => {
 		if (Option.exists(open, (opened) => opened === failed)) {
 			open = Option.none()
@@ -228,9 +237,7 @@ const monitorOver = (
 		monitor: {
 			ask: (backends) => {
 				if (ended) {
-					return Promise.reject(
-						new Error(`the monitor of member ${member.name} has ended with its scope`)
-					)
+					return Promise.reject(endedWithItsScope())
 				}
 				const opened = Option.getOrElse(open, opening)
 				const asked = opened.turn.then(() =>
@@ -241,7 +248,7 @@ const monitorOver = (
 					})
 				)
 				opened.turn = asked.catch(() => undefined)
-				return asked.then(
+				const answered = asked.then(
 					(result) =>
 						new Map(
 							Arr.map(result.rows, ([pid, carriers]) => [
@@ -254,11 +261,21 @@ const monitorOver = (
 						throw cause
 					}
 				)
+				const settled = Promise.withResolvers<ReadonlyMap<string, ReadonlyArray<string>>>()
+				inFlight.add(settled.reject)
+				void answered
+					.then(settled.resolve, settled.reject)
+					.finally(() => inFlight.delete(settled.reject))
+				return settled.promise
 			},
 			held: () => Option.isSome(open)
 		},
 		end: () => {
 			ended = true
+			for (const fail of inFlight) {
+				fail(endedWithItsScope())
+			}
+			inFlight.clear()
 			return Option.match(open, {
 				onNone: () => Promise.resolve(),
 				onSome: (opened) => {
