@@ -144,6 +144,10 @@ try {
  * threads, an even share each, started with no arguments of the process's and the main thread held in Atomics.wait
  * until every one has spent its share and is gone from the process's tasks (a worker thread's task is named
  * WorkerThread), so its group's judge reads none of them there (runner/work.ts threadsStartedSince's threads gone).
+ * A task listed whose name can no longer be read ended between the listing and the read, so it is gone and is not
+ * counted: the threads end while the tasks are read, and a read that threw for one of them failed the open with ENOENT
+ * (lane STARTER, 2026-12-26: opening#anOpenIsJudgedAsItEnds red on the gate of 17b2984, four threads, `open
+ * /proc/self/task/66598/comm`; four threads ending beside such a listing threw in 44 of 300 rounds).
  */
 const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
 	Effect.asVoid(
@@ -160,7 +164,10 @@ const threadSpending = (threads: number, millis: number): Effect.Effect<void> =>
 			const fs = process.getBuiltinModule("node:fs")
 			const tasks = () =>
 				Arr.filter(fs.readdirSync("/proc/self/task"), (task) =>
-					Str.startsWith("WorkerThread")(fs.readFileSync(`/proc/self/task/${task}/comm`, "utf8"))
+					Result.try(() => fs.readFileSync(`/proc/self/task/${task}/comm`, "utf8")).pipe(
+						Result.getSuccess,
+						Option.exists(Str.startsWith("WorkerThread"))
+					)
 				).length
 			const before = tasks()
 			const done = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
