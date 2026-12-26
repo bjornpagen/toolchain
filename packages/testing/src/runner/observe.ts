@@ -136,6 +136,24 @@ export type Observation =
 	| Readonly<{ kind: "network"; call: string; target: string }>
 	| Readonly<{ kind: "thread"; entry: string }>
 
+/**
+ * @formatConstant unix(7): an address in Linux's abstract socket namespace is one whose first byte is NUL, the bytes
+ * after it its name. A path on disk and a host with its port hold no NUL.
+ */
+const ABSTRACT = regex("^\0(?<name>.*)$", "s")
+
+/**
+ * A connection's target as a line of a report shows it: a name in Linux's abstract socket namespace with `@` for its
+ * NUL byte, as ss(8) and /proc/net/unix show it; any other as it is. A NUL in a line makes the whole log of a run a
+ * binary file to grep, which then prints none of its lines, a `FAILED` among them (lane STARTER, 2026-12-26: the
+ * first property to connect to an abstract socket, pg/settle.fixtures.ts drawerLives, and a gate's log read as
+ * holding no failure).
+ */
+const shownTarget = (target: string): string => {
+	const name = ABSTRACT.exec(target)?.groups.name
+	return name === undefined ? target : `@${name}`
+}
+
 /** An observation as a line of a report. */
 export const observationText = (observation: Observation): string => {
 	switch (observation.kind) {
@@ -144,7 +162,7 @@ export const observationText = (observation: Observation): string => {
 		case "child":
 			return `it started a child process, ${observation.command} (${observation.call})`
 		case "network":
-			return `it opened a connection to ${observation.target} (${observation.call})`
+			return `it opened a connection to ${shownTarget(observation.target)} (${observation.call})`
 		case "thread":
 			return `it started a thread, ${observation.entry}`
 	}

@@ -16,7 +16,40 @@ import { assert } from "#assert.ts"
 import { Checkout } from "#mutate/checkout.ts"
 import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
-import { acts, expectedOf, madeOf } from "#runner/observe.fixtures.ts"
+import { acts, expectedOf, madeOf, targets } from "#runner/observe.fixtures.ts"
+import { observationText } from "#runner/observe.ts"
+
+/**
+ * A report's line of a connection a property made names its target in text a person and grep both read: a socket's
+ * path and a host with its port as the connection gave them, and a name in Linux's abstract socket namespace (an
+ * address that begins with a NUL byte) with `@` for that byte, so no line of a run's report holds a NUL. Oracle: the
+ * specification, the way ss(8) and /proc/net/unix show an abstract name.
+ */
+export const aConnectionsLineHoldsNoNul = property.exhaust(targets, {
+	box: "a connection observed past a property's key, to a socket's path, a host and its port or a name in the abstract namespace, each under three names",
+	needs: {},
+	situations: [],
+	check: () => (target) =>
+		Effect.sync(() => {
+			assert.deepEqual(
+				observationText({ kind: "network", call: "connect", target: target.given }),
+				`it opened a connection to ${target.shown} (connect)`
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a connection's line names its target as given, an abstract socket's name with @ for its NUL byte as ss(8) shows it"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "return name === undefined ? target : `@${name}`",
+			replacement: "return name === undefined ? target : target",
+			why: "An abstract socket's name is printed with its NUL byte, so the log of a run that holds the line is a binary file to grep, which prints none of its lines: a gate's log read as holding no FAILED (lane STARTER, 2026-12-26); the abstract names fail."
+		}
+	]
+})
 
 export const theGuardSortsEachAct = property.exhaust(acts, {
 	box: "one act in a unit's window: a connection to the run's own server, another's or one under its own directory, a file's bytes, an absent path's probe, a path's resolution, a link's text, a file's status, the process's own file, a child that reads a file, a Node child or a traced one that reads a file and outlives its unit",

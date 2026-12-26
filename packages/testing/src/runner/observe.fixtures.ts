@@ -38,6 +38,36 @@ type Act = (typeof ACTS)[number]
 export const acts = finite((source): Act => source.draw(element(ACTS)))
 
 /**
+ * Where a connection goes, by the kind of address a property's code names: a socket's path on disk, a host and its
+ * port, or a name in Linux's abstract socket namespace, whose address begins with a NUL byte (unix(7)).
+ */
+const ADDRESSES = [
+	"a socket's path",
+	"a host and its port",
+	"a name in the abstract namespace"
+] as const
+
+/** What an address is named after: one word, a name with a directory's separator in it, one with a space. */
+const ADDRESS_NAMES = ["api", "toolchain-settle-drawer/p1f", "a server"] as const
+
+/**
+ * Every connection's target: each kind of address under each name, as the connection gives it (`given`) and as a
+ * report's line must show it (`shown`): an abstract name with `@` for its NUL, as ss(8) shows one, any other as given.
+ */
+export const targets = finite((source): Readonly<{ given: string; shown: string }> => {
+	const address = source.draw(element(ADDRESSES))
+	const name = source.draw(element(ADDRESS_NAMES))
+	switch (address) {
+		case "a socket's path":
+			return { given: `/run/${name}.sock`, shown: `/run/${name}.sock` }
+		case "a host and its port":
+			return { given: `${name}:5432`, shown: `${name}:5432` }
+		case "a name in the abstract namespace":
+			return { given: `\0${name}`, shown: `@${name}` }
+	}
+})
+
+/**
  * What the guard made of an act: the keyable reads it drained of the case's own directory and of the run's PostgreSQL
  * (a child's reads of the machine's programs and libraries left out), by kind, and the observation it told, if any: a
  * child's by the command it names, any other by its kind (runner/observe.ts Observation).
