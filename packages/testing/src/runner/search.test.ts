@@ -152,6 +152,7 @@ export const streams = property.explore(
 					seed: shape.seed,
 					reach: shape.reach,
 					limits: {
+						...runnerLimits,
 						floor: shape.floor,
 						steered: 0,
 						window: shape.window,
@@ -207,6 +208,7 @@ export const seriesPerWorker = property.explore(
 		check: (_resources, c) => (shape) =>
 			Effect.gen(function* () {
 				const limits = {
+					...runnerLimits,
 					floor: shape.stream,
 					steered: 0,
 					window: shape.window,
@@ -262,8 +264,8 @@ export const seriesPerWorker = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/runner/search.ts",
-				original: "\tMath.max(window, Math.ceil(count / run.evaluator.workers))",
-				replacement: "\twindow",
+				original: "\t\t\treturn Math.max(window, Math.ceil(count / run.evaluator.workers))",
+				replacement: "\t\t\treturn window",
 				why: "A stream is cut into series of one steering window whatever its length, as before: grizzle's unit tier sent 66,103 series of 16 cases each, its parent answering each at 3.9 ms and busy throughout while its workers idled; this property fails."
 			},
 			{
@@ -703,6 +705,7 @@ export const steeringPhases = property.explore(
 			Effect.gen(function* () {
 				const id = "steering phases/inner"
 				const limits = {
+					...runnerLimits,
 					floor: shape.floor,
 					steered: runnerLimits.steered,
 					window: shape.window,
@@ -1242,9 +1245,118 @@ export const ownBudget = property.explore(
 			},
 			{
 				file: "packages/testing/src/property.ts",
-				original: "\t\t\tsteered: cited.budget?.steered ?? run.limits.steered",
-				replacement: "\t\t\tsteered: run.limits.steered",
+				original: "\t\t\tsteered: cited.budget?.steered ?? run.limits.steered,",
+				replacement: "\t\t\tsteered: run.limits.steered,",
 				why: "A property's own steered count is ignored, so its steered phase runs the runner's budget; this property fails."
+			}
+		]
+	}
+)
+
+/**
+ * A property whose cases are each long (a browser walk of seconds) states every count of its search: how many cases its
+ * rotating stream runs, none included, where the runner's own is 183 at least and made such a suite pay for walks nobody
+ * asked for; how many cases one worker is sent at once, so 40 walks spread over 40 workers; and how many candidates its
+ * shrink runs, a bound of cases, so the same seed gives the same shrunk case on a slow machine.
+ */
+export const longCasesBudget = property.explore(
+	(source) => ({
+		floor: source.draw(int(1, 40)),
+		rotating: source.draw(int(0, 60)),
+		series: source.draw(int(1, 5)),
+		shrink: source.draw(int(0, 4)),
+		seed: source.draw(seeds),
+		width: source.draw(widths)
+	}),
+	{
+		needs: {},
+		situations: ["no rotating case", "a shrink cut by its budget"],
+		check: (_resources, c) => (shape) =>
+			Effect.gen(function* () {
+				const budget = {
+					floor: shape.floor,
+					steered: 0,
+					rotating: shape.rotating,
+					shrink: shape.shrink,
+					window: 64,
+					series: shape.series
+				}
+				const run = { ...fullRun("long cases/inner", shape.seed), width: shape.width }
+				if (shape.rotating === 0) {
+					c.note("no rotating case")
+				}
+				const planted = {
+					needs: {},
+					situations: [],
+					oracle: { kind: "specification", name: "a property of long cases" },
+					kept: [],
+					kills: [],
+					budget
+				} as const
+				const passed = yield* seriesCutAt(
+					property.explore(int(0, 9), { ...planted, check: () => () => Effect.void }),
+					run
+				)
+				assert.deepEqual(
+					{
+						cuts: cutsKey(passed.cuts),
+						cases: passed.verdict.kind === "explored" ? passed.verdict.cases : -1,
+						rotating: passed.verdict.kind === "explored" ? passed.verdict.residual.cases : -1
+					},
+					{
+						cuts: cutsKey([cutOf(shape.floor, shape.series), cutOf(shape.rotating, shape.series)]),
+						cases: shape.floor + shape.rotating,
+						rotating: shape.rotating
+					}
+				)
+				const failed = yield* searchedAt(
+					property.explore(int(1, 1_000_000), {
+						...planted,
+						check: () => (value) => (value >= 7 ? Effect.die("too much") : Effect.void)
+					}),
+					run
+				)
+				const shrinking = findingOf(failed).pipe(
+					Option.flatMap((finding) =>
+						finding.kind === "falsified" && finding.shrinking.kind !== "unshrunk"
+							? Option.some(finding.shrinking)
+							: Option.none()
+					)
+				)
+				if (Option.isSome(shrinking) && shrinking.value.kind === "budget") {
+					c.note("a shrink cut by its budget")
+				}
+				assertThat(
+					Option.match(shrinking, {
+						onNone: () => Number.POSITIVE_INFINITY,
+						onSome: (shrunk) => shrunk.candidates
+					}),
+					atMost(shape.shrink)
+				)
+			}),
+		oracle: {
+			kind: "specification",
+			name: "a property's own counts are what its search runs: its rotating cases, its series and its shrink's candidates"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/property.ts",
+				original: '\t\t\t\t\t: { kind: "counted", cases: cited.budget.rotating },',
+				replacement: "\t\t\t\t\t: run.limits.rotating,",
+				why: "A property's own rotating count is ignored, as before: a suite of walks of seconds each runs 183 rotating walks at least; this property fails."
+			},
+			{
+				file: "packages/testing/src/property.ts",
+				original: '\t\t\t\t\t: { kind: "counted", cases: cited.budget.series },',
+				replacement: "\t\t\t\t\t: run.limits.series,",
+				why: "A property's own series is ignored, as before: 40 walks are three series, and three workers walk while the rest idle; this property fails."
+			},
+			{
+				file: "packages/testing/src/property.ts",
+				original: ": boundedShrink(cited.budget.shrink)",
+				replacement: ": run.limits.shrink",
+				why: "A property's own shrink bound is ignored, as before: a failing walk of seconds is shrunk through hundreds of walks; this property fails."
 			}
 		]
 	}

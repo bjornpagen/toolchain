@@ -258,6 +258,7 @@ export const turnsOf = (
 
 /** The limits of a turns search, run at its witnesses alone: its floor, steered budget and window. */
 export const turnLimits = (shape: TurnShape): Limits => ({
+	...runnerLimits,
 	floor: shape.floor,
 	steered: shape.budget,
 	window: shape.window,

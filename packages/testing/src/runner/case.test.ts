@@ -282,6 +282,7 @@ export const caseLifetimes = property.explore(
 					...fullRun("case lifetimes/inner", 0),
 					reach: "witnesses",
 					limits: {
+						...runnerLimits,
 						floor: shape.cases + 1,
 						steered: 0,
 						window: runnerLimits.window,
@@ -321,7 +322,7 @@ export const aBatchHoldsItsResourcesThroughAHungCleanup = property.exhaust(finit
 			const verdict = yield* searchedAt(inner.property, {
 				...fullRun("a batch holds its resources through a hung cleanup/inner", 0),
 				reach: "witnesses",
-				limits: { floor: 5, steered: 0, window: runnerLimits.window, deadline: 50 }
+				limits: { ...runnerLimits, floor: 5, steered: 0, window: runnerLimits.window, deadline: 50 }
 			})
 			assert.deepEqual(
 				{

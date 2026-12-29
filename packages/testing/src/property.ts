@@ -54,6 +54,7 @@ import {
 	type Searched
 } from "#runner/search.ts"
 import { type ModuleClosure, NeedFailed, RunValues, type WorkerIndex } from "#runner/services.ts"
+import { boundedShrink } from "#shrink.ts"
 
 export type { Aimed, Case, FiniteSpace, Oracle, Space, Steered }
 export { ModuleClosure, NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
@@ -283,8 +284,10 @@ export type RequiredSituations<F extends string> = Situations<F> & Readonly<{ bu
 /**
  * A property's own witness budget, plain counts: how many cases its floor stream runs (`floor`), and how many steered
  * cases its search may run while a required situation is unreached (`steered`). Both are fixed by the property's
- * identity, the same on every run seed. Its rotating stream states no count: it runs until its bound meets the
- * runner's target (features.ts rotatingRounds). An aimed space states the steered count itself, one case per aim
+ * identity, the same on every run seed. Its rotating stream states no count, running until its bound meets the
+ * runner's target (features.ts rotatingRounds), unless each of its cases is long (a browser walk): then `rotating` is
+ * the count it runs, `shrink` bounds its shrink in candidates, and `window` and `series` spread its cases over every
+ * worker of the run (runner/limits.ts Limits). An aimed space states the steered count itself, one case per aim
  * (gen.ts Aimed), so its property's budget is its floor alone (Situated).
  *
  * Every budget is owned by its property's search, counts cases, and bounds one run of the property on any run seed
@@ -292,7 +295,18 @@ export type RequiredSituations<F extends string> = Situations<F> & Readonly<{ bu
  * do not restate. An override cites its evidence in the property's JSDoc (`@limitKind`, `@derivation`): the count its
  * suite stated before it was converted to a property, or a measurement of what its situations or its kills need.
  */
-export type Budget = Readonly<{ floor: number; steered: number }>
+export type Budget = Readonly<{
+	floor: number
+	steered: number
+	/** Exactly how many cases its rotating stream runs, where each is too long for the runner's target. */
+	rotating?: number
+	/** The most candidates a failing case's shrink runs, where a shrink to its end would run too many long cases. */
+	shrink?: number
+	/** How many cases its witnesses draw under one snapshot of what is pending and run at once, for the runner's window. */
+	window?: number
+	/** How many cases of a stream one worker is sent at once, where each is long beside its parent's answer. */
+	series?: number
+}>
 
 /**
  * What a property states of its situations and its budget, by its space (`P`). Over an aimed space, its floor alone:
@@ -311,12 +325,9 @@ export type Situated<P, F extends string> =
  */
 const situatedOf = <S, F extends string>(
 	space: Space<S> | Aimed<S, F> | Steered<S, F>,
-	stated: Readonly<{
-		situations?: ReadonlyArray<Reached<F>>
-		budget?: Readonly<{ floor: number; steered?: number }>
-	}>
+	stated: Readonly<{ situations?: ReadonlyArray<Reached<F>>; budget?: CitedBudget }>
 ): Readonly<{ situations: ReadonlyArray<Reached<F>>; budget: CitedBudget }> => {
-	const floor = stated.budget === undefined ? {} : { floor: stated.budget.floor }
+	const { steered: _steered, ...floor }: CitedBudget = stated.budget ?? {}
 	if (typeof space !== "function" && space.kind === "aimed") {
 		return {
 			situations: Arr.map(space.aims, ([situation]) => situation),
@@ -506,7 +517,8 @@ const noExhaustion = (): Option.Option<Exhaustible> => Option.none()
 const exhaustibleOf =
 	<S, F extends string>(space: Space<S> | Aimed<S, F> | Steered<S, F>, budget: CitedBudget) =>
 	(): Option.Option<Exhaustible> => {
-		const least = leastOf(budget.floor ?? runnerLimits.floor)
+		const floor = budget.floor ?? runnerLimits.floor
+		const least = budget.rotating === undefined ? leastOf(floor) : floor + budget.rotating
 		const parts: ReadonlyArray<Gen<S>> =
 			typeof space === "function"
 				? [space]
@@ -710,7 +722,7 @@ const exploredUnder = <S, F extends string, N extends Needs, E>(
 }
 
 /** The witness budget a property runs under, each count the runner's where it has none. */
-type CitedBudget = Readonly<{ floor?: number; steered?: number }>
+type CitedBudget = Partial<Budget>
 
 /** The runner's limits a property may replace with its own, each the runner's where it states none. */
 type Cited = Readonly<{ caseDeadline?: number; budget?: CitedBudget }>
@@ -724,7 +736,18 @@ const citedIn =
 			...run.limits,
 			deadline: cited.caseDeadline ?? run.limits.deadline,
 			floor: cited.budget?.floor ?? run.limits.floor,
-			steered: cited.budget?.steered ?? run.limits.steered
+			steered: cited.budget?.steered ?? run.limits.steered,
+			window: cited.budget?.window ?? run.limits.window,
+			rotating:
+				cited.budget?.rotating === undefined
+					? run.limits.rotating
+					: { kind: "counted", cases: cited.budget.rotating },
+			series:
+				cited.budget?.series === undefined
+					? run.limits.series
+					: { kind: "counted", cases: cited.budget.series },
+			shrink:
+				cited.budget?.shrink === undefined ? run.limits.shrink : boundedShrink(cited.budget.shrink)
 		}
 	})
 

@@ -19,6 +19,7 @@ import {
 	steeredSeed
 } from "#random.ts"
 import { type Drawn, type ReplayCase, replayOf, replayTokenOf, type TokenChooser } from "#replay.ts"
+import type { Rotating } from "#runner/limits.ts"
 import {
 	type CaseOrder,
 	type CaseOutcome,
@@ -43,7 +44,6 @@ import { runOfLabel } from "#runner/stack.ts"
 import { seedsOf } from "#seeds.ts"
 import {
 	boundedShrink,
-	completeShrink,
 	type Judged,
 	type Ordered,
 	type ShrinkBudget,
@@ -967,10 +967,29 @@ type StreamSeries = ReadonlyArray<readonly [first: number, series: SeriesOrder]>
  * at least), or an even share of the whole for each process the evaluator may run at once when that is more, so no
  * stream or space is cut into more series than its work can spread over. A series is the unit the evaluator's parent
  * answers one at a time, so every series past that many costs the parent an answer and spreads nothing (grizzle's unit
- * tier: 66,103 series of 16 cases each, 3.9 ms of parent time apiece, its parent busy throughout).
+ * tier: 66,103 series of 16 cases each, 3.9 ms of parent time apiece, its parent busy throughout). A property whose
+ * cases are each long beside an answer states its own count (property.ts Budget `series`): a stream of fewer cases
+ * than workers times the window would leave workers idle, and a share fixed before it runs waits for its longest.
  */
-const seriesSizeOf = (run: SearchRun, count: number, window: number): number =>
-	Math.max(window, Math.ceil(count / run.evaluator.workers))
+const seriesSizeOf = (run: SearchRun, count: number, window: number): number => {
+	const { series } = run.limits
+	switch (series.kind) {
+		case "even shares":
+			return Math.max(window, Math.ceil(count / run.evaluator.workers))
+		case "counted":
+			return series.cases
+	}
+}
+
+/** How many cases a rotating stream's opening round runs: the fewest to the target, or its property's whole count. */
+const openingOf = (rotating: Rotating): number => {
+	switch (rotating.kind) {
+		case "to its target":
+			return casesToTarget(0, 0)
+		case "counted":
+			return rotating.cases
+	}
+}
 
 /**
  * A stream's `count` cases from its case `from` as series (their case seeds) of seriesSizeOf's size, each to be drawn,
@@ -1047,7 +1066,7 @@ const judgedStream = (
 				where: place.where(firsts + summary.passed),
 				drawn: place.drawn,
 				sent: { kind: "series", series: order, whereAt: (at) => place.where(firsts + at) },
-				shrink: shrinkOf(run, completeShrink)
+				shrink: shrinkOf(run, run.limits.shrink)
 			})
 			if (Option.isSome(found)) {
 				return { passed, found }
@@ -1126,7 +1145,7 @@ export const exploreSearch =
 			const rotating = rotatingSeed(run.seed, floor)
 			const rotatingSeriesOf = (from: number, count: number) =>
 				streamSeriesOf(run, rotating, count, unit, group, { kind: "unsteered" }, from)
-			const openingSeries = phases.rotating ? rotatingSeriesOf(0, casesToTarget(0, 0)) : []
+			const openingSeries = phases.rotating ? rotatingSeriesOf(0, openingOf(limits.rotating)) : []
 			const floorSeries = required
 				? []
 				: streamSeriesOf(run, floor, floorCases, unit, group, { kind: "steered", pending: [] }, 0)
@@ -1160,7 +1179,7 @@ export const exploreSearch =
 								where: one.where,
 								drawn: one.drawn,
 								sent,
-								shrink: shrinkOf(run, completeShrink)
+								shrink: shrinkOf(run, run.limits.shrink)
 							})
 							if (Option.isSome(found)) {
 								return failed(found.value)
@@ -1244,7 +1263,7 @@ export const exploreSearch =
 								where: one.where,
 								drawn: one.drawn,
 								sent,
-								shrink: shrinkOf(run, completeShrink)
+								shrink: shrinkOf(run, run.limits.shrink)
 							})
 							if (Option.isSome(found)) {
 								return failed(found.value)
@@ -1274,7 +1293,7 @@ export const exploreSearch =
 
 				if (phases.rotating) {
 					const opened = yield* Fiber.join(openingSent)
-					const ended = yield* rotatingRounds(independentTally, (from, count) =>
+					const round = (from: number, count: number) =>
 						Effect.gen(function* () {
 							const series = from === 0 ? openingSeries : rotatingSeriesOf(from, count)
 							const summaries = yield* Option.match(from === 0 ? opened : Option.none(), {
@@ -1301,7 +1320,9 @@ export const exploreSearch =
 								? Option.none()
 								: Option.some<RotatingEnd>({ kind: "cut" })
 						})
-					)
+					const ended = yield* limits.rotating.kind === "counted"
+						? round(0, limits.rotating.cases)
+						: rotatingRounds(independentTally, round)
 					if (Option.isSome(ended) && ended.value.kind === "found") {
 						return failed(ended.value.finding)
 					}
@@ -1361,7 +1382,7 @@ export const exhaustSearch =
 					where: "the count of the exhaustive space",
 					drawn: { kind: "unsteered" },
 					sent: { kind: "count" },
-					shrink: shrinkOf(run, completeShrink)
+					shrink: shrinkOf(run, run.limits.shrink)
 				})
 				return found.pipe(
 					Option.getOrElse((): Finding => ({

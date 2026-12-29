@@ -1,3 +1,5 @@
+import type { ShrinkBudget } from "#shrink.ts"
+
 /**
  * How many cases a search's floor stream runs (runner/limits.ts): the witnesses the suite's identity fixes. The
  * rotating stream states no count: it runs until its bound meets the runner's target (features.ts rotatingRounds).
@@ -338,18 +340,40 @@ export const traceReadChunkBytes = 1_048_576
  */
 export const traceHeldBytes = (2 * straceWriteCeiling * traceReadPeriodMillis) / 1000
 
-/** The budgets one search runs under, and the bound its cases' orders carry: a case's deadline. */
+/**
+ * The budgets one search runs under, and the bound its cases' orders carry: a case's deadline. `rotating` is how long
+ * its rotating stream runs, to the runner's target (features.ts rotatingRounds) or a count of cases its property
+ * states; `series` how many of a stream's cases one process is sent at once, an even share of the stream and a window
+ * at least, or the count its property states; `shrink` how many candidates a failing case's shrink may run. Each is a
+ * count of cases, never of time, so the same seed gives the same search on every machine.
+ */
 export type Limits = Readonly<{
 	floor: number
 	steered: number
 	window: number
+	rotating: Rotating
+	series: Series
+	shrink: ShrinkBudget
 	deadline: number
 }>
+
+/** How long a rotating stream runs: until its bound meets the runner's target, or exactly `cases` cases. */
+export type Rotating =
+	| Readonly<{ kind: "to its target" }>
+	| Readonly<{ kind: "counted"; cases: number }>
+
+/** How a stream is cut into the series its processes are sent: into even shares, or `cases` cases to each. */
+export type Series =
+	| Readonly<{ kind: "even shares" }>
+	| Readonly<{ kind: "counted"; cases: number }>
 
 /** The runner's own budgets. */
 export const runnerLimits: Limits = {
 	floor: floorCases,
 	steered: steeredCases,
 	window: steeringWindow,
+	rotating: { kind: "to its target" },
+	series: { kind: "even shares" },
+	shrink: { kind: "complete" },
 	deadline: caseDeadlineMillis
 }
