@@ -442,6 +442,12 @@ export const eachWayInIsSeen = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/browser/realm.js",
+				original: "if (scrolls && !(inView(at, point) && hit(at, point))) {",
+				replacement: "if (scrolls && !inView(at, point)) {",
+				why: "A person does not scroll to what a bar at the foot of the window lies over, and is told it is covered; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
 				original: "one.ariaChecked ?? one.ariaPressed ?? one.ariaSelected ?? null",
 				replacement: "one.ariaChecked ?? null",
 				why: "A button that stands pressed looks like one that does not, so a walk takes an answer for shown that is not (2026-12-30, a word chosen in a sentence); the property fails."

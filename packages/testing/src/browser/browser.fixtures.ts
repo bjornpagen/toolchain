@@ -770,6 +770,9 @@ const SIGNS = Buffer.from(Arr.range(32, 126)).toString("latin1")
 /** Every way a page says what stands chosen, as a literal of its own script. */
 const CHOSEN = `'<input type="checkbox" aria-label="Way box" checked><div role="radio" aria-checked="true">Way radio</div><button aria-pressed="true">Way pressed</button><button aria-pressed="false">Way not pressed</button><div role="tab" aria-selected="true">Way selected</div><button>Way neither</button><div role="slider" aria-label="Way slider" aria-valuenow="7" style="width: 9px; height: 9px"></div>'`
 
+/** A button at the foot of the window, under a bar that stays there, on a page that goes on below, as a literal of its own script. */
+const BARRED = `'<button style="position: absolute; top: calc(100vh - 30px); height: 20px" onclick="document.title = \\'low\\'">Low</button><div style="position: absolute; top: 300vh; height: 1px; width: 1px"></div><div style="position: fixed; inset: auto 0 0; height: 60px; background: white"></div>'`
+
 /** What is done by hand on a page made for it, and what comes of it on every device. */
 const HANDLED: ReadonlyArray<
 	readonly [
@@ -805,6 +808,17 @@ const HANDLED: ReadonlyArray<
 			"Way neither",
 			"Way slider 7"
 		]
+	],
+	[
+		"what lies under a bar that stays",
+		(page) =>
+			page
+				.read(`(document.body.insertAdjacentHTML("beforeend", ${BARRED}), "")`, Schema.String)
+				.pipe(
+					Effect.andThen(page.click(button("Low"))),
+					Effect.andThen(page.read("String(document.title)", Schema.String))
+				),
+		"low"
 	],
 	[
 		"every sign typed",

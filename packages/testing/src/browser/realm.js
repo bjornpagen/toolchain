@@ -985,7 +985,8 @@
 	}
 	/**
 	 * Where a person reaches one, out through every frame of this realm that it stands in, or why they do not. Each
-	 * frame shows no more than its own window, and what covers the frame covers what is in it.
+	 * frame shows no more than its own window, and what covers the frame covers what is in it. A person scrolls to what
+	 * is out of view, and to what lies under a bar that stays where it is.
 	 */
 	const reached = (one, place, scrolls) => {
 		let [at, { box, point }] = [one, place]
@@ -993,7 +994,7 @@
 			if (point === null) {
 				return { box: outer(frameOf(at), box), why: "hidden" }
 			}
-			if (scrolls && !inView(at, point)) {
+			if (scrolls && !(inView(at, point) && hit(at, point))) {
 				const { x, y } = centred(at, point)
 				point = { x: point.x + x, y: point.y + y }
 				box = { ...box, x: box.x + x, y: box.y + y }
