@@ -382,13 +382,14 @@ export type ExploreSpec<S, F extends string, N extends Needs, E> = Omit<
 
 /**
  * What an exhaustion states beside its finite space: its situations, and the box it proves the property inside, in
- * words; no budget, since it runs its box's every case once. An exhaustion has no steered phase, so `guide` steers
- * nothing: it names the files its workers perceive the blocks of from before they load its module, as a check that
+ * words; no count of cases, since it runs its box's every case once, but how many of them one worker is sent at once
+ * where each is long (Budget `series`), so a box of browser walks spreads over every worker from its first case. An
+ * exhaustion has no steered phase, so `guide` steers nothing: it names the files its workers perceive the blocks of from before they load its module, as a check that
  * reads block coverage itself needs (sense.test.ts).
  */
 export type ExhaustSpec<S, F extends string, N extends Needs, E> = Stated<S, F, N, E> &
 	Situations<F> &
-	Readonly<{ box: string; guide?: GuideOf<N> }>
+	Readonly<{ box: string; guide?: GuideOf<N>; budget?: Pick<Budget, "series"> }>
 
 /**
  * What a property whose cases are checked a batch at a time states in place of a check: `checkAll`, which checks a

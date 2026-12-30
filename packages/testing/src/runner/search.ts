@@ -1349,7 +1349,8 @@ export const exploreSearch =
  * to count is too large to exhaust; then every case in enumeration order. The space is run by
  * sketches, each one case of the space, which is the whole case (a property's check draws nothing), every series of them
  * sent at once, each the steering window's count of sketches (a batch's worth at least), or as many such windows as
- * leave no more series than the evaluator's workers (seriesSizeOf), sent to one process as one unit
+ * leave no more series than the evaluator's workers (seriesSizeOf), or the count its property states where each case
+ * is long (property.ts Budget `series`), sent to one process as one unit
  * (runner/series.ts), so the space's whole work is queued from the start and spreads where that pays: the process enumerates them from the series'
  * first branch, runs their cases `group` to an evaluation (one, or a batched exhaustion's batch size), and gives back
  * one summary, so no case crosses a process boundary alone. The series are judged in enumeration order, so the first failing case is the
@@ -1364,7 +1365,9 @@ export const exhaustSearch =
 			if (Option.isSome(kept)) {
 				return failed(kept.value)
 			}
-			const perSeries = Math.max(run.limits.window, group)
+			const { series } = run.limits
+			const own = series.kind === "counted"
+			const perSeries = own ? series.cases : Math.max(run.limits.window, group)
 			const counted = yield* run.evaluator.count(
 				{
 					property: run.id,
@@ -1394,7 +1397,7 @@ export const exhaustSearch =
 				)
 			}
 			const size = counted.cases
-			const windows = seriesSizeOf(run, counted.starts.length, 1)
+			const windows = own ? 1 : seriesSizeOf(run, counted.starts.length, 1)
 			const starts = Arr.filter(counted.starts, (_, at) => at % windows === 0)
 			const tally = tallyOf("exhaustive")
 			const measures = measuring()

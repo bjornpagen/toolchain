@@ -270,8 +270,8 @@ export const seriesPerWorker = property.explore(
 			},
 			{
 				file: "packages/testing/src/runner/search.ts",
-				original: "\t\t\tconst windows = seriesSizeOf(run, counted.starts.length, 1)",
-				replacement: "\t\t\tconst windows = 1",
+				original: "own ? 1 : seriesSizeOf(run, counted.starts.length, 1)",
+				replacement: "1",
 				why: "A space is cut into series of one steering window whatever its size, as before, each a unit its parent answers apart; this property fails."
 			}
 		]
@@ -1309,6 +1309,16 @@ export const longCasesBudget = property.explore(
 						rotating: shape.rotating
 					}
 				)
+				const box = yield* seriesCutAt(
+					property.exhaust(finite(int(1, shape.floor)), {
+						...planted,
+						box: "a box of long cases",
+						budget: { series: shape.series },
+						check: () => () => Effect.void
+					}),
+					run
+				)
+				assert.deepEqual(cutsKey(box.cuts), cutsKey([cutOf(shape.floor, shape.series)]))
 				const failed = yield* searchedAt(
 					property.explore(int(1, 1_000_000), {
 						...planted,
@@ -1351,6 +1361,12 @@ export const longCasesBudget = property.explore(
 				original: '\t\t\t\t\t: { kind: "counted", cases: cited.budget.series },',
 				replacement: "\t\t\t\t\t: run.limits.series,",
 				why: "A property's own series is ignored, as before: 40 walks are three series, and three workers walk while the rest idle; this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/search.ts",
+				original: "own ? series.cases : Math.max(run.limits.window, group)",
+				replacement: "Math.max(run.limits.window, group)",
+				why: "A box's own series is ignored, as before: 500 browser walks were eight series, and one worker walked the first two, 22 s of the 44 s the run took, while seven waited to be told what a case costs; this property fails."
 			},
 			{
 				file: "packages/testing/src/property.ts",
