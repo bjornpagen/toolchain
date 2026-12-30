@@ -263,9 +263,11 @@ export const aCameraShowsWhatItIsTold = property.explore(
 					yield* Effect.forEach(states, (state) => person.equip({ kind: "camera", state }), {
 						discard: true
 					})
+					yield* it.clock.advance(3_500)
 					const picture = yield* page.read("picture()", Schema.String)
+					const moving = yield* page.read("moving()", Schema.String)
 					const { facts } = yield* page.look
-					assert.deepEqual({ ended: facts["ended"], picture }, takenBy(states))
+					assert.deepEqual({ ended: facts["ended"], moving, picture }, takenBy(states))
 				}),
 		oracle: {
 			kind: "specification",
@@ -276,9 +278,15 @@ export const aCameraShowsWhatItIsTold = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/browser/media.js",
-				original: "\t\t\t\ttrack.requestFrame?.()\n",
+				original: "\t\ttrack.requestFrame()\n",
 				replacement: "",
 				why: "A covered lens goes on showing its last picture, so no walk finds an app that misses a dark camera; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: "\t\t\t\t\tbeats(one)\n",
+				replacement: "",
+				why: "A camera gives one picture and then no more, so a page that watches it for life calls it broken; the property fails."
 			}
 		]
 	}

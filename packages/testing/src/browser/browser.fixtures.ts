@@ -466,13 +466,20 @@ const asks = (ask) => async () => {
 		const stream = await ask()
 		const [track] = stream.getTracks()
 		track.onended = () => fact("ended", "yes")
-		if (track.kind === "video") { seen.srcObject = stream; await seen.play() }
+		if (track.kind === "video") {
+			seen.srcObject = new MediaStream([track.clone()])
+			await seen.play()
+			met()
+		}
 		fact("state", [track.label, track.getSettings().displaySurface].join(" ").trim())
 	} catch (error) { fact("state", error.name + ": " + error.message) }
 }
 on("camera", asks(() => navigator.mediaDevices.getUserMedia({ video: true })))
 on("microphone", asks(() => navigator.mediaDevices.getUserMedia({ audio: true })))
 on("screen", asks(() => navigator.mediaDevices.getDisplayMedia({ video: true })))
+let last = 0
+const met = () => { last = Date.now(); seen.requestVideoFrameCallback(met) }
+const moving = () => Date.now() - last <= 1000 ? "yes" : "no"
 const picture = () => {
 	const canvas = document.createElement("canvas")
 	canvas.width = canvas.height = 1
@@ -1332,14 +1339,18 @@ export const toldOf = (
 /** How a camera does, one after another, while a page shows what it takes. */
 export const lenses = array(element(["works", "blank", "absent"] as const), { min: 1, max: 4 })
 
-/** What that page has: the camera's picture, and black as Chrome paints a stream that ended once it was unplugged. */
+/** What that page has seconds later: a camera that still gives pictures, and black as Chrome paints a stream that ended once it was unplugged. */
 export const takenBy = (
 	ways: ReadonlyArray<"works" | "blank" | "absent">
-): Readonly<{ ended: string; picture: string }> => {
+): Readonly<{ ended: string; moving: string; picture: string }> => {
 	const until = Arr.takeWhile(ways, (state) => state !== "absent")
 	const ended = until.length < ways.length
 	const last = Option.getOrElse(Arr.last(until), () => "works")
-	return { ended: ended ? "yes" : "no", picture: !ended && last === "works" ? "light" : "dark" }
+	return {
+		ended: ended ? "yes" : "no",
+		moving: ended ? "no" : "yes",
+		picture: !ended && last === "works" ? "light" : "dark"
+	}
 }
 
 /** A while of a recording: the microphone as it does then, or the lid closed. */
@@ -1556,7 +1567,6 @@ export const ownChrome = Need.overRun(chromes, {
 							)
 							people.push(person)
 							const clock = clockOf({
-								start: MORNING,
 								people: () => people,
 								parties: served.parties,
 								waiting: served.waiting,

@@ -443,17 +443,6 @@
 				add.call(globalThis, "fetch", sending)
 			}
 		})
-		let handler = null
-		Object.defineProperty(globalThis, "onfetch", {
-			configurable: true,
-			enumerable: true,
-			get: () => handler,
-			set: (next) => {
-				globalThis.removeEventListener("fetch", handler)
-				handler = typeof next === "function" ? next : null
-				globalThis.addEventListener("fetch", handler)
-			}
-		})
 		const extend = ExtendableEvent.prototype.waitUntil
 		put(ExtendableEvent.prototype, "waitUntil", function (given) {
 			clock.extended += 1
@@ -646,10 +635,6 @@
 		put(globalThis.console, name, (...args) => {
 			told(level, worded(args), placeOf(new Error().stack, 1))
 		})
-	}
-	/** What nobody reads costs a page nothing: a log line is told to no one. */
-	for (const name of ["log", "info", "debug", "dir", "table", "trace"]) {
-		put(globalThis.console, name, () => undefined)
 	}
 	/** The rest a flood said past what is told, reported as a count when the realm settles. */
 	const unsaid = () => {

@@ -1,4 +1,13 @@
-import { Array as Arr, Effect, FileSystem, Option, Schema, Scope, String as Str } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	FileSystem,
+	Option,
+	Schema,
+	Scope,
+	Semaphore,
+	String as Str
+} from "effect"
 import { type Cdp, nothing } from "#browser/cdp.ts"
 import { chromeOf, type Chromes, chromes } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
@@ -35,6 +44,8 @@ import { Scratch } from "#resources/scratch.ts"
 import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
 import { guardOwnPort, guardRecorded, unwatched } from "#runner/observe.ts"
 import { Beside } from "#runner/perceive.ts"
+
+const { randomUUID } = process.getBuiltinModule("node:crypto")
 
 /**
  * The browser layer: a property's case with a browser of its own, whose every clock, request and chance is the case's
@@ -240,8 +251,9 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 						)
 						guardRecorded(Arr.flatMap(server.reads(shared), readsOf), undefined, server.key)
 						let warm = first
-						let last = 0
-						const begin = (beginning: Beginning) =>
+						const turn = yield* Semaphore.make(1)
+						/** The worker's Chrome; one that died is followed by one other, however many cases ask at once. */
+						const living = turn.withPermit(
 							Effect.gen(function* () {
 								if (warm.cdp.ended() !== undefined) {
 									warm = yield* warmed(value).pipe(
@@ -249,10 +261,14 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 										Effect.provideService(FileSystem.FileSystem, fs)
 									)
 								}
+								return warm
+							})
+						)
+						const begin = (beginning: Beginning) =>
+							Effect.gen(function* () {
+								const { cdp, agent, planted, doorman: door } = yield* living
 								const blocks = yield* Beside
-								last += 1
-								const { cdp, agent, planted, doorman: door } = warm
-								const id = `w${String(worker.index)}-${String(last)}`
+								const id = `w${String(worker.index)}-${randomUUID()}`
 								const seed = seedOf(beginning.chance)
 								const own: Own = {
 									id,
@@ -268,7 +284,6 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 								const at = { now: beginning.start }
 								const signal = signalled()
 								const clock = clockOf({
-									start: beginning.start,
 									people: () => people,
 									parties: served.parties,
 									waiting: served.waiting,

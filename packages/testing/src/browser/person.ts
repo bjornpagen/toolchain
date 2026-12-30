@@ -227,7 +227,7 @@ export const doorman = (cdp: Cdp): Effect.Effect<Doorman, CdpFailed> =>
 /** One process of a person's keeps one locale, of the tab that set it first: a second there is refused, and sets it when that one ends. */
 const LOCALE = "Emulation.setLocaleOverride"
 
-const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
+export const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
 
 const KEPT_AT_MOST = 1000
 
@@ -312,6 +312,16 @@ const KINDS: ReadonlyMap<string, Realm["kind"]> = new Map([
 	["shared_worker", "worker"],
 	["service_worker", "service_worker"]
 ])
+
+/** A request just asked for. */
+const askedFor = (
+	one: Pick<Asked, "url" | "method" | "type" | "frame" | "loader" | "lasting" | "way">
+): Asked => ({
+	...one,
+	answered: false,
+	up: 0,
+	down: 0
+})
 
 const counted = (into: Map<string, number>, key: string, by: number): void => {
 	into.set(key, (into.get(key) ?? 0) + by)
@@ -486,6 +496,8 @@ export const browsing = (
 		}
 
 		const bare = (text: string): string => Str.replaceAll(ORIGIN, "")(text)
+		/** What a script's address says of it on every run: Chrome names what a page made itself by chance of its own. */
+		const scriptOf = (url: string): string => (Str.startsWith("blob:")(url) ? "blob:" : bare(url))
 		const attached = (event: CdpEvent): void => {
 			const session = textOf(event.params, "sessionId")
 			const info = memberOf(event.params, "targetInfo")
@@ -498,7 +510,7 @@ export const browsing = (
 				cdp.tell(event.session, "Target.detachFromTarget", { sessionId: session })
 				return
 			}
-			const named = `${kind} ${bare(textOf(info, "url"))}`
+			const named = `${kind} ${scriptOf(textOf(info, "url"))}`
 			const realm: Realm = {
 				kind,
 				session,
@@ -556,18 +568,18 @@ export const browsing = (
 				counted(toLast, whole, -1)
 			}
 			counted(sent, whole, 1)
-			realm.open.set(textOf(params, "requestId"), {
-				url: whole,
-				method: textOf(request, "method"),
-				type,
-				frame: textOf(params, "frameId"),
-				loader: textOf(params, "loaderId"),
-				lasting: kept > 0 || type === "Ping",
-				way: "whole",
-				answered: false,
-				up: 0,
-				down: 0
-			})
+			realm.open.set(
+				textOf(params, "requestId"),
+				askedFor({
+					url: whole,
+					method: textOf(request, "method"),
+					type,
+					frame: textOf(params, "frameId"),
+					loader: textOf(params, "loaderId"),
+					lasting: kept > 0 || type === "Ping",
+					way: "whole"
+				})
+			)
 		}
 		const told = (realm: Realm, payload: string): void => {
 			const [kind, text, where] = Option.getOrElse(readTold(payload), () => ["", "", ""] as const)
@@ -695,18 +707,18 @@ export const browsing = (
 				case "Network.webSocketCreated": {
 					const url = textOf(params, "url")
 					asked.add(url)
-					realm.open.set(textOf(params, "requestId"), {
-						url,
-						method: "GET",
-						type: "WebSocket",
-						frame: "",
-						loader: "",
-						lasting: false,
-						way: "opening",
-						answered: false,
-						up: 0,
-						down: 0
-					})
+					realm.open.set(
+						textOf(params, "requestId"),
+						askedFor({
+							url,
+							method: "GET",
+							type: "WebSocket",
+							frame: "",
+							loader: "",
+							lasting: false,
+							way: "opening"
+						})
+					)
 					break
 				}
 				case "Network.webSocketHandshakeResponseReceived":
@@ -841,6 +853,21 @@ export const browsing = (
 			)
 		const living = (): ReadonlyArray<Realm> =>
 			Arr.filter([...realms.values()], (realm) => realm.gone === undefined)
+		/** The same of every living realm, one that ends or leaves under it being no failure. */
+		const everywhere = <A, E>(of: (realm: Realm) => Effect.Effect<A, E>): Effect.Effect<void> =>
+			Effect.forEach(living(), (realm) => Effect.exit(of(realm)), {
+				concurrency: "unbounded",
+				discard: true
+			})
+		/** What comes of it, or `otherwise` once the realm is on its way to another document. */
+		const unlessLeft = <A, E, B, F>(
+			realm: Realm,
+			asking: Effect.Effect<A, E>,
+			otherwise: Effect.Effect<B, F>
+		): Effect.Effect<A | B, E | F> =>
+			Effect.suspend(() =>
+				Effect.raceFirst(asking, Effect.andThen(realm.left.past(realm.left.count()), otherwise))
+			)
 		const answered = <A>(
 			realm: Realm,
 			method: string,
@@ -861,15 +888,16 @@ export const browsing = (
 			const { blocks } = setting
 			return blocks === undefined
 				? Effect.void
-				: Effect.forEach(
-						Arr.filter(living(), (realm) => realm.asking === 0 && !realm.leaving),
-						(realm) =>
-							answered(realm, "Profiler.takePreciseCoverage", {}, Taken).pipe(
-								Effect.map(({ result }) => Arr.forEach(result, (script) => blocks.push(script))),
-								Effect.exit,
-								Effect.raceFirst(realm.left.past(realm.left.count()))
-							),
-						{ concurrency: "unbounded", discard: true }
+				: everywhere((realm) =>
+						realm.asking > 0 || realm.leaving
+							? Effect.void
+							: unlessLeft(
+									realm,
+									answered(realm, "Profiler.takePreciseCoverage", {}, Taken).pipe(
+										Effect.map(({ result }) => Arr.forEach(result, (script) => blocks.push(script)))
+									),
+									Effect.void
+								)
 					)
 		})
 		const { browserContextId: context } = yield* Effect.acquireRelease(
@@ -900,6 +928,14 @@ export const browsing = (
 					Effect.ignore
 				)
 		).pipe(Effect.mapError(browserFailed))
+		yield* cdp
+			.send(
+				undefined,
+				"Browser.setDownloadBehavior",
+				{ behavior: "deny", browserContextId: context },
+				nothing
+			)
+			.pipe(Effect.mapError(browserFailed))
 		yield* Effect.acquireRelease(
 			Effect.sync(() => [cdp.hear(heard), setting.doorman.claim(context, attached)]),
 			(offs) => Effect.sync(() => Arr.forEach(offs, (off) => off()))
@@ -913,14 +949,15 @@ export const browsing = (
 				if (realm.leaving) {
 					return yield* left
 				}
-				const reply = yield* Effect.raceFirst(
+				const reply = yield* unlessLeft(
+					realm,
 					answered(
 						realm,
 						"Runtime.evaluate",
 						{ expression, awaitPromise: true, returnByValue: true },
 						Evaluated
 					),
-					Effect.andThen(realm.left.past(realm.left.count()), left)
+					left
 				)
 				if (reply.exceptionDetails !== undefined) {
 					const { exception, text } = reply.exceptionDetails
@@ -937,9 +974,8 @@ export const browsing = (
 					cdp.tell(realm.session, method, params)
 					return Effect.void
 				}
-				return cdp
-					.send(realm.session, method, params, nothing)
-					.pipe(Effect.exit, Effect.raceFirst(realm.left.past(realm.left.count())), Effect.asVoid)
+				const sending = Effect.exit(cdp.send(realm.session, method, params, nothing))
+				return Effect.asVoid(unlessLeft(realm, sending, Effect.void))
 			})
 		/** Chrome counts a cookie's end by the machine's clock, so each ends as much sooner as the case's went on. */
 		const older = (now: number) =>
@@ -985,21 +1021,11 @@ export const browsing = (
 				}
 				const old = realm.start
 				realm.started = source
-				const { identifier } = yield* Effect.raceFirst(
-					cdp.send(
-						realm.session,
-						"Page.addScriptToEvaluateOnNewDocument",
-						{ source: `${setting.planted}\n;${source}` },
-						Added
-					),
-					Effect.andThen(
-						realm.left.past(realm.left.count()),
-						CdpFailed.make({
-							method: "Page.addScriptToEvaluateOnNewDocument",
-							ended: false,
-							message: "left"
-						})
-					)
+				const method = "Page.addScriptToEvaluateOnNewDocument"
+				const { identifier } = yield* unlessLeft(
+					realm,
+					cdp.send(realm.session, method, { source: `${setting.planted}\n;${source}` }, Added),
+					CdpFailed.make({ method, ended: false, message: "left" })
 				)
 				realm.start = identifier
 				cdp.tell(realm.session, "Page.removeScriptToEvaluateOnNewDocument", { identifier: old })
@@ -1126,14 +1152,11 @@ export const browsing = (
 			set: (now) =>
 				Effect.andThen(
 					older(now),
-					Effect.forEach(
-						living(),
-						(realm) =>
-							renewed(realm).pipe(
-								Effect.andThen(evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)),
-								Effect.exit
-							),
-						{ concurrency: "unbounded", discard: true }
+					everywhere((realm) =>
+						Effect.andThen(
+							renewed(realm),
+							evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)
+						)
 					)
 				),
 			settle: (realm, frame) =>
@@ -1186,11 +1209,8 @@ export const browsing = (
 						),
 						browserFailed
 					)
-					yield* Effect.forEach(
-						living(),
-						(realm) =>
-							Effect.exit(evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)),
-						{ concurrency: "unbounded", discard: true }
+					yield* everywhere((realm) =>
+						evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)
 					)
 					signal.bump()
 				}),
@@ -1198,13 +1218,8 @@ export const browsing = (
 				Effect.suspend(() => {
 					gear = one.state === "stopped" ? gear : { ...gear, [one.kind]: one.state }
 					const ended = one.state === "stopped" ? one.kind : ""
-					return Effect.forEach(
-						living(),
-						(realm) =>
-							Effect.exit(
-								evaluate(realm, `${PLANTED}?.equip(${jsonOf(gear)}, ${jsonOf(ended)})`, nothing)
-							),
-						{ concurrency: "unbounded", discard: true }
+					return everywhere((realm) =>
+						evaluate(realm, `${PLANTED}?.equip(${jsonOf(gear)}, ${jsonOf(ended)})`, nothing)
 					).pipe(Effect.andThen(Effect.sync(() => signal.bump())))
 				}),
 			put: (realm, state) =>
@@ -1230,10 +1245,8 @@ export const browsing = (
 			network: (state) =>
 				Effect.suspend(() => {
 					online = state.kind !== "off"
-					const saying = Effect.forEach(
-						living(),
-						(realm) => posted(realm, "Network.emulateNetworkConditions", conditionsOf(online)),
-						{ concurrency: "unbounded", discard: true }
+					const saying = everywhere((realm) =>
+						posted(realm, "Network.emulateNetworkConditions", conditionsOf(online))
 					)
 					const set = Effect.sync(() => proxy.network(state))
 					return online ? Effect.andThen(set, saying) : Effect.andThen(saying, set)

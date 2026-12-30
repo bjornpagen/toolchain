@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Fiber, Option, Schema, String as Str } from "effect"
 import { type Cdp, type CdpFailed, jsonOf, nothing } from "#browser/cdp.ts"
 import type { Moving } from "#browser/clock.ts"
-import type { Browsing, Realm } from "#browser/person.ts"
+import { type Browsing, PLANTED, type Realm } from "#browser/person.ts"
 import type { Signal } from "#browser/signal.ts"
 import {
 	BrowserFailed,
@@ -28,8 +28,6 @@ export type Sitting = Readonly<{
 	person: Browsing
 	signal: Signal
 }>
-
-const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
 
 const Point = Schema.fromJsonString(
 	Schema.Union([

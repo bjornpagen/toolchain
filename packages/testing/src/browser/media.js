@@ -67,7 +67,6 @@
 		given(track, "id", () => id)
 		given(track, "label", () => label)
 		track.getSettings = () => ({ ...settings })
-		track.getCapabilities = () => ({ deviceId: settings.deviceId })
 		const { stop, clone } = track
 		track.stop = () => {
 			stop.call(track)
@@ -76,7 +75,30 @@
 		}
 		track.clone = () => dressed(clone.call(track), what, label, settings, paint)
 		live.add(one)
+		if (what === "camera") {
+			beats(one)
+		}
 		return track
+	}
+	/** A camera gives another picture every second of the case, so a page that counts them knows it for alive. */
+	const BEAT = 1_000
+	const beats = (one) => {
+		added(
+			clock.now + BEAT,
+			undefined,
+			() => {
+				if (live.has(one)) {
+					shown()
+					repainted(one)
+					beats(one)
+				}
+			},
+			"machine"
+		)
+	}
+	const repainted = ({ track, paint }) => {
+		paint()
+		track.requestFrame()
 	}
 	const pictured = (what, label, settings) => {
 		const canvas = document.createElement("canvas")
@@ -92,6 +114,8 @@
 				pen.fillStyle = "#edc"
 				pen.fillRect(width / 3, height / 4, width / 3, height / 2)
 			}
+			pen.fillStyle = `rgb(0 0 ${Math.floor(clock.now / BEAT) % 8})`
+			pen.fillRect(width - 1, height - 1, 1, 1)
 		}
 		paint()
 		return dressed(canvas.captureStream(0).getVideoTracks()[0], what, label, settings, paint)
@@ -328,6 +352,7 @@
 				showing.delete(one)
 			} else if (
 				!one.paused &&
+				one.isConnected &&
 				one.requestVideoFrameCallback &&
 				document.visibilityState === "visible"
 			) {
@@ -353,10 +378,7 @@
 			if (cameras.length > 0) {
 				shown()
 			}
-			for (const { track, paint } of cameras) {
-				paint()
-				track.requestFrame?.()
-			}
+			cameras.forEach(repainted)
 		}
 		before = clock.gear
 		for (const recorder of recorders) {
@@ -917,9 +939,6 @@
 	put(MEDIA, "load", function () {
 		renewed(this)
 		native.load.call(this)
-	})
-	put(MEDIA, "fastSeek", function (to) {
-		this.currentTime = to
 	})
 	put(MEDIA, "addEventListener", function (...args) {
 		headOf(this)

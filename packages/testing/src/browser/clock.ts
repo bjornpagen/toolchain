@@ -20,7 +20,6 @@ export type Moving = Clock &
 	}>
 
 export type Case = Readonly<{
-	start: number
 	people: () => ReadonlyArray<Browsing>
 	parties: ReadonlyArray<Party>
 	waiting: Effect.Effect<number, PartyFailed>
