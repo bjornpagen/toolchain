@@ -259,3 +259,13 @@ export const shownBy = (stand: Stand<undefined>, name: string, app: App, ahead: 
 		const page = yield* person.tab("/")
 		return { is: yield* deed.does(page, person, it), shall: deed.shows(app, ahead) }
 	})
+
+/** What announces the size of a JPEG picture, in the kind Chrome writes: the mark, its length, the depth, then both. */
+const FRAME = Buffer.from([0xff, 0xc0])
+
+/** The size of a JPEG picture in its own pixels. */
+export const sizeOf = (jpeg: Uint8Array): Readonly<{ width: number; height: number }> => {
+	const bytes = Buffer.from(jpeg)
+	const at = bytes.indexOf(FRAME)
+	return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) }
+}

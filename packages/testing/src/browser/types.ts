@@ -292,7 +292,15 @@ export type Page = Readonly<{
 		expression: string,
 		as: Schema.Codec<A, Schema.Json>
 	) => Effect.Effect<A, PageGone | PartyFailed | ReadFailed>
+	/** For a film only: what the tab shows now, settled, as Chrome draws it. Nothing is judged by it and it moves nothing. */
+	picture: Effect.Effect<Picture, PageGone | PartyFailed>
 }>
+
+/** One picture of a tab, and where the person last pointed in it, which Chrome does not draw. Pixels of the page. */
+export type Picture = Readonly<{ jpeg: Uint8Array; pointed: Option.Option<Point> }>
+
+/** A place in the tab's window, in its pixels from the upper left corner. */
+export type Point = Readonly<{ x: number; y: number }>
 
 /** A place in an element, as shares of its width and height from its upper left corner. */
 export type Spot = Readonly<{ x: number; y: number }>

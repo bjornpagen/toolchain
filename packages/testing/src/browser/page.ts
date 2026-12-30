@@ -12,6 +12,7 @@ import {
 	type Page,
 	PageGone,
 	type PartyFailed,
+	type Point,
 	ReadFailed,
 	type Standing,
 	type Target
@@ -164,6 +165,10 @@ const keyed = (name: string, held: number): Readonly<Record<string, unknown>> =>
 		...((held & ~SHIFT) === 0 ? { text: key } : {})
 	}
 }
+
+/** @limitKind quality of a film's pictures: writing stays sharp in them, at a fifth of what a lossless one weighs. */
+const DRAWN = { format: "jpeg", quality: 92, optimizeForSpeed: true }
+const Drawn = Schema.Struct({ data: Schema.Uint8ArrayFromBase64 })
 
 /** The page a realm is, as its person's walk holds it. */
 export const pageOf = (sitting: Sitting, realm: Realm): Page => {
@@ -337,11 +342,17 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 			return one
 		})
-	const mouse = (
-		type: string,
-		at: Readonly<{ x: number; y: number }>,
-		more: Readonly<Record<string, unknown>>
-	) => send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...held, ...more })
+	/** Where the person last pointed, for a picture. */
+	const last = { pointed: Option.none<Point>() }
+	const pointing = (at: Point) =>
+		Effect.sync(() => {
+			last.pointed = Option.some(at)
+		})
+	const mouse = (type: string, at: Point, more: Readonly<Record<string, unknown>>) =>
+		Effect.andThen(
+			pointing(at),
+			send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...held, ...more })
+		)
 	const pen = person.device.hands === "pen"
 	const held = pen ? { pointerType: "pen" } : {}
 	/** What presses presses half as hard as it could, as a mouse does by its specification. */
@@ -357,7 +368,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	const inOrder = (sends: ReadonlyArray<Effect.Effect<void>>) =>
 		Effect.all(sends, { discard: true })
 	const touch = (type: string, touchPoints: ReadonlyArray<Point>) =>
-		send("Input.dispatchTouchEvent", { type, touchPoints })
+		Effect.andThen(
+			Effect.forEach(touchPoints, pointing, { discard: true }),
+			send("Input.dispatchTouchEvent", { type, touchPoints })
+		)
 	/**
 	 * A finger put down at the first point, moved over the rest and lifted there. Each move waits for the last to be
 	 * taken: Chrome makes one move of those that come while the page is at work, as many as the machine's load says.
@@ -647,12 +661,19 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 						Effect.andThen(shut, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
 					)
 				)
-			})
+			}),
+		picture: Effect.gen(function* () {
+			yield* clock.settle
+			yield* shut
+			const { data } = yield* Effect.catch(
+				cdp.send(realm.session, "Page.captureScreenshot", DRAWN, Drawn),
+				(failure) => Effect.andThen(shut, Effect.die(failure))
+			)
+			return { jpeg: data, pointed: last.pointed }
+		})
 	}
 	return page
 }
-
-type Point = Readonly<{ x: number; y: number }>
 
 /**
  * A tab opened on the case's origin, at `path`, in the window of the tabs its person has, or in a new one; one that is

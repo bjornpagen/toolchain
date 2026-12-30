@@ -1,8 +1,9 @@
 /** What a page is told of its person's device (types.ts Device), in a real Chrome: whose clock, and who shows it. */
-import { Effect } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import { assert } from "#assert.ts"
-import { browsed } from "#browser/browser.ts"
-import { AHEADS, DEVICE_DEEDS, pages, shownBy } from "#browser/device.fixtures.ts"
+import { LAPTOP, MORNING, PHONE, TABLET } from "#browser/browser.fixtures.ts"
+import { browsed, button } from "#browser/browser.ts"
+import { AHEADS, DEVICE_DEEDS, pages, shownBy, sizeOf } from "#browser/device.fixtures.ts"
 import { element, finite } from "#gen.ts"
 import { property } from "#property.ts"
 
@@ -113,6 +114,60 @@ export const aPageIsToldItsDevice = property.exhaust(
 				original: '"isExtended", {\n\t\t\t\tget: () => false,',
 				replacement: '"isExtended", {\n\t\t\t\tget: () => true,',
 				why: "A page is told of a second screen, which the device has not; the property fails."
+			}
+		]
+	}
+)
+
+export const aPictureIsOfWhatThePersonSees = property.exhaust(
+	finite((source) => source.draw(element([LAPTOP, TABLET, PHONE]))),
+	{
+		box: "each screen",
+		needs: { stand: browsed(pages) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(device) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const person = yield* it.browser.person(device)
+					const page = yield* person.tab("/")
+					const first = yield* page.picture
+					const { nodes } = yield* page.look
+					yield* page.click(button("Guard"))
+					const before = { look: yield* page.look, now: yield* it.clock.now }
+					const { jpeg, pointed } = yield* page.picture
+					const middle = Option.map(
+						Arr.findFirst(nodes, ({ name }) => name === "Guard"),
+						({ box }) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+					)
+					assert.deepEqual(
+						{
+							first: first.pointed,
+							pointed,
+							size: sizeOf(jpeg),
+							after: { look: yield* page.look, now: yield* it.clock.now }
+						},
+						{
+							first: Option.none(),
+							pointed: middle,
+							size: { width: device.width * device.scale, height: device.height * device.scale },
+							after: before
+						}
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a picture has every pixel of the person's screen, tells where they last pointed, and leaves the page and its clock as they were"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: "\t\t\tlast.pointed = Option.some(at)\n",
+				replacement: "\t\t\tlast.pointed = Option.none()\n",
+				why: "A film cannot show where its person pressed; the property fails."
 			}
 		]
 	}
