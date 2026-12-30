@@ -128,7 +128,7 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 	kills: [
 		{
 			file: "packages/testing/src/browser/proxy.ts",
-			original: "wiring.draw.below(state.to - state.from + 1)",
+			original: "wiring.latency(exchange.order).below(state.to - state.from + 1)",
 			replacement: 'process.getBuiltinModule("node:crypto").randomInt(state.to - state.from + 1)',
 			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
 		},

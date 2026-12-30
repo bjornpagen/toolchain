@@ -408,7 +408,7 @@ export const browsing = (
 			certificate: setting.chromes.certificate,
 			signal,
 			now: setting.now,
-			draw: setting.seed.stream(`${setting.name} latency`),
+			latency: (order) => setting.seed.stream(`${setting.name} latency ${order}`),
 			last: (word) => {
 				parting(word)
 				signal.bump()

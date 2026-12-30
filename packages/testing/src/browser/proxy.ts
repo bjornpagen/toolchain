@@ -64,7 +64,8 @@ type Wiring = Readonly<{
 	certificate: string
 	signal: Signal
 	now: () => number
-	draw: Stream
+	/** What says how long an answer takes: one stream for each request that asks the same, so no request shifts another's. */
+	latency: (order: string) => Stream
 	/** What a document that ended said last. */
 	last: (word: string) => void
 	/** A cookie was given that ends at an instant. */
@@ -253,7 +254,9 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			exchange.order = `${exchange.order} answered`
 			exchange.due =
 				state.kind === "slow"
-					? wiring.now() + state.from + wiring.draw.below(state.to - state.from + 1)
+					? wiring.now() +
+						state.from +
+						wiring.latency(exchange.order).below(state.to - state.from + 1)
 					: 0
 			exchange.release = () => {
 				moved(exchange, "going")
