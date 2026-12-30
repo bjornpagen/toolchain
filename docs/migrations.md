@@ -2,6 +2,34 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## The minutes a package's properties prove are counted by cell (2026-12-30)
+
+Nothing to change: repin. A repository that wants the count adds a table of minutes and names cells in its walks.
+
+`toolchain-test cells <table> [paths | ids]` counts how many minutes of what people do the properties prove
+(`packages/testing/src/cells.ts`). A cell is a kind of question, an act and a screen, and a property names its cell as
+a required situation, `"<kind> / <act> / <screen>"`, in the table's words: a name the table does not have is refused.
+The command runs the properties that name a cell, judges their kills, and counts a cell as proven when a property names
+it alone, passes, and has kills, each killed. One walk over many cells is stated as a `family`, a member for each.
+
+The table is a JSON file the repository writes from its own records:
+
+```json
+{
+	"minutes": 1000,
+	"kinds": [{ "name": "choice", "minutes": 700 }],
+	"acts": [{ "name": "answers", "least": 1, "most": 1 }, { "name": "leaves", "least": 0, "most": 1 }],
+	"screens": ["laptop", "phone"]
+}
+```
+
+`minutes` is all of them; the kinds hold those whose kind is known; `least` and `most` bound the share of all minutes
+that hold an act, 0 and 1 where nobody measured it. The count is what is proven at least and at most whatever the
+unmeasured is, never an average over a guess, and prints every kind and act it leaves out with the most minutes it may
+hold.
+
+A `Property` built by hand (`new Property`) states `situations`, `[]` for none.
+
 ## Walks of an app in a real Chrome (2026-12-29)
 
 Nothing to change: repin. What is new is used by a repository that tests a page.

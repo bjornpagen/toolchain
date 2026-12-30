@@ -11,6 +11,7 @@ import {
 	Formatter,
 	Inspectable,
 	Option,
+	Path,
 	Record as Rec,
 	Ref,
 	Result,
@@ -18,6 +19,7 @@ import {
 	Scope
 } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import { countLines, countOf, namingIn, tableAt } from "#cells.ts"
 import type { PropertyId } from "#property.ts"
 import { replayOf, replayTokenOf } from "#replay.ts"
 import type { Pending, RunKeying, Seeding } from "#runner/affected.ts"
@@ -58,6 +60,8 @@ import { reportOf, spentOf, type UsageReport, usageJson, usageLines } from "#run
  *                                               never did or cannot be judged
  *   toolchain-test kills [paths | property ids] the kill census: every kill of each property turns its witnesses red;
  *                                               exit 1 on any survivor, stale or unjudged kill (mutate/commands.ts)
+ *   toolchain-test cells <table> [paths | ids]  how many minutes of what people do the properties prove: each that names
+ *                                               a cell of the table runs and has its kills judged (cells.ts)
  *   toolchain-test mutate <file>... [options]  operator mutation of the files, a measurement (mutate/commands.ts)
  *   toolchain-test verified <ref>               the push gate of a repository whose gate runs no property: every
  *                                               property the landing touched carries a green verdict at its closure
@@ -284,8 +288,8 @@ const sharedRounds = (
  * key, a pass only where no worker that ran it had observed past its key (runner/observe.ts); then the run's JSON
  * record, every failure and the run's usage, and each property said cached or run; 1 when any search failed, or when
  * the run went past either part of its test.config.ts's budget (RunBudget), a line for each part it went past saying
- * by how much. A package with no verdict key runs every property, saying why. It judges no kill: that is the kill
- * census (`kills`).
+ * by how much; and the identities of the properties that failed. A package with no verdict key runs every property,
+ * saying why. It judges no kill: that is the kill census (`kills`).
  */
 const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
@@ -348,7 +352,7 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 				usage
 			)
 			const failed = Arr.filter(outcome.properties, (ran) => ran.verdict.kind === "failed")
-			const failing = Arr.dedupe(Arr.map(failed, (ran) => ran.id)).length
+			const failing = Arr.dedupe(Arr.map(failed, (ran) => ran.id))
 			const observed = Arr.dedupe(
 				Arr.map(
 					Arr.filter(outcome.properties, (ran) => Option.isSome(ran.observed.unclean)),
@@ -368,13 +372,16 @@ const runnerRun = (at: string, selected: ReadonlyArray<string>) =>
 						...usageLines(usage),
 						`its CPU and wall time, every property's, as JSON: ${written}`,
 						"",
-						`${counted(named, "property", "properties")}: ${cached.length + answered.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.width, "worker", "workers")}`,
+						`${counted(named, "property", "properties")}: ${cached.length + answered.length} cached, ${ranCount} run (${counted(observed, "observed past its key", "observed past their keys")}, never cached), ${failing.length} failed, in ${Math.round(outcome.millis)} ms on ${counted(outcome.width, "worker", "workers")}`,
 						...(spent.kind === "over" ? spent.lines : [])
 					],
 					"\n"
 				)
 			)
-			return failing > 0 || spent.kind === "over" ? 1 : 0
+			return {
+				status: Arr.isReadonlyArrayNonEmpty(failing) || spent.kind === "over" ? 1 : 0,
+				failing
+			}
 		})
 	)
 
@@ -400,7 +407,7 @@ const run = (selected: ReadonlyArray<string>) =>
 				runnerRun(routed.runner === "" ? root : `${root}/${routed.runner}`, routed.selected)
 			)
 		)
-		return Arr.reduce(statuses, 0, (most, status) => Math.max(most, status))
+		return Arr.reduce(statuses, 0, (most, { status }) => Math.max(most, status))
 	})
 
 /** `replay <token>`: the one case the token names, printed as it ran; 1 unless it passed as its token says. */
@@ -470,6 +477,57 @@ const mutateModule = withTypeScript(() => import("#mutate/commands.ts")).pipe(
 		CommandFailed.make({ message: `the mutator did not load: ${absent.message}` })
 	)
 )
+
+/** The properties `ids` run and their kills judged: the worse of both statuses, those that failed, those with a kill alive. */
+const triedOf = (ids: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const ran = yield* runnerRun(root, ids)
+		const module = yield* mutateModule
+		const judged = yield* module.killsJudged(root, ids)
+		return {
+			status: Math.max(ran.status, judged.status),
+			failing: ran.failing,
+			alive: judged.alive
+		}
+	})
+
+/**
+ * `cells <table> [paths | ids]`: the count of the minutes the package's own runner's properties prove, in the words of
+ * the table of minutes the JSON file `table` holds (cells.ts). Of the properties named, or every one, those whose
+ * situations name a cell are run and have their kills judged, each as its own command does, and the count is printed
+ * after both; 1 when either answers 1. A property that names a cell the table has no words for is the command's failure,
+ * before any runs.
+ */
+const cells = (args: ReadonlyArray<string>) =>
+	Effect.gen(function* () {
+		const path = yield* Path.Path
+		const [file, ...selected] = args
+		if (file === undefined) {
+			return yield* CommandFailed.make({
+				message: "cells takes a table of minutes: toolchain-test cells <table> [paths | ids]"
+			})
+		}
+		const table = yield* tableAt(path.resolve(root, file))
+		const { discovered } = yield* loadPackage(root, selected)
+		const naming = yield* namingIn(
+			table,
+			Arr.map(discovered, ({ id, property }) => ({
+				id,
+				situations: property.situations,
+				kills: property.kills.length
+			}))
+		)
+		const ids = Arr.map(naming, (one) => one.id)
+		const tried = Arr.isReadonlyArrayNonEmpty(ids)
+			? yield* triedOf(ids)
+			: { status: 0, failing: [], alive: [] }
+		const lines = countLines(
+			table,
+			countOf(table, naming, { failing: tried.failing, alive: tried.alive })
+		)
+		yield* Console.log(Arr.join(["", ...lines], "\n"))
+		return tried.status
+	})
 
 /**
  * `keep <id> <value file>`: each value the file keeps (its default export, an array of { value, reason, since }) as the
@@ -583,6 +641,7 @@ const commands: Readonly<Record<string, Command>> = {
 			Effect.flatMap((module) => module.killsCommand(root, args)),
 			failing
 		),
+	cells: (args) => failing(cells(args)),
 	mutate: (args) =>
 		mutateModule.pipe(
 			Effect.flatMap((module) => module.mutateCommand(root, args)),

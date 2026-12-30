@@ -65,8 +65,8 @@ export const aRunSpendsAtMostItsBudget = property.exhaust(budgets, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/cli.ts",
-			original: '\t\t\treturn failing > 0 || spent.kind === "over" ? 1 : 0\n',
-			replacement: "\t\t\treturn failing > 0 ? 1 : 0\n",
+			original: 'Arr.isReadonlyArrayNonEmpty(failing) || spent.kind === "over" ? 1 : 0',
+			replacement: "Arr.isReadonlyArrayNonEmpty(failing) ? 1 : 0",
 			why: "A run past its budget exits 0, so a suite that grew past what it was measured to spend passes its gate; the property fails."
 		},
 		{

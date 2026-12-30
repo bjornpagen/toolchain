@@ -550,6 +550,8 @@ export type PropertyKind = "explore" | "exhaust" | "batched" | "interleave" | "s
 type Made = Readonly<{
 	kind: PropertyKind
 	needs: Needs
+	/** The situations it requires, each by its key: the count of proven minutes reads the cell one names (cells.ts). */
+	situations: ReadonlyArray<string>
 	guide: Sense
 	oracle: Oracle
 	kept: ReadonlyArray<Kept>
@@ -589,6 +591,7 @@ const coverageOf = (needs: Needs, guide: Sense): CoverageMode => {
 export class Property {
 	readonly kind: PropertyKind
 	readonly needs: Needs
+	readonly situations: ReadonlyArray<string>
 	readonly guide: Sense
 	readonly coverage: CoverageMode
 	readonly oracle: Oracle
@@ -603,6 +606,7 @@ export class Property {
 	constructor(made: Made) {
 		this.kind = made.kind
 		this.needs = made.needs
+		this.situations = made.situations
 		this.guide = made.guide
 		this.coverage = coverageOf(made.needs, made.guide)
 		this.oracle = made.oracle
@@ -624,6 +628,7 @@ export const withKills = (property: Property, kills: ReadonlyArray<Kill>): Prope
 	new Property({
 		kind: property.kind,
 		needs: property.needs,
+		situations: property.situations,
 		guide: property.guide,
 		oracle: property.oracle,
 		kept: property.kept,
@@ -711,6 +716,7 @@ const exploredUnder = <S, F extends string, N extends Needs, E>(
 	return new Property({
 		kind,
 		needs: spec.needs,
+		situations: searched.situations,
 		guide: searched.guide,
 		oracle: spec.oracle,
 		kept: spec.kept,
@@ -811,6 +817,7 @@ export const property = {
 		return new Property({
 			kind: "exhaust",
 			needs: spec.needs,
+			situations: searched.situations,
 			guide: searched.guide,
 			oracle: spec.oracle,
 			kept: spec.kept,
@@ -846,6 +853,7 @@ export const property = {
 		return new Property({
 			kind: "batched",
 			needs: spec.needs,
+			situations: searched.situations,
 			guide: searched.guide,
 			oracle: spec.oracle,
 			kept: spec.kept,
@@ -879,6 +887,7 @@ export const property = {
 		return new Property({
 			kind: "exhaust",
 			needs: spec.needs,
+			situations: searched.situations,
 			guide: searched.guide,
 			oracle: spec.oracle,
 			kept: spec.kept,

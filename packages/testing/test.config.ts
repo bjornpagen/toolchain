@@ -55,6 +55,7 @@ export default defineRunner({
 	budget: { run: testingRunBudget, modules: testingImportBudget },
 	include: [
 		"src/fact.test.ts",
+		"src/cells.test.ts",
 		"src/gen.test.ts",
 		"src/traces.test.ts",
 		"src/workers.test.ts",

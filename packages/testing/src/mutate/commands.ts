@@ -167,9 +167,10 @@ const notedLines = (judged: Judged): ReadonlyArray<string> => {
  * is outside, is stale, is unloaded or is unjudged. A kill killed by a type test passes, though the repository's own
  * typecheck catches its mutant and the kill restates its directives: it reads so, to be deleted, and is no cached
  * verdict, judged again on every run. A red trial's mutant is read by one checker of mutants for the command
- * (mutate/verdict.ts mutantCheckerOf), the package's own native compiler session.
+ * (mutate/verdict.ts mutantCheckerOf), the package's own native compiler session. It answers its status and the
+ * properties a kill of which does not pass, which the count of proven minutes reads (runner/cli.ts cells).
  */
-export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
+export const killsJudged = (root: string, selected: ReadonlyArray<string>) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const timed = yield* stopwatch
@@ -223,9 +224,19 @@ export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
 					"\n"
 				)
 			)
-			return Arr.every(judged, passes) ? 0 : 1
+			const alive = Arr.dedupe(
+				Arr.map(
+					Arr.filter(judged, (one) => !passes(one)),
+					(one) => one.property
+				)
+			)
+			return { status: Arr.isReadonlyArrayNonEmpty(alive) ? 1 : 0, alive }
 		})
 	)
+
+/** `kills [paths | ids]`: the kill census's status (killsJudged). */
+export const killsCommand = (root: string, selected: ReadonlyArray<string>) =>
+	Effect.map(killsJudged(root, selected), ({ status }) => status)
 
 /** What `mutate` reads from its arguments. */
 type MutateArgs = Readonly<{

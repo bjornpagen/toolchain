@@ -117,6 +117,7 @@ export const foreignSubject = (module: string): Subject => ({
 		kind: "explore",
 		guide: { kind: "notes" },
 		needs: {},
+		situations: [],
 		oracle: { kind: "unstated" },
 		kept: [],
 		kills: [],

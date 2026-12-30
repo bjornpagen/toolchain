@@ -101,6 +101,7 @@ const fakeFindingOf = (id: string, results: ReadonlyArray<CaseResult>): Option.O
 export const fakeProperty = (seen: Ref.Ref<Seen>, coverage: CoverageMode): Property =>
 	new Property({
 		kind: "explore",
+		situations: [],
 		oracle: { kind: "unstated" },
 		kept: [],
 		kills: [],

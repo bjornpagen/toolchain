@@ -29,6 +29,7 @@ export const checkProperty = (kills: ReadonlyArray<Kill>, kept: ReadonlyArray<Ke
 		kind: "explore",
 		guide: { kind: "notes" },
 		needs: {},
+		situations: [],
 		oracle: { kind: "unstated" },
 		kept,
 		kills,

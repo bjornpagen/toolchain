@@ -80,6 +80,7 @@ Enforces repository-wide TypeScript, Effect, SQL, and stylesheet rules with **no
 | `toolchain-test load-edited`             | `@bjornpagen/testing`  | Load only the test modules whose text changed; the check `toolchain-typecheck` runs after it passes |
 | `toolchain-test replay '<token>'`        | `@bjornpagen/testing`  | Deterministically replay a single failing case from its tape token                                  |
 | `toolchain-test mutate`                  | `@bjornpagen/testing`  | Run mutation testing over changed or targeted source files                                          |
+| `toolchain-test cells <table> [paths]`   | `@bjornpagen/testing`  | Count the minutes of what people do that properties prove, by kind, act and screen                  |
 | `toolchain-test fuzz <budget>`           | `@bjornpagen/testing`  | Run continuous rotating-seed fuzzing within a CPU/time budget                                       |
 | `toolchain-pg <cmd>`                     | `@bjornpagen/testing`  | Manage a repository's local TLS 1.3 PostgreSQL cluster (`settle`, `check`, `psql`, `admin`, `run`)  |
 | `toolchain-typecheck`                    | `@bjornpagen/devtools` | Incremental `@effect/tsgo` typecheck wrapper (`--incremental false` for full check)                 |
