@@ -47,6 +47,9 @@
 		worked: 0,
 		busy: 0,
 		watched: 0,
+		stirred: false,
+		workers: 0,
+		extended: 0,
 		timers: new Map(),
 		idle: () => undefined,
 		answers: {}
@@ -185,7 +188,8 @@
 		Clipboard: ["read", "readText", "write", "writeText"],
 		MediaDevices: ["enumerateDevices"],
 		Permissions: ["query"],
-		ServiceWorkerContainer: ["getRegistration", "getRegistrations"]
+		ServiceWorkerContainer: ["register", "getRegistration", "getRegistrations"],
+		ServiceWorkerRegistration: ["update", "unregister"]
 	}
 	for (const [holder, names] of Object.entries(FINISHING)) {
 		for (const name of names) {
@@ -196,6 +200,59 @@
 				})
 			}
 		}
+	}
+	/** An answer comes whole but an event stream's, so its body is read to its end with no more of the network. */
+	for (const name of ["text", "json", "arrayBuffer", "blob", "bytes", "formData"]) {
+		const original = Response.prototype[name]
+		if (original !== undefined) {
+			put(Response.prototype, name, function (...args) {
+				const read = original.apply(this, args)
+				const streams = (this.headers.get("content-type") ?? "").startsWith("text/event-stream")
+				return this.url === "" || streams ? read : running(read)
+			})
+		}
+	}
+	if (globalThis.Worker !== undefined) {
+		const Native = globalThis.Worker
+		const Counted = function (...args) {
+			const made = Reflect.construct(Native, args, new.target ?? Counted)
+			clock.workers += 1
+			return made
+		}
+		Counted.prototype = Native.prototype
+		Object.setPrototypeOf(Counted, Native)
+		put(globalThis, "Worker", Counted)
+	}
+	/** What a service worker holds up: the requests it has yet to answer, by address, and its own lifetime's promises. */
+	if (globalThis.FetchEvent !== undefined) {
+		const answering = new WeakSet()
+		const respond = FetchEvent.prototype.respondWith
+		put(FetchEvent.prototype, "respondWith", function (given) {
+			answering.add(this)
+			const answer = Promise.resolve(given)
+			const done = () => told("let", this.request.url, "")
+			answer.then(done, done)
+			return respond.call(this, answer)
+		})
+		globalThis.addEventListener("fetch", (event) => {
+			told("held", event.request.url, "")
+			void hop().then(() => {
+				if (!answering.has(event)) {
+					told("let", event.request.url, "")
+				}
+			})
+		})
+		const extend = ExtendableEvent.prototype.waitUntil
+		put(ExtendableEvent.prototype, "waitUntil", function (given) {
+			clock.extended += 1
+			const done = () => {
+				clock.extended -= 1
+				clock.worked += 1
+			}
+			const promise = Promise.resolve(given)
+			promise.then(done, done)
+			return extend.call(this, promise)
+		})
 	}
 	if (globalThis.createImageBitmap !== undefined) {
 		const original = globalThis.createImageBitmap
@@ -255,8 +312,24 @@
 		if (original !== undefined) {
 			put(globalThis[holder].prototype, "observe", function (...args) {
 				clock.watched += 1
+				clock.stirred = true
 				return original.apply(this, args)
 			})
+		}
+	}
+
+	if (native.isPage) {
+		new MutationObserver(() => {
+			clock.stirred = true
+		}).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
+		for (const name of ["scroll", "resize", "toggle"]) {
+			globalThis.addEventListener(
+				name,
+				() => {
+					clock.stirred = true
+				},
+				{ capture: true, passive: true }
+			)
 		}
 	}
 
@@ -332,7 +405,17 @@
 
 	/** The answers no headless browser gives by itself, in the words Chrome 156, 159 and Edge gave them. */
 	const REFUSALS = { denied: "Permission denied by user", blocked: "Permission denied by system" }
-	const { MediaDevices } = globalThis
+	const { MediaDevices, Clipboard } = globalThis
+	for (const name of ["read", "readText"]) {
+		const original = Clipboard?.prototype[name]
+		if (original !== undefined) {
+			put(Clipboard.prototype, name, function (...args) {
+				return (clock.answers.clipboard ?? "ask") === "ask"
+					? new Promise(() => undefined)
+					: original.apply(this, args)
+			})
+		}
+	}
 	if (MediaDevices !== undefined) {
 		const answering = (name, asked) => {
 			const original = MediaDevices.prototype[name]
@@ -410,16 +493,22 @@
 				clock.worked += 1
 				animation.finish()
 			} else {
-				animation.currentTime = clock.now - began
+				if (animation.currentTime !== clock.now - began) {
+					animation.currentTime = clock.now - began
+					clock.stirred = true
+				}
 				next = Math.min(next ?? Infinity, began + end)
 			}
 		}
 		return Number.isFinite(next) ? next : undefined
 	}
 
-	const settle = async (loads, frame) => {
-		const watching = () => native.isPage && clock.watched > 0
-		let unframed = frame || watching()
+	/**
+	 * Run all that is due and wait for all that runs. A frame of the browser's own passes where the page watches its
+	 * layout and the layout may have changed, or where the layer asks for one (a wheel's scroll comes with a frame).
+	 */
+	const settle = async (frame) => {
+		clock.stirred ||= frame
 		for (;;) {
 			const before = clock.worked
 			await hop()
@@ -430,23 +519,27 @@
 				})
 			} else if (first !== undefined && first.timer.due <= clock.now) {
 				fired(first)
-				unframed ||= watching()
-			} else if (loads && native.isPage && document.readyState !== "complete") {
-				await new Promise((resolve) => globalThis.addEventListener("load", resolve, { once: true }))
 			} else {
 				const at = Math.min(first?.timer.due ?? Infinity, animated() ?? Infinity)
 				if (clock.worked !== before) {
-					unframed ||= watching()
-				} else if (unframed && document.visibilityState === "visible") {
-					unframed = false
-					await new Promise((resolve) => native.frame(resolve))
-				} else {
-					return JSON.stringify({
-						worked: clock.worked,
-						next: Number.isFinite(at) ? at : null,
-						unsaid: unsaid()
-					})
+					continue
 				}
+				if (
+					clock.stirred &&
+					(frame || clock.watched > 0) &&
+					document.visibilityState === "visible"
+				) {
+					clock.stirred = false
+					await new Promise((resolve) => native.frame(resolve))
+					continue
+				}
+				return JSON.stringify({
+					worked: clock.worked,
+					next: Number.isFinite(at) ? at : null,
+					unsaid: unsaid(),
+					workers: clock.workers,
+					extended: clock.extended
+				})
 			}
 		}
 	}
@@ -623,7 +716,11 @@
 	}
 
 	const begin = (now, words, answers) => {
+		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
 		let state = words >>> 0
+		for (const letter of `${location.pathname}${location.search}${globalThis.name ?? ""}`) {
+			state = Math.imul(state ^ letter.charCodeAt(0), 0x01000193) >>> 0
+		}
 		const word = () => {
 			state = (state + 0x9e3779b9) >>> 0
 			let mixed = state

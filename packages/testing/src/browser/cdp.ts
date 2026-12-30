@@ -54,7 +54,10 @@ const Message = Schema.fromJsonString(
 	})
 )
 
-const written = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+const encoded = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+/** A value as JSON's text: what is sent to Chrome, and an argument written into page code. */
+export const jsonOf = (value: unknown): string => Option.getOrThrow(encoded(value))
 
 type Reply =
 	| Readonly<{ kind: "result"; value: unknown }>
@@ -151,7 +154,7 @@ export const connected = (address: string): Effect.Effect<Cdp, CdpFailed, Scope.
 		): number => {
 			last += 1
 			socket.send(
-				written({
+				jsonOf({
 					id: last,
 					method,
 					params,

@@ -1,0 +1,443 @@
+import { Array as Arr, Effect, Record as Rec, type Scope, String as Str } from "effect"
+import { listening } from "#browser/chrome.ts"
+import type { Signal } from "#browser/signal.ts"
+import type { Network, Stream } from "#browser/types.ts"
+import { NeedFailed } from "#runner/services.ts"
+
+/**
+ * One person's network: every byte their pages, workers and service workers send goes through this proxy (Chrome's
+ * per-context proxy, loopback included), and nothing gets past it but to the case's own server and its pretend outside
+ * services. A document, a fetch or a form is held here twice, once before the server sees it and once with its answer,
+ * until the case's clock lets one go, so the case's seed decides their order and never the machine; a script, a style
+ * or an image passes at once, since a page holds its own load for it.
+ *
+ * Each connection carries one exchange: Chrome sends a request again by itself when a connection it reuses breaks, and
+ * a lost answer must stay lost.
+ */
+
+type IncomingHttpHeaders = import("node:http").IncomingHttpHeaders
+type IncomingMessage = import("node:http").IncomingMessage
+type ServerResponse = import("node:http").ServerResponse
+type Duplex = import("node:stream").Duplex
+
+const http = process.getBuiltinModule("node:http")
+const tls = process.getBuiltinModule("node:tls")
+
+/** Something here that waits to be let go: when its latency ends, and what orders it, the same on every run. */
+export type Held = Readonly<{ order: string; due: number; release: () => void }>
+
+/** An exchange open here, as the page's side can be compared with it (browser/person.ts). */
+export type Line = Readonly<{
+	url: string
+	way: "whole" | "stream" | "socket"
+	/** Messages received from the page, on a socket. */
+	up: number
+	/** Bytes of a stream or messages of a socket given to the page. */
+	down: number
+}>
+
+export type Proxy = Readonly<{
+	port: number
+	network: (state: Network) => void
+	held: () => ReadonlyArray<Held>
+	/** Exchanges the server has and has not answered. */
+	handed: () => number
+	/** Scripts, styles and images on their way. */
+	passing: () => number
+	lines: () => ReadonlyArray<Line>
+	/** Whether the address's host has as many exchanges open as Chrome opens to one host. */
+	crowded: (url: string) => boolean
+	refused: () => ReadonlyArray<string>
+	failed: () => ReadonlyArray<Readonly<{ method: string; path: string; status: number }>>
+}>
+
+/** What a person's network is made of. */
+export type Wiring = Readonly<{
+	id: string
+	/** The case's own origin, and the outside ones, each to the loopback port that answers it. */
+	origins: ReadonlyMap<string, number>
+	own: string
+	key: string
+	certificate: string
+	signal: Signal
+	now: () => number
+	draw: Stream
+}>
+
+type Exchange = {
+	readonly url: string
+	readonly method: string
+	readonly port: number
+	stage: "arriving" | "asked" | "handed" | "answered" | "going" | "stream" | "socket"
+	order: string
+	due: number
+	release: () => void
+	up: number
+	down: number
+	/** Ends both sides at once: the network went. */
+	cut: () => void
+}
+
+/** What stands in a page's way as it loads, by what Chrome says a request is for. */
+const HELD: ReadonlySet<string> = new Set(["empty", "document", "iframe", "frame"])
+
+const CONNECTIONS_A_HOST = 6
+
+const hostOf = (url: string): string => new URL(url).host
+
+/** Count the messages whose frames pass, in either direction of a WebSocket (RFC 6455, 5.2). */
+const messagesIn = (counted: () => void) => {
+	let head = Buffer.alloc(0)
+	let left = 0
+	return (bytes: Buffer): void => {
+		let rest = bytes
+		while (rest.length > 0) {
+			if (left > 0) {
+				const passed = Math.min(left, rest.length)
+				left -= passed
+				rest = rest.subarray(passed)
+				continue
+			}
+			head = Buffer.concat([head, rest.subarray(0, 1)])
+			rest = rest.subarray(1)
+			const short = (head[1] ?? 0) & 0x7f
+			const extended = short === 126 ? 2 : short === 127 ? 8 : 0
+			const masked = ((head[1] ?? 0) & 0x80) === 0 ? 0 : 4
+			if (head.length < 2 || head.length < 2 + extended + masked) {
+				continue
+			}
+			left =
+				extended === 0
+					? short
+					: extended === 2
+						? head.readUInt16BE(2)
+						: Number(head.readBigUInt64BE(2))
+			if (((head[0] ?? 0) & 0x80) !== 0 && ((head[0] ?? 0) & 0x0f) < 8) {
+				counted()
+			}
+			head = Buffer.alloc(0)
+		}
+	}
+}
+
+const collected = (from: IncomingMessage, whole: (body: Buffer) => void): void => {
+	const parts: Array<Buffer> = []
+	from.on("data", (part: Buffer) => parts.push(part))
+	from.on("end", () => whole(Buffer.concat(parts)))
+}
+
+/** The headers of a whole answer: its body's own length, on a connection that carries nothing after it. */
+const wholeHeaders = (headers: IncomingHttpHeaders, length: number): IncomingHttpHeaders => ({
+	...Rec.filter(headers, (_, name) => name !== "transfer-encoding" && name !== "keep-alive"),
+	connection: "close",
+	...(length === 0 ? {} : { "content-length": String(length) })
+})
+
+/** A person's proxy, listening until the scope closes. */
+export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const { signal } = wiring
+		const open = new Set<Exchange>()
+		const connections = new Set<Duplex>()
+		const refused: Array<string> = []
+		const failed: Array<Readonly<{ method: string; path: string; status: number }>> = []
+		let state: Network = { kind: "back" }
+		let passing = 0
+		const pathOf = (url: string): string =>
+			Str.startsWith(wiring.own)(url) ? Str.slice(wiring.own.length)(url) : url
+		const refuse = (address: string, socket: Duplex): void => {
+			refused.push(address)
+			socket.destroy()
+			signal.bump()
+		}
+		const ended = (exchange: Exchange) => (): void => {
+			if (open.delete(exchange)) {
+				signal.bump()
+			}
+		}
+		const addressOf = (request: IncomingMessage, scheme: string): string => {
+			const url = request.url ?? "/"
+			const secure = "encrypted" in request.socket ? `${scheme}s` : scheme
+			return Str.startsWith("/")(url) ? `${secure}://${request.headers.host ?? ""}${url}` : url
+		}
+		const portOf = (url: string): number | undefined =>
+			wiring.origins.get(
+				new URL(Str.startsWith("ws")(url) ? `http${Str.slice(2)(url)}` : url).origin
+			)
+		const upstream = (
+			request: IncomingMessage,
+			exchange: Exchange,
+			headers: IncomingHttpHeaders
+		) => {
+			const { pathname, search } = new URL(exchange.url)
+			return http.request({
+				host: "127.0.0.1",
+				port: exchange.port,
+				agent: false,
+				method: exchange.method,
+				path: `${pathname}${search}`,
+				headers: {
+					...Rec.filter(headers, (_, name) => name !== "proxy-connection"),
+					host: request.headers.host ?? "",
+					"x-case": wiring.id
+				}
+			})
+		}
+		const moved = (exchange: Exchange, stage: Exchange["stage"]): void => {
+			exchange.stage = stage
+			signal.bump()
+		}
+		const answered = (
+			exchange: Exchange,
+			response: ServerResponse,
+			from: IncomingMessage,
+			body: Buffer
+		): void => {
+			const status = from.statusCode ?? 0
+			if (status >= 400) {
+				failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
+			}
+			exchange.order = `${exchange.order} answered`
+			exchange.due =
+				state.kind === "slow"
+					? wiring.now() + state.from + wiring.draw.below(state.to - state.from + 1)
+					: 0
+			exchange.release = () => {
+				moved(exchange, "going")
+				if (state.kind === "deaf") {
+					response.socket?.destroy()
+					return
+				}
+				response.writeHead(status, wholeHeaders(from.headers, body.length))
+				response.end(body)
+			}
+			moved(exchange, "answered")
+		}
+		const streamed = (
+			exchange: Exchange,
+			response: ServerResponse,
+			from: IncomingMessage
+		): void => {
+			moved(exchange, "stream")
+			response.on("close", () => from.destroy())
+			response.writeHead(from.statusCode ?? 0, { ...from.headers, connection: "close" })
+			response.flushHeaders()
+			from.on("data", (part: Buffer) => {
+				exchange.down += part.length
+				response.write(part)
+				signal.bump()
+			})
+			from.on("end", () => response.end())
+			from.on("error", () => response.destroy())
+		}
+		const handed = (
+			exchange: Exchange,
+			request: IncomingMessage,
+			response: ServerResponse,
+			body: Buffer
+		): void => {
+			moved(exchange, "handed")
+			const { "accept-encoding": _, ...headers } = request.headers
+			const asking = upstream(request, exchange, headers)
+			const lost = (): void => {
+				response.socket?.destroy()
+				ended(exchange)()
+			}
+			asking.on("error", lost)
+			asking.on("response", (from) => {
+				from.on("error", lost)
+				if (Str.startsWith("text/event-stream")(from.headers["content-type"] ?? "")) {
+					streamed(exchange, response, from)
+				} else {
+					collected(from, (whole) => answered(exchange, response, from, whole))
+				}
+			})
+			asking.end(body)
+		}
+		const exchangeOf = (url: string, method: string, port: number, cut: () => void): Exchange => ({
+			url,
+			method,
+			port,
+			stage: "arriving",
+			order: `${method} ${pathOf(url)}`,
+			due: 0,
+			release: () => undefined,
+			up: 0,
+			down: 0,
+			cut
+		})
+		const passed = (
+			request: IncomingMessage,
+			response: ServerResponse,
+			exchange: Exchange
+		): void => {
+			passing += 1
+			const asking = upstream(request, exchange, request.headers)
+			response.on("close", () => {
+				passing -= 1
+				asking.destroy()
+				signal.bump()
+			})
+			asking.on("error", () => response.destroy())
+			asking.on("response", (from) => {
+				const status = from.statusCode ?? 0
+				if (status >= 400) {
+					failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
+				}
+				response.writeHead(status, { ...from.headers, connection: "close" })
+				from.pipe(response)
+			})
+			asking.end()
+			signal.bump()
+		}
+		const server = http.createServer({ keepAlive: false }, (request, response) => {
+			const url = addressOf(request, "http")
+			const port = portOf(url)
+			if (state.kind === "off") {
+				request.socket.destroy()
+				return
+			}
+			if (port === undefined) {
+				refuse(url, request.socket)
+				return
+			}
+			const exchange = exchangeOf(url, request.method ?? "GET", port, () => {
+				request.socket.destroy()
+			})
+			if (request.method === "GET" && !HELD.has(request.headers["sec-fetch-dest"] ?? "empty")) {
+				passed(request, response, exchange)
+				return
+			}
+			open.add(exchange)
+			response.on("close", ended(exchange))
+			signal.bump()
+			collected(request, (body) => {
+				exchange.order = `${exchange.order} ${body.toString("latin1")}`
+				exchange.release = () => handed(exchange, request, response, body)
+				moved(exchange, "asked")
+			})
+		})
+		server.on("connect", (request, socket) => {
+			const address = new URL(`https://${request.url ?? ""}`).origin
+			if (state.kind === "off") {
+				socket.destroy()
+				return
+			}
+			const secure = wiring.origins.has(address)
+			if (!secure && `http://${request.url ?? ""}` !== wiring.own) {
+				refuse(address, socket)
+				return
+			}
+			socket.on("error", () => socket.destroy())
+			socket.write("HTTP/1.1 200 OK\r\n\r\n")
+			server.emit(
+				"connection",
+				secure
+					? new tls.TLSSocket(socket, {
+							isServer: true,
+							key: wiring.key,
+							cert: wiring.certificate
+						}).on("error", () => socket.destroy())
+					: socket
+			)
+		})
+		server.on("upgrade", (request, socket, early) => {
+			const url = addressOf(request, "ws")
+			const port = portOf(url)
+			if (port === undefined) {
+				refuse(url, socket)
+				return
+			}
+			const exchange = exchangeOf(url, "GET", port, () => socket.destroy())
+			open.add(exchange)
+			socket.on("close", ended(exchange))
+			socket.on("error", () => socket.destroy())
+			exchange.release = () => {
+				moved(exchange, "handed")
+				const asking = upstream(request, exchange, request.headers)
+				asking.on("error", () => socket.destroy())
+				asking.on("response", (from) => {
+					from.resume()
+					failed.push({ method: "GET", path: pathOf(url), status: from.statusCode ?? 0 })
+					socket.end(
+						`HTTP/1.1 ${String(from.statusCode ?? 0)} Refused\r\nconnection: close\r\n\r\n`
+					)
+				})
+				asking.on("upgrade", (from, far, first) => {
+					const lines = Arr.map(
+						Arr.chunksOf(from.rawHeaders, 2),
+						([name, value]) => `${name}: ${value ?? ""}\r\n`
+					)
+					socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Arr.join(lines, "")}\r\n`)
+					moved(exchange, "socket")
+					const down = messagesIn(() => {
+						exchange.down += 1
+						signal.bump()
+					})
+					const up = messagesIn(() => {
+						exchange.up += 1
+						signal.bump()
+					})
+					const [toPage, toServer] = [
+						(bytes: Buffer): void => {
+							down(bytes)
+							socket.write(bytes)
+						},
+						(bytes: Buffer): void => {
+							up(bytes)
+							far.write(bytes)
+						}
+					]
+					toPage(first)
+					toServer(early)
+					far.on("data", toPage)
+					socket.on("data", toServer)
+					far.on("close", () => socket.end())
+					far.on("error", () => socket.destroy())
+					socket.on("close", () => far.destroy())
+				})
+				asking.end()
+			}
+			moved(exchange, "asked")
+		})
+		server.on("connection", (socket: Duplex) => {
+			connections.add(socket)
+			socket.on("close", () => connections.delete(socket))
+		})
+		const port = yield* Effect.acquireRelease(listening(server), () =>
+			Effect.sync(() => {
+				for (const socket of connections) {
+					socket.destroy()
+				}
+				server.close()
+			})
+		)
+		const at = (stage: Exchange["stage"]) => Arr.filter([...open], (one) => one.stage === stage)
+		return {
+			port,
+			network: (next) => {
+				state = next
+				if (next.kind === "off") {
+					for (const exchange of open) {
+						exchange.cut()
+					}
+				}
+				signal.bump()
+			},
+			held: () => Arr.appendAll(at("asked"), at("answered")),
+			handed: () => at("handed").length,
+			passing: () => passing,
+			lines: () =>
+				Arr.map([...open], ({ url, stage, up, down }) => ({
+					url,
+					way: stage === "stream" || stage === "socket" ? stage : "whole",
+					up,
+					down
+				})),
+			crowded: (url) =>
+				Arr.filter([...open], (one) => hostOf(one.url) === hostOf(url)).length >=
+				CONNECTIONS_A_HOST,
+			refused: () => refused,
+			failed: () => failed
+		}
+	})
