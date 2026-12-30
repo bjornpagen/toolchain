@@ -580,7 +580,14 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		),
 		front: over(send("Page.bringToFront", {}).pipe(Effect.andThen(passing(() => realm.seen)))),
 		stand: (where) => over(standing(where)),
-		close: over(person.take.pipe(Effect.andThen(send("Page.close", {})), Effect.andThen(ended))),
+		close: over(
+			Effect.gen(function* () {
+				yield* person.take
+				realm.closing = true
+				yield* send("Page.close", {})
+				yield* ended
+			})
+		),
 		crash: over(
 			Effect.suspend(() => {
 				realm.killed = true

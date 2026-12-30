@@ -50,6 +50,8 @@
 	const clock = shared ?? {
 		now: 0,
 		began: 0,
+		/** How far its person's device is ahead of it, in all that says the time of day; what waits, waits by the clock. */
+		ahead: 0,
 		next: 1,
 		depth: 0,
 		worked: 0,
@@ -163,13 +165,15 @@
 		put(globalThis, "cancelIdleCallback", cancel)
 	}
 
+	/** What the device says the time of day is. */
+	const wall = () => clock.now + clock.ahead
 	const DateOf = function (...args) {
 		return new.target === undefined
 			? new DateOf().toString()
-			: Reflect.construct(native.Date, args.length === 0 ? [clock.now] : args, new.target)
+			: Reflect.construct(native.Date, args.length === 0 ? [wall()] : args, new.target)
 	}
 	Object.defineProperties(DateOf, Object.getOwnPropertyDescriptors(native.Date))
-	put(DateOf, "now", () => clock.now)
+	put(DateOf, "now", wall)
 	native.Date.prototype.constructor = DateOf
 	put(globalThis, "Date", DateOf)
 	/** An event is of the instant it is first asked for its own, and nothing asks for one's before it is told. */
@@ -187,7 +191,7 @@
 	const FileOf = function (parts, name, options) {
 		return Reflect.construct(
 			NativeFile,
-			[parts, name, { lastModified: clock.now, ...options }],
+			[parts, name, { lastModified: wall(), ...options }],
 			new.target
 		)
 	}
@@ -203,11 +207,11 @@
 	const { Performance, Temporal, Intl, AbortSignal, Scheduler } = globalThis
 	put(Performance?.prototype, "now", elapsed)
 	Object.defineProperty(Performance.prototype, "timeOrigin", {
-		get: () => clock.began,
+		get: () => clock.began + clock.ahead,
 		configurable: true
 	})
 	if (Temporal !== undefined) {
-		const instant = () => Temporal.Instant.fromEpochMilliseconds(clock.now)
+		const instant = () => Temporal.Instant.fromEpochMilliseconds(wall())
 		const zoned = (zone) => instant().toZonedDateTimeISO(zone ?? Temporal.Now.timeZoneId())
 		put(Temporal.Now, "instant", instant)
 		put(Temporal.Now, "zonedDateTimeISO", zoned)
@@ -219,13 +223,13 @@
 	Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
 		get() {
 			const format = formatOf.call(this)
-			return (date) => format(date ?? clock.now)
+			return (date) => format(date ?? wall())
 		},
 		configurable: true
 	})
 	const { formatToParts } = Intl.DateTimeFormat.prototype
 	put(Intl.DateTimeFormat.prototype, "formatToParts", function (date) {
-		return formatToParts.call(this, date ?? clock.now)
+		return formatToParts.call(this, date ?? wall())
 	})
 	put(AbortSignal, "timeout", (delay) => {
 		const controller = new AbortController()
@@ -1176,8 +1180,9 @@
 
 	/** Leave the full screen as a person does who presses its key, where the page fills it. */
 	const unfill = async () => {
-		const filled = document.fullscreenElement !== null
-		await (filled ? document.exitFullscreen() : undefined)
+		const { get } = Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement")
+		const filled = get.call(document) !== null
+		await (filled ? Document.prototype.exitFullscreen.call(document) : undefined)
 		return filled
 	}
 
@@ -1193,7 +1198,7 @@
 		true
 	)
 
-	const begin = (now, words, answers, gear, board) => {
+	const begin = (now, words, { ahead, app }, answers, gear, board) => {
 		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
 		/** The answer that brought a document says when it came, later than this script where the network was slow, and which it is. */
 		const [arrival] = globalThis.performance.getEntriesByType("navigation")
@@ -1232,9 +1237,14 @@
 		if (shared === undefined) {
 			clock.now = Math.max(now, came)
 			clock.began = clock.now
+			clock.ahead = ahead
+			clock.app = app
 			clock.answers = answers
 			clock.gear = gear
 			clock.board = board
+		}
+		if (app === "timeback") {
+			globalThis[KEY].on.desktop?.()
 		}
 		attend()
 	}
@@ -1260,7 +1270,7 @@
 			...cookie,
 			set(text) {
 				const dated = String(text).replace(/;\s*expires\s*=\s*([^;]+)/i, (whole, end) => {
-					const left = native.Date.parse(end) - clock.now
+					const left = native.Date.parse(end) - wall()
 					return Number.isNaN(left) || /max-age/i.test(text)
 						? whole
 						: `; max-age=${Math.round(left / 1_000)}`

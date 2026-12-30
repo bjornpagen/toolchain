@@ -73,7 +73,7 @@ export const walked = property.explore(chance, {
 	situations: [],
 	check: ({ stand }) => (drawn) => Effect.gen(function* () {
 		const it = yield* (yield* stand).begin({ chance: drawn, start: Date.UTC(2027, 0, 4) })
-		const person = yield* it.browser.person({ width: 1280, height: 800, scale: 1, hands: "mouse", timezone: "America/Chicago", language: "en-US" })
+		const person = yield* it.browser.person({ width: 1280, height: 800, scale: 1, hands: "mouse", timezone: "America/Chicago", language: "en-US", ahead: 0, app: "chrome" })
 		const tab = yield* person.tab("/")
 		const { facts } = yield* tab.look
 		return facts["state"] === "here" ? undefined : yield* Effect.die("not here")

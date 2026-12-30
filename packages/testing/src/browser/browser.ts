@@ -8,6 +8,7 @@ import {
 	Semaphore,
 	String as Str
 } from "effect"
+import { agentsOf } from "#browser/agent.ts"
 import { type Cdp, nothing } from "#browser/cdp.ts"
 import { chromeOf, type Chromes, chromes } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
@@ -162,7 +163,7 @@ const readsOf = (path: string): ReadonlyArray<ReturnType<typeof contentReadOf>> 
 	})
 
 /** A worker's Chrome, and what every case on it needs of it once. */
-type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agent: string; planted: string }>
+type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agents: ReturnType<typeof agentsOf>; planted: string }>
 
 const warmed = (
 	value: Chromes,
@@ -171,17 +172,17 @@ const warmed = (
 	Effect.gen(function* () {
 		const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
 		const cdp = yield* chromeOf(value, scale)
-		const { userAgent } = yield* cdp.send(
+		const { product } = yield* cdp.send(
 			undefined,
 			"Browser.getVersion",
 			{},
-			Schema.Struct({ userAgent: Schema.String })
+			Schema.Struct({ product: Schema.String })
 		)
 		return {
 			cdp,
 			planted,
 			doorman: yield* doorman(cdp),
-			agent: Str.replace("HeadlessChrome", "Chrome")(userAgent)
+			agents: agentsOf(Arr.lastNonEmpty(Str.split(product, "/")))
 		}
 	}).pipe(Effect.mapError((error) => (error._tag === "NeedFailed" ? error : failed(error))))
 
@@ -301,7 +302,7 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 										met += 1
 										const {
 											cdp,
-											agent,
+											agents,
 											planted,
 											doorman: door
 										} = yield* living(device.scale).pipe(
@@ -313,7 +314,7 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 												doorman: door,
 												chromes: value,
 												planted,
-												agent,
+												agents,
 												id,
 												name,
 												origins: new Map([...served.routes, [ORIGIN, served.port]]),

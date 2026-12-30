@@ -159,7 +159,17 @@ export type Device = Readonly<{
 	hands: "mouse" | "touch" | "pen"
 	timezone: string
 	language: string
+	/** How far its own clock is ahead of the case's, in milliseconds, behind where negative: what a page reads as the time of day. */
+	ahead: number
+	/**
+	 * What shows the page: Chrome, or the TimeBack desktop app, as the page can tell it (browser/desktop.js): its user
+	 * agent, everything permitted unasked, the screen shared without a picker, no full screen, no `prompt`, and a page
+	 * that asks before it is left keeps its person there. The engine under both is the Chrome the walk runs in.
+	 */
+	app: App
 }>
+
+export type App = "chrome" | "timeback"
 
 export type Person = Readonly<{
 	/** Open a tab at a path of the case's origin (`/exam/1`), or at a whole address of `routes`, and settle. A second tab is

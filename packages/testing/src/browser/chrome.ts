@@ -41,6 +41,7 @@ const flagsOf = (profile: string, trusted: string, scale: string): ReadonlyArray
 	`--user-data-dir=${profile}`,
 	`--ignore-certificate-errors-spki-list=${trusted}`,
 	"--enable-blink-features=ComputedAccessibilityInfo",
+	"--disable-blink-features=AutomationControlled",
 	"--webrtc-ip-handling-policy=disable_non_proxied_udp",
 	"--no-first-run",
 	"--no-default-browser-check",

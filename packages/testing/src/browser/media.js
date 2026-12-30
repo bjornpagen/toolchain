@@ -102,6 +102,47 @@
 		paint()
 		track.requestFrame()
 	}
+	/**
+	 * Who sits before the camera, in the middle of its picture: a drawn face with what a finder of faces looks for, its
+	 * brows, eyes, nose and mouth, so a page that waits to see its person sees one.
+	 */
+	const seated = (pen, width, height) => {
+		pen.save()
+		pen.translate(width / 2, height * 0.42)
+		pen.scale(height / 720, height / 720)
+		const oval = (x, y, across, down, fill, from = 0, to = 7) => {
+			pen.fillStyle = fill
+			pen.beginPath()
+			pen.ellipse(x, y, across, down, 0, from, to)
+			pen.fill()
+		}
+		oval(0, 470, 330, 280, "#3b6ea5")
+		oval(0, -20, 158, 195, "#3a2a20")
+		pen.fillStyle = "#c58f6a"
+		pen.fillRect(-54, 100, 108, 120)
+		const skin = pen.createRadialGradient(-40, -60, 20, 0, 0, 210)
+		skin.addColorStop(0, "#f0c6a4")
+		skin.addColorStop(0.7, "#d9a57e")
+		skin.addColorStop(1, "#b07a55")
+		oval(0, 10, 132, 172, skin)
+		oval(0, -110, 128, 62, "#3a2a20", Math.PI, 2 * Math.PI)
+		for (const side of [-1, 1]) {
+			oval(side * 136, 10, 18, 34, "#c98f68")
+			oval(side * 54, -14, 26, 13, "#f7f2ee")
+			oval(side * 54, -14, 12, 12, "#120b07")
+			pen.strokeStyle = "#3a2a20"
+			pen.lineWidth = 9
+			pen.beginPath()
+			pen.ellipse(side * 54, -40, 36, 14, 0, 3.4, 6)
+			pen.stroke()
+			oval(side * 14, 58, 8, 6, "#8d5a3c")
+		}
+		oval(0, 48, 22, 16, "#cf9871")
+		oval(-6, 20, 8, 34, "#ecc09c")
+		oval(0, 104, 44, 15, "#a94f4a")
+		oval(0, 98, 44, 8, "#8b3a38")
+		pen.restore()
+	}
 	const pictured = (what, label, settings) => {
 		const canvas = document.createElement("canvas")
 		canvas.width = settings.width
@@ -112,9 +153,8 @@
 			const dark = what === "camera" && clock.gear.camera === "blank"
 			pen.fillStyle = dark ? "#000" : "#9ab"
 			pen.fillRect(0, 0, width, height)
-			if (!dark) {
-				pen.fillStyle = "#edc"
-				pen.fillRect(width / 3, height / 4, width / 3, height / 2)
+			if (what === "camera" && !dark) {
+				seated(pen, width, height)
 			}
 			pen.fillStyle = `rgb(0 0 ${Math.floor(clock.now / BEAT) % 8})`
 			pen.fillRect(width - 1, height - 1, 1, 1)
@@ -163,6 +203,28 @@
 			ask()
 		})
 	const answerTo = (what) => clock.answers[what] ?? "ask"
+	/** The TimeBack app shares the screen with no picker and no press: it is asked of `getUserMedia`, and is the monitor. */
+	const desktop = () =>
+		asking(() => {
+			switch (answerTo("screen")) {
+				case "denied":
+					return refused("NotAllowedError", "Permission denied")
+				case "blocked":
+					return refused("NotAllowedError", "Permission denied by system")
+				case "ask":
+					return undefined
+			}
+			const { width, height } = SURFACES.monitor
+			const settings = {
+				deviceId: "screen:-1:0",
+				width,
+				height,
+				aspectRatio: width / height,
+				frameRate: 30,
+				resizeMode: "crop-and-scale"
+			}
+			return Promise.resolve(streamOf([pictured("screen", "Screen", settings)]))
+		})
 	const { MediaDevices, MediaRecorder } = globalThis
 	put(MediaDevices?.prototype, "getUserMedia", (constraints) => {
 		const whats = Object.keys(DEVICES).filter((what) => constraints?.[DEVICES[what].wants])
@@ -172,6 +234,9 @@
 					"Failed to execute 'getUserMedia' on 'MediaDevices': At least one of audio and video must be requested"
 				)
 			)
+		}
+		if (clock.app === "timeback" && constraints.video?.mandatory?.chromeMediaSource === "desktop") {
+			return desktop()
 		}
 		return asking(() => {
 			if (whats.some((what) => clock.gear[what] === "absent")) {
@@ -203,6 +268,9 @@
 	})
 	/** What a page hears of the screen is what Chrome 156, Chrome 159 and Edge said: no picker is ever shown. */
 	put(MediaDevices?.prototype, "getDisplayMedia", () => {
+		if (clock.app === "timeback") {
+			return refused("NotSupportedError", "Not supported")
+		}
 		if (!navigator.userActivation.isActive) {
 			return refused(
 				"InvalidStateError",

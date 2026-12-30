@@ -14,6 +14,7 @@ export default defineConfig(
 			"packages/devtools/src/*/fixtures/**",
 			"packages/testing/src/browser/realm.js",
 			"packages/testing/src/browser/media.js",
+			"packages/testing/src/browser/desktop.js",
 			"out/**"
 		],
 		restrictedImports: { paths: [], patterns: [] },

@@ -454,7 +454,7 @@ export const eachWayInIsSeen = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
-				original: "Temporal.Instant.fromEpochMilliseconds(clock.now)",
+				original: "Temporal.Instant.fromEpochMilliseconds(wall())",
 				replacement: "Temporal.Instant.fromEpochMilliseconds(0)",
 				why: "A page that asks the newest of a browser's clocks reads another instant than its others say; the property fails."
 			},
@@ -738,8 +738,8 @@ export const aPagesBlocksAreItsCases = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/browser/page.ts",
-				original: "\t\t\t\tyield* person.take\n",
-				replacement: "",
+				original: "\t\t\t\tyield* person.take\n\t\t\t\tconst before",
+				replacement: "\t\t\t\tconst before",
 				why: "The blocks a page ran are lost when it is loaded again, so the seeds that reached them look like any other; the property fails."
 			}
 		]

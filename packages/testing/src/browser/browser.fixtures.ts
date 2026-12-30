@@ -9,6 +9,7 @@ import {
 	String as Str,
 	Struct
 } from "effect"
+import { agentsOf } from "#browser/agent.ts"
 import { button, chance, css, label, link, nth, text, within } from "#browser/browser.ts"
 import { chromeOf, chromes, listening } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
@@ -51,7 +52,9 @@ export const PHONE: Device = {
 	scale: 3,
 	hands: "touch",
 	timezone: "America/Chicago",
-	language: "es-US"
+	language: "es-US",
+	ahead: 0,
+	app: "chrome"
 }
 
 /** A laptop, for a walk whose law is not the device's. */
@@ -61,7 +64,9 @@ export const LAPTOP: Device = {
 	scale: 1,
 	hands: "mouse",
 	timezone: "America/Chicago",
-	language: "en-US"
+	language: "en-US",
+	ahead: 0,
+	app: "chrome"
 }
 
 /** The first instant of a case here: a Monday morning in Chicago. */
@@ -1765,7 +1770,7 @@ export const ownChrome = Need.overRun(chromes, {
 									doorman: door,
 									chromes: value,
 									planted,
-									agent: "a browser",
+									agents: agentsOf("159.0.0.0"),
 									id: "own",
 									name: "person 0",
 									origins: new Map([[ORIGIN, served.port]]),

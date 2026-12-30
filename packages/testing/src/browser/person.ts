@@ -5,10 +5,12 @@ import {
 	Exit,
 	FileSystem,
 	Option,
+	Record as Rec,
 	Schema,
 	type Scope,
 	String as Str
 } from "effect"
+import type { agentsOf } from "#browser/agent.ts"
 import {
 	type Cdp,
 	type CdpEvent,
@@ -128,6 +130,8 @@ export type Realm = {
 	gone: "closed" | "crashed" | undefined
 	/** The walk itself killed it. */
 	killed: boolean
+	/** Its person closes it, which the TimeBack app asks its page nothing of. */
+	closing: boolean
 	/** Its document says a last word as it ends (realm.js), and what that will name, by address: Chrome may tell of it too. */
 	speaks: boolean
 	readonly parting: Map<string, number>
@@ -173,9 +177,9 @@ type Setting = Readonly<{
 	cdp: Cdp
 	doorman: Doorman
 	chromes: Chromes
-	/** The page code every realm is given, and Chrome's own name for itself. */
+	/** The page code every realm is given, and what each app says it is. */
 	planted: string
-	agent: string
+	agents: ReturnType<typeof agentsOf>
 	id: string
 	/** The person's name inside the case, `person 0`, which its streams are named by. */
 	name: string
@@ -244,6 +248,16 @@ const PIECEWISE = "Media"
 
 /** Chrome's own calls home, by the end of their host, where no page of the case asked for the address itself. */
 const CHROMES_OWN = [".google.com", ".googleapis.com", ".gvt1.com", ".gstatic.com"] as const
+
+/** What the TimeBack app permits beside what a person here is asked for: Electron grants all a page asks. */
+const TIMEBACK_ALSO = [
+	"persistent-storage",
+	"geolocation",
+	"midi",
+	"window-management",
+	"local-fonts",
+	"captured-surface-control"
+] as const
 
 const PERMISSIONS: Readonly<Record<Permission, string>> = {
 	camera: "camera",
@@ -337,9 +351,9 @@ const counted = (into: Map<string, number>, key: string, by: number): void => {
 	into.set(key, (into.get(key) ?? 0) + by)
 }
 
-/** The text of the page code every realm is given (realm.js, then media.js), read once a worker. */
+/** The text of the page code every realm is given (realm.js, then the others), read once a worker. */
 export const plantedCode = (fs: FileSystem.FileSystem): Effect.Effect<string, BrowserFailed> =>
-	Effect.forEach(["realm.js", "media.js"], (file) =>
+	Effect.forEach(["realm.js", "media.js", "desktop.js"], (file) =>
 		fs.readFileString(new URL(file, import.meta.url).pathname)
 	).pipe(
 		Effect.mapBoth({
@@ -417,7 +431,7 @@ export const browsing = (
 			}
 		})
 		const startOf = (realm: Realm): string =>
-			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(realm.name)) >>> 0)}, ${jsonOf(answers)}, ${jsonOf(gear)}, ${jsonOf(board)})`
+			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(realm.name)) >>> 0)}, ${jsonOf({ ahead: device.ahead, app: device.app })}, ${jsonOf(answers)}, ${jsonOf(gear)}, ${jsonOf(board)})`
 		const ready = (realm: Realm, paused: boolean): void => {
 			const tell = (method: string, params: Readonly<Record<string, unknown>>) => {
 				cdp.tell(realm.session, method, params)
@@ -443,7 +457,7 @@ export const browsing = (
 				tell("Emulation.setTimezoneOverride", { timezoneId: device.timezone })
 				tell(LOCALE, { locale: device.language })
 				tell("Emulation.setUserAgentOverride", {
-					userAgent: setting.agent,
+					...setting.agents[device.app],
 					acceptLanguage: device.language
 				})
 				tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands !== "mouse" })
@@ -556,6 +570,7 @@ export const browsing = (
 				frozen: false,
 				gone: undefined,
 				killed: false,
+				closing: false,
 				speaks: false,
 				asking: 0,
 				dragging: false,
@@ -841,7 +856,12 @@ export const browsing = (
 					break
 				}
 				case "Page.javascriptDialogOpening":
-					cdp.tell(realm.session, "Page.handleJavaScriptDialog", { accept: true })
+					cdp.tell(realm.session, "Page.handleJavaScriptDialog", {
+						accept:
+							device.app === "chrome" ||
+							realm.closing ||
+							textOf(params, "type") !== "beforeunload"
+					})
 					break
 				case "Input.dragIntercepted":
 					realm.dragged = memberOf(params, "data")
@@ -974,6 +994,28 @@ export const browsing = (
 			Effect.sync(() => [cdp.hear(heard), setting.doorman.claim(context, attached)]),
 			(offs) => Effect.sync(() => Arr.forEach(offs, (off) => off()))
 		)
+		const permitted = (name: string, state: string) =>
+			cdp
+				.send(
+					undefined,
+					"Browser.setPermission",
+					{ permission: { name }, setting: state, browserContextId: context },
+					nothing
+				)
+				.pipe(Effect.mapError(browserFailed))
+		const allowed = (what: Permission, answer: Answer) =>
+			Effect.suspend(() => {
+				answers = { ...answers, [what]: answer }
+				return permitted(PERMISSIONS[what], SETTINGS[answer])
+			})
+		if (device.app === "timeback") {
+			yield* Effect.forEach(Rec.keys(PERMISSIONS), (what) => allowed(what, "granted"), {
+				discard: true
+			})
+			yield* Effect.forEach(TIMEBACK_ALSO, (name) => permitted(name, "granted"), {
+				discard: true
+			})
+		}
 
 		const evaluate = <A>(realm: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
 			Effect.gen(function* () {
@@ -1277,20 +1319,7 @@ export const browsing = (
 				}),
 			answer: (what, answer) =>
 				Effect.gen(function* () {
-					answers = { ...answers, [what]: answer }
-					yield* Effect.mapError(
-						cdp.send(
-							undefined,
-							"Browser.setPermission",
-							{
-								permission: { name: PERMISSIONS[what] },
-								setting: SETTINGS[answer],
-								browserContextId: context
-							},
-							nothing
-						),
-						browserFailed
-					)
+					yield* allowed(what, answer)
 					yield* everywhere((realm) =>
 						evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)
 					)
