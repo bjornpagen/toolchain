@@ -224,6 +224,9 @@ export const doorman = (cdp: Cdp): Effect.Effect<Doorman, CdpFailed> =>
 		}
 	})
 
+/** One process of a person's keeps one locale, of the tab that set it first: a second there is refused, and sets it when that one ends. */
+const LOCALE = "Emulation.setLocaleOverride"
+
 const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
 
 const KEPT_AT_MOST = 1000
@@ -344,6 +347,8 @@ export const browsing = (
 		const uncaught: Array<Trouble["uncaught"][number]> = []
 		const crashes: Array<string> = []
 		const made = new Map<string, number>()
+		/** What Chrome refused of what was asked of it unawaited: the layer's own fault, so the case ends at its next rest. */
+		let refusal: string | undefined
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
 		let gear: Readonly<Record<Gear["kind"], string>> = {
@@ -416,7 +421,7 @@ export const browsing = (
 				tell("Animation.enable", {})
 				tell("Animation.setPlaybackRate", { playbackRate: 0 })
 				tell("Emulation.setTimezoneOverride", { timezoneId: device.timezone })
-				tell("Emulation.setLocaleOverride", { locale: device.language })
+				tell(LOCALE, { locale: device.language })
 				tell("Emulation.setUserAgentOverride", {
 					userAgent: setting.agent,
 					acceptLanguage: device.language
@@ -658,6 +663,11 @@ export const browsing = (
 					end(realm, "closed")
 					realms.delete(realm.session)
 					byTarget.delete(realm.target)
+					for (const other of living()) {
+						if (other.kind === "page") {
+							cdp.tell(other.session, LOCALE, { locale: device.language })
+						}
+					}
 					signal.bump()
 				}
 				return
@@ -676,6 +686,9 @@ export const browsing = (
 			const { params } = event
 			const request = realm.open.get(textOf(params, "requestId"))
 			switch (event.method) {
+				case "Command.refused":
+					refusal ??= textOf(params, "method") === LOCALE ? undefined : textOf(params, "why")
+					break
 				case "Network.requestWillBeSent":
 					requested(realm, params)
 					break
@@ -1125,6 +1138,9 @@ export const browsing = (
 				),
 			settle: (realm, frame) =>
 				Effect.gen(function* () {
+					if (refusal !== undefined) {
+						return yield* Effect.die(new Error(refusal))
+					}
 					if (realm.frozen) {
 						realm.report = { ...realm.report, next: Option.none(), loading: [] }
 						return

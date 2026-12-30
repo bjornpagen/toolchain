@@ -184,7 +184,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	})
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
-		Effect.ignore(cdp.send(realm.session, method, params, nothing))
+		cdp.send(realm.session, method, params, nothing).pipe(
+			Effect.catch((failure) => (failure.ended ? Effect.void : Effect.die(failure))),
+			Effect.asVoid
+		)
 	const acting = <E, F>(unless: Effect.Effect<void, F>, body: Effect.Effect<void, E>) =>
 		Effect.gen(function* () {
 			yield* clock.settle

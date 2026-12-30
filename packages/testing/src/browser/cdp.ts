@@ -4,8 +4,15 @@ import { Effect, Option, Schema, type Scope } from "effect"
  * One worker's connection to its own Chrome (browser/chrome.ts), spoken in the DevTools protocol directly: commands by
  * session, each answered by its own reply, and events told to whoever listens, in the order Chrome sent them. A command
  * whose fiber is interrupted is forgotten and its late reply dropped; one whose session or connection ends fails, so
- * nothing ever waits on a page that is gone.
+ * nothing ever waits on a page that is gone. One nobody waits for that Chrome refuses is an event, `Command.refused`.
  */
+
+/** What Chrome says of a command whose target ended before it: no refusal. */
+const GONE: ReadonlySet<string> = new Set([
+	"No session with given id",
+	"Session with given id not found.",
+	"Target crashed"
+])
 
 /** Chrome refused a command, or the session or connection it was sent on ended before it answered. */
 export class CdpFailed extends Schema.TaggedError<CdpFailed, { readonly brand: unique symbol }>()(
@@ -80,6 +87,7 @@ export const connected = (address: string): Effect.Effect<Cdp, CdpFailed, Scope.
 	Effect.gen(function* () {
 		const waiting = new Map<number, Waiting>()
 		const listeners = new Set<(event: CdpEvent) => void>()
+		const told = new Map<number, Readonly<{ method: string; session: Session }>>()
 		let last = 0
 		let ended: string | undefined
 		const failed = (method: string, message: string) =>
@@ -127,6 +135,18 @@ export const connected = (address: string): Effect.Effect<Cdp, CdpFailed, Scope.
 			}
 			const one = waiting.get(message.id)
 			waiting.delete(message.id)
+			const passed = told.get(message.id)
+			told.delete(message.id)
+			const refusal = message.error?.message ?? ""
+			if (passed !== undefined && refusal !== "" && !GONE.has(refusal)) {
+				for (const listener of listeners) {
+					listener({
+						method: "Command.refused",
+						session: passed.session,
+						params: { why: `${passed.method}: ${refusal}`, method: passed.method }
+					})
+				}
+			}
 			one?.reply(
 				message.error === undefined
 					? { kind: "result", value: message.result }
@@ -134,7 +154,7 @@ export const connected = (address: string): Effect.Effect<Cdp, CdpFailed, Scope.
 							kind: "failed",
 							failure: CdpFailed.make({
 								method: one.method,
-								ended: false,
+								ended: GONE.has(message.error.message),
 								message: message.error.message
 							})
 						}
@@ -195,7 +215,7 @@ export const connected = (address: string): Effect.Effect<Cdp, CdpFailed, Scope.
 				),
 			tell: (session, method, params) => {
 				if (ended === undefined) {
-					posted(session, method, params)
+					told.set(posted(session, method, params), { method, session })
 				}
 			},
 			hear: (listener) => {

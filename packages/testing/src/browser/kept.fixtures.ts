@@ -15,10 +15,10 @@ import { runIn } from "#runner/reuse.fixtures.ts"
  */
 
 /**
- * What changes between the two runs: nothing, or the page's file, which no module loads and the server names in its
- * `reads`.
+ * What changes between the two runs: nothing, or the page's file or one more beside it, which no module loads and
+ * whose directory the server names in its `reads`.
  */
-const CHANGES = ["nothing", "the page"] as const
+const CHANGES = ["nothing", "the page", "a file more"] as const
 
 /** Every case: each change. */
 export const pageChanges = finite((source) => source.draw(element(CHANGES)))
@@ -48,20 +48,20 @@ import { Effect, Option, Schema } from "effect"
 import { browsed, chance, type Server } from "@bjornpagen/testing/browser"
 import { property } from "@bjornpagen/testing/property"
 
-const page = new URL("./page.html", import.meta.url).pathname
+const pages = new URL("./pages", import.meta.url).pathname
 
 const app: Server<number, undefined> = {
 	key: "kept",
 	budget: 2_000,
 	shared: { key: "kept page", budget: 1_000, value: Schema.Finite, open: () => {
-		const text = readFileSync(page, "utf8")
+		const text = readFileSync(pages + "/index.html", "utf8")
 		const server = createServer((_, response) => { response.setHeader("content-type", "text/html"); response.end(text) })
 		return Effect.acquireRelease(
 			Effect.callback<number>((resume) => { server.listen(0, "127.0.0.1", () => resume(Effect.succeed((server.address() as { port: number }).port))) }),
 			() => Effect.sync(() => { server.close(); server.closeAllConnections() })
 		)
 	} },
-	reads: () => [page],
+	reads: () => [pages],
 	open: (port) => Effect.succeed(() => Effect.succeed({
 		port, routes: new Map(), waiting: Effect.succeed(0), handle: undefined,
 		parties: [{ name: "kept", set: () => Effect.void, next: Effect.succeed(Option.none()), settle: Effect.succeed(0) }]
@@ -88,7 +88,7 @@ export const walked = property.explore(chance, {
 const files: ConsumerFiles = [
 	["package.json", manifestOf(KEYED_LINK)],
 	["test.config.ts", runnerConfigOf(BUDGET)],
-	["test/page.html", PAGE],
+	["test/pages/index.html", PAGE],
 	["test/walk.test.ts", WALK]
 ]
 
@@ -100,8 +100,9 @@ export const keptOver = (directory: string, library: string, change: (typeof CHA
 		const homes = { XDG_CACHE_HOME: `${directory}/cache`, XDG_STATE_HOME: `${directory}/state` }
 		yield* consumerIn(consumer, KEYED_LINK, library, files)
 		const first = yield* runIn(consumer, homes)
-		if (change === "the page") {
-			yield* fs.writeFileString(`${consumer}/test/page.html`, `${PAGE}<p>More</p>\n`)
+		if (change !== "nothing") {
+			const file = change === "the page" ? "index" : "more"
+			yield* fs.writeFileString(`${consumer}/test/pages/${file}.html`, `${PAGE}<p>More</p>\n`)
 		}
 		const second = yield* runIn(consumer, homes)
 		return { first, second }

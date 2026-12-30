@@ -11,7 +11,7 @@ import { property } from "#property.ts"
 import { Scratch } from "#resources/scratch.ts"
 
 export const aWalksVerdictIsKept = property.exhaust(pageChanges, {
-	box: "a consumer's browser walk run twice, nothing changed between, or its page's file",
+	box: "a consumer's browser walk run twice, nothing changed between, or its page's file, or one more beside it",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -54,8 +54,14 @@ export const aWalksVerdictIsKept = property.exhaust(pageChanges, {
 		},
 		{
 			file: "packages/testing/src/browser/browser.ts",
-			original: "\t\t\t\t\t\t\tArr.map(server.reads(shared), (path) =>\n",
-			replacement: "\t\t\t\t\t\t\tArr.map([] as ReadonlyArray<string>, (path) =>\n",
+			original: '\t\t\tcontentReadOf(NODE_SEEING, "directory", path, "present"),\n',
+			replacement: "",
+			why: "A directory the server names is kept as the files it had, so a walk is answered from the cache after its app got one more; the property fails."
+		},
+		{
+			file: "packages/testing/src/browser/browser.ts",
+			original: "Arr.flatMap(server.reads(shared), readsOf)",
+			replacement: "Arr.flatMap([] as ReadonlyArray<string>, readsOf)",
 			why: "What the server says it rests on is not kept with the verdict, so a walk is answered from the cache after its page changed; the property fails."
 		}
 	]

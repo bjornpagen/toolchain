@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, FileSystem, Schema, Scope, String as Str } from "effect"
+import { Array as Arr, Effect, FileSystem, Option, Schema, Scope, String as Str } from "effect"
 import { type Cdp, nothing } from "#browser/cdp.ts"
 import { chromeOf, type Chromes, chromes } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
@@ -33,7 +33,7 @@ import { Need, NeedFailed, WorkerIndex } from "#property.ts"
 import { between, fnv1a32, wordsOf } from "#random.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
-import { guardOwnPort, guardRecorded } from "#runner/observe.ts"
+import { guardOwnPort, guardRecorded, unwatched } from "#runner/observe.ts"
 import { Beside } from "#runner/perceive.ts"
 
 /**
@@ -137,11 +137,21 @@ const owned = (port: number): Effect.Effect<void, never, Scope.Scope> =>
 		)
 	)
 
-/** A worker's Chrome, and what every case on it needs of it once. */
-type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agent: string; planted: string }>
-
 const failed = (error: Readonly<{ message: string }>): NeedFailed =>
 	NeedFailed.make({ need: "@bjornpagen/testing/browser", message: error.message })
+
+/** All that stands at a path a server names: a file's bytes, or a directory's names and all below it. */
+const readsOf = (path: string): ReadonlyArray<ReturnType<typeof contentReadOf>> =>
+	Option.match(Option.liftThrowable(() => unwatched.readdirSync(path))(), {
+		onNone: () => [contentReadOf(NODE_SEEING, "file", path, "present")],
+		onSome: (names) => [
+			contentReadOf(NODE_SEEING, "directory", path, "present"),
+			...Arr.flatMap(names, (name) => readsOf(`${path}/${name}`))
+		]
+	})
+
+/** A worker's Chrome, and what every case on it needs of it once. */
+type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agent: string; planted: string }>
 
 const warmed = (
 	value: Chromes
@@ -228,13 +238,7 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 							[Scratch.dir.open, server.open(shared), warmed(value)],
 							{ concurrency: "unbounded" }
 						)
-						guardRecorded(
-							Arr.map(server.reads(shared), (path) =>
-								contentReadOf(NODE_SEEING, "file", path, "present")
-							),
-							undefined,
-							server.key
-						)
+						guardRecorded(Arr.flatMap(server.reads(shared), readsOf), undefined, server.key)
 						let warm = first
 						let last = 0
 						const begin = (beginning: Beginning) =>
