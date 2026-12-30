@@ -55,6 +55,9 @@ export const pages: Server<string, undefined> = {
 		)
 }
 
+const SCREEN =
+	"[screen.width, screen.height, outerWidth, outerHeight, innerWidth, innerHeight, screen.isExtended].join()"
+
 type Deed = Readonly<{
 	name: string
 	does: (page: Page, person: Person, it: Case<undefined>) => Effect.Effect<unknown, WalkFailed>
@@ -190,6 +193,16 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 				return [facts["heard"], facts["keys"]]
 			}),
 		shows: (app) => (app === "timeback" ? ["filled", "Escape"] : ["filled, full, window", ""])
+	},
+	{
+		name: "its one screen, and a window over all of it, filled or not",
+		does: (page) =>
+			Effect.gen(function* () {
+				const before = yield* page.read(SCREEN, Schema.String)
+				yield* page.click(button("Fill"))
+				return [before, yield* page.read(SCREEN, Schema.String)]
+			}),
+		shows: () => ["1280,800,1280,800,1280,800,false", "1280,800,1280,800,1280,800,false"]
 	},
 	{
 		name: "a question put to the person by the page",

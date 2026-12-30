@@ -101,6 +101,18 @@ export const aPageIsToldItsDevice = property.exhaust(
 				replacement:
 					'\t\tif (String(device.app) === "") {\n\t\t\tyield* Effect.forEach(Rec.keys(PERMISSIONS)',
 				why: "The app's pages wait to be let to the camera, which the app lets them to unasked; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: ", ...person.bounds, newWindow: true },",
+				replacement: " },",
+				why: "A window is as large as Chrome makes one, whatever the device; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: '"isExtended", { get: () => false,',
+				replacement: '"isExtended", { get: () => true,',
+				why: "A page is told of a second screen, which the device has not; the property fails."
 			}
 		]
 	}

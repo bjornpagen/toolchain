@@ -441,6 +441,18 @@ export const eachWayInIsSeen = property.exhaust(
 		kept: [],
 		kills: [
 			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "one.ariaChecked ?? one.ariaPressed ?? one.ariaSelected ?? null",
+				replacement: "one.ariaChecked ?? null",
+				why: "A button that stands pressed looks like one that does not, so a walk takes an answer for shown that is not (2026-12-30, a word chosen in a sentence); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "(one.ariaValueNow ?? null)",
+				replacement: "null",
+				why: "A slider of the page's own does not say where it stands, so a walk takes any place for the one given; the property fails."
+			},
+			{
 				file: "packages/testing/src/browser/page.ts",
 				original: '[";:", "Semicolon", 186]',
 				replacement: '[";:", "Semicolon", 59]',

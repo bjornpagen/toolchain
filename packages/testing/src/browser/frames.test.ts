@@ -11,21 +11,22 @@ export const aFrameIsLivedInAsItsPage = property.exhaust(
 	finite((source) => ({
 		device: source.draw(element([LAPTOP, PHONE, TABLET])),
 		kind: source.draw(element(FRAMES)),
+		fills: source.draw(element([false, true])),
 		name: source.draw(element(FRAME_DEEDS))
 	})),
 	{
-		box: "each thing done in a frame, in each kind of frame, on each device",
+		box: "each thing done in a frame, in each kind of frame, on a page that fills its screen or not, on each device",
 		needs: { stand: browsed(notes) },
 		situations: [],
 		check:
 			({ stand }) =>
-			({ device, kind, name }) =>
+			({ device, kind, fills, name }) =>
 				Effect.gen(function* () {
 					const begun = yield* stand
 					const it = yield* begun.begin({ chance: 0, start: MORNING })
 					const person = yield* it.browser.person(device)
-					const { seen, shown } = yield* livedIn(it, person, device, kind, name)
-					assert.deepEqual({ kind, name, seen }, { kind, name, seen: shown })
+					const { seen, shown } = yield* livedIn(it, person, device, kind, fills, name)
+					assert.deepEqual({ kind, fills, name, seen }, { kind, fills, name, seen: shown })
 				}),
 		oracle: {
 			kind: "specification",
@@ -123,6 +124,24 @@ export const aFrameIsLivedInAsItsPage = property.exhaust(
 				original: "\t\t\t\t\tclock.drawn &&\n\t\t\t\t\t(clock.telling",
 				replacement: "\t\t\t\t\t(clock.telling",
 				why: "A frame Chrome draws no more is waited for until it is drawn; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: "\t\t\t\t\twidth: device.width * device.scale,\n",
+				replacement: "\t\t\t\t\twidth: device.width,\n",
+				why: "A page fills a screen narrower than its device, and what is pressed in its frame past that is never told; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: ".then(() => laidOut(filling() !== null))",
+				replacement: ".then(() => undefined)",
+				why: "A frame is scrolled back under the finger once its page fills the screen; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "void (filled === clock.filled ? Promise.resolve() : laidOut(filled)).then(() =>",
+				replacement: "void Promise.resolve().then(() =>",
+				why: "A frame Chrome runs apart is scrolled back under the finger once its page fills the screen; the property fails."
 			}
 		]
 	}

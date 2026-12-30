@@ -649,18 +649,23 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 
 type Point = Readonly<{ x: number; y: number }>
 
-/** A tab opened on the case's origin, at `path`; one that is gone once it opened says so at its first act. */
+/**
+ * A tab opened on the case's origin, at `path`, in the window of the tabs its person has, or in a new one; one that is
+ * gone once it opened says so at its first act.
+ */
 export const opened = (
 	sitting: Sitting,
 	path: string
 ): Effect.Effect<Page, BrowserFailed | PartyFailed> => {
 	const { cdp, person, signal } = sitting
 	return Effect.gen(function* () {
+		const tab = { url: BLANK, browserContextId: person.context }
+		const beside = Arr.some(person.realms(), ({ kind }) => kind === "page")
 		const { targetId } = yield* Effect.mapError(
 			cdp.send(
 				undefined,
 				"Target.createTarget",
-				{ url: BLANK, browserContextId: person.context },
+				beside ? tab : { ...tab, ...person.bounds, newWindow: true },
 				Schema.Struct({ targetId: Schema.String })
 			),
 			(failure) => BrowserFailed.make({ message: `no tab: ${failure.message}` })

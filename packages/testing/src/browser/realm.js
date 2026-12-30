@@ -27,7 +27,8 @@
 		isPage: globalThis.document !== undefined,
 		/** The machine's own clock, which no page of the case reads. */
 		machine: globalThis.performance.now.bind(globalThis.performance),
-		focused: globalThis.Document?.prototype.hasFocus
+		focused: globalThis.Document?.prototype.hasFocus,
+		filled: globalThis.matchMedia?.("(display-mode: fullscreen)")
 	}
 	const put = (on, name, value) => {
 		if (on !== undefined && on !== null) {
@@ -59,6 +60,8 @@
 		watched: 0,
 		stirred: false,
 		telling: false,
+		/** Whether the page fills its screen, as it was last laid out. */
+		filled: false,
 		workers: 0,
 		extended: 0,
 		/** When the page was last hidden, while it is; when a person last acted on it; whether they look at another app. */
@@ -291,6 +294,30 @@
 			}
 		}
 	}
+	/**
+	 * Once the page is known here to fill its screen, or no longer to, lay every document of the realm out anew, and leave
+	 * it as it was: with the first layout of a frame's document after that, Chrome puts its scrolling back to where it
+	 * stood before, whenever that layout comes.
+	 */
+	const laidOut = async (filled) => {
+		while (native.filled.matches !== filled) {
+			await hop()
+		}
+		clock.filled = filled
+		for (const each of clock.documents) {
+			const { CSSStyleSheet: Sheet } = each.defaultView
+			const sheet = new Sheet()
+			sheet.replaceSync("html { padding-top: 1px !important }")
+			const before = each.adoptedStyleSheets
+			for (const sheets of [[...before, sheet], before]) {
+				each.adoptedStyleSheets = sheets
+				each.documentElement.getBoundingClientRect()
+			}
+		}
+	}
+	/** What of the document fills the screen, whatever the page made of its own word for that. */
+	const filling = () =>
+		Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement").get.call(document)
 	/** That a page fills the screen, or no longer does, it hears with a frame after its call was answered. */
 	for (const [holder, name] of [
 		["Element", "requestFullscreen"],
@@ -303,7 +330,12 @@
 					clock.telling = true
 				}
 				const filled = original.apply(this, args)
-				void running(filled.then(done, done))
+				void running(
+					filled
+						.then(done, done)
+						.then(() => new Promise((resolve) => native.frame(resolve)))
+						.then(() => laidOut(filling() !== null))
+				)
 				return filled
 			})
 		}
@@ -523,7 +555,7 @@
 	/** Messages between a page and a frame that is a realm of its own cross two processes, and nobody but the two knows: one of the layer's own goes behind them, there and back. */
 	if (native.isPage) {
 		globalThis.addEventListener("message", (event) => {
-			const [kind, name, back] = Array.isArray(event.data) ? event.data : []
+			const [kind, name, back, filled] = Array.isArray(event.data) ? event.data : []
 			if (kind !== PING) {
 				return
 			}
@@ -531,7 +563,9 @@
 			if (back) {
 				unheard(name)
 			} else {
-				event.source.postMessage([PING, name, true], "*")
+				void (filled === clock.filled ? Promise.resolve() : laidOut(filled)).then(() =>
+					event.source.postMessage([PING, name, true], "*")
+				)
 			}
 		})
 	}
@@ -579,6 +613,10 @@
 				},
 				true
 			)
+		}
+		/** One device has one screen, though the Chrome it is a window of has another for each. */
+		if ("isExtended" in Screen.prototype) {
+			Object.defineProperty(Screen.prototype, "isExtended", { get: () => false, configurable: true })
 		}
 		/** Chrome lets a page do what only a person may ask for within five seconds of their act, here of the case. */
 		Object.defineProperty(UserActivation.prototype, "isActive", {
@@ -989,16 +1027,17 @@
 	const described = (one) => {
 		const { box, why } = reached(one, placeIn(one), false)
 		const holds = "value" in one && typeof one.value === "string" && one.localName !== "button"
+		const chosen = one.ariaChecked ?? one.ariaPressed ?? one.ariaSelected ?? null
 		const checks =
 			one.type === "checkbox" || one.type === "radio"
 				? one.checked
-				: one.ariaChecked === null || one.ariaChecked === undefined
+				: chosen === null
 					? null
-					: one.ariaChecked === "true"
+					: chosen === "true"
 		return {
 			role: one.computedRole,
 			name: spaced(one.computedName),
-			value: holds ? one.value : null,
+			value: holds ? one.value : (one.ariaValueNow ?? null),
 			checked: checks,
 			disabled: disabled(one),
 			focused: focusedOn(one),
@@ -1158,7 +1197,7 @@
 			return false
 		}
 		const heard = new Promise((resolve) => waiting.set(name, resolve))
-		frame.contentWindow.postMessage([PING, name, false], "*")
+		frame.contentWindow.postMessage([PING, name, false, clock.filled], "*")
 		return heard.then(() => {
 			const { box } = reached(frame, placeIn(frame), false)
 			const { innerWidth, innerHeight } = globalThis
@@ -1180,8 +1219,7 @@
 
 	/** Leave the full screen as a person does who presses its key, where the page fills it. */
 	const unfill = async () => {
-		const { get } = Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement")
-		const filled = get.call(document) !== null
+		const filled = filling() !== null
 		await (filled ? Document.prototype.exitFullscreen.call(document) : undefined)
 		return filled
 	}

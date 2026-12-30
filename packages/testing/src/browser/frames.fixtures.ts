@@ -11,7 +11,7 @@ type Kind = (typeof FRAMES)[number]
 
 const OUTER = `<!doctype html><title>Outer</title><meta name="viewport" content="width=device-width">
 <style>body { margin: 0; height: 3000px; font: 12px sans-serif } button { width: 100px; height: 30px }</style>
-<button>Mine</button> <button id="hide">Cover</button><button id="away">Remove</button>
+<button>Mine</button> <button id="hide">Cover</button><button id="away">Remove</button><button id="fill">Fill</button>
 <p data-fact="page">0</p><p data-fact="outside"></p><p data-fact="active">no</p><p data-fact="shared">outer</p>
 <div style="position: absolute; top: 1200px; left: 16px; zoom: 1.25">
 <div id="hold"></div><button>Mine</button><div id="over" hidden style="position: absolute; inset: 0"></div></div>
@@ -23,6 +23,7 @@ const kind = location.search.slice(1)
 const heard = []
 for (const name of ["focus", "blur"]) { addEventListener(name, () => { heard.push(name); fact("outside", heard.join(" ")) }) }
 document.querySelector("#hide").onclick = () => { document.querySelector("#over").hidden = false }
+document.querySelector("#fill").onclick = () => { document.documentElement.requestFullscreen() }
 document.querySelector("#away").onclick = () => { frame.remove() }
 addEventListener("message", ({ data, source }) => {
 	fact("active", navigator.userActivation.isActive ? "yes" : "no")
@@ -225,7 +226,7 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 		does: (page) =>
 			Effect.gen(function* () {
 				const told = yield* refused(page.click(css("button")))
-				yield* page.click(nth(3, css("button")))
+				yield* page.click(nth(4, css("button")))
 				yield* page.click(every(button("Far")))
 				yield* page.click(within(FRAME, nth(0, css("button"))))
 				const outside = yield* refused(page.click(within(FRAME, button("Mine"))))
@@ -263,16 +264,18 @@ export const FRAME_DEEDS = Arr.map(DEEDS, ({ name }) => name)
 
 const BY_NAME: ReadonlyMap<string, Deed> = new Map(Arr.map(DEEDS, (deed) => [deed.name, deed]))
 
-/** What a deed came to in a frame of this kind, beside what it comes to in every one. */
+/** What a deed came to in a frame of this kind, on a page that fills its screen or not, beside what it comes to in every one. */
 export const livedIn = (
 	it: Case<unknown>,
 	person: Person,
 	device: Device,
 	kind: Kind,
+	fills: boolean,
 	name: string
 ): Effect.Effect<Readonly<{ seen: unknown; shown: unknown }>, WalkFailed> =>
 	Effect.gen(function* () {
 		const deed = Option.getOrThrow(Option.fromUndefinedOr(BY_NAME.get(name)))
 		const page = yield* person.tab(`/outer?${kind}`)
+		yield* fills ? page.click(button("Fill")) : Effect.void
 		return { seen: yield* deed.does(page, person, it), shown: deed.shows(device) }
 	})

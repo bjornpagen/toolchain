@@ -143,9 +143,12 @@ export type Realm = {
 	dragged: unknown
 }
 
+type Bounds = Readonly<{ left: number; top: number; width: number; height: number }>
 export type Browsing = Readonly<{
 	context: string
 	device: Device
+	/** Where a window of theirs opens: over the whole of a screen as large as their device. */
+	bounds: Bounds
 	proxy: Proxy
 	realms: () => ReadonlyArray<Realm>
 	/** Why the person's side has not come to rest, or nothing. */
@@ -315,6 +318,9 @@ const Cookies = Schema.Struct({
 const Owner = Schema.Struct({ backendNodeId: Schema.Finite })
 const Resolved = Schema.Struct({ object: Schema.Struct({ objectId: Schema.String }) })
 const Context = Schema.Struct({ browserContextId: Schema.String })
+const Screened = Schema.Struct({ screenInfo: Schema.Struct({ id: Schema.String }) })
+/** How far apart screens of two sizes stand, in their own widths and heights. */
+const APART = 20
 const Windowed = Schema.Struct({ windowId: Schema.Finite })
 const Versions = Schema.Array(
 	Schema.Struct({
@@ -486,6 +492,8 @@ export const browsing = (
 			...metrics,
 			screenWidth: device.width,
 			screenHeight: device.height,
+			positionX: 0,
+			positionY: 0,
 			deviceScaleFactor: 0,
 			mobile: device.hands === "touch"
 		})
@@ -980,6 +988,32 @@ export const browsing = (
 					Effect.ignore
 				)
 		).pipe(Effect.mapError(browserFailed))
+		/**
+		 * A page that fills its screen fills the screen's own size, whatever size the tab is told to have, and Chrome gives
+		 * the frames of the page nothing beyond it. Screens of one size stand in one place; those of two never hold each
+		 * other whole, and a window is on the one that holds most of it.
+		 */
+		const bounds = {
+			left: APART * device.width,
+			top: APART * device.height,
+			width: device.width,
+			height: device.height
+		}
+		yield* Effect.acquireRelease(
+			cdp.send(
+				undefined,
+				"Emulation.addScreen",
+				{
+					...bounds,
+					width: device.width * device.scale,
+					height: device.height * device.scale,
+					devicePixelRatio: device.scale
+				},
+				Screened
+			),
+			({ screenInfo: { id } }) =>
+				Effect.ignore(cdp.send(undefined, "Emulation.removeScreen", { screenId: id }, nothing))
+		).pipe(Effect.mapError(browserFailed))
 		yield* cdp
 			.send(
 				undefined,
@@ -1264,6 +1298,7 @@ export const browsing = (
 
 		return {
 			context,
+			bounds,
 			device,
 			proxy,
 			realms: living,

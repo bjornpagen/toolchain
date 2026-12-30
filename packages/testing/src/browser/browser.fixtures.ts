@@ -767,6 +767,9 @@ const UNREACHED = [
 /** Every sign a US keyboard types. */
 const SIGNS = Buffer.from(Arr.range(32, 126)).toString("latin1")
 
+/** Every way a page says what stands chosen, as a literal of its own script. */
+const CHOSEN = `'<input type="checkbox" aria-label="Way box" checked><div role="radio" aria-checked="true">Way radio</div><button aria-pressed="true">Way pressed</button><button aria-pressed="false">Way not pressed</button><div role="tab" aria-selected="true">Way selected</div><button>Way neither</button><div role="slider" aria-label="Way slider" aria-valuenow="7" style="width: 9px; height: 9px"></div>'`
+
 /** What is done by hand on a page made for it, and what comes of it on every device. */
 const HANDLED: ReadonlyArray<
 	readonly [
@@ -775,6 +778,29 @@ const HANDLED: ReadonlyArray<
 		unknown
 	]
 > = [
+	[
+		"what stands chosen, and where a slider stands",
+		(page) =>
+			page.read(`(document.body.insertAdjacentHTML("beforeend", ${CHOSEN}), "")`, Schema.String).pipe(
+				Effect.andThen(page.look),
+				Effect.map(({ nodes }) =>
+					Arr.map(
+						Arr.filter(nodes, ({ name }) => Str.startsWith("Way ")(name)),
+						({ name, checked, value }) =>
+							Arr.join([name, ...Arr.map(Arr.getSomes([checked]), String), ...Arr.getSomes([value])], " ")
+					)
+				)
+			),
+		[
+			"Way box true on",
+			"Way radio true",
+			"Way pressed true",
+			"Way not pressed false",
+			"Way selected true",
+			"Way neither",
+			"Way slider 7"
+		]
+	],
 	[
 		"every sign typed",
 		(page) =>
