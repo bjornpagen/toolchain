@@ -29,6 +29,14 @@ export class TypecheckRefused extends Schema.TaggedError<
 	{ readonly brand: unique symbol }
 >()("TypecheckRefused", { message: Schema.String }) {}
 
+/** A JavaScript file no tsconfig holds: a repository that types no JavaScript gives its mutants no types to break. */
+class Untyped extends Schema.TaggedError<Untyped, { readonly brand: unique symbol }>()("Untyped", {
+	file: Schema.String
+}) {}
+
+/** The extensions of JavaScript. */
+export const JAVASCRIPT = [".js", ".jsx", ".mjs", ".cjs"] as const
+
 const refused = (message: string) => (cause: unknown) =>
 	TypecheckRefused.make({ message: `${message}: ${String(cause)}` })
 
@@ -83,7 +91,8 @@ const programOf = (snapshot: Snapshot, config: string) =>
  * reader anywhere in it is checked; else the tsconfig nearest the file that holds it, as an editor opens the file (a
  * package of its own that the run's tsconfig never includes, as grizzle's CLI generator is), the file opened in the live
  * snapshot to load that project, and the snapshot it came from disposed. A file no tsconfig holds, which the compiler
- * reads into its inferred project alone, under none of the repository's options, refuses.
+ * reads into its inferred project alone, under none of the repository's options, refuses, but a JavaScript one, whose
+ * mutants have no types to break (Untyped): a page's script the repository serves is one.
  */
 const typingOf = (live: Snapshot, config: string, file: RealPath) =>
 	Effect.gen(function* () {
@@ -105,13 +114,18 @@ const typingOf = (live: Snapshot, config: string, file: RealPath) =>
 		})
 		return yield* Option.match(nearest, {
 			onNone: () =>
-				Effect.andThen(
+				Effect.flatMap(
 					Effect.sync(() => {
 						opened[Symbol.dispose]()
 					}),
-					TypecheckRefused.make({
-						message: `no tsconfig holds ${file}, neither ${config} nor one nearer it, so no mutant of it can be typed`
-					})
+					(): Effect.Effect<never, TypecheckRefused | Untyped> =>
+						Arr.some(JAVASCRIPT, (extension) => Str.endsWith(extension)(file))
+							? Effect.fail(Untyped.make({ file }))
+							: Effect.fail(
+									TypecheckRefused.make({
+										message: `no tsconfig holds ${file}, neither ${config} nor one nearer it, so no mutant of it can be typed`
+									})
+								)
 				),
 			onSome: (nearer) =>
 				Effect.sync(() => {
@@ -452,7 +466,7 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 	const unmutatedOf = (
 		state: Session,
 		file: RealPath
-	): Effect.Effect<readonly [Unmutated, Snapshot], TypecheckRefused> =>
+	): Effect.Effect<readonly [Unmutated, Snapshot], TypecheckRefused | Untyped> =>
 		Option.match(Option.fromUndefinedOr(state.files.get(file)), {
 			onSome: (unmutated) => Effect.succeed([unmutated, state.live] as const),
 			onNone: () =>
@@ -503,6 +517,6 @@ export const typecheckerOf = Effect.fn("testing.mutate.typecheckerOf")(function*
 						next
 					] as const
 				})
-			)
+			).pipe(Effect.catchTag("Untyped", () => Effect.succeed([])))
 		)
 })

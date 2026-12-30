@@ -19,6 +19,7 @@ import {
 	ownMutantText,
 	packageGen,
 	pathOf,
+	scripts,
 	verdictsOf
 } from "#mutate/typecheck.fixtures.ts"
 import { typecheckerOf } from "#mutate/typecheck.ts"
@@ -168,6 +169,39 @@ export const mistypedMutants = property.explore(packageGen, {
 			original: "const restored = yield* succeeded(mutant, mutated.target, unmutated.text)",
 			replacement: "const restored = mutant",
 			why: "The live snapshot keeps a mutant's text after its check, so the next check of another file reads the mutant's error."
+		}
+	]
+})
+
+export const aScriptHasNoTypesToBreak = property.exhaust(scripts, {
+	box: "each extension of JavaScript",
+	needs: {},
+	situations: [],
+	check: () => (extension) =>
+		Effect.gen(function* () {
+			const fs = yield* FileSystem.FileSystem
+			const path = yield* Path.Path
+			const made = yield* fs.makeTempDirectoryScoped({ prefix: "toolchain-typecheck-test-" })
+			const root = yield* realPathOf(made)
+			yield* fs.writeFileString(path.join(root, "tsconfig.json"), `{"files":["own.ts"]}`)
+			yield* fs.writeFileString(path.join(root, "own.ts"), "export const own = 1\n")
+			yield* fs.writeFileString(path.join(root, `page${extension}`), "globalThis.shown = 1\n")
+			const mistyped = yield* typecheckerOf(root)
+			const target = yield* realPathOf(path.join(root, `page${extension}`))
+			const errors = yield* mistyped({ target, text: "globalThis.shown = 2\n" })
+			assert.deepEqual(errors, [])
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a mutant of a script no tsconfig holds is typed by nothing and refused by nothing"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/mutate/typecheck.ts",
+			original: "? Effect.fail(Untyped.make({ file }))",
+			replacement: "? Effect.fail(TypecheckRefused.make({ message: file }))",
+			why: "A page's script that the repository serves and types nowhere refuses the whole run of kills, so no property can name a fault of it (2026-12-30, before this property)."
 		}
 	]
 })

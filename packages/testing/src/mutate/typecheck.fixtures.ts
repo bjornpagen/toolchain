@@ -1,5 +1,6 @@
 import { Array as Arr } from "effect"
-import { boolean, element, type Gen, int } from "#gen.ts"
+import { boolean, element, finite, type Gen, int } from "#gen.ts"
+import { JAVASCRIPT } from "#mutate/typecheck.ts"
 
 /** How a file reads its parent: through a value import, or through `import type` alone. */
 const EDGES = ["value", "type"] as const
@@ -189,3 +190,6 @@ const invalidOf = (pkg: Package): boolean => {
  */
 export const verdictsOf = (pkg: Package) =>
 	pkg.placement === "stray" ? "refused" : { invalid: invalidOf(pkg), after: false, own: true }
+
+/** Every extension of a script. */
+export const scripts = finite((source) => source.draw(element(JAVASCRIPT)))
