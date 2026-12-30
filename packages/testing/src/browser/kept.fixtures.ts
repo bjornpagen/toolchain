@@ -32,7 +32,7 @@ export const pageChanges = finite((source) => source.draw(element(CHANGES)))
  * @scope each `toolchain-test run` of the kept verdict's consumer
  * @evidence the run's own usage line of `toolchain-test run` in the consumer this module writes
  * @observed 2026-12-30
- * @environment metis-box, AWS Graviton (Neoverse-V3), 64 arm64 CPUs; Node 26.13.1; Chrome 159; load average 30
+ * @environment metis-box, AWS Graviton (Neoverse-V3), 64 arm64 CPUs; Node 26.15.1; Chrome 159; load average 30
  * @workload the consumer's one property, its walks on one worker, its Chrome the run need's child
  * @result under 4,000 ms and 400 modules
  * @decision 20,000 ms and 1,000 modules: a loaded machine's caches included
