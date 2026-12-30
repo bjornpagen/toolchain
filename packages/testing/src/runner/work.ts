@@ -494,12 +494,37 @@ const ownRuntime = (): Cpu => usageOfThreads("self", ownRuntimeThreads())
 const startedSince = (started: BootMillis, since: BootMillis): boolean =>
 	started + TICK_MILLIS >= since
 
-/** A process's live children (Proc), every thread's, the observers left out: a stage's server, its browser, a fake's process. */
+/** A child as this process starts it (ChildProcess). */
+type Started = ReturnType<typeof unwatched.spawn>
+
+declare global {
+	var bjornpagenTestingServants: Set<string> | undefined
+}
+
+/** The live children this process keeps for the cases of other processes (servantStarted), by pid. */
+const servantsOf = (): Set<string> => {
+	globalThis.bjornpagenTestingServants ??= new Set()
+	return globalThis.bjornpagenTestingServants
+}
+
+/**
+ * `child`, just started here for another process's cases (a worker's Chrome, browser/chrome.ts), is no work of this
+ * process's: neither it nor what descends from it counts in any reading of a work here, while it lives or once it is
+ * waited for. A runner that opened one property's run needs while another's workers asked it for their Chromes counted
+ * the Chromes' starts as the opens', 2.9 s of CPU against a budget of 2.0 s for a certificate and a socket, and failed
+ * them (the browser layer's kills on 8 workers, 2026-12-30).
+ */
+export const servantStarted = (child: Started): void => {
+	Option.map(Option.fromUndefinedOr(child.pid), (pid) => servantsOf().add(String(pid)))
+}
+
+/** A process's live children (Proc), every thread's, the observers and servants left out: a stage's server, its browser, a fake's process. */
 const childProcsOf = (pid: string): ReadonlyArray<Proc> => {
 	const observers = observerPids()
+	const servants = servantsOf()
 	return Arr.getSomes(
 		Arr.map(
-			Arr.filter(childrenOf(pid), (child) => !observers.has(child)),
+			Arr.filter(childrenOf(pid), (child) => !(observers.has(child) || servants.has(child))),
 			procOf
 		)
 	)
@@ -1040,12 +1065,9 @@ const chargedLoose = (ledger: ReapedLedger): void => {
 	chargedTo(ledger, slot)
 }
 
-/** A child as this process starts it (ChildProcess). */
-type Started = ReturnType<typeof unwatched.spawn>
-
 /**
  * Every child this process starts given a slot of the ledger as it starts, and the stat's growth as it is waited for
- * charged to it (ReapedLedger). Installed as this module loads.
+ * charged to it (ReapedLedger), a servant's (servantStarted) to none. Installed as this module loads.
  */
 const childrenCharged = (ledger: ReapedLedger): void => {
 	const prototype: object = process.getBuiltinModule("node:child_process").ChildProcess.prototype
@@ -1057,7 +1079,13 @@ const childrenCharged = (ledger: ReapedLedger): void => {
 		const slot = slotOpened(ledger)
 		ledger.loose = Option.none()
 		const started = Reflect.apply(original, this, args)
-		this.prependListener("exit", () => chargedTo(ledger, slot))
+		this.prependListener("exit", () => {
+			if (servantsOf().delete(String(this.pid))) {
+				ledger.read = reapedNowRead()
+			} else {
+				chargedTo(ledger, slot)
+			}
+		})
 		return started
 	})
 }

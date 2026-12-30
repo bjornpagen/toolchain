@@ -120,7 +120,7 @@ export const anOpenIsJudgedAsItEnds = property.exhaust(threadeds, {
  * Oracle: the specification.
  */
 export const aGroupIsChargedItsOwnWorkAlone = property.exhaust(besideds, {
-	box: "a need's open spending a fifth of its budget or twice it, on its own fiber or on one it forks, beside nothing, three budgets of another fiber's work on the main thread, or three budgets of a thread's that was there before the group, each made while the open waits on it",
+	box: "a need's open spending a fifth of its budget or twice it, on its own fiber or on one it forks, beside nothing, three budgets of another fiber's work on the main thread, three budgets of a thread's that was there before the group, or three budgets of a child's kept for another process's cases, there still or gone, each made while the open waits on it",
 	needs: {},
 	situations: [],
 	check: () => (besided) =>
@@ -138,6 +138,18 @@ export const aGroupIsChargedItsOwnWorkAlone = property.exhaust(besideds, {
 	},
 	kept: [],
 	kills: [
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "!(observers.has(child) || servants.has(child))",
+			replacement: "!observers.has(child)",
+			why: "A Chrome the runner starts for one property's worker while it opens another's run needs is those opens' work, as it was: three budgets of a servant's work beside an open spending a fifth of its budget are the open's, and it fails; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/work.ts",
+			original: "\t\t\t\tledger.read = reapedNowRead()\n",
+			replacement: "\t\t\t\tchargedTo(ledger, slot)\n",
+			why: "A servant that ends while a group opens is charged to the group as it is waited for; the property fails."
+		},
 		{
 			file: "packages/testing/src/runner/work.ts",
 			original: "\t\tconst usage = () => cpuPlus(ledger.spent, started())\n",

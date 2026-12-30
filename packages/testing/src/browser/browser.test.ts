@@ -356,8 +356,8 @@ export const aRecordingIsAsLongAsItsCase = property.explore(
 		kills: [
 			{
 				file: "packages/testing/src/browser/media.js",
-				original: "const passedOf = () => Math.min(clock.now, one.due) - one.since",
-				replacement: "const passedOf = () => clock.now - one.since",
+				original: "const passed = one.due - one.since",
+				replacement: "const passed = clock.now - one.since",
 				why: "A recording counts the hours of a closed lid as recorded, so a speech is graded as if its writer had kept silent for them; the property fails."
 			}
 		]

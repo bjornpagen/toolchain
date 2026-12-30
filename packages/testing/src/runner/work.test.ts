@@ -995,7 +995,7 @@ export const aChildsCpuIsTheWorksBegunBeforeItStarted = property.exhaust(finite(
 		},
 		{
 			file: "packages/testing/src/runner/work.ts",
-			original: '\t\tthis.prependListener("exit", () => chargedTo(ledger, slot))\n',
+			original: "\t\t\t\tchargedTo(ledger, slot)\n",
 			replacement: "",
 			why: "A child's CPU is charged when it is waited for to whatever slot the next charge takes, never to its start: the later work's reading takes it; the property fails."
 		}

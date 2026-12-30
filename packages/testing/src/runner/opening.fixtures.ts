@@ -20,7 +20,7 @@ import { needStallMillis } from "#runner/limits.ts"
 import { moduleClosureAt } from "#runner/module-closure.ts"
 import { runValuesOf } from "#runner/runs.ts"
 import { ModuleClosure, type NeedFailed, RunValues, WorkerIndex } from "#runner/services.ts"
-import { ownCpu } from "#runner/work.ts"
+import { ownCpu, servantStarted } from "#runner/work.ts"
 
 /** How much CPU (ms) one burst of a spending open spends before it yields, so its group's judge can read it. */
 const BURST_MILLIS = 5
@@ -498,12 +498,15 @@ export const RUNNER_STALL = needStallMillis
 /**
  * Work of the process's beside a group's open, made while the open waits for it: none; another fiber's, on the main
  * thread, which the open's go resumes inline on the open's own stack; or a thread's, one the process started before the
- * group began, which the open's go wakes.
+ * group began, which the open's go wakes; or a child's the process starts for another process's cases (runner/work.ts
+ * servantStarted) as the open goes, there still as the group is judged or gone and waited for by then.
  */
 const BESIDES = [
 	"nothing",
 	"another fiber's work on the main thread",
-	"a thread's work, the thread there before the group"
+	"a thread's work, the thread there before the group",
+	"a servant's work, there still",
+	"a servant's work, gone"
 ] as const
 
 type Beside = (typeof BESIDES)[number]
@@ -558,6 +561,43 @@ Atomics.store(signal, 1, 1)
 Atomics.notify(signal, 1)
 Atomics.wait(signal, 2, 0)`
 
+/** The program of a servant: it spends `micros` of its own CPU, says so, and stays or ends. */
+const servantProgram = (stays: boolean): string => `
+while (process.cpuUsage().user < ${String(BESIDE_MILLIS * 1000)}) {
+	for (let at = 0; at < 100000; at += 1) {}
+}
+process.stdout.write("spent")
+${stays ? "setInterval(() => {}, 1000)" : ""}`
+
+/** A servant started as the open goes, which waits until it has spent BESIDE_MILLIS and, unless it `stays`, is gone. */
+const servantBeside = (stays: boolean): Effect.Effect<Effect.Effect<void>, never, Scope.Scope> =>
+	Effect.map(Effect.scope, (scope) =>
+		Effect.acquireRelease(
+			Effect.sync(() => {
+				const child = process
+					.getBuiltinModule("node:child_process")
+					.spawn(process.execPath, ["-e", servantProgram(stays)], {
+						stdio: ["ignore", "pipe", "ignore"]
+					})
+				servantStarted(child)
+				return child
+			}),
+			(child) => Effect.sync(() => child.kill("SIGKILL"))
+		).pipe(
+			Scope.provide(scope),
+			Effect.flatMap((child) =>
+				Effect.callback<void>((resume) => {
+					const over = (): void => resume(Effect.void)
+					if (stays) {
+						child.stdout.once("data", over)
+					} else {
+						child.once("exit", over)
+					}
+				})
+			)
+		)
+	)
+
 /**
  * The process's work beside a group's open (Beside), made now, before the group begins: the effect the open runs to set
  * it going and wait until it is done. Another fiber's waits on the open's go and spends BESIDE_MILLIS on the main
@@ -569,6 +609,10 @@ export const besideOf = (
 	switch (beside) {
 		case "nothing":
 			return Effect.succeed(Effect.void)
+		case "a servant's work, there still":
+			return servantBeside(true)
+		case "a servant's work, gone":
+			return servantBeside(false)
 		case "another fiber's work on the main thread":
 			return Effect.all([Deferred.make<void>(), Deferred.make<void>()]).pipe(
 				Effect.tap(([go, done]) =>

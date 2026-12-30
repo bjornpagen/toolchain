@@ -7,6 +7,7 @@ import { processScratch } from "#resources/scratch.ts"
 import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
 import { guardOwnPort, guardRecorded, unwatched } from "#runner/observe.ts"
 import { NeedFailed } from "#runner/services.ts"
+import { servantStarted } from "#runner/work.ts"
 
 /**
  * Chrome for a run. The runner's own process starts it, outside every worker's guard and tracer, one for each worker
@@ -77,6 +78,7 @@ const startedFor = (
 		detached: true,
 		stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]
 	})
+	servantStarted(child)
 	const end = (): void => {
 		if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
 			process.kill(-child.pid, "SIGKILL")
