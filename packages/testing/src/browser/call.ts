@@ -288,7 +288,12 @@ export const callRoom = (
 					}),
 				next: Effect.sync(() =>
 					Arr.reduce([...lookups], Option.none<number>(), (first, { due }) =>
-						Option.some(Math.min(due, Option.getOrElse(first, () => due)))
+						Option.some(
+							Math.min(
+								due,
+								Option.getOrElse(first, () => due)
+							)
+						)
 					)
 				),
 				settle: Effect.callback((resume) => {

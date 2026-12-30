@@ -46,7 +46,7 @@ export const framed = (text: string): Buffer => {
 export const closed = (): Buffer => Buffer.from([0x80 | CLOSE, 0])
 
 /** What reads one direction of a WebSocket: each whole message as it ends, and the word that no more follows. */
-export type Reader = Readonly<{ message: (body: Buffer) => void; close: () => void }>
+type Reader = Readonly<{ message: (body: Buffer) => void; close: () => void }>
 
 /** Read the bytes of one direction as they pass, however they are cut. */
 export const messagesIn = (to: Reader): ((bytes: Buffer) => void) => {

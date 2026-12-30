@@ -28,50 +28,50 @@ export const aCallsFarSideIsTheCases = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/browser/clock.ts",
-				original: '\t\t\t\tconst done = yield* doneBy\n\t\t\t\tif (done',
-				replacement: '\t\t\t\tconst done = yield* Effect.succeed(doneAtRest)\n\t\t\t\tif (done',
+				original: "\t\t\t\tconst done = yield* doneBy\n\t\t\t\tif (done",
+				replacement: "\t\t\t\tconst done = yield* Effect.succeed(doneAtRest)\n\t\t\t\tif (done",
 				why: "What a party does unasked by any page, as when it ends a call, is not waited for, so the page is looked at before it heard; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/socket.ts",
-				original: 'byte ^ (mask[at % 4] ?? 0)',
-				replacement: 'byte ^ (mask[at % 3] ?? 0)',
+				original: "byte ^ (mask[at % 4] ?? 0)",
+				replacement: "byte ^ (mask[at % 3] ?? 0)",
 				why: "What a page says is unmasked wrongly and read as nothing; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/socket.ts",
-				original: 'const more = short === 126 ? 2 : short === 127 ? 8 : 0',
-				replacement: 'const more = short === 126 ? 2 : short === 127 ? 2 : 0',
+				original: "const more = short === 126 ? 2 : short === 127 ? 8 : 0",
+				replacement: "const more = short === 126 ? 2 : short === 127 ? 2 : 0",
 				why: "A long message of a page's is read at the wrong length; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/socket.ts",
-				original: '\t\t\tif (come.length < next.from + next.length) {\n\t\t\t\treturn\n\t\t\t}\n',
-				replacement: '\t\t\tif (come.length < next.from) {\n\t\t\t\treturn\n\t\t\t}\n',
+				original: "\t\t\tif (come.length < next.from + next.length) {\n\t\t\t\treturn\n\t\t\t}\n",
+				replacement: "\t\t\tif (come.length < next.from) {\n\t\t\t\treturn\n\t\t\t}\n",
 				why: "A message is taken for whole while part of it is on its way; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/socket.ts",
-				original: '\tif (length < 126) {',
-				replacement: '\tif (length < 256) {',
+				original: "\tif (length < 126) {",
+				replacement: "\tif (length < 256) {",
 				why: "The length of a message of 126 bytes and more is written as if it were a short one's; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/socket.ts",
-				original: 'const wide = length < 65_536',
-				replacement: 'const wide = length < 100_000',
+				original: "said.writeBigUInt64BE(BigInt(length), 1)",
+				replacement: "said.writeBigUInt64BE(BigInt(length - 1), 1)",
 				why: "A message of 64 KiB and more is said to be shorter than it is; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: '\t\t\t\tdue: now + how.by,\n',
-				replacement: '\t\t\t\tdue: now + 0 * how.by,\n',
+				original: "\t\t\t\tdue: now + how.by,\n",
+				replacement: "\t\t\t\tdue: now + 0 * how.by,\n",
 				why: "A slow lookup is answered at the clock's next move; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: '\t\t\t\t\t\tnow = to\n',
-				replacement: '\t\t\t\t\t\tnow = Math.min(now, to)\n',
+				original: "\t\t\t\t\t\tnow = to\n",
+				replacement: "\t\t\t\t\t\tnow = Math.min(now, to)\n",
 				why: "The far side stands at the case's first instant, so a slow lookup is never answered; the property fails."
 			},
 			{
@@ -82,19 +82,19 @@ export const aCallsFarSideIsTheCases = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: '\t\t\t\t\t\tcut()\n',
-				replacement: '\t\t\t\t\t\tworked += 1\n',
+				original: "\t\t\t\t\t\tcut()\n",
+				replacement: "\t\t\t\t\t\tworked += 1\n",
 				why: "Daily goes away and its lines stay; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: '\t\t\t\tlookup.cut()\n',
-				replacement: '\t\t\t\tlookup.answer()\n',
+				original: "\t\t\t\tlookup.cut()\n",
+				replacement: "\t\t\t\tlookup.answer()\n",
 				why: "A lookup that stands is answered though Daily is away; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: 'if (said !== line.shows) {',
+				original: "if (said !== line.shows) {",
 				replacement: 'if (said !== "") {',
 				why: "What the client says again is told as a change; the property fails."
 			},
