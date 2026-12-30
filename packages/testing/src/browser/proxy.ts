@@ -97,6 +97,16 @@ const PIECEWISE: ReadonlySet<string> = new Set(["audio", "video"])
 /** Where a document that ends sends its last word (realm.js), answered here. */
 const LAST = "/@bjornpagen/testing/last"
 
+/** What a service worker tells a leaving page with (browser/realm.js), and no server hears of. */
+const HEARD = "__caseHeard="
+/** The headers of a question, as the page's own cookies have it. */
+const askedHeaders = ({ cookie, ...headers }: IncomingHttpHeaders): IncomingHttpHeaders => {
+	const own = Arr.filter(Str.split(cookie ?? "", "; "), (one) => !Str.startsWith(HEARD)(one))
+	return cookie === undefined || Arr.join(own, "") === ""
+		? headers
+		: { ...headers, cookie: Arr.join(own, "; ") }
+}
+
 const CONNECTIONS_A_HOST = 6
 
 const hostOf = (url: string): string => new URL(url).host
@@ -176,7 +186,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				method: exchange.method,
 				path: `${pathname}${search}`,
 				headers: {
-					...Rec.filter(headers, (_, name) => name !== "proxy-connection"),
+					...Rec.filter(askedHeaders(headers), (_, name) => name !== "proxy-connection"),
 					host: request.headers.host ?? "",
 					"x-case": wiring.id
 				}

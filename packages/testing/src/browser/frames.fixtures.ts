@@ -52,7 +52,7 @@ button { width: 100px; height: 30px } @keyframes go { from { left: 0 } to { left
 <button id="far" style="top: 1400px; left: 40px">Far</button><button id="serve" style="top: 1500px; left: 40px">Serve</button><button id="empty" style="top: 1550px; left: 40px">Empty</button>
 <p style="top: 1600px"><b data-fact="clicks">0</b> <b data-fact="field"></b> <b data-fact="stroke"></b> <b data-fact="slot">empty</b>
 <b data-fact="frame">0</b> <b data-fact="inside"></b> <b data-fact="beats">0</b> <b data-fact="grown">0</b> <b data-fact="scrolled">0</b>
-<b data-fact="shared">inner</b></p><i id="moves" style="top: 180px">.</i>
+<b data-fact="shared">inner</b> <b data-fact="bar"></b></p><i id="moves" style="top: 180px">.</i>
 <script>
 const at = (name) => document.querySelector(name)
 const fact = (name, text) => { at("[data-fact=" + name + "]").textContent = text }
@@ -77,6 +77,7 @@ at("#serve").onclick = () => { at("#pad").style.height = "90px"; parent.postMess
 at("#empty").onclick = () => { const root = document.documentElement; root.remove(); setTimeout(() => document.append(root), 500) }
 new ResizeObserver(() => more("grown")).observe(at("#pad"))
 addEventListener("scroll", () => fact("scrolled", scrollY))
+addEventListener("load", () => fact("bar", innerWidth > document.documentElement.clientWidth ? "beside" : "over"))
 setInterval(() => more("beats"), 100)
 at("#moves").style.animation = "go 1s"
 </script>`
@@ -163,6 +164,11 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 		does: (page) =>
 			page.scroll(css("#pad"), { x: 0, y: 120 }).pipe(Effect.andThen(factOf(page, "scrolled"))),
 		shows: () => ["96"]
+	},
+	{
+		name: "the bar it scrolls by, which on a touch screen lies over what it scrolls",
+		does: (page) => factOf(page, "bar"),
+		shows: ({ hands }) => [hands === "touch" ? "over" : "beside"]
 	},
 	{
 		name: "sixty messages passed to and fro",

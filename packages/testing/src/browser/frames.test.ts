@@ -35,6 +35,12 @@ export const aFrameIsLivedInAsItsPage = property.exhaust(
 		kept: [],
 		kills: [
 			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '\t\t\t\ttell("Emulation.setScrollbarsHidden", bars)\n',
+				replacement: "",
+				why: "A frame on a phone has the bar of a desk's window, which takes room from what it scrolls; the property fails."
+			},
+			{
 				file: "packages/testing/src/browser/realm.js",
 				original: '\t\t\t\tevent.source.postMessage([PING, name, true], "*")\n',
 				replacement: "\t\t\t\tunheard(name)\n",

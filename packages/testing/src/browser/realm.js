@@ -20,6 +20,10 @@
 	}
 	/** Where a document's last word goes (browser/proxy.ts). */
 	const LAST = "/@bjornpagen/testing/last"
+	/** The cookie a service worker says with that it heard one: all a page that is leaving can still read (browser/proxy.ts). */
+	const HEARD = "__caseHeard"
+	/** How long a leaving page waits for it at most: Chrome ends one that takes half a second. */
+	const LEAVING_AT_MOST = 1_000
 	const native = {
 		Date,
 		MessageChannel: globalThis.MessageChannel,
@@ -377,11 +381,25 @@
 			}
 			return sent
 		})
+		const { get, set } = Object.getOwnPropertyDescriptor(Document.prototype, "cookie")
+		/**
+		 * What a page sends its service worker as it leaves goes from the page's own process, and is lost where Chrome is
+		 * done with the page first: it stays until its worker has heard its last word, which it sends last.
+		 */
+		const lingered = () => {
+			const until = native.machine() + LEAVING_AT_MOST
+			while (!get.call(document).includes(HEARD) && native.machine() < until) {
+				continue
+			}
+			set.call(document, `${HEARD}=; path=/; max-age=0`)
+		}
 		/** Where the page has used up what it may send as it ends, its last word goes the other way it knows. */
 		const last = () => {
 			const word = JSON.stringify(going)
 			if (going !== undefined && !beacon.call(navigator, `${LAST}?${encodeURIComponent(word)}`)) {
 				told("word", word, "")
+			} else if (going !== undefined && navigator.serviceWorker?.controller) {
+				lingered()
 			}
 		}
 		/** A page that is seen hears that it is hidden after this, and nothing later: Chrome lets no page have an unload. */
@@ -470,6 +488,7 @@
 				event.stopImmediatePropagation()
 				told("last", decodeURIComponent(search.slice(1)), "")
 				respond.call(event, new Response())
+				void cookieStore.set(HEARD, "1")
 				return
 			}
 			told("held", event.request.url, "")

@@ -469,6 +469,7 @@ export const browsing = (
 					acceptLanguage: device.language
 				})
 				tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands !== "mouse" })
+				tell("Emulation.setScrollbarsHidden", bars)
 				if (realm.kind === "page") {
 					tell("Emulation.setDeviceMetricsOverride", metricsOf())
 				}
@@ -489,6 +490,8 @@ export const browsing = (
 				tell("Runtime.runIfWaitingForDebugger", {})
 			}
 		}
+		/** A touch screen's scroll bar lies over what it scrolls, in the page's frames as in the page. */
+		const bars = { hidden: device.hands === "touch" }
 		/** The scale is their Chrome's own (browser/chrome.ts): one set here Chrome keeps from the frames of the page. */
 		const metricsOf = () => ({
 			...metrics,
