@@ -45,8 +45,8 @@ export type Proxy = Readonly<{
 	held: () => ReadonlyArray<Held>
 	/** Exchanges the server has and has not answered. */
 	handed: () => number
-	/** Scripts, styles and images on their way, and what is on its way to or from here. */
-	passing: () => number
+	/** The addresses of the scripts, styles and images on their way, and of what is on its way to or from here. */
+	passing: () => ReadonlyArray<string>
 	lines: () => ReadonlyArray<Line>
 	/** How many exchanges of an address have ever come here. */
 	arrived: (url: string) => number
@@ -137,9 +137,10 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		const serving = new Set<import("node:http").ClientRequest>()
 		/** What passes at once, which takes one of its host's connections like any other. */
 		const passes = new Set<Exchange>()
+		/** Those of them somebody waits for the whole of: how much of a sound or a film Chrome reads is its own affair, and the page's element says when it has enough. */
+		const passing = new Set<Exchange>()
 		let documents = 0
 		let state: Network = { kind: "back" }
-		let passing = 0
 		const arrived = new Map<string, number>()
 		const pathOf = (url: string): string =>
 			Str.startsWith(ORIGIN)(url) ? Str.slice(ORIGIN.length)(url) : url
@@ -311,13 +312,13 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			response: ServerResponse,
 			exchange: Exchange
 		): void => {
-			/** How much of a sound or a film Chrome reads is its own affair: the page's element says when it has enough. */
-			const whole = PIECEWISE.has(request.headers["sec-fetch-dest"] ?? "") ? 0 : 1
-			passing += whole
+			if (!PIECEWISE.has(request.headers["sec-fetch-dest"] ?? "")) {
+				passing.add(exchange)
+			}
 			passes.add(exchange)
 			const asking = upstream(request, exchange, request.headers)
 			response.on("close", () => {
-				passing -= whole
+				passing.delete(exchange)
 				passes.delete(exchange)
 				asking.destroy()
 				signal.bump()
@@ -502,7 +503,8 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			},
 			held: () => Arr.appendAll(at("asked"), at("answered")),
 			handed: () => serving.size,
-			passing: () => passing + at("arriving").length + at("going").length,
+			passing: () =>
+				Arr.map([...passing, ...at("arriving"), ...at("going")], (exchange) => exchange.url),
 			lines: () =>
 				Arr.map([...open], ({ url, stage, up, down }) => ({
 					url,

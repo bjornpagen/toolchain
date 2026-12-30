@@ -54,6 +54,7 @@ const Report = Schema.fromJsonString(
 		unsaid: Schema.Finite,
 		workers: Schema.Finite,
 		extended: Schema.Finite,
+		unread: Schema.Array(Schema.String),
 		loading: Schema.Array(Schema.String)
 	})
 )
@@ -65,6 +66,7 @@ const NOT_YET: Report = {
 	unsaid: 0,
 	workers: 0,
 	extended: 0,
+	unread: [],
 	loading: []
 }
 
@@ -1195,10 +1197,18 @@ export const browsing = (
 				Arr.flatMap(all, (realm) => [...realm.open.values()]),
 				(one) => !still.has(one.url)
 			)
+			const unread = Arr.flatMap(all, (realm) => realm.report.unread)
 			if (awaited > 0) {
 				return "the last word of a document that ended is on its way"
 			}
-			if (proxy.passing() > 0) {
+			/** How many of an address's answers its page has and leaves unread: they come no further before it reads on. */
+			const kept = (url: string): number =>
+				Math.min(
+					Arr.filter(unread, (one) => one === url).length,
+					Arr.filter(open, (one) => one.url === url && one.answered).length
+				)
+			const passing = proxy.passing()
+			if (Arr.some(passing, (url) => Arr.filter(passing, (one) => one === url).length > kept(url))) {
 				return "an answer is on its way"
 			}
 			const urls = new Set([
@@ -1210,7 +1220,7 @@ export const browsing = (
 				const there = Arr.filter(open, (one) => one.url === url)
 				const missing = there.length - here.length
 				if (missing > 0) {
-					const held = (holding.get(url) ?? 0) >= missing
+					const held = (holding.get(url) ?? 0) + kept(url) >= missing
 					const cached =
 						here.length > 0 &&
 						Arr.every(there, (one) => one.method === "GET" && one.way === "whole")

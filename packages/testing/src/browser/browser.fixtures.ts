@@ -480,6 +480,8 @@ const toneOf = (seconds: number) =>
 		Buffer.from(Uint32Array.of(8_000 * seconds).buffer),
 		Buffer.alloc(8_000 * seconds, "a wave")
 	])
+/** More than a browser takes in of an answer its page does not read. */
+const NOTED = Buffer.alloc(16_000_000, "kept as it was given")
 const TONE = toneOf(2)
 const LONG = toneOf(3_000)
 
@@ -657,6 +659,11 @@ export const notes: Server<string, Shelf> = {
 					if (path === "/brief") {
 						response.setHeader("set-cookie", "brief=1; Max-Age=60")
 						response.end("given")
+						return
+					}
+					if (path === "/noted") {
+						response.writeHead(200, { "cache-control": "no-store" })
+						response.end(NOTED)
 						return
 					}
 					if (path === "/cookies") {
@@ -1038,6 +1045,20 @@ const HANDLED: ReadonlyArray<
 					)
 				),
 		65_000
+	],
+	[
+		"answers read long after they came",
+		(page, _, it) =>
+			Effect.gen(function* () {
+				yield* page.read(
+					"globalThis.sizes = []; for (const from of ['/brief', '/noted', '/long.wav']) fetch(from).then((answer) => setTimeout(async () => sizes.push((await answer.text()).length > 4), 3_000)); 0",
+					Schema.Finite
+				)
+				const early = yield* page.read("sizes", Schema.Array(Schema.Boolean))
+				yield* it.clock.advance(3_000)
+				return [early, yield* page.read("sizes", Schema.Array(Schema.Boolean))]
+			}),
+		[[], [true, true, true]]
 	],
 	[
 		"cookies that end by the clock",

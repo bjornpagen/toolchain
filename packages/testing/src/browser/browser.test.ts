@@ -483,6 +483,18 @@ export const eachWayInIsSeen = property.exhaust(
 				why: "A socket to the case's own server is refused, since Chrome names its port (2026-12-30, before this property); the property fails."
 			},
 			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "\t\t\t\t\tunread: unread(),\n",
+				replacement: "\t\t\t\t\tunread: [],\n",
+				why: "An answer its page was given and never reads is taken for one on its way, so the case never comes to rest (2026-12-30, a page that posts what it saw and looks only at the status); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: "Arr.filter(passing, (one) => one === url).length > kept(url)",
+				replacement: "Arr.filter(passing, (one) => one === url).length > 0",
+				why: "A long answer its page leaves unread is waited for, though it comes no further before the page reads on; the property fails."
+			},
+			{
 				file: "packages/testing/src/browser/clock.ts",
 				original: "Effect.raceFirst(signal.past(seen), answered)",
 				replacement: "signal.past(seen)",

@@ -72,6 +72,8 @@
 		away: false,
 		/** What still loads, what waits for a person's answer, and who hears of a change of the devices (media.js). */
 		loading: new Map(),
+		/** The answers its page was given and has not read, each by its address. */
+		unread: new Map(),
 		asking: new Set(),
 		equipped: new Set(),
 		gear: { camera: "works", microphone: "works", screen: "monitor" },
@@ -404,20 +406,25 @@
 			}
 		})
 	}
-	/** A request that outlives its page says so, or its page's end would look like its own. */
+	/**
+	 * A request that outlives its page says so, or its page's end would look like its own. Chrome ends no request whose
+	 * answer may not be stored until its page has read it, so what the page was given and leaves unread is known here.
+	 */
 	const network = globalThis.fetch
 	if (globalThis.fetch !== undefined) {
 		const original = globalThis.fetch
 		put(globalThis, "fetch", function (...args) {
-			if (!(args[1]?.keepalive ?? args[0]?.keepalive)) {
-				return original.apply(this ?? globalThis, args)
+			const lasts = args[1]?.keepalive ?? args[0]?.keepalive
+			const { href } = lasts ? new URL(args[0].url ?? args[0], globalThis.location.href) : { href: "" }
+			if (lasts) {
+				told(going === undefined ? "lasting" : "parting", href, "")
+				going?.push(href)
 			}
-			const { href } = new URL(args[0].url ?? args[0], globalThis.location.href)
-			told(going === undefined ? "lasting" : "parting", href, "")
-			going?.push(href)
 			const answer = original.apply(this ?? globalThis, args)
-			/** More than a page may send so is refused by Chrome's page, which tells nobody else. */
-			answer.catch(() => told("unsent", href, ""))
+			answer.then(
+				(given) => given.body !== null && clock.unread.set(given, given.url),
+				() => lasts && told("unsent", href, "")
+			)
 			return answer
 		})
 	}
@@ -815,6 +822,15 @@
 		return Number.isFinite(next) ? next : undefined
 	}
 
+	const unread = () => {
+		for (const given of clock.unread.keys()) {
+			if (given.bodyUsed) {
+				clock.unread.delete(given)
+			}
+		}
+		return [...clock.unread.values()]
+	}
+
 	/**
 	 * Run all that is due and wait for all that runs. A frame of the browser's own passes where the page watches its
 	 * layout and the layout may have changed, or where the layer asks for one (a wheel's scroll comes with a frame).
@@ -854,6 +870,7 @@
 					unsaid: unsaid(),
 					workers: clock.workers,
 					extended: clock.extended,
+					unread: unread(),
 					loading: [...clock.loading]
 						.filter(([one, pends]) => pends(one))
 						.map(([one]) => one.currentSrc)
