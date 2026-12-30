@@ -116,7 +116,11 @@ export default toolchain({
 		{ rule: "project-roots", files: ["packages/devtools/src/workspace/fixtures/"] },
 		{
 			rule: "ts-only-extensions",
-			files: ["packages/testing/src/browser/media.js", "packages/testing/src/browser/realm.js"]
+			files: [
+				"packages/testing/src/browser/desktop.js",
+				"packages/testing/src/browser/media.js",
+				"packages/testing/src/browser/realm.js"
+			]
 		}
 	],
 	effectFree: [],
