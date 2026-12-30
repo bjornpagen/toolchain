@@ -321,8 +321,7 @@ const KINDS: ReadonlyMap<string, Realm["kind"]> = new Map([
 ])
 
 /** The tab a realm is in. */
-export const tabOf = (realm: Realm): Realm =>
-	realm.parent === undefined ? realm : tabOf(realm.parent)
+const tabOf = (realm: Realm): Realm => (realm.parent === undefined ? realm : tabOf(realm.parent))
 
 /** A request just asked for. */
 const askedFor = (
