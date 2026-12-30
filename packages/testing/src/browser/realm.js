@@ -1,0 +1,673 @@
+/**
+ * What the browser layer plants in every document, worker and service worker of a case before their first line
+ * (browser/realms.ts), as plain page code: the case's clock in place of the machine's, chance from the case's seed,
+ * what went wrong told to the layer, and what the layer asks of a page: to settle, how it looks, where a target is.
+ *
+ * Time stands still between two `set`s. Timers, animation frames, idle callbacks, CSS transitions and animations run
+ * when the clock reaches them and never by the machine's. `settle` runs all that is due and waits, on completions
+ * alone, until no task, message, stored read or digest the page started is still running. What it does not hold: media
+ * playback and recording, CSS smooth scrolling, a cross-origin frame's own clock beside its page's.
+ *
+ * It is read as text and evaluated in the page, so it names nothing outside itself.
+ */
+;(() => {
+	const KEY = Symbol.for("@bjornpagen/testing/browser")
+	if (globalThis[KEY] !== undefined) {
+		return
+	}
+	const native = {
+		Date,
+		MessageChannel: globalThis.MessageChannel,
+		frame: globalThis.requestAnimationFrame?.bind(globalThis),
+		isPage: globalThis.document !== undefined
+	}
+	const put = (on, name, value) => {
+		if (on !== undefined && on !== null) {
+			Object.defineProperty(on, name, {
+				value,
+				writable: true,
+				configurable: true,
+				enumerable: true
+			})
+		}
+	}
+	const shared = (() => {
+		try {
+			return native.isPage && globalThis.top !== globalThis ? globalThis.top[KEY]?.clock : undefined
+		} catch {
+			return undefined
+		}
+	})()
+	/** The realm's clock, one for a page and its frames: what is due, how much it has done, how much still runs. */
+	const clock = shared ?? {
+		now: 0,
+		began: 0,
+		next: 1,
+		depth: 0,
+		worked: 0,
+		busy: 0,
+		watched: 0,
+		timers: new Map(),
+		idle: () => undefined,
+		answers: {}
+	}
+	const left = () => {
+		clock.worked += 1
+		clock.busy -= 1
+		if (clock.busy === 0) {
+			clock.idle()
+		}
+	}
+	const running = (promise) => {
+		clock.busy += 1
+		promise.then(left, left)
+		return promise
+	}
+
+	const FRAME = 16
+	const added = (due, every, run) => {
+		const id = clock.next
+		clock.next += 1
+		clock.timers.set(id, { due, every, run, depth: clock.depth + 1, of: globalThis })
+		return id
+	}
+	const delayOf = (delay) => {
+		const whole = Math.max(0, Math.trunc(Number(delay) || 0))
+		return clock.depth >= 5 ? Math.max(4, whole) : whole
+	}
+	const calling = (work, args) => () =>
+		typeof work === "function" ? work.apply(globalThis, args) : globalThis.eval(String(work))
+	const cancel = (id) => {
+		clock.timers.delete(Number(id))
+	}
+	const later = (work, delay, ...args) =>
+		added(clock.now + delayOf(delay), undefined, calling(work, args))
+	const elapsed = () => clock.now - clock.began
+	put(globalThis, "setTimeout", later)
+	put(globalThis, "setInterval", (work, delay, ...args) => {
+		const every = Math.max(1, delayOf(delay))
+		return added(clock.now + every, every, calling(work, args))
+	})
+	put(globalThis, "clearTimeout", cancel)
+	put(globalThis, "clearInterval", cancel)
+	if (native.frame !== undefined) {
+		put(globalThis, "requestAnimationFrame", (work) =>
+			added(clock.now - (clock.now % FRAME) + FRAME, undefined, () => work(elapsed()))
+		)
+		put(globalThis, "cancelAnimationFrame", cancel)
+	}
+	if (globalThis.requestIdleCallback !== undefined) {
+		put(globalThis, "requestIdleCallback", (work) =>
+			added(clock.now, undefined, () => work({ didTimeout: false, timeRemaining: () => 50 }))
+		)
+		put(globalThis, "cancelIdleCallback", cancel)
+	}
+
+	class CaseDate extends native.Date {
+		constructor(...args) {
+			super(...(args.length === 0 ? [clock.now] : args))
+		}
+		static now() {
+			return clock.now
+		}
+	}
+	const DateOf = function (...args) {
+		return new.target === undefined
+			? new CaseDate().toString()
+			: Reflect.construct(CaseDate, args, new.target === DateOf ? CaseDate : new.target)
+	}
+	DateOf.prototype = native.Date.prototype
+	Object.setPrototypeOf(DateOf, CaseDate)
+	native.Date.prototype.constructor = DateOf
+	Object.defineProperty(DateOf, "name", { value: "Date" })
+	Object.defineProperty(DateOf, "length", { value: 7 })
+	put(globalThis, "Date", DateOf)
+	const { Performance, Temporal, Intl, AbortSignal, Scheduler } = globalThis
+	put(Performance?.prototype, "now", elapsed)
+	Object.defineProperty(Performance.prototype, "timeOrigin", {
+		get: () => clock.began,
+		configurable: true
+	})
+	if (Temporal !== undefined) {
+		const instant = () => Temporal.Instant.fromEpochMilliseconds(clock.now)
+		const zoned = (zone) => instant().toZonedDateTimeISO(zone ?? Temporal.Now.timeZoneId())
+		put(Temporal.Now, "instant", instant)
+		put(Temporal.Now, "zonedDateTimeISO", zoned)
+		put(Temporal.Now, "plainDateTimeISO", (zone) => zoned(zone).toPlainDateTime())
+		put(Temporal.Now, "plainDateISO", (zone) => zoned(zone).toPlainDate())
+		put(Temporal.Now, "plainTimeISO", (zone) => zoned(zone).toPlainTime())
+	}
+	const { get: formatOf } = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")
+	Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+		get() {
+			const format = formatOf.call(this)
+			return (date) => format(date ?? clock.now)
+		},
+		configurable: true
+	})
+	put(AbortSignal, "timeout", (delay) => {
+		const controller = new AbortController()
+		later(() => controller.abort(new DOMException("signal timed out", "TimeoutError")), delay)
+		return controller.signal
+	})
+	if (Scheduler !== undefined) {
+		const post = Scheduler.prototype.postTask
+		put(Scheduler.prototype, "postTask", function (work, options) {
+			const { delay, ...rest } = options ?? {}
+			return delay > 0
+				? new Promise((resolve, reject) => {
+						later(() => post.call(this, work, rest).then(resolve, reject), delay)
+					})
+				: running(post.call(this, work, rest))
+		})
+	}
+
+	/** What the realm starts and the machine finishes: each promise its call gives counts as running until it settles. */
+	const FINISHING = {
+		SubtleCrypto: [
+			"digest",
+			"encrypt",
+			"decrypt",
+			"sign",
+			"verify",
+			"deriveBits",
+			"deriveKey",
+			"generateKey",
+			"importKey",
+			"exportKey"
+		],
+		CacheStorage: ["open", "has", "delete", "keys", "match"],
+		Cache: ["match", "matchAll", "put", "delete", "keys"],
+		Blob: ["text", "arrayBuffer", "bytes"],
+		StorageManager: ["getDirectory", "estimate", "persist", "persisted"],
+		FileSystemDirectoryHandle: ["getFileHandle", "getDirectoryHandle", "removeEntry"],
+		FileSystemFileHandle: ["getFile", "createWritable"],
+		Clipboard: ["read", "readText", "write", "writeText"],
+		MediaDevices: ["enumerateDevices"],
+		Permissions: ["query"],
+		ServiceWorkerContainer: ["getRegistration", "getRegistrations"]
+	}
+	for (const [holder, names] of Object.entries(FINISHING)) {
+		for (const name of names) {
+			const original = globalThis[holder]?.prototype[name]
+			if (original !== undefined) {
+				put(globalThis[holder].prototype, name, function (...args) {
+					return running(original.apply(this, args))
+				})
+			}
+		}
+	}
+	if (globalThis.createImageBitmap !== undefined) {
+		const original = globalThis.createImageBitmap
+		put(globalThis, "createImageBitmap", (...args) => running(original.apply(globalThis, args)))
+	}
+	const until = (target, ends) => {
+		clock.busy += 1
+		let open = true
+		for (const end of ends) {
+			target.addEventListener(end, () => {
+				if (open) {
+					open = false
+					left()
+				}
+			})
+		}
+		return target
+	}
+	const { IDBFactory, IDBDatabase } = globalThis
+	if (IDBFactory !== undefined) {
+		for (const name of ["open", "deleteDatabase"]) {
+			const original = IDBFactory.prototype[name]
+			put(IDBFactory.prototype, name, function (...args) {
+				return until(original.apply(this, args), ["success", "error", "blocked"])
+			})
+		}
+		const begin = IDBDatabase.prototype.transaction
+		put(IDBDatabase.prototype, "transaction", function (...args) {
+			return until(begin.apply(this, args), ["complete", "abort"])
+		})
+	}
+	/** A message sent is work of its sender's, so a settled round holds none in flight between two realms. */
+	for (const holder of ["MessagePort", "Worker", "ServiceWorker", "Client", "BroadcastChannel"]) {
+		const original = globalThis[holder]?.prototype.postMessage
+		if (original !== undefined) {
+			put(globalThis[holder].prototype, "postMessage", function (...args) {
+				clock.worked += 1
+				return original.apply(this, args)
+			})
+		}
+	}
+	if (!native.isPage && globalThis.postMessage !== undefined) {
+		const original = globalThis.postMessage.bind(globalThis)
+		put(globalThis, "postMessage", (...args) => {
+			clock.worked += 1
+			return original(...args)
+		})
+	}
+	for (const name of ["message", "messageerror"]) {
+		globalThis.addEventListener(name, () => {
+			clock.worked += 1
+		})
+	}
+	/** An observer hears of a change with the next frame, so a page that watches anything settles through one. */
+	for (const holder of ["ResizeObserver", "IntersectionObserver"]) {
+		const original = globalThis[holder]?.prototype.observe
+		if (original !== undefined) {
+			put(globalThis[holder].prototype, "observe", function (...args) {
+				clock.watched += 1
+				return original.apply(this, args)
+			})
+		}
+	}
+
+	const told = (kind, text, where) => {
+		globalThis.__caseTold?.(JSON.stringify([kind, String(text).slice(0, 2000), where]))
+	}
+	const placeOf = (stack, skip) => {
+		const at = String(stack ?? "")
+			.split("\n")
+			.filter((line) => /:\d+:\d+\)?$/.test(line))[skip]
+		return (at ?? "")
+			.replace(/^.*?\(?(?:https?:\/\/[^/]+)?(\/[^\s()]*|<anonymous>)\)?$/, "$1")
+			.trim()
+	}
+	const shown = (value) => {
+		if (value instanceof Error) {
+			return `${value.name}: ${value.message}`
+		}
+		if (typeof value !== "object" || value === null) {
+			return String(value)
+		}
+		try {
+			return JSON.stringify(value) ?? String(value)
+		} catch {
+			return Object.prototype.toString.call(value)
+		}
+	}
+	const worded = (args) => {
+		const rest = [...args]
+		const first =
+			typeof rest[0] === "string"
+				? String(rest.shift()).replace(/%[sdifoOc]/g, (mark) =>
+						rest.length === 0 ? mark : mark === "%c" ? (rest.shift(), "") : shown(rest.shift())
+					)
+				: undefined
+		return [...(first === undefined ? [] : [first]), ...rest.map(shown)].join(" ")
+	}
+	const TOLD_AT_MOST = 1000
+	let said = 0
+	for (const [name, level] of [
+		["error", "error"],
+		["warn", "warning"]
+	]) {
+		put(globalThis.console, name, (...args) => {
+			said += 1
+			if (said <= TOLD_AT_MOST) {
+				told(level, worded(args), placeOf(new Error().stack, 1))
+			}
+		})
+	}
+	/** The rest a flood said past what is told, reported as a count when the realm settles. */
+	const unsaid = () => {
+		const more = Math.max(0, said - TOLD_AT_MOST)
+		said = Math.min(said, TOLD_AT_MOST)
+		return more
+	}
+	globalThis.addEventListener("error", (event) => {
+		if (event.message !== undefined && event.message !== "") {
+			queueMicrotask(() => {
+				if (!event.defaultPrevented) {
+					told("uncaught", event.message, placeOf(event.error?.stack, 0))
+				}
+			})
+		}
+	})
+	globalThis.addEventListener("unhandledrejection", (event) => {
+		queueMicrotask(() => {
+			if (!event.defaultPrevented) {
+				told("uncaught", shown(event.reason), placeOf(event.reason?.stack, 0))
+			}
+		})
+	})
+
+	/** The answers no headless browser gives by itself, in the words Chrome 156, 159 and Edge gave them. */
+	const REFUSALS = { denied: "Permission denied by user", blocked: "Permission denied by system" }
+	const { MediaDevices } = globalThis
+	if (MediaDevices !== undefined) {
+		const answering = (name, asked) => {
+			const original = MediaDevices.prototype[name]
+			put(MediaDevices.prototype, name, function (...args) {
+				const answers = asked(args[0] ?? {}).map((what) => clock.answers[what] ?? "ask")
+				const refused = answers.find((answer) => answer === "blocked" || answer === "denied")
+				if (refused !== undefined && (refused === "blocked" || name === "getDisplayMedia")) {
+					return Promise.reject(new DOMException(REFUSALS[refused], "NotAllowedError"))
+				}
+				if (refused === undefined && answers.includes("ask")) {
+					return new Promise(() => undefined)
+				}
+				return running(original.apply(this, args))
+			})
+		}
+		answering("getDisplayMedia", () => ["screen"])
+		answering("getUserMedia", (wanted) => [
+			...(wanted.video ? ["camera"] : []),
+			...(wanted.audio ? ["microphone"] : [])
+		])
+	}
+
+	const channel = new native.MessageChannel()
+	const hops = []
+	channel.port1.onmessage = () => hops.shift()?.()
+	/** One task later, behind every task the page queued before it; its own message is no work of the page's. */
+	const hop = () =>
+		new Promise((resolve) => {
+			hops.push(resolve)
+			channel.port2.postMessage(0)
+			clock.worked -= 1
+		})
+	const due = () => {
+		let first
+		for (const [id, timer] of clock.timers) {
+			if (first === undefined || timer.due < first.timer.due) {
+				first = { id, timer }
+			}
+		}
+		return first
+	}
+	const fired = ({ id, timer }) => {
+		clock.timers.delete(id)
+		if (timer.every !== undefined) {
+			clock.timers.set(id, { ...timer, due: timer.due + timer.every })
+		}
+		clock.worked += 1
+		clock.depth = timer.depth
+		try {
+			timer.run()
+		} catch (failure) {
+			globalThis.reportError(failure)
+		} finally {
+			clock.depth = 0
+		}
+	}
+
+	/** Each animation the page runs, by when it began on the case's clock: held still, and put where the clock is. */
+	const animations = new Map()
+	const animated = () => {
+		for (const animation of globalThis.document?.getAnimations() ?? []) {
+			if (animation.timeline !== document.timeline || animation.playState !== "running") {
+				continue
+			}
+			animation.pause()
+			animations.set(animation, clock.now - Number(animation.currentTime ?? 0))
+		}
+		let next
+		for (const [animation, began] of animations) {
+			const end = Number(animation.effect?.getComputedTiming().endTime ?? 0)
+			if (animation.playState !== "paused") {
+				animations.delete(animation)
+			} else if (clock.now - began >= end) {
+				animations.delete(animation)
+				clock.worked += 1
+				animation.finish()
+			} else {
+				animation.currentTime = clock.now - began
+				next = Math.min(next ?? Infinity, began + end)
+			}
+		}
+		return Number.isFinite(next) ? next : undefined
+	}
+
+	const settle = async (loads, frame) => {
+		const watching = () => native.isPage && clock.watched > 0
+		let unframed = frame || watching()
+		for (;;) {
+			const before = clock.worked
+			await hop()
+			const first = due()
+			if (clock.busy > 0) {
+				await new Promise((resolve) => {
+					clock.idle = resolve
+				})
+			} else if (first !== undefined && first.timer.due <= clock.now) {
+				fired(first)
+				unframed ||= watching()
+			} else if (loads && native.isPage && document.readyState !== "complete") {
+				await new Promise((resolve) => globalThis.addEventListener("load", resolve, { once: true }))
+			} else {
+				const at = Math.min(first?.timer.due ?? Infinity, animated() ?? Infinity)
+				if (clock.worked !== before) {
+					unframed ||= watching()
+				} else if (unframed && document.visibilityState === "visible") {
+					unframed = false
+					await new Promise((resolve) => native.frame(resolve))
+				} else {
+					return JSON.stringify({
+						worked: clock.worked,
+						next: Number.isFinite(at) ? at : null,
+						unsaid: unsaid()
+					})
+				}
+			}
+		}
+	}
+
+	const spaced = (text) =>
+		String(text ?? "")
+			.replace(/\s+/g, " ")
+			.trim()
+	const everything = () => {
+		const all = []
+		const walk = (root) => {
+			for (const one of root.querySelectorAll("*")) {
+				all.push(one)
+				if (one.shadowRoot) {
+					walk(one.shadowRoot)
+				}
+			}
+		}
+		walk(document)
+		return all
+	}
+	const seen = (one) => {
+		const box = one.getBoundingClientRect()
+		return (
+			box.width > 0 &&
+			box.height > 0 &&
+			one.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+		)
+	}
+	const hit = (one, x, y) => {
+		let at = document.elementFromPoint(x, y)
+		while (at?.shadowRoot) {
+			const inner = at.shadowRoot.elementFromPoint(x, y)
+			if (inner === null || inner === at) {
+				break
+			}
+			at = inner
+		}
+		for (let up = at; up; up = up.parentNode ?? up.host) {
+			if (up === one || (up.localName === "label" && up.control === one)) {
+				return true
+			}
+		}
+		return false
+	}
+	const pointOf = (one) => {
+		const box = [...one.getClientRects()].find((each) => each.width > 0 && each.height > 0)
+		return box === undefined ? undefined : { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+	}
+	const onScreen = ({ x, y }) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight
+	const disabled = (one) => one.matches(":disabled") || one.closest("[aria-disabled=true]") !== null
+	const PLAIN = new Set([
+		"",
+		"generic",
+		"none",
+		"presentation",
+		"StaticText",
+		"InlineTextBox",
+		"LineBreak"
+	])
+	const described = (one) => {
+		const box = one.getBoundingClientRect()
+		const point = pointOf(one)
+		const holds = "value" in one && typeof one.value === "string" && one.localName !== "button"
+		const checks =
+			one.type === "checkbox" || one.type === "radio"
+				? one.checked
+				: one.ariaChecked === null || one.ariaChecked === undefined
+					? null
+					: one.ariaChecked === "true"
+		return {
+			role: one.computedRole,
+			name: spaced(one.computedName),
+			value: holds ? one.value : null,
+			checked: checks,
+			disabled: disabled(one),
+			focused: one.getRootNode().activeElement === one,
+			reachable: point !== undefined && onScreen(point) && hit(one, point.x, point.y),
+			box: { x: box.x, y: box.y, width: box.width, height: box.height }
+		}
+	}
+	const nameOf = (one) =>
+		one.localName +
+		(one.id ? `#${one.id}` : "") +
+		[...one.classList].map((each) => `.${each}`).join("")
+	const cutOff = (one, style) => {
+		const found = []
+		if (one.clientWidth > 1 && one.clientHeight > 1) {
+			const x = one.scrollWidth - one.clientWidth
+			const y = one.scrollHeight - one.clientHeight
+			if (x > 1 && /hidden|clip/.test(style.overflowX)) {
+				found.push({ element: nameOf(one), axis: "x", by: x })
+			}
+			if (y > 1 && /hidden|clip/.test(style.overflowY)) {
+				found.push({ element: nameOf(one), axis: "y", by: y })
+			}
+		}
+		return found
+	}
+	const look = () => {
+		const visible = everything().filter(seen)
+		const facts = {}
+		const overflows = []
+		for (const one of visible) {
+			const fact = one.getAttribute("data-fact")
+			if (fact !== null) {
+				facts[fact] = spaced(one.textContent)
+			}
+			overflows.push(...cutOff(one, getComputedStyle(one)))
+		}
+		const wide = document.scrollingElement
+		if (wide !== null && wide.scrollWidth > wide.clientWidth) {
+			overflows.push({ element: "html", axis: "x", by: wide.scrollWidth - wide.clientWidth })
+		}
+		return JSON.stringify({
+			path: location.pathname + location.search,
+			title: document.title,
+			text: spaced(document.body?.innerText),
+			nodes: visible.filter((one) => !PLAIN.has(one.computedRole)).map(described),
+			facts,
+			overflows,
+			visibility: document.visibilityState
+		})
+	}
+
+	const matching = (target, within) => {
+		const inside = () => (within === undefined ? everything() : [...within.querySelectorAll("*")])
+		switch (target.kind) {
+			case "role":
+				return inside().filter(
+					(one) => one.computedRole === target.role && spaced(one.computedName) === target.name
+				)
+			case "label":
+				return inside().filter(
+					(one) =>
+						one.matches("input,textarea,select,[contenteditable],[role=textbox],[role=combobox]") &&
+						spaced(one.computedName) === target.label
+				)
+			case "text": {
+				const all = inside().filter((one) => spaced(one.innerText) === target.text)
+				return all.filter((one) => !all.some((other) => other !== one && one.contains(other)))
+			}
+			case "css":
+				return inside().filter((one) => one.matches(target.selector))
+			case "within":
+				return matching(target.outer, within)
+					.filter(seen)
+					.flatMap((outer) => matching(target.inner, outer))
+			case "nth":
+				return matching(target.of, within)
+					.filter(seen)
+					.slice(target.at, target.at + 1)
+		}
+	}
+	/** Where a person would put the finger: the one visible match, brought on screen; or why nobody could. */
+	const point = (target) => {
+		const answer = () => {
+			const all = matching(target, undefined)
+			const visible = all.filter(seen)
+			if (visible.length !== 1) {
+				return { why: all.length === 0 ? "absent" : visible.length === 0 ? "hidden" : "several" }
+			}
+			const [one] = visible
+			if (disabled(one)) {
+				return { why: "disabled" }
+			}
+			if (!onScreen(pointOf(one))) {
+				one.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+			}
+			const at = pointOf(one)
+			return !onScreen(at) ? { why: "outside" } : hit(one, at.x, at.y) ? at : { why: "covered" }
+		}
+		return JSON.stringify(answer())
+	}
+
+	const begin = (now, words, answers) => {
+		let state = words >>> 0
+		const word = () => {
+			state = (state + 0x9e3779b9) >>> 0
+			let mixed = state
+			mixed = Math.imul(mixed ^ (mixed >>> 16), 0x21f0aaad)
+			mixed = Math.imul(mixed ^ (mixed >>> 15), 0x735a2d97)
+			return (mixed ^ (mixed >>> 15)) >>> 0
+		}
+		put(Math, "random", () => word() / 2 ** 32)
+		const { Crypto } = globalThis
+		put(Crypto?.prototype, "getRandomValues", (into) => {
+			const bytes = new Uint8Array(into.buffer, into.byteOffset, into.byteLength)
+			for (let at = 0; at < bytes.length; at += 1) {
+				bytes[at] = word()
+			}
+			return into
+		})
+		if (Crypto?.prototype.randomUUID !== undefined) {
+			put(Crypto.prototype, "randomUUID", () => {
+				const digits = [word(), word(), word(), word()]
+					.map((each) => each.toString(16).padStart(8, "0"))
+					.join("")
+				return `${digits.slice(0, 8)}-${digits.slice(8, 12)}-4${digits.slice(13, 16)}-a${digits.slice(17, 20)}-${digits.slice(20)}`
+			})
+		}
+		if (shared === undefined) {
+			clock.now = now
+			clock.began = now
+			clock.answers = answers
+		}
+	}
+	const set = (now) => {
+		clock.now = Math.max(clock.now, now)
+	}
+	const answer = (answers) => {
+		clock.answers = answers
+	}
+	globalThis.addEventListener("pagehide", () => {
+		for (const [id, timer] of clock.timers) {
+			if (timer.of === globalThis) {
+				clock.timers.delete(id)
+			}
+		}
+	})
+	Object.defineProperty(globalThis, KEY, {
+		value: { clock, begin, set, answer, settle, look, point }
+	})
+})()
