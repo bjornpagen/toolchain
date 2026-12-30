@@ -25,6 +25,8 @@
 		MessageChannel: globalThis.MessageChannel,
 		frame: globalThis.requestAnimationFrame?.bind(globalThis),
 		isPage: globalThis.document !== undefined,
+		/** The machine's own clock, which no page of the case reads. */
+		machine: globalThis.performance.now.bind(globalThis.performance),
 		focused: globalThis.Document?.prototype.hasFocus
 	}
 	const put = (on, name, value) => {
@@ -1187,7 +1189,7 @@
 			point,
 			unfill,
 			boxOf,
-			on: { put, added, cancel, told }
+			on: { put, added, cancel, told, machine: native.machine }
 		}
 	})
 })()

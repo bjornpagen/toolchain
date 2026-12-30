@@ -19,7 +19,7 @@
 	}
 	const {
 		clock,
-		on: { put, added, cancel, told }
+		on: { put, added, cancel, told, machine }
 	} = planted
 	planted.on.media = true
 	/** A task of the machine's own, now or at `due`: a hidden page's waits for nothing. */
@@ -96,7 +96,9 @@
 			"machine"
 		)
 	}
+	/** Chrome drops a picture taken within a millisecond of the one before it, so two of the machine's go first. */
 	const repainted = ({ track, paint }) => {
+		for (const from = machine(); machine() - from < 2;) {}
 		paint()
 		track.requestFrame()
 	}
