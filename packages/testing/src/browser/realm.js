@@ -7,8 +7,8 @@
  * when the clock reaches them and never by the machine's. `settle` runs all that is due and waits, on completions
  * alone, until no task, message, stored read or digest the page started is still running. A page nobody sees gets its
  * timers as Chrome gives them: on whole seconds, after five minutes at most once a minute, and no animation frames. What it
- * does not hold: Web Audio's own clock, CSS smooth scrolling, a cross-origin frame's own clock beside its page's, and
- * a document the page wipes once it has loaded (document.open), which loses every listener of this file's with its own.
+ * does not hold: Web Audio's own clock, CSS smooth scrolling, a frame of an opaque origin that Chrome runs in its
+ * page's own process (a data: address without a sandbox, a sandbox in a sandbox), and a document the page wipes once it has loaded (document.open), which loses every listener of this file's with its own.
  * Sound, camera, microphone and screen are in media.js.
  *
  * It is read as text and evaluated in the page, so it names nothing outside itself.

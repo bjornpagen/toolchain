@@ -43,6 +43,15 @@ Nothing to change: repin. What is new is used by a repository that tests a page.
 - A connection to a loopback port of the process's own is no observation past a verdict's key, so a property that
   starts a server of its own keeps its verdict.
 
+## Walks look, point and type inside a page's frames (2026-12-30)
+
+Nothing to change: repin.
+
+What `page.look` tells and what a `Target` names now include what is in the page's frames, also in those Chrome runs in
+a process of their own (`sandbox`, a sandboxed `data:` address), at its place in the page. A walk that named something
+a frame has too now finds several, and says which with `within` or `nth`. `within(css("iframe"), …)` is what is in a
+frame. Not entered: an unsandboxed `data:` frame, a sandboxed frame inside a sandboxed one, Chrome's PDF viewer.
+
 ## Effect diagnostics and tooling updates (2026-12-29)
 
 Repin `vendor/toolchain` and align shared catalog entries with `@effect/tsgo` >=0.81.1, oxfmt >=0.85.0,

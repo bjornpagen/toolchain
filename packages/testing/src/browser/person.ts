@@ -100,6 +100,8 @@ export type Realm = {
 	/** The realm whose page a frame stands in, and whether that one knows by now which of its frames this is. */
 	readonly parent: Realm | undefined
 	named: boolean
+	/** Its own process has taken it over from its page's, where every frame begins empty and what is sent it is lost. */
+	placed: boolean
 	/** What it is to its person: its kind, its script's path, and which of those of the same it is. */
 	readonly name: string
 	readonly open: Map<string, Asked>
@@ -538,6 +540,7 @@ export const browsing = (
 				target,
 				parent: kind === "iframe" ? parent : undefined,
 				named: false,
+				placed: kind !== "iframe",
 				name: `${named} ${String(made.get(named) ?? 0)}`,
 				open: new Map(),
 				loading: new Set(),
@@ -807,7 +810,7 @@ export const browsing = (
 				case "Page.frameNavigated": {
 					const frame = memberOf(params, "frame")
 					const [id, loader] = [textOf(frame, "id"), textOf(frame, "loaderId")]
-					const top = memberOf(frame, "parentId") === undefined
+					const top = id === realm.target
 					if (top) {
 						parted(realm)
 						unheard(realm)
@@ -826,7 +829,11 @@ export const browsing = (
 				case "Page.frameDetached": {
 					const id = textOf(params, "frameId")
 					realm.loading.delete(id)
-					if (textOf(params, "reason") !== "swap") {
+					if (textOf(params, "reason") === "swap") {
+						for (const inner of realms.values()) {
+							inner.placed ||= inner.parent === realm && inner.target === id
+						}
+					} else {
 						forget(realm, (one) => one.frame === id)
 					}
 					break
@@ -1093,7 +1100,7 @@ export const browsing = (
 				: Effect.andThen(
 						unlessLeft(parent, named(realm, parent), Effect.void),
 						Effect.suspend(() =>
-							realm.leaving || realm.gone !== undefined
+							realm.leaving || !realm.placed || realm.gone !== undefined
 								? Effect.succeed(false)
 								: evaluate(parent, `${PLANTED}.flushed(${jsonOf(realm.target)})`, Schema.Boolean)
 						)
@@ -1161,6 +1168,9 @@ export const browsing = (
 			}
 			const blocked = Arr.some(open, (one) => !LOOSE.has(one.type))
 			for (const realm of all) {
+				if (!realm.placed) {
+					return "a frame is on its way into its page"
+				}
 				if (realm.loading.size > 0 && !blocked) {
 					return "a page is loading"
 				}

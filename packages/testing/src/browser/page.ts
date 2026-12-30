@@ -425,7 +425,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		Effect.gen(function* () {
 			if (realm.frozen && where !== "frozen") {
 				yield* send("Page.setWebLifecycleState", { state: "active" })
-				yield* passing(() => !realm.frozen)
+				yield* passing(() => !Arr.some(family(realm), (one) => one.frozen))
 			}
 			if (where === "active" || where === "aside") {
 				yield* where === "aside" ? aside(true) : Effect.void
@@ -445,7 +445,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				signal.bump()
 				yield* clock.settle
 				yield* send("Page.setWebLifecycleState", { state: "frozen" })
-				yield* passing(() => realm.frozen)
+				yield* passing(() => Arr.every(family(realm), (one) => one.frozen))
 			}
 		})
 	/** What a realm shows, with what its frames do, in its own words. */

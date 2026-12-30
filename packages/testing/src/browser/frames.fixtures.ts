@@ -159,7 +159,7 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 		name: "a wheel over the frame",
 		does: (page) =>
 			page.scroll(css("#pad"), { x: 0, y: 120 }).pipe(Effect.andThen(factOf(page, "scrolled"))),
-		shows: () => ["120"]
+		shows: () => ["96"]
 	},
 	{
 		name: "sixty messages passed to and fro",
@@ -179,7 +179,7 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 		does: (page, _, it) =>
 			Effect.gen(function* () {
 				yield* page.click(button("Far"))
-				yield* page.read("scrollTo(0, 0) ?? ''", Schema.String)
+				yield* page.read("(scrollTo(0, 0), '')", Schema.String)
 				yield* it.clock.advance(1_000)
 				const look = yield* page.look
 				return [look.facts["beats"], nodeOf(look, "Far").reachable]
@@ -191,10 +191,10 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 		does: (page) =>
 			Effect.map(page.look, (look) => [
 				rounded(nodeOf(look, "Far").box),
-				rounded(nodeOf(look, "Field").box)[0],
+				rounded(nodeOf(look, "Serve").box),
 				Str.includes("Slot")(look.text)
 			]),
-		shows: () => [[79, 2963, 125, 38], 71, true]
+		shows: () => [[83, 3263, 125, 38], [83, 3388, 125, 38], true]
 	},
 	{
 		name: "a frame that is covered",

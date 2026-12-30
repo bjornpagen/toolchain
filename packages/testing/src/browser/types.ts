@@ -214,8 +214,10 @@ export type Network =
 	| Readonly<{ kind: "slow"; from: number; to: number }>
 	| Readonly<{ kind: "deaf" }>
 
-/** What a person points at: always by what is seen. Exactly one visible match, or `CannotAct`; `nth` takes
- * the `at`-th of several, from 0, in document order. */
+/**
+ * What a person points at: always by what is seen, in the page or in any frame in it. Exactly one visible match, or
+ * `CannotAct`; `nth` takes the `at`-th of several, from 0, in document order, a frame's own where the frame stands.
+ */
 export type Target =
 	| Readonly<{ kind: "role"; role: string; name: string }>
 	| Readonly<{ kind: "label"; label: string }>
@@ -302,7 +304,7 @@ const Seen = Schema.Struct({
 })
 export type Seen = typeof Seen.Type
 
-/** The visible facts of a page, as plain data. A gone page has none: it is `PageGone`. */
+/** The visible facts of a page and of the frames in it, as plain data. A gone page has none: it is `PageGone`. */
 export const Look = Schema.Struct({
 	/** Path and query, without the origin. */
 	path: Schema.String,
