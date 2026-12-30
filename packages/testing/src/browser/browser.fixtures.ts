@@ -1031,6 +1031,18 @@ const HANDLED: ReadonlyArray<
 		"full window hidden visible"
 	],
 	[
+		"a full screen under another app",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.click(css("#fill"))
+				yield* page.stand("aside")
+				yield* page.stand("active")
+				const { facts } = yield* page.look
+				return facts["said"]
+			}),
+		"full"
+	],
+	[
 		"more than a page may still send as it ends",
 		(page, _, it) =>
 			page

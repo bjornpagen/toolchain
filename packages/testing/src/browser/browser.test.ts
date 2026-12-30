@@ -563,6 +563,12 @@ export const eachWayInIsSeen = property.exhaust(
 				why: "What Chrome asks before a service worker's request to another origin is taken for one more of the page's own; the property fails."
 			},
 			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '(state === "normal" && !away.has(window))',
+				replacement: "false",
+				why: "Another app over a page that fills the screen takes its full screen from it, which no system does, so a page that watches its full screen asks to leave the test (2026-12-30); the property fails."
+			},
+			{
 				file: "packages/testing/src/browser/page.ts",
 				original: "{ url: new URL(path, ORIGIN).href }",
 				replacement: "{ url: `${ORIGIN}${path}` }",
