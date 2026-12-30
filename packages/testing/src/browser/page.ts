@@ -309,7 +309,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				return ended
 			})
 		),
-		resize: (width, height) => over(person.resize(realm, width, height).pipe(Effect.ignore)),
+		resize: (width, height) => over(person.resize(realm, width, height)),
 		look,
 		until: (what, holds, within) =>
 			Effect.gen(function* () {

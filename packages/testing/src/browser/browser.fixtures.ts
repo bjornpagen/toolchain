@@ -1,17 +1,26 @@
-import { Array as Arr, Effect, Option, Schema, type Scope, Struct } from "effect"
-import { chance, label } from "#browser/browser.ts"
-import { listening } from "#browser/chrome.ts"
-import type {
-	Device,
-	Look,
-	Network,
-	Party,
-	Server,
-	Stand,
-	Trouble,
-	WalkFailed
+import { Array as Arr, Effect, FileSystem, Option, Schema, type Scope, Struct } from "effect"
+import { button, chance, label } from "#browser/browser.ts"
+import { nothing } from "#browser/cdp.ts"
+import { chromeOf, chromes, listening } from "#browser/chrome.ts"
+import { clockOf } from "#browser/clock.ts"
+import { opened } from "#browser/page.ts"
+import { type Browsing, browsing, plantedCode } from "#browser/person.ts"
+import { signalled } from "#browser/signal.ts"
+import {
+	type Device,
+	type Look,
+	type Network,
+	type Own,
+	type Party,
+	type Seed,
+	type Server,
+	type Stand,
+	type Trouble,
+	type WalkFailed,
+	ORIGIN
 } from "#browser/types.ts"
-import { array, element, finite, type Gen, int } from "#gen.ts"
+import { array, boolean, element, finite, type Gen, int } from "#gen.ts"
+import { Need, NeedFailed } from "#property.ts"
 
 const http = process.getBuiltinModule("node:http")
 
@@ -83,7 +92,7 @@ const FAULTS = `<!doctype html><title>Faults</title>
 <button id="reach">Reach</button><p data-fact="state">ready</p>
 <script>
 const on = (id, act) => document.querySelector("#" + id).addEventListener("click", act)
-on("hang", () => { for (;;) {} })
+on("hang", () => { fetch("/draft"); for (;;) {} })
 on("flood", () => { for (let at = 0; at < 20000; at += 1) { console.error("flood " + at) } })
 on("throw", () => { throw new Error("thrown") })
 on("reach", () => { fetch("https://elsewhere.example/beacon").catch(() => {
@@ -303,3 +312,172 @@ export const secondsPassed = (
 		faded: passed < 1_500 ? "no" : String(MORNING + 1_500)
 	}
 }
+
+/** A walk that never ends by itself: its page's one thread runs for good. */
+export const hung = (stand: Stand<Shelf>): Effect.Effect<void, WalkFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const it = yield* stand.begin({ chance: 0, start: MORNING })
+		const person = yield* it.browser.person(LAPTOP)
+		const page = yield* person.tab("/faults")
+		yield* page.click(button("Hang"))
+	})
+
+/** A walk that kills its tab, loads it again and floods its console, over and over. */
+export const wild = (stand: Stand<Shelf>): Effect.Effect<void, WalkFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const it = yield* stand.begin({ chance: 0, start: MORNING })
+		const person = yield* it.browser.person(LAPTOP)
+		const page = yield* person.tab("/faults")
+		return yield* Effect.forever(
+			page.click(button("Flood")).pipe(Effect.andThen(page.crash), Effect.andThen(page.reload))
+		)
+	})
+
+/** How a walk is cut short: with its page hung, or once so many things have happened to its browser. */
+export type Ending = Readonly<{ hung: boolean; after: number }>
+
+/** Every way to cut a walk short, from before its context was made to a few loads later. */
+export const endings: Gen<Ending> = (source) => ({
+	hung: source.draw(boolean),
+	after: source.draw(int(0, 400))
+})
+
+const FIRST: Seed = { stream: () => ({ below: () => 0 }), uuid: (name) => name }
+
+const SPARE: Own = {
+	id: "own",
+	seed: FIRST,
+	start: MORNING,
+	directory: "",
+	serves: () => Effect.void,
+	origin: ORIGIN
+}
+
+const Contexts = Schema.Struct({ browserContextIds: Schema.Array(Schema.String) })
+const Targets = Schema.Struct({
+	targetInfos: Schema.Array(
+		Schema.Struct({ type: Schema.String, url: Schema.String, attached: Schema.Boolean })
+	)
+})
+const Processes = Schema.Struct({
+	processInfo: Schema.Array(Schema.Struct({ type: Schema.String }))
+})
+
+/** The renderers of a Chrome nobody uses: its first tab's, its address bar's, and the one it keeps ready. */
+const CHROMES_OWN = 3
+
+/** What such a Chrome holds. */
+export const EMPTY: Readonly<{
+	contexts: ReadonlyArray<string>
+	targets: Array<string>
+	extra: number
+}> = {
+	contexts: [],
+	targets: ["page about:blank", "browser_ui chrome://omnibox-popup.top-chrome/"],
+	extra: 0
+}
+
+/** A Chrome of the property's own, whose targets it can list, and walks on it that are cut short. */
+export const ownChrome = Need.overRun(chromes, {
+	key: "browser fixtures own Chrome",
+	budget: 1_000,
+	open: (value) =>
+		Effect.gen(function* () {
+			const cdp = yield* chromeOf(value)
+			const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
+			yield* cdp.send(
+				undefined,
+				"Target.setAutoAttach",
+				{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+				nothing
+			)
+			const remains = Effect.gen(function* () {
+				const { browserContextIds } = yield* cdp.send(
+					undefined,
+					"Target.getBrowserContexts",
+					{},
+					Contexts
+				)
+				const { targetInfos } = yield* cdp.send(undefined, "Target.getTargets", {}, Targets)
+				const { processInfo } = yield* cdp.send(
+					undefined,
+					"SystemInfo.getProcessInfo",
+					{},
+					Processes
+				)
+				return {
+					contexts: browserContextIds,
+					targets: Arr.map(
+						Arr.filter(targetInfos, (target) => target.attached),
+						({ type, url }) => `${type} ${url}`
+					),
+					extra: Math.max(
+						0,
+						Arr.filter(processInfo, (process) => process.type === "renderer").length - CHROMES_OWN
+					)
+				}
+			})
+			const cut = ({ hung: hangs, after }: Ending) =>
+				Effect.scoped(
+					Effect.gen(function* () {
+						const served = yield* (yield* notes.open("notes"))(SPARE)
+						const signal = signalled()
+						const people: Array<Browsing> = []
+						const walked = Effect.gen(function* () {
+							const person = yield* browsing(
+								{
+									cdp,
+									chromes: value,
+									planted,
+									agent: "a browser",
+									id: "own",
+									name: "person 0",
+									origins: new Map([[ORIGIN, served.port]]),
+									seed: FIRST,
+									signal,
+									now: () => MORNING
+								},
+								LAPTOP
+							)
+							people.push(person)
+							const clock = clockOf({
+								start: MORNING,
+								people: () => people,
+								parties: served.parties,
+								waiting: served.waiting,
+								signal,
+								order: FIRST.stream("order"),
+								at: { now: MORNING }
+							})
+							const page = yield* opened(
+								{ cdp, clock, person, signal },
+								hangs ? "/faults" : "/clocks"
+							)
+							if (hangs) {
+								yield* page.click(button("Hang"))
+							}
+							return yield* Effect.forever(page.reload)
+						})
+						const over = Effect.gen(function* () {
+							for (let seen = signal.count(); ; seen = signal.count()) {
+								const asking = Arr.some(people, (person) =>
+									Arr.some(person.proxy.lines(), (line) => line.url === `${ORIGIN}/draft`)
+								)
+								if (hangs ? asking : seen >= after) {
+									return
+								}
+								yield* signal.past(seen)
+							}
+						})
+						yield* walked.pipe(Effect.scoped, Effect.raceFirst(over))
+					})
+				)
+			return { remains, cut }
+		}).pipe(
+			Effect.mapBoth({
+				onFailure: (error) =>
+					NeedFailed.make({ need: "browser fixtures own Chrome", message: error.message }),
+				onSuccess: Effect.succeed
+			})
+		)
+})

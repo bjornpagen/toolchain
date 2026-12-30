@@ -130,7 +130,7 @@ export type Browsing = Readonly<{
 	settle: (realm: Realm, frame: boolean) => Effect.Effect<void>
 	answer: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
 	network: (state: Network) => Effect.Effect<void>
-	resize: (realm: Realm, width: number, height: number) => Effect.Effect<void, CdpFailed>
+	resize: (realm: Realm, width: number, height: number) => Effect.Effect<void>
 	trouble: () => Trouble
 }>
 
@@ -224,6 +224,8 @@ export const browsing = (
 		const uncaught: Array<Trouble["uncaught"][number]> = []
 		const crashes: Array<string> = []
 		const made = new Map<string, number>()
+		/** Heard until its context is gone: a service worker that starts while it ends must still be let run, or it stays. */
+		const mine: { context: string | undefined } = { context: undefined }
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
 		let online = true
@@ -239,23 +241,6 @@ export const browsing = (
 			now: setting.now,
 			draw: setting.seed.stream(`${setting.name} latency`)
 		})
-		const { browserContextId: context } = yield* Effect.acquireRelease(
-			cdp.send(
-				undefined,
-				"Target.createBrowserContext",
-				{
-					proxyServer: `http://127.0.0.1:${String(proxy.port)}`,
-					proxyBypassList: "<-loopback>",
-					disposeOnDetach: true
-				},
-				Context
-			),
-			({ browserContextId }) =>
-				Effect.ignore(
-					cdp.send(undefined, "Target.disposeBrowserContext", { browserContextId }, nothing)
-				)
-		).pipe(Effect.mapError(browserFailed))
-
 		const startOf = (realm: Realm): string =>
 			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
 		const ready = (realm: Realm, paused: boolean): void => {
@@ -341,7 +326,7 @@ export const browsing = (
 			const target = textOf(info, "targetId")
 			const kind = KINDS.get(textOf(info, "type"))
 			const parent = realms.get(event.session ?? "")
-			if (parent === undefined && textOf(info, "browserContextId") !== context) {
+			if (parent === undefined && textOf(info, "browserContextId") !== mine.context) {
 				return
 			}
 			const paused = memberOf(event.params, "waitingForDebugger") === true
@@ -592,10 +577,50 @@ export const browsing = (
 			}
 			signal.bump()
 		}
+		/** Every tab is closed for whoever still holds one: a load begun while its context ends would keep both for good. */
+		const shut = Effect.sync(() => {
+			for (const realm of realms.values()) {
+				end(realm, "closed")
+			}
+			signal.bump()
+		})
+		/** A service worker that was starting while its context ended lives for as long as someone is attached to it. */
+		const letGo = (realm: Realm) =>
+			Effect.ignore(
+				cdp.send(undefined, "Target.detachFromTarget", { sessionId: realm.session }, nothing)
+			)
 		yield* Effect.acquireRelease(
 			Effect.sync(() => cdp.hear(heard)),
 			(off) => Effect.sync(off)
 		)
+		const { browserContextId: context } = yield* Effect.acquireRelease(
+			cdp.send(
+				undefined,
+				"Target.createBrowserContext",
+				{
+					proxyServer: `http://127.0.0.1:${String(proxy.port)}`,
+					proxyBypassList: "<-loopback>",
+					disposeOnDetach: true
+				},
+				Context
+			),
+			({ browserContextId }) =>
+				shut.pipe(
+					Effect.andThen(
+						cdp.send(undefined, "Target.disposeBrowserContext", { browserContextId }, nothing)
+					),
+					Effect.andThen(
+						Effect.suspend(() =>
+							Effect.forEach([...realms.values()], letGo, {
+								concurrency: "unbounded",
+								discard: true
+							})
+						)
+					),
+					Effect.ignore
+				)
+		).pipe(Effect.mapError(browserFailed))
+		mine.context = context
 
 		const evaluate = <A>(realm: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
 			Effect.gen(function* () {
@@ -621,6 +646,17 @@ export const browsing = (
 				return yield* Effect.mapError(Schema.decodeUnknownEffect(as)(reply.result.value), (error) =>
 					failed(error.message)
 				)
+			})
+		/** A setting for the realm, seen taken: at once, or by the document it is on its way to, before that one runs. */
+		const posted = (realm: Realm, method: string, params: Readonly<Record<string, unknown>>) =>
+			Effect.suspend(() => {
+				if (realm.leaving) {
+					cdp.tell(realm.session, method, params)
+					return Effect.void
+				}
+				return cdp
+					.send(realm.session, method, params, nothing)
+					.pipe(Effect.exit, Effect.raceFirst(realm.left.past(realm.left.count())), Effect.asVoid)
 			})
 		const living = (): ReadonlyArray<Realm> =>
 			Arr.filter([...realms.values()], (realm) => realm.gone === undefined)
@@ -798,15 +834,7 @@ export const browsing = (
 					online = state.kind !== "off"
 					yield* Effect.forEach(
 						living(),
-						(realm) =>
-							Effect.exit(
-								cdp.send(
-									realm.session,
-									"Network.emulateNetworkConditions",
-									conditionsOf(online),
-									nothing
-								)
-							),
+						(realm) => posted(realm, "Network.emulateNetworkConditions", conditionsOf(online)),
 						{ concurrency: "unbounded", discard: true }
 					)
 					proxy.network(state)
@@ -814,7 +842,7 @@ export const browsing = (
 			resize: (realm, width, height) =>
 				Effect.suspend(() => {
 					metrics = { width, height }
-					return cdp.send(realm.session, "Emulation.setDeviceMetricsOverride", metricsOf(), nothing)
+					return posted(realm, "Emulation.setDeviceMetricsOverride", metricsOf())
 				}),
 			trouble: () => {
 				const outside = (url: string): boolean => {

@@ -6,17 +6,22 @@
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
 import {
+	EMPTY,
+	endings,
 	faultsOf,
+	hung,
 	LAPTOP,
 	MORNING,
 	NO_TROUBLE,
 	noteWalk,
 	notes,
+	ownChrome,
 	REFUSED,
 	refusals,
 	secondsPassed,
 	WALK_BUDGET,
-	walks
+	walks,
+	wild
 } from "#browser/browser.fixtures.ts"
 import { browsed, button, chance, label } from "#browser/browser.ts"
 import { array, int } from "#gen.ts"
@@ -178,6 +183,56 @@ export const aCrashedTabComesBack = property.explore(chance, {
 	oracle: {
 		kind: "specification",
 		name: "a tab whose process the case killed is gone until it is loaded again, and then shows what its server kept"
+	},
+	kept: [],
+	budget: WALK_BUDGET,
+	kills: []
+})
+
+export const aBadWalkHurtsNoOther = property.explore(array(walks, { min: 1, max: 4 }), {
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		(drawn) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const each = (concurrency: 1 | "unbounded") =>
+					Effect.forEach(drawn, (walk) => Effect.scoped(noteWalk(begun, walk)), { concurrency })
+				const alone = yield* each(1)
+				const beside = yield* Effect.scoped(
+					Effect.gen(function* () {
+						yield* Effect.forkScoped(hung(begun))
+						yield* Effect.forkScoped(wild(begun))
+						return yield* each("unbounded")
+					})
+				)
+				assert.deepEqual(beside, alone)
+			}),
+	oracle: {
+		kind: "universal",
+		name: "walks beside one whose page hangs and one whose page crashes and floods its console, all in one Chrome, are each what they are alone"
+	},
+	kept: [],
+	budget: WALK_BUDGET,
+	kills: []
+})
+
+export const nothingOutlivesItsCase = property.explore(array(endings, { min: 1, max: 3 }), {
+	needs: { chrome: ownChrome },
+	situations: [],
+	check:
+		({ chrome }) =>
+		(drawn) =>
+			Effect.gen(function* () {
+				const { remains, cut } = yield* chrome
+				yield* Effect.forEach(drawn, cut, { concurrency: "unbounded", discard: true })
+				const left = yield* remains
+				assert.deepEqual(left, EMPTY)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "a person whose walk ends, fails or is interrupted, at whatever its tab does, leaves no target and no context in Chrome"
 	},
 	kept: [],
 	budget: WALK_BUDGET,
