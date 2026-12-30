@@ -2,6 +2,19 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Walks of an app in a real Chrome (2026-12-29)
+
+Nothing to change: repin. What is new is used by a repository that tests a page.
+
+- `@bjornpagen/testing/browser`: `browsed(server)` is the need of a walk, `stand.begin({ chance, start })` its case:
+  people, each with a browser context, a proxy and a network of their own, all on one clock that stands until the walk
+  moves it. Its types (src/browser/types.ts) are the contract. The runner starts one Chrome for each worker, from
+  `CHROME_PATH` or `/opt/google/chrome/chrome`; a machine with neither fails only the properties that need it.
+- A property's `budget` takes `rotating`, `shrink`, `window` and `series` beside `floor` and `steered`, and
+  `property.exhaust` takes `budget: { series }`: for cases that each take most of a second.
+- A connection to a loopback port of the process's own is no observation past a verdict's key, so a property that
+  starts a server of its own keeps its verdict.
+
 ## Effect diagnostics and tooling updates (2026-12-29)
 
 Repin `vendor/toolchain` and align shared catalog entries with `@effect/tsgo` >=0.81.1, oxfmt >=0.85.0,
