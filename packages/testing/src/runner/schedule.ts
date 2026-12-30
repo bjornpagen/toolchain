@@ -35,7 +35,9 @@ import { widthOf } from "#workers.ts"
  * over its workers, its readying included, and its longest chain. A pool sized to its work forks a worker for each
  * queued case its holders would not have started once a new worker is started and readied (Scheduler.wanted). Work is
  * reckoned as measured: a property no worker ran warm yet (a worker's first unit of a property runs cold and measures
- * nothing, Scheduler.occupied) counts no work, and a module with a readying no worker measured spreads to no further
+ * nothing, Scheduler.occupied) counts no work past its first unit, which is reckoned at what the module's other
+ * properties' first units held a worker that had run one of the module already: a module of many properties of a unit
+ * each, none of which ever runs warm, spreads by that. A module with a readying no worker measured spreads to no further
  * worker until it is measured. Stealing keeps the same order: half a busy worker's unstarted units of a module the
  * thief holds; else, of another module, the share that balances the victim's end against the thief's, its readying
  * included, when the thief would end before the victim alone. Every number a choice reads is a measurement or a count;
@@ -204,10 +206,17 @@ type Scheduler<U extends Scheduled> = Readonly<{
 	 * by this, a case's round trip and the worker's turn included, not by its cases' own time alone. A worker's first
 	 * unit of a property (`worker` is its index) runs cold, its code not yet compiled, and measures nothing: judged by
 	 * it, a cheap module looks dear and spreads to workers whose start and readying cost more than its whole work
-	 * (SYNC-SS: superstarter's action-wire on four workers for under a second of cases). A unit that ran no case (a
-	 * count) measures nothing either.
+	 * (SYNC-SS: superstarter's action-wire on four workers for under a second of cases). It measures instead what the
+	 * first unit of a property of its module takes, when the worker had run a unit of the module before (the module's own
+	 * code is then compiled): all a property that ends with its first unit ever shows. A unit that ran no case (a count)
+	 * measures nothing either.
 	 */
-	occupied: (worker: number, property: string, cases: number, millis: number) => void
+	occupied: (
+		worker: number,
+		of: Pick<Scheduled, "property" | "module">,
+		cases: number,
+		millis: number
+	) => void
 	/**
 	 * Worker `worker` readied `property` of `module`: it took `importing` milliseconds to import the module (none when it
 	 * had imported it before) and `opening` to open the property's needs.
@@ -224,6 +233,12 @@ type Scheduler<U extends Scheduled> = Readonly<{
 
 /** A running sum: how many, and their milliseconds. */
 type Sum = { count: number; millis: number }
+
+/** Adds `count` of `millis` together to the sum of `key`. */
+const added = (sums: Map<string, Sum>, key: string, count: number, millis: number) => {
+	const sum = sums.get(key) ?? { count: 0, millis: 0 }
+	sums.set(key, { count: sum.count + count, millis: sum.millis + millis })
+}
 
 /**
  * What a kind's queue wants of the pool's places (Scheduler.wanted): how many further workers of the kind it would give
@@ -290,6 +305,11 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	const openedOn: Array<Set<string>> = Array.from({ length: workers }, () => new Set())
 	const cases = new Map<string, Sum>()
 	const occupancies = new Map<string, Sum>()
+	/** What the first units of each module's properties held a worker that had run one of the module before (occupied). */
+	const firsts = new Map<string, Sum>()
+	/** Each property's unit first given to a worker, by its id. */
+	const firstGiven = new Map<string, number>()
+	const enteredOn: Array<Set<string>> = Array.from({ length: workers }, () => new Set())
 	const imports = new Map<string, number>()
 	const openings = new Map<string, number>()
 	/** Each search a worker keeps to (ran), by its property: the worker, and the unit it ran the search's round to its end with. */
@@ -315,13 +335,37 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		return sum === undefined ? 0 : (count * sum.millis) / sum.count
 	}
 
-	/** The expected work of units. */
-	const workOf = (units: ReadonlyArray<U>): number => {
-		let work = 0
+	/**
+	 * What the first unit of a property no worker ran warm yet is reckoned to hold its worker: the mean its module's other
+	 * properties' first units did (firsts), none before one is measured or once the property is.
+	 */
+	const firstWorkOf = (module: string, property: string): number => {
+		const sum = firsts.get(module)
+		return sum === undefined || occupancies.has(property) ? 0 : sum.millis / sum.count
+	}
+
+	/**
+	 * The expected work of the queued `count` cases of a property: its cases' (workOfCases), and its first unit's
+	 * (firstWorkOf) while no worker was given one of it.
+	 */
+	const queuedWorkOf = (module: string, property: string, count: number): number =>
+		workOfCases(property, count) + (firstGiven.has(property) ? 0 : firstWorkOf(module, property))
+
+	/** The expected work of a unit a worker was given: its cases', and its property's first unit's when it is that one. */
+	const workOfUnit = (unit: U): number =>
+		workOfCases(unit.property, unit.cases) +
+		(firstGiven.get(unit.property) === unit.id ? firstWorkOf(unit.module, unit.property) : 0)
+
+	/** The expected work of units workers were given. */
+	const workOf = (units: ReadonlyArray<U>): number => Num.sumAll(Arr.map(units, workOfUnit))
+
+	/** Units were given to a worker: the first of each property not given before is its first unit. */
+	const given = (units: ReadonlyArray<U>) => {
 		for (const unit of units) {
-			work += workOfCases(unit.property, unit.cases)
+			if (!firstGiven.has(unit.property)) {
+				firstGiven.set(unit.property, unit.id)
+			}
 		}
-		return work
 	}
 
 	const moduleQueueOf = (module: string, kind: string): ModuleQueue<U> => {
@@ -507,7 +551,8 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				const first = units[0]
 				if (first !== undefined && outranks({ chain: chainOf(first), id: first.id }, rank)) {
 					ahead +=
-						workOfCases(property, queued.cases.get(property) ?? 0) / (holders.get(other)?.size ?? 1)
+						queuedWorkOf(other, property, queued.cases.get(property) ?? 0) /
+						(holders.get(other)?.size ?? 1)
 				}
 			}
 		}
@@ -534,7 +579,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 				for (const [queuedProperty, units] of queued.byProperty) {
 					const slots = Math.max(queued.cases.get(queuedProperty) ?? 0, units.length)
 					count += slots
-					work += workOfCases(queuedProperty, slots)
+					work += queuedWorkOf(module, queuedProperty, slots)
 				}
 				const each = Math.max(Number.MIN_VALUE, work / count)
 				return Option.flatMap(ready(opened), (at) =>
@@ -639,6 +684,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			}
 			settled(module, queued)
 			hold(worker, module)
+			given(taken)
 			return Arr.isReadonlyArrayNonEmpty(taken) ? Option.some(taken) : Option.none()
 		})
 	}
@@ -672,7 +718,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 		let kept = 0
 		let work = 0
 		for (const unit of unstarted) {
-			const next = work + workOfCases(unit.property, unit.cases)
+			const next = work + workOfUnit(unit)
 			if (next > keep) {
 				break
 			}
@@ -830,6 +876,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			for (const unit of units) {
 				hold(worker, unit.module)
 			}
+			given(units)
 		},
 		holds: (worker, module) => holds[worker]?.has(module) ?? false,
 		ran: (worker, unit, view) => {
@@ -860,24 +907,22 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			if (count === 0) {
 				return
 			}
-			const sum = cases.get(property) ?? { count: 0, millis: 0 }
-			sum.count += count
-			sum.millis += millis
-			cases.set(property, sum)
+			added(cases, property, count, millis)
 		},
-		occupied: (worker, property, count, millis) => {
+		occupied: (worker, { property, module }, count, millis) => {
 			if (count === 0) {
 				return
 			}
 			const warm = warmOn[worker]
 			if (!(warm?.has(property) ?? false)) {
 				warm?.add(property)
+				if (enteredOn[worker]?.has(module) ?? false) {
+					added(firsts, module, 1, millis)
+				}
+				enteredOn[worker]?.add(module)
 				return
 			}
-			const sum = occupancies.get(property) ?? { count: 0, millis: 0 }
-			sum.count += count
-			sum.millis += millis
-			occupancies.set(property, sum)
+			added(occupancies, property, count, millis)
 			measuredCases += count
 			measuredMillis += millis
 		},
@@ -905,6 +950,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 			importedOn[worker] = new Set()
 			openedOn[worker] = new Set()
 			warmOn[worker] = new Set()
+			enteredOn[worker] = new Set()
 		}
 	}
 }

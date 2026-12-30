@@ -21,6 +21,8 @@
  *   no further one for it, however cold its first units run.
  * - A module whose queued work outgrows its holder (cases at least as long as readying it, four or more a worker) is
  *   readied by more than one worker: the spread is measured, never refused.
+ * - A module of many properties of one case each spreads over every worker, and ends within the best they could do and
+ *   what measuring it takes: a property that ends with its first unit is reckoned by the others' first units.
  * - A module whose cases cost nothing but whose units each hold their worker for a round trip as long as readying it,
  *   four or more a worker, spreads too: a unit's work is how long it holds its worker, as the pool saw it.
  * - The pool is as wide as its work: a run of one module whose work is no more than its readying forks one worker, at
@@ -53,6 +55,7 @@ import { property, ReplayToken } from "#property.ts"
 import {
 	chainsBeside,
 	cheap,
+	coldOccupancy,
 	coldCheap,
 	crowdedPlacing,
 	crowdedPools,
@@ -62,6 +65,7 @@ import {
 	likeModules,
 	messageStates,
 	messageTaken,
+	oneCaseEach,
 	outgrowing,
 	spreadIn,
 	simulate,
@@ -268,6 +272,11 @@ export const spreadStartsSooner = property.explore(
 					const occupancy = (drawn: Drawn) => drawn.caseMillis + drawn.tripMillis
 					const work = (drawn: Drawn) => (drawn.measured ? occupancy(drawn) : 0)
 					const measured = Arr.filter(state.properties, (drawn) => drawn.measured)
+					const firsts = Arr.map(Arr.drop(measured, 1), (drawn) => coldOccupancy(occupancy(drawn)))
+					const firstWork = Arr.reduce(firsts, 0, (sum, millis) => sum + millis / firsts.length)
+					const firstSent = (drawn: Drawn) => (!drawn.measured && drawn.sent > 0 ? firstWork : 0)
+					const firstQueued = (drawn: Drawn) =>
+						!drawn.measured && drawn.sent === 0 ? firstWork : 0
 					const runMean =
 						Arr.reduce(measured, state.other.caseMillis, (sum, drawn) => sum + occupancy(drawn)) /
 						(measured.length + 1)
@@ -300,13 +309,21 @@ export const spreadStartsSooner = property.explore(
 								c.note("the other module shared with a second holder")
 							}
 							const free =
-								Arr.reduce(state.properties, 0, (sum, drawn) => sum + drawn.sent * work(drawn)) +
+								Arr.reduce(
+									state.properties,
+									0,
+									(sum, drawn) => sum + drawn.sent * work(drawn) + firstSent(drawn)
+								) +
 								lead +
 								ahead
 							const count = Arr.reduce(queued, 0, (sum, drawn) => sum + drawn.queued)
 							const each = Math.max(
 								Number.MIN_VALUE,
-								Arr.reduce(queued, 0, (sum, drawn) => sum + drawn.queued * work(drawn)) / count
+								Arr.reduce(
+									queued,
+									0,
+									(sum, drawn) => sum + drawn.queued * work(drawn) + firstQueued(drawn)
+								) / count
 							)
 							const unstartedAt = (at: number) =>
 								at < free ? count : Math.max(0, count - Math.floor((at - free) / each) - 1)
@@ -339,7 +356,7 @@ export const spreadStartsSooner = property.explore(
 				}),
 		oracle: {
 			kind: "specification",
-			name: "an idle worker takes a module's queued work exactly when its holder would not have started every queued case by the time that worker is readied for it (its import and its most critical queued property's measured opening), the holder starting them in turn, one every mean case's work, once it has run what it was sent, the rounds of the chain it leads with that outrank them and its other module's outranking queued work, shared with that module's other holder; and the pool wants a worker for each queued case the holder would not have started once a new worker is started and readied, a new worker drawn to start at once or later, or to be readied as the holder frees"
+			name: "an idle worker takes a module's queued work exactly when its holder would not have started every queued case by the time that worker is readied for it (its import and its most critical queued property's measured opening), the holder starting them in turn, one every mean case's work (a property never measured its first unit's alone, at the mean of the measured ones' first units), once it has run what it was sent, the rounds of the chain it leads with that outrank them and its other module's outranking queued work, shared with that module's other holder; and the pool wants a worker for each queued case the holder would not have started once a new worker is started and readied, a new worker drawn to start at once or later, or to be readied as the holder frees"
 		},
 		kept: [],
 		kills: [
@@ -353,9 +370,15 @@ export const spreadStartsSooner = property.explore(
 			{
 				file: "packages/testing/src/runner/schedule.ts",
 				original:
-					"workOfCases(property, queued.cases.get(property) ?? 0) / (holders.get(other)?.size ?? 1)",
-				replacement: "workOfCases(property, queued.cases.get(property) ?? 0)",
+					"\t\t\t\t\t\tqueuedWorkOf(other, property, queued.cases.get(property) ?? 0) /\n\t\t\t\t\t\t(holders.get(other)?.size ?? 1)\n",
+				replacement: "\t\t\t\t\t\tqueuedWorkOf(other, property, queued.cases.get(property) ?? 0)\n",
 				why: "A holder's other module is reckoned as its alone, its other holders forgotten: the holder looks busier with it than it is, so an idle worker readies the module for cases its holder starts first; this property fails."
+			},
+			{
+				file: "packages/testing/src/runner/schedule.ts",
+				original: "(firstGiven.has(property) ? 0 : firstWorkOf(module, property))",
+				replacement: "0",
+				why: "A queued property's first unit counts no work: a module's holder looks about to start every unmeasured property's cases at once, so no further worker is readied for them however long their first units take; this property fails."
 			},
 			{
 				file: "packages/testing/src/runner/schedule.ts",
@@ -495,6 +518,41 @@ export const coldStaysPut = property.explore(coldCheap, {
 			original: "\t\t\tif (!(warm?.has(property) ?? false)) {",
 			replacement: "\t\t\tif (false) {",
 			why: "A worker's cold first unit of a property counts in its occupancy, as before: a cheap module looks dear, and the pool forks further workers for it whose start costs more than its whole work (SYNC-SS: action-wire on four workers); this property fails."
+		}
+	]
+})
+
+export const oneCaseEachSpreads = property.explore(oneCaseEach, {
+	needs: {},
+	situations: [],
+	check: () => (workload) =>
+		Effect.sync(() => {
+			const ran = simulate(workload, "lazily")
+			const [module] = workload.modules
+			const importing = module?.importing ?? 0
+			const properties = module?.properties ?? []
+			const longest = properties[0]?.caseMillis ?? 0
+			const best =
+				workload.starting + importing + Math.ceil(properties.length / workload.workers) * longest
+			const measuring = workload.starting + importing + 3 * longest
+			assert.equal(ran.forked, workload.workers)
+			assert.ok(
+				ran.end <= best + measuring,
+				`the run ended at ${ran.end}, past the best its workers could do (${best}) and what measuring its properties' first units takes (${measuring})`
+			)
+		}),
+	oracle: {
+		kind: "specification",
+		name: "a module of many properties of one case each, each at least as long as a further worker's start and import, forks every worker it may have and ends within the best they could do (the start, the import, the work split over them all) plus a further worker's start and import and three cases"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/schedule.ts",
+			original:
+				"\t\treturn sum === undefined || occupancies.has(property) ? 0 : sum.millis / sum.count",
+			replacement: "\t\treturn sum === undefined || occupancies.has(property) ? 0 : 0",
+			why: "A property no worker ran warm counts no work, as before: a module of properties of one case each is never measured, so its holders look about to start every case at once and the pool forks no further worker (273 walks of a browser on two of eight workers, 2.6 CPUs of 16); the property fails."
 		}
 	]
 })

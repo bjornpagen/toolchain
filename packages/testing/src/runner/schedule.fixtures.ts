@@ -194,6 +194,38 @@ export const outgrowing: Gen<Workload> = (source) => {
 }
 
 /**
+ * A module of many properties of one case each (a walk a property, a file of examples): no worker ever runs one of them
+ * warm. Four or more a worker, each at least as long as readying the module and starting a worker take, run on a pool
+ * forked as its work wants.
+ */
+export const oneCaseEach: Gen<Workload> = (source) => {
+	const workers = source.draw(int(2, 8))
+	const importing = source.draw(int(1, 20))
+	const starting = source.draw(int(1, 10))
+	const caseMillis = source.draw(int(importing + starting, 3 * (importing + starting)))
+	return {
+		starting,
+		trip: 0,
+		ending: 0,
+		workers,
+		modules: [
+			{
+				kind: "k",
+				importing,
+				properties: Array.from({ length: source.draw(int(4 * workers, 8 * workers)) }, () => ({
+					caseMillis,
+					windows: [1],
+					opening: 0,
+					coldMillis: 0,
+					unrun: 0,
+					stops: Option.none()
+				}))
+			}
+		]
+	}
+}
+
+/**
  * Workloads of one module whose cases cost almost nothing but whose units each hold their worker for a round trip at
  * least as long as readying the module, four or more cases a worker in one window, together less case time than
  * readying the module takes: a module bound by its round trips, whose queued cases only its units' occupancy, never its
@@ -738,7 +770,7 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			scheduler.finished(unit.property, 1, unit.caseMillis)
 			scheduler.occupied(
 				worker.index,
-				unit.property,
+				unit,
 				1,
 				unit.caseMillis + (worker.cold ? unit.coldMillis : 0) + workload.trip
 			)
@@ -839,7 +871,10 @@ export type SpreadState = Readonly<{
 }>
 
 /** Whether a property of a spread state was measured: opened somewhere and its occupancy known, or not yet. */
-const measuredness: Gen<boolean> = (source) => source.draw(int(0, 3)) > 0
+const measuredness: Gen<boolean> = (source) => source.draw(int(0, 2)) > 0
+
+/** None of a property's units sent to the holder half the time, so its first unit is still queued, and up to six. */
+const sentOrNone: Gen<number> = (source) => (source.draw(boolean) ? 0 : source.draw(int(1, 6)))
 
 /**
  * A property of a spread state, with up to twenty units queued and `sent` sent to the holder, mostly measured: each unit
@@ -875,9 +910,12 @@ export const spreadStates: Gen<SpreadState> = (source) => ({
 	},
 	properties: [
 		{ ...source.draw(spreadProperty(int(1, 6))), measured: true },
-		...source.draw(array(spreadProperty(int(0, 6)), { min: 0, max: 3 }))
+		...source.draw(array(spreadProperty(sentOrNone), { min: 0, max: 3 }))
 	]
 })
+
+/** How long a worker's cold first unit of a property holds it in a spread state, when its warm ones hold it `warm`. */
+export const coldOccupancy = (warm: number): number => 10 * warm + 100
 
 /**
  * What the scheduler judges of the module `m` of `state`: whether a second worker, idle and holding nothing of it,
@@ -901,8 +939,8 @@ export const spreadIn = (
 		cases: 1,
 		ahead: state.other.ahead
 	}
-	scheduler.occupied(2, "o#p", 1, 10 * state.other.caseMillis + 100)
-	scheduler.occupied(2, "o#p", 1, state.other.caseMillis)
+	scheduler.occupied(2, other, 1, coldOccupancy(state.other.caseMillis))
+	scheduler.occupied(2, other, 1, state.other.caseMillis)
 	scheduler.finished("o#p", 1, state.other.caseMillis)
 	scheduler.hand(0, [other])
 	if (state.other.shared) {
@@ -915,8 +953,13 @@ export const spreadIn = (
 				importing: at === 0 ? state.importing : 0,
 				opening: drawn.opening
 			})
-			scheduler.occupied(0, property, 1, 10 * (drawn.caseMillis + drawn.tripMillis) + 100)
-			scheduler.occupied(0, property, 1, drawn.caseMillis + drawn.tripMillis)
+			scheduler.occupied(
+				0,
+				{ property, module: "m" },
+				1,
+				coldOccupancy(drawn.caseMillis + drawn.tripMillis)
+			)
+			scheduler.occupied(0, { property, module: "m" }, 1, drawn.caseMillis + drawn.tripMillis)
 			scheduler.finished(property, 1, drawn.caseMillis)
 		}
 		for (let unit = 0; unit < drawn.sent; unit += 1) {

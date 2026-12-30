@@ -1584,7 +1584,7 @@ export const poolOf = <K extends string>(
 									spans.set(unit.value.id, Math.max(0, now - worker.occupiedSince))
 									const held = heldBy(worker)
 									const done = givenBy(worker, unit.value, received.answer)
-									scheduler.occupied(worker.index, unit.value.property, ranOf(done).cases, held)
+									scheduler.occupied(worker.index, unit.value, ranOf(done).cases, held)
 									spent(unit.value.property, { casesWall: held })
 									finish(worker, unit.value, done)
 									if (received.answer.kind === "ran" && received.answer.draining) {
