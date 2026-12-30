@@ -140,9 +140,9 @@ on("reach", () => { fetch("https://elsewhere.example/beacon").catch(() => {
 const CLOCKS = `<!doctype html><title>Clocks</title>
 <p>Page <span data-fact="page"></span></p><p>Worker <span data-fact="worker"></span></p>
 <p>Service <span data-fact="service"></span></p><p>Chance <span data-fact="chance"></span></p>
-<p>Faded <span data-fact="faded">no</span></p>
-<style>@keyframes fade { from { opacity: 0.5 } to { opacity: 1 } } #fade { animation: fade 1500ms linear }</style>
-<div id="fade">Fading</div>
+<p>Faded <span data-fact="faded">no</span></p><p>Dimmed <span data-fact="dimmed">no</span></p>
+<style>@keyframes fade { from { opacity: 0.5 } to { opacity: 1 } } #fade { animation: fade 1500ms linear } #dim { animation: fade 1200.4ms linear }</style>
+<div id="fade">Fading</div><div id="dim">Dimming</div>
 <script>
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
 const say = () => fact("page", Date.now())
@@ -150,6 +150,7 @@ say()
 setInterval(say, 1000)
 fact("chance", String(Math.random()) + crypto.randomUUID())
 document.querySelector("#fade").addEventListener("animationend", () => fact("faded", String(Date.now())))
+document.querySelector("#dim").addEventListener("animationend", () => fact("dimmed", String(Date.now())))
 new Worker("/worker.js").onmessage = (event) => fact("worker", event.data)
 navigator.serviceWorker.addEventListener("message", (event) => fact("service", event.data))
 navigator.serviceWorker.register("/service.js").then(() => navigator.serviceWorker.ready).then(({ active }) => {
@@ -168,6 +169,9 @@ for (const body of "abcdef") { fetch("/save", { method: "POST", body }) }
 
 const WORKER = `postMessage(Date.now()); setInterval(() => postMessage(Date.now()), 1000)`
 const SERVICE = `addEventListener("message", (event) => event.source.postMessage(Date.now()))`
+/** A service worker that every request of its pages goes through, those of the page it came with among them. */
+const PASSING = `addEventListener("activate", (event) => event.waitUntil(clients.claim()))
+addEventListener("fetch", (event) => event.respondWith(fetch(event.request)))`
 
 /**
  * What a page does by itself, each on its own button: its name, its code, and what the page says it came to by the
@@ -299,6 +303,29 @@ const LABS: ReadonlyArray<readonly [name: string, code: string, shows: string]> 
 		leaving.abort()
 		return (await fetch("/work")).text()`,
 		"worked"
+	],
+	[
+		"an answer that waits for the case's clock",
+		`fetch("/poll").catch(() => undefined)
+		return "asked"`,
+		"asked"
+	],
+	[
+		"a socket that waits for the case's clock",
+		`new WebSocket("ws://case.localhost/late")
+		return "asked"`,
+		"asked"
+	],
+	[
+		"what a browser asks before a service worker's request",
+		`const registration = await navigator.serviceWorker.register("/passing.js")
+		if (navigator.serviceWorker.controller === null) {
+			await new Promise((resolve) => { navigator.serviceWorker.oncontrollerchange = resolve })
+		}
+		const answer = await fetch("https://outside.example/word", { headers: { "x-own": "1" } })
+		await registration.unregister()
+		return answer.text()`,
+		"a word"
 	]
 ]
 
@@ -535,6 +562,7 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	[BRANCH_SCRIPT, ["text/javascript", BRANCHES.script]],
 	["/worker.js", ["text/javascript", WORKER]],
 	["/service.js", ["text/javascript", SERVICE]],
+	["/passing.js", ["text/javascript", PASSING]],
 	...FRAME_PAGES
 ])
 
@@ -560,9 +588,16 @@ const echoed = (
 /** A server that says one thing, to any page. */
 export const saying = (type: string, body: string) =>
 	http.createServer((_, response) => {
-		response.writeHead(200, { "access-control-allow-origin": "*", "content-type": type })
+		response.writeHead(200, {
+			"access-control-allow-origin": "*",
+			"access-control-allow-headers": "*",
+			"content-type": type
+		})
 		response.end(body)
 	})
+
+/** Work that ends long after all else of its case has: some tenths of a second. */
+const WORK_ROUNDS = 1_000_000
 
 /** A server without timers, once its process has read all that has come to its sockets: how much that was. */
 const reading = (name: string, worked: () => number): Party => ({
@@ -629,11 +664,13 @@ export const notes: Server<string, Shelf> = {
 						return
 					}
 					if (path === "/poll") {
-						polls += 1
+						crypto.pbkdf2("late", "", WORK_ROUNDS, 64, "sha512", () => {
+							polls += 1
+						})
 						return
 					}
 					if (path === "/work") {
-						crypto.pbkdf2("work", "", 1_000_000, 64, "sha512", () => response.end("worked"))
+						crypto.pbkdf2("work", "", WORK_ROUNDS, 64, "sha512", () => response.end("worked"))
 						return
 					}
 					if (path === "/empty.wasm") {
@@ -662,6 +699,10 @@ export const notes: Server<string, Shelf> = {
 				})
 				let heard = 0
 				server.on("upgrade", (request, socket) => {
+					if (request.url === "/late") {
+						polls += 1
+						return
+					}
 					socket.on("data", () => {
 						heard += 1
 					})
@@ -1066,6 +1107,19 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	[
 		"an outside service over https",
 		{ does: pressing("Outside", "outside"), shows: () => "a word" }
+	],
+	[
+		"a whole address typed",
+		{
+			does: (person, page) =>
+				Effect.gen(function* () {
+					const other = yield* person.tab("https://outside.example/word")
+					yield* page.go("https://outside.example/word")
+					const looks = yield* Effect.all([other.look, page.look])
+					return Arr.map(looks, (each) => each.text)
+				}),
+			shows: () => ["a word", "a word"]
+		}
 	],
 	[
 		"a drag",
@@ -1579,13 +1633,14 @@ export const chanceWalk = (
 /** What the clocks page shows once so many milliseconds of the case have passed since it opened. */
 export const secondsPassed = (
 	passed: number
-): Readonly<Record<"page" | "worker" | "service" | "faded", string>> => {
+): Readonly<Record<"page" | "worker" | "service" | "faded" | "dimmed", string>> => {
 	const ticked = passed - (passed % 1_000)
 	return {
 		page: String(MORNING + ticked),
 		worker: String(MORNING + ticked),
 		service: ticked === 0 ? "" : String(MORNING + ticked),
-		faded: passed < 1_500 ? "no" : String(MORNING + 1_500)
+		faded: passed < 1_500 ? "no" : String(MORNING + 1_500),
+		dimmed: passed < 1_201 ? "no" : String(MORNING + 1_201)
 	}
 }
 

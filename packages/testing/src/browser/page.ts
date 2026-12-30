@@ -420,6 +420,15 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 		})
 	const ended = passing(() => false)
+	/** A process that died answers nothing, so the tab is on its way to its next document from the first. */
+	const revived = Effect.suspend(() => {
+		const before = realm.navigations
+		realm.gone = undefined
+		realm.killed = false
+		realm.leaving = true
+		cdp.tell(realm.session, "Page.reload", {})
+		return passing(() => realm.navigations !== before)
+	})
 	/** Another app is over a window before it is seen again, or its page would hear of a focus it never had. */
 	const standing = (where: Standing) =>
 		Effect.gen(function* () {
@@ -553,7 +562,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					Effect.flatMap((point) => mouse("mouseWheel", point, { deltaX: by.x, deltaY: by.y }))
 				)
 			).pipe(Effect.andThen(clock.framed)),
-		go: (path) => over(navigating("Page.navigate", { url: `${ORIGIN}${path}` })),
+		go: (path) => over(navigating("Page.navigate", { url: new URL(path, ORIGIN).href })),
 		back: over(
 			Effect.gen(function* () {
 				const { currentIndex, entries } = yield* Effect.orDie(
@@ -565,14 +574,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				}
 			})
 		),
-		reload: Effect.gen(function* () {
-			yield* clock.settle
-			if (realm.gone === "crashed") {
-				realm.gone = undefined
-				realm.killed = false
-			}
-			yield* over(navigating("Page.reload", {}))
-		}),
+		reload: rested(
+			Effect.suspend(() => (realm.gone === "crashed" ? Effect.void : gone)),
+			Effect.suspend(() => (realm.gone === "crashed" ? revived : navigating("Page.reload", {})))
+		),
 		front: over(send("Page.bringToFront", {}).pipe(Effect.andThen(passing(() => realm.seen)))),
 		stand: (where) => over(standing(where)),
 		close: over(person.take.pipe(Effect.andThen(send("Page.close", {})), Effect.andThen(ended))),

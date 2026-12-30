@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, Order } from "effect"
+import { Array as Arr, Effect, Option, Order, Schedule } from "effect"
 import type { Browsing } from "#browser/person.ts"
 import type { Signal } from "#browser/signal.ts"
 import type { Clock, Party, PartyFailed, Stream } from "#browser/types.ts"
@@ -30,6 +30,9 @@ type Case = Readonly<{
 	at: { now: number }
 }>
 
+/** Between two askings of a server that still works at a request: how often it is asked, never what comes of it. */
+const BETWEEN_ASKING = "5 millis"
+
 const all = { concurrency: "unbounded" } as const
 
 const earliest = (instants: ReadonlyArray<Option.Option<number>>): Option.Option<number> =>
@@ -54,6 +57,15 @@ export const clockOf = (one: Case): Moving => {
 		Effect.forEach(one.parties, (party) => party.settle, all),
 		(done) => Arr.join(Arr.map(done, String), " ")
 	)
+	const unanswered = Effect.suspend(() => {
+		const handed = Arr.reduce(one.people(), 0, (sum, person) => sum + person.proxy.handed())
+		return handed === 0 ? Effect.succeed(0) : Effect.map(one.waiting, (waiting) => handed - waiting)
+	})
+	/** A server tells nobody when it lets a request wait: it is asked, until every request is answered or waits. */
+	const answered = Effect.repeat(unanswered, {
+		schedule: Schedule.spaced(BETWEEN_ASKING),
+		while: (left) => left > 0
+	})
 	const calm = (frame: boolean): Effect.Effect<void, PartyFailed> =>
 		Effect.gen(function* () {
 			let before = ""
@@ -73,9 +85,11 @@ export const clockOf = (one: Case): Moving => {
 				)
 				framed = true
 				const done = yield* doneBy
-				const handed = Arr.reduce(one.people(), 0, (sum, person) => sum + person.proxy.handed())
-				const unanswered = handed === 0 ? 0 : handed - (yield* one.waiting)
-				if (unanswered > 0 || Arr.some(one.people(), (person) => person.unrest() !== undefined)) {
+				if ((yield* unanswered) > 0) {
+					yield* Effect.raceFirst(signal.past(seen), answered)
+					continue
+				}
+				if (Arr.some(one.people(), (person) => person.unrest() !== undefined)) {
 					yield* signal.past(seen)
 					continue
 				}

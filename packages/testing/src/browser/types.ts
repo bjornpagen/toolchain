@@ -91,7 +91,9 @@ export type Served<H> = Readonly<{
 	routes: ReadonlyMap<string, number>
 	/**
 	 * How many of the case's requests stand unanswered now because they wait for the case's clock (a long poll): the
-	 * layer waits for every other. A server that never does so says `Effect.succeed(0)`.
+	 * layer waits for every other. It is asked again for as long as one is neither answered nor
+	 * said to wait, so a server may take its time to find that one does. A server that never does
+	 * so says `Effect.succeed(0)`.
 	 */
 	waiting: Effect.Effect<number, PartyFailed>
 	parties: ReadonlyArray<Party>
@@ -160,7 +162,8 @@ export type Device = Readonly<{
 }>
 
 export type Person = Readonly<{
-	/** Open a tab at a path of the case's origin (`/exam/1`) and settle. A second tab is a second call. */
+	/** Open a tab at a path of the case's origin (`/exam/1`), or at a whole address of `routes`, and settle. A second tab is
+	 * a second call. */
 	tab: (path: string) => Effect.Effect<Page, BrowserFailed | PartyFailed>
 	/** Set cookies on the case's origin before the first tab: a signed-in start. */
 	carry: (cookies: ReadonlyArray<Cookie>) => Effect.Effect<void, BrowserFailed>
@@ -246,7 +249,7 @@ export type Page = Readonly<{
 	/** One key or chord on the focused element: `"Enter"`, `"Tab"`, `"Control+z"`. */
 	key: (chord: string) => Act
 	scroll: (at: Target, by: Readonly<{ x: number; y: number }>) => Act
-	/** Type an address of the case's origin. */
+	/** Type an address: a path of the case's origin, or a whole one. */
 	go: (path: string) => Act
 	back: Act
 	reload: Act

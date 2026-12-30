@@ -576,7 +576,10 @@ export const browsing = (
 			const request = memberOf(params, "request")
 			const url = textOf(request, "url")
 			const type = textOf(params, "type")
-			if (type === "Preflight" || !Str.startsWith("http")(url)) {
+			/** Chrome's own question before a request to another origin; under a service worker it goes by "Other". */
+			const preflight =
+				type === "Preflight" || (type === "Other" && textOf(request, "method") === "OPTIONS")
+			if (preflight || !Str.startsWith("http")(url)) {
 				return
 			}
 			asked.add(url)

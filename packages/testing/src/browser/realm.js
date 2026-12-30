@@ -734,7 +734,7 @@
 		}
 	}
 
-	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). That one began or ended, the browser tells the page with its next frame. */
+	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). It ends between two instants of the clock, which counts whole milliseconds: at the later one. That one began or ended, the browser tells the page with its next frame. */
 	const animations = new Map()
 	const animated = () => {
 		for (const each of clock.documents) {
@@ -764,7 +764,7 @@
 					animation.currentTime = clock.now - began
 					clock.stirred = true
 				}
-				next = Math.min(next ?? Infinity, began + end)
+				next = Math.min(next ?? Infinity, Math.ceil(began + end))
 			}
 		}
 		return Number.isFinite(next) ? next : undefined

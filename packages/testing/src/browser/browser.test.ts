@@ -72,7 +72,8 @@ export const everyClockIsTheCases = property.explore(
 								page: facts["page"],
 								worker: facts["worker"],
 								service: facts["service"],
-								faded: facts["faded"]
+								faded: facts["faded"],
+								dimmed: facts["dimmed"]
 							},
 							secondsPassed(passed)
 						)
@@ -92,6 +93,12 @@ export const everyClockIsTheCases = property.explore(
 				original: "\t\t\t\tanimation.finish()\n",
 				replacement: "",
 				why: "A CSS animation the case's clock has come to the end of is not told to end, so its page never hears that it did; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "Math.min(next ?? Infinity, Math.ceil(began + end))",
+				replacement: "Math.min(next ?? Infinity, began + end)",
+				why: "The end of an animation puts the case's clock between two milliseconds, where no clock of a browser stands and no whole number is; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
@@ -456,6 +463,24 @@ export const eachWayInIsSeen = property.exhaust(
 				original: 'new URL(`http://${request.url ?? ""}`).origin !== ORIGIN',
 				replacement: '`http://${request.url ?? ""}` !== ORIGIN',
 				why: "A socket to the case's own server is refused, since Chrome names its port (2026-12-30, before this property); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/clock.ts",
+				original: "Effect.raceFirst(signal.past(seen), answered)",
+				replacement: "signal.past(seen)",
+				why: "Nobody asks a server again that took its time to find a request waits for the clock, so a case whose page asks for what only a later instant brings stands still for good; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '(type === "Other" && textOf(request, "method") === "OPTIONS")',
+				replacement: "false",
+				why: "What Chrome asks before a service worker's request to another origin is taken for one more of the page's own; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: "{ url: new URL(path, ORIGIN).href }",
+				replacement: "{ url: `${ORIGIN}${path}` }",
+				why: "Only the case's own origin can be typed, so no walk begins where a pupil's does, at another's sign-in; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/proxy.ts",
