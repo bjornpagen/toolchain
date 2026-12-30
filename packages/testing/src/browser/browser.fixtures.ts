@@ -8,7 +8,7 @@ import {
 	String as Str,
 	Struct
 } from "effect"
-import { button, chance, css, label } from "#browser/browser.ts"
+import { button, chance, css, label, link, nth, text, within } from "#browser/browser.ts"
 import { chromeOf, chromes, listening } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
 import { opened } from "#browser/page.ts"
@@ -289,7 +289,7 @@ const LABS: ReadonlyArray<readonly [name: string, code: string, shows: string]> 
 ]
 
 /** The page of them. */
-const LAB = `<!doctype html><title>Lab</title><p data-fact="said"></p><p data-fact="told"></p><textarea id="page"></textarea>
+const LAB = `<!doctype html><title>Lab</title><p data-fact="said"></p>
 <script>
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
 const acts = {${Arr.join(
@@ -302,6 +302,27 @@ for (const [name, act] of Object.entries(acts)) {
 	button.onclick = (event) => act(event).then((said) => fact("said", said), (error) => fact("said", error.name + ": " + error.message))
 	document.body.append(button)
 }
+</script>`
+
+/** A page to lay hands on: a field that says each key it hears, targets nobody can hit, and one that fills the screen. */
+const HANDS = `<!doctype html><title>Hands</title><meta name="viewport" content="width=device-width">
+<label>Field <textarea id="field"></textarea></label><p data-fact="keys"></p><p data-fact="said"></p>
+<ul><li><button>Same</button></li><li><button>Same</button></li></ul><a href="/notes">Away</a><p>Plain</p>
+<button disabled>Off</button><button style="display: none">Gone</button>
+<div style="position: relative"><button>Under</button><div style="position: absolute; inset: 0"></div></div>
+<button style="position: fixed; left: -300px">Beyond</button>
+<div id="cut" style="width: 40px; height: 20px; overflow: hidden; white-space: nowrap">More than it holds</div>
+<button id="fill">Fill</button><div style="height: 3000px"></div>
+<script>
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+const [keys, heard] = [[], []]
+field.onkeydown = (event) => { keys.push([event.key, event.code, event.keyCode, event.shiftKey].join(" ")); fact("keys", keys.join(" / ")) }
+const same = [...document.querySelectorAll("li button")]
+for (const one of same) { one.onclick = () => fact("said", String(same.indexOf(one))) }
+document.querySelector("p:not([data-fact])").onclick = () => fact("said", "plain")
+fill.onclick = () => document.documentElement.requestFullscreen()
+document.onfullscreenchange = () => { heard.push(document.fullscreenElement === null ? "window" : "full"); fact("said", heard.join(" ")) }
+document.onvisibilitychange = () => { heard.push(document.visibilityState); fact("said", heard.join(" ")) }
 </script>`
 
 /** A script with a branch for each of its page's buttons, and the page. */
@@ -479,6 +500,7 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
 	["/lab", ["text/html", LAB]],
+	["/hands", ["text/html", HANDS]],
 	[
 		"/dot.svg",
 		["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"></svg>`]
@@ -660,6 +682,230 @@ const pressing =
 			Effect.map(({ facts }) => facts[fact])
 		)
 
+const Pair = Schema.Tuple([Schema.String, Schema.String])
+const FIELD = label("Field")
+
+/** Why nobody can act on what each names. */
+const UNREACHED = [
+	[button("Nobody"), "absent"],
+	[button("Same"), "several"],
+	[css("[style='display: none']"), "hidden"],
+	[button("Under"), "covered"],
+	[button("Off"), "disabled"],
+	[button("Beyond"), "outside"]
+] as const
+
+/** Every sign a US keyboard types. */
+const SIGNS = Buffer.from(Arr.range(32, 126)).toString("latin1")
+
+/** What is done by hand on a page made for it, and what comes of it on every device. */
+const HANDLED: ReadonlyArray<
+	readonly [string, (page: Page, person: Person) => Effect.Effect<unknown, WalkFailed>, unknown]
+> = [
+	[
+		"every sign typed",
+		(page) =>
+			page.type(FIELD, SIGNS).pipe(
+				Effect.andThen(page.look),
+				Effect.map(({ nodes, facts }) => [
+					Arr.findFirst(nodes, (node) => node.focused).pipe(Option.flatMap(({ value }) => value)),
+					Arr.filter(Str.split(facts["keys"] ?? "", " / "), (_, at) =>
+						Arr.contains([1, 17, 26, 33, 65], at)
+					)
+				])
+			),
+		[
+			Option.some(SIGNS),
+			[
+				"! Digit1 49 true",
+				"1 Digit1 49 false",
+				": Semicolon 186 true",
+				"A KeyA 65 true",
+				"a KeyA 65 false"
+			]
+		]
+	],
+	[
+		"keys that type nothing",
+		(page) =>
+			page
+				.type(FIELD, "abc")
+				.pipe(
+					Effect.andThen(page.key("ArrowLeft")),
+					Effect.andThen(page.key("Backspace")),
+					Effect.andThen(page.key("Control+a")),
+					Effect.andThen(page.key("Enter")),
+					Effect.andThen(page.key("Tab")),
+					Effect.andThen(page.read("[field.value, document.activeElement.textContent]", Pair))
+				),
+		["\n", "Same"]
+	],
+	[
+		"what one tab copies and another pastes",
+		(page, person) =>
+			Effect.gen(function* () {
+				yield* page.type(FIELD, "word")
+				yield* page.key("Control+a")
+				yield* page.key("Control+c")
+				const other = yield* person.tab("/hands")
+				yield* other.type(FIELD, "a ")
+				yield* other.key("Control+v")
+				yield* person.permission("clipboard", "granted")
+				return yield* other.read(
+					"navigator.clipboard.readText().then((text) => [field.value, text])",
+					Pair
+				)
+			}),
+		["a word", "word"]
+	],
+	[
+		"what a page puts on the clipboard",
+		(page, person) =>
+			Effect.gen(function* () {
+				yield* person.permission("clipboard", "denied")
+				return yield* page.read(
+					"navigator.clipboard.writeText('put').then(() => navigator.clipboard.readText()).catch((error) => [error.name, error.message])",
+					Pair
+				)
+			}),
+		["NotAllowedError", "Failed to execute 'readText' on 'Clipboard': Read permission denied."]
+	],
+	[
+		"a double click",
+		(page) =>
+			page
+				.type(FIELD, "word")
+				.pipe(
+					Effect.andThen(page.doubleClick(FIELD)),
+					Effect.andThen(
+						page.read("[field.selectionStart, field.selectionEnd].join(' ')", Schema.String)
+					)
+				),
+		"0 4"
+	],
+	[
+		"what several and what is inside",
+		(page) =>
+			page.click(within(css("li:last-child"), button("Same"))).pipe(
+				Effect.andThen(page.look),
+				Effect.zip(page.tap(nth(0, button("Same"))).pipe(Effect.andThen(page.look))),
+				Effect.map(([last, first]) => [last.facts["said"], first.facts["said"]])
+			),
+		["1", "0"]
+	],
+	[
+		"a text and a link",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.click(text("Plain"))
+				const { facts } = yield* page.look
+				yield* page.click(link("Away"))
+				const { path } = yield* page.look
+				return [facts["said"], path]
+			}),
+		["plain", "/notes"]
+	],
+	[
+		"what nobody can act on",
+		(page) =>
+			Effect.forEach(UNREACHED, ([target]) =>
+				page.click(target).pipe(
+					Effect.as("acted"),
+					Effect.catchTag("CannotAct", ({ why }) => Effect.succeed(why))
+				)
+			),
+		Arr.map(UNREACHED, ([, why]) => why)
+	],
+	[
+		"what cannot come",
+		(page) =>
+			page
+				.until("never", () => false, 10)
+				.pipe(
+					Effect.as("came"),
+					Effect.catchTag("NotReached", ({ last }) =>
+						Effect.succeed(Option.getOrElse(last, () => ({ title: "" })).title)
+					)
+				),
+		"Hands"
+	],
+	[
+		"a scroll",
+		(page) =>
+			page
+				.scroll(FIELD, { x: 0, y: 200 })
+				.pipe(Effect.andThen(page.read("String(scrollY)", Schema.String))),
+		"200"
+	],
+	[
+		"what is cut off and what is covered",
+		(page) =>
+			Effect.map(page.look, ({ overflows, nodes }) => [
+				Arr.map(overflows, (each) => `${each.element} ${each.axis}`),
+				Arr.map(
+					Arr.filter(nodes, (node) => node.role === "button" && !node.reachable),
+					({ name }) => name
+				)
+			]),
+		[["div#cut x"], ["Under", "Beyond"]]
+	],
+	[
+		"a window made another size",
+		(page) =>
+			page
+				.resize(700, 500)
+				.pipe(Effect.andThen(page.read("[innerWidth, innerHeight].join(' ')", Schema.String))),
+		"700 500"
+	],
+	[
+		"the way there and back",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.go("/notes")
+				yield* page.back
+				const back = yield* page.look
+				yield* page.back
+				const still = yield* page.look
+				return [back.path, still.path]
+			}),
+		["/hands", "/hands"]
+	],
+	[
+		"a tab brought to the front",
+		(page, person) =>
+			Effect.gen(function* () {
+				const other = yield* person.tab("/hands")
+				yield* page.front
+				const looks = yield* Effect.all([page.look, other.look])
+				return Arr.map(looks, ({ visibility }) => visibility)
+			}),
+		["visible", "hidden"]
+	],
+	[
+		"a full screen left by its key",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.click(css("#fill"))
+				yield* page.key("Escape")
+				const { facts } = yield* page.look
+				return [facts["said"], facts["keys"]]
+			}),
+		["full window", ""]
+	],
+	[
+		"a full screen put away",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.click(css("#fill"))
+				yield* page.stand("hidden")
+				yield* page.stand("active")
+				const { facts } = yield* page.look
+				return facts["said"]
+			}),
+		"full window hidden visible"
+	]
+]
+
 /** Every way a page is reached beside a click, a key and a fetch. */
 const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	[
@@ -818,6 +1064,13 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 					Effect.flatMap((page) => page.look),
 					Effect.map(({ facts }) => facts["said"])
 				),
+			shows: () => shows
+		}
+	]),
+	...Arr.map(HANDLED, ([name, does, shows]): readonly [string, Deed] => [
+		name,
+		{
+			does: (person) => Effect.flatMap(person.tab("/hands"), (page) => does(page, person)),
 			shows: () => shows
 		}
 	])

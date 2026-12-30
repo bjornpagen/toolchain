@@ -51,7 +51,7 @@ const Shown = Schema.fromJsonString(Look)
 
 const History = Schema.Struct({
 	currentIndex: Schema.Finite,
-	entries: Schema.Array(Schema.Struct({ id: Schema.Finite }))
+	entries: Schema.Array(Schema.Struct({ id: Schema.Finite, url: Schema.String }))
 })
 
 /** A target in words, as a report names it. */
@@ -72,6 +72,9 @@ export const named = (target: Target): string => {
 	}
 }
 
+/** Where every tab begins, which its person never saw. */
+const BLANK = "about:blank"
+
 const MODIFIERS: ReadonlyMap<string, number> = new Map([
 	["Alt", 1],
 	["Control", 2],
@@ -86,7 +89,6 @@ const KEYS: ReadonlyMap<string, Readonly<{ code: number; text: string }>> = new 
 	["Backspace", { code: 8, text: "" }],
 	["Delete", { code: 46, text: "" }],
 	["Escape", { code: 27, text: "" }],
-	["Space", { code: 32, text: " " }],
 	["ArrowLeft", { code: 37, text: "" }],
 	["ArrowUp", { code: 38, text: "" }],
 	["ArrowRight", { code: 39, text: "" }],
@@ -97,19 +99,58 @@ const KEYS: ReadonlyMap<string, Readonly<{ code: number; text: string }>> = new 
 	["PageDown", { code: 34, text: "" }]
 ])
 
-/** One key's press as Chrome takes it, with the modifiers held. */
-const keyed = (name: string, modifiers: number): Readonly<Record<string, unknown>> => {
+/** The keys of a US keyboard that type a sign, with the one each types under Shift, by name and Windows key code. */
+const SIGNS: ReadonlyArray<readonly [signs: string, name: string, code: number]> = [
+	[" ", "Space", 32],
+	["0)", "Digit0", 48],
+	["1!", "Digit1", 49],
+	["2@", "Digit2", 50],
+	["3#", "Digit3", 51],
+	["4$", "Digit4", 52],
+	["5%", "Digit5", 53],
+	["6^", "Digit6", 54],
+	["7&", "Digit7", 55],
+	["8*", "Digit8", 56],
+	["9(", "Digit9", 57],
+	[";:", "Semicolon", 186],
+	["=+", "Equal", 187],
+	[",<", "Comma", 188],
+	["-_", "Minus", 189],
+	[".>", "Period", 190],
+	["/?", "Slash", 191],
+	["`~", "Backquote", 192],
+	["[{", "BracketLeft", 219],
+	["\\|", "Backslash", 220],
+	["]}", "BracketRight", 221],
+	["'\"", "Quote", 222],
+	...Arr.map(
+		Str.split("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ""),
+		(letter, at) => [`${Str.toLowerCase(letter)}${letter}`, `Key${letter}`, 65 + at] as const
+	)
+]
+const SHIFT = 8
+
+/** One key's press as Chrome takes it, with the modifiers held; a sign no US key types comes as an input method's does. */
+const keyed = (name: string, held: number): Readonly<Record<string, unknown>> => {
 	const special = KEYS.get(name)
-	const upper: string = Str.toUpperCase(name)
-	const lower: string = Str.toLowerCase(name)
-	const letter = name.length === 1 && upper !== lower
-	const text = (modifiers & 7) === 0 ? (special?.text ?? name) : ""
+	if (special !== undefined) {
+		return {
+			modifiers: held,
+			key: name,
+			code: name,
+			windowsVirtualKeyCode: special.code,
+			...(special.text === "" ? {} : { text: special.text })
+		}
+	}
+	const key = name === "Space" ? " " : name
+	const at = Arr.findFirst(SIGNS, ([signs]) => Str.includes(key)(signs))
+	const [signs, code, number] = Option.getOrElse(at, () => [key, "", 0] as const)
 	return {
-		modifiers,
-		key: name === "Space" ? " " : name,
-		code: letter ? `Key${upper}` : special === undefined ? "" : name,
-		windowsVirtualKeyCode: special?.code ?? Option.getOrElse(Str.codePointAt(0)(upper), () => 0),
-		...(text === "" ? {} : { text })
+		modifiers: held | (Str.startsWith(key)(signs) ? 0 : SHIFT),
+		key,
+		code,
+		windowsVirtualKeyCode: number,
+		...((held & ~SHIFT) === 0 ? { text: key } : {})
 	}
 }
 
@@ -144,8 +185,6 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
 		Effect.ignore(cdp.send(realm.session, method, params, nothing))
-	const together = (sends: ReadonlyArray<Effect.Effect<void>>) =>
-		Effect.all(sends, { concurrency: "unbounded", discard: true })
 	const acting = <E, F>(unless: Effect.Effect<void, F>, body: Effect.Effect<void, E>) =>
 		Effect.gen(function* () {
 			yield* clock.settle
@@ -163,6 +202,8 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		Effect.catch(person.evaluate(realm, expression, as), (failure) =>
 			Effect.andThen(shut, Effect.die(failure))
 		)
+	/** Whether the page filled the screen, which it now leaves: the key for that is its browser's, and it hears of none. */
+	const unfilled = asked(`${PLANTED}.unfill()`, Schema.Boolean)
 	const pointed = (target: Target) =>
 		Effect.gen(function* () {
 			const point = yield* asked(`${PLANTED}.point(${jsonOf(target)})`, Point)
@@ -185,7 +226,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	/** What presses presses half as hard as it could, as a mouse does by its specification. */
 	const down = { button: "left", buttons: 1, force: 0.5 }
 	const clicks = (at: Readonly<{ x: number; y: number }>, times: ReadonlyArray<number>) =>
-		together([
+		inOrder([
 			mouse("mouseMoved", at, {}),
 			...Arr.flatMap(times, (clickCount) => [
 				mouse("mousePressed", at, { ...down, clickCount }),
@@ -280,6 +321,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				yield* where === "aside" ? Effect.void : aside(false)
 				return
 			}
+			if (realm.seen && (yield* unfilled)) {
+				signal.bump()
+				yield* clock.settle
+			}
 			yield* person.put(realm, "minimized")
 			yield* passing(() => !realm.seen)
 			if (where === "frozen" && !realm.frozen) {
@@ -303,7 +348,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				Effect.gen(function* () {
 					const field = yield* pointed(into)
 					yield* press(field)
-					yield* together(
+					yield* inOrder(
 						Arr.flatMap(Arr.fromIterable(text), (letter) =>
 							stroke(keyed(letter === "\n" ? "Enter" : letter, 0))
 						)
@@ -334,7 +379,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					yield* passing(() => !realm.dragging || realm.dragged !== undefined)
 					const data = realm.dragged
 					if (data !== undefined) {
-						yield* together(
+						yield* inOrder(
 							Arr.map(["dragEnter", "dragOver", "drop"], (type) =>
 								send("Input.dispatchDragEvent", { type, x: end.x, y: end.y, data })
 							)
@@ -360,7 +405,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				Effect.suspend(() => {
 					const parts = Str.split(chord === "+" ? "Plus" : chord, "+")
 					const name = Arr.lastNonEmpty(parts)
-					return together(
+					const struck = inOrder(
 						stroke(
 							keyed(
 								name === "Plus" ? "+" : name,
@@ -368,6 +413,9 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 							)
 						)
 					)
+					return name === "Escape"
+						? Effect.flatMap(unfilled, (left) => (left ? Effect.void : struck))
+						: struck
 				})
 			),
 		scroll: (at, by) =>
@@ -383,7 +431,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					cdp.send(realm.session, "Page.getNavigationHistory", {}, History)
 				)
 				const entry = entries[currentIndex - 1]
-				if (entry !== undefined && currentIndex > 1) {
+				if (entry !== undefined && entry.url !== BLANK) {
 					yield* navigating("Page.navigateToHistoryEntry", { entryId: entry.id })
 				}
 			})
@@ -461,7 +509,7 @@ export const opened = (
 			cdp.send(
 				undefined,
 				"Target.createTarget",
-				{ url: "about:blank", browserContextId: person.context },
+				{ url: BLANK, browserContextId: person.context },
 				Schema.Struct({ targetId: Schema.String })
 			),
 			(failure) => BrowserFailed.make({ message: `no tab: ${failure.message}` })

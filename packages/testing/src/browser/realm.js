@@ -282,6 +282,23 @@
 			}
 		}
 	}
+	/** That a page fills the screen, or no longer does, it hears with a frame after its call was answered. */
+	for (const [holder, name] of [
+		["Element", "requestFullscreen"],
+		["Document", "exitFullscreen"]
+	]) {
+		const original = globalThis[holder]?.prototype[name]
+		if (original !== undefined) {
+			put(globalThis[holder].prototype, name, function (...args) {
+				const done = () => {
+					clock.telling = true
+				}
+				const filled = original.apply(this, args)
+				void running(filled.then(done, done))
+				return filled
+			})
+		}
+	}
 	/** One that takes an answer still to come runs once that has come. */
 	for (const name of ["compile", "instantiate", "compileStreaming", "instantiateStreaming"]) {
 		const original = WebAssembly[name]
@@ -964,6 +981,13 @@
 		return JSON.stringify(answer())
 	}
 
+	/** Leave the full screen as a person does who presses its key, where the page fills it. */
+	const unfill = async () => {
+		const filled = document.fullscreenElement !== null
+		await (filled ? document.exitFullscreen() : undefined)
+		return filled
+	}
+
 	/** Where the one a target names is, for a stroke over it. */
 	const boxOf = (target) => {
 		const { x, y, width, height } = matching(target, undefined).find(seen).getBoundingClientRect()
@@ -1176,6 +1200,7 @@
 			settle,
 			look,
 			point,
+			unfill,
 			boxOf,
 			on: { put, added, cancel, told }
 		}

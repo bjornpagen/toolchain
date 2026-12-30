@@ -196,7 +196,7 @@ export type Gear =
 
 /**
  * Where a tab stands for its person. `active`: seen, with the keyboard. `aside`: seen, while another app has the
- * keyboard. `hidden`: its window is put away, with every tab in it. `frozen`: put away for so long that the system
+ * keyboard. `hidden`: its window is put away, with every tab in it; a page that fills the screen leaves that first. `frozen`: put away for so long that the system
  * stops it: it hears that, and then runs nothing until it is `active` again, when what fell due comes late. A closed lid
  * is a `leap` of the clock; `crash` kills.
  */

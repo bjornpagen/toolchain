@@ -154,6 +154,7 @@ export type Browsing = Readonly<{
 	settle: (realm: Realm, frame: boolean) => Effect.Effect<void>
 	answer: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
 	equip: (gear: Gear) => Effect.Effect<void>
+	/** What a page sends as it hears that the network is back finds it there. */
 	network: (state: Network) => Effect.Effect<void>
 	/** Put the window of the realm's tab away, or show it. */
 	put: (realm: Realm, state: "minimized" | "normal") => Effect.Effect<void>
@@ -1211,14 +1212,15 @@ export const browsing = (
 					)
 				}),
 			network: (state) =>
-				Effect.gen(function* () {
+				Effect.suspend(() => {
 					online = state.kind !== "off"
-					yield* Effect.forEach(
+					const saying = Effect.forEach(
 						living(),
 						(realm) => posted(realm, "Network.emulateNetworkConditions", conditionsOf(online)),
 						{ concurrency: "unbounded", discard: true }
 					)
-					proxy.network(state)
+					const set = Effect.sync(() => proxy.network(state))
+					return online ? Effect.andThen(set, saying) : Effect.andThen(saying, set)
 				}),
 			resize: (realm, width, height) =>
 				Effect.suspend(() => {

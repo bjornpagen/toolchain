@@ -192,7 +192,8 @@ const personOf = (sitting: Sitting, person: Browsing): Person => {
 				)
 				.pipe(Effect.mapError(browserFailed), Effect.asVoid),
 		permission: person.answer,
-		network: (state) => Effect.andThen(clock.settle, person.network(state)),
+		network: (state) =>
+			clock.settle.pipe(Effect.andThen(person.network(state)), Effect.andThen(clock.settle)),
 		equip: (gear) =>
 			clock.settle.pipe(Effect.andThen(person.equip(gear)), Effect.andThen(clock.settle)),
 		tabs: Effect.sync(tabs),
