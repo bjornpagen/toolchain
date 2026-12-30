@@ -33,8 +33,9 @@ export type Chromes = typeof Chromes.Type
 
 const KEY = "@bjornpagen/testing/browser chromes"
 
-const flagsOf = (profile: string, trusted: string): ReadonlyArray<string> => [
+const flagsOf = (profile: string, trusted: string, scale: string): ReadonlyArray<string> => [
 	"--headless=new",
+	`--force-device-scale-factor=${scale}`,
 	"--remote-debugging-port=0",
 	"--remote-debugging-pipe",
 	`--user-data-dir=${profile}`,
@@ -182,8 +183,11 @@ export const chromes: RunNeed<Chromes> = {
 			const server = net.createServer((door) => {
 				last += 1
 				doors.add(door)
+				const profile = `${scratch}/${String(last)}`
 				door.on("close", () => doors.delete(door))
-				startedFor(door, binary, flagsOf(`${scratch}/${String(last)}`, pin))
+				door.once("data", (scale) =>
+					startedFor(door, binary, flagsOf(profile, pin, scale.toString("utf8")))
+				)
 			})
 			const port = yield* Effect.acquireRelease(listening(server), () =>
 				Effect.sync(() => {
@@ -217,8 +221,15 @@ export const listening = (server: import("node:net").Server): Effect.Effect<numb
 		})
 	})
 
-/** This worker's connection to a Chrome of its own, started for it, which ends with the scope. */
-export const chromeOf = (value: Chromes): Effect.Effect<Cdp, CdpFailed | NeedFailed, Scope.Scope> =>
+/**
+ * This worker's connection to a Chrome of its own, started for it, which ends with the scope. Every screen of a Chrome
+ * draws `scale` pixels to one of the page's: a scale set on a tab alone halves the window of a frame that is a process
+ * of its own, so a device of another scale has another Chrome.
+ */
+export const chromeOf = (
+	value: Chromes,
+	scale: number
+): Effect.Effect<Cdp, CdpFailed | NeedFailed, Scope.Scope> =>
 	Effect.gen(function* () {
 		guardRecorded(
 			[contentReadOf(NODE_SEEING, "file", value.build, "present")],
@@ -237,6 +248,7 @@ export const chromeOf = (value: Chromes): Effect.Effect<Cdp, CdpFailed | NeedFai
 		)
 		const address = yield* Effect.callback<string, NeedFailed>((resume) => {
 			door.setEncoding("utf8")
+			door.write(String(scale))
 			door.once("data", (line) => resume(Effect.succeed(Str.trim(String(line)))))
 			door.once("error", (error) => resume(Effect.fail(failed(error.message))))
 			door.once("close", () => resume(Effect.fail(failed("the run's Chrome did not start"))))

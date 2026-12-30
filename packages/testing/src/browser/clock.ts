@@ -59,7 +59,8 @@ export const clockOf = (one: Case): Moving => {
 					(person) =>
 						Effect.forEach(
 							person.realms(),
-							(realm) => person.settle(realm, !framed && realm.kind === "page"),
+							(realm) =>
+								person.settle(realm, !framed && (realm.kind === "page" || realm.kind === "iframe")),
 							{ ...all, discard: true }
 						),
 					{ ...all, discard: true }

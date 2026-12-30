@@ -72,8 +72,11 @@
 		gear: { camera: "works", microphone: "works", screen: "monitor" },
 		/** What its person last copied, by type. */
 		board: {},
-		/** The page's document and its frames'. */
+		/** The page's document and its frames'; which of its frames are realms of their own, by those realms' names. */
 		documents: new Set(),
+		frames: new WeakMap(),
+		/** Whether its window is drawn: Chrome draws no frame of another's that is out of view, nor tells it of one. */
+		drawn: true,
 		timers: new Map(),
 		idle: () => undefined,
 		answers: {}
@@ -513,6 +516,21 @@
 			return original(...args)
 		})
 	}
+	/** Messages between a page and a frame that is a realm of its own cross two processes, and nobody but the two knows: one of the layer's own goes behind them, there and back. */
+	if (native.isPage) {
+		globalThis.addEventListener("message", (event) => {
+			const [kind, name, back] = Array.isArray(event.data) ? event.data : []
+			if (kind !== PING) {
+				return
+			}
+			event.stopImmediatePropagation()
+			if (back) {
+				unheard(name)
+			} else {
+				event.source.postMessage([PING, name, true], "*")
+			}
+		})
+	}
 	for (const name of ["message", "messageerror"]) {
 		globalThis.addEventListener(name, () => {
 			clock.worked += 1
@@ -549,7 +567,7 @@
 					}
 					const same = event.target === globalThis && focused === (name === "focus")
 					const early = event.target === globalThis && document.visibilityState === "hidden"
-					if (clock.away || (globalThis.top === globalThis && (same || early))) {
+					if (clock.away || same || early) {
 						event.stopImmediatePropagation()
 					} else if (event.target === globalThis) {
 						focused = name === "focus"
@@ -756,8 +774,9 @@
 	 * Run all that is due and wait for all that runs. A frame of the browser's own passes where the page watches its
 	 * layout and the layout may have changed, or where the layer asks for one (a wheel's scroll comes with a frame).
 	 */
-	const settle = async (frame) => {
+	const settle = async (frame, seenDrawn) => {
 		attend()
+		clock.drawn = seenDrawn
 		clock.stirred ||= frame
 		for (;;) {
 			const before = clock.worked
@@ -775,6 +794,7 @@
 					continue
 				}
 				if (
+					clock.drawn &&
 					(clock.telling || (clock.stirred && (frame || clock.watched > 0))) &&
 					document.visibilityState === "visible"
 				) {
@@ -801,26 +821,48 @@
 		String(text ?? "")
 			.replace(/\s+/g, " ")
 			.trim()
-	const everything = () => {
+	/** The document a frame shows, where its page may read it; the others are realms of their own (person.ts). */
+	const innerOf = (one) => (one.localName === "iframe" ? one.contentDocument : null)
+	/** Every element under `from`, in document order, through shadow roots and the frames this realm may enter. */
+	const everything = (from) => {
 		const all = []
 		const walk = (root) => {
 			for (const one of root.querySelectorAll("*")) {
 				all.push(one)
-				if (one.shadowRoot) {
-					walk(one.shadowRoot)
+				enter(one)
+			}
+		}
+		const enter = (one) => {
+			for (const inner of [one.shadowRoot, innerOf(one)]) {
+				if (inner) {
+					walk(inner)
 				}
 			}
 		}
-		walk(document)
+		walk(from)
+		enter(from)
 		return all
 	}
-	const unhidden = (one) => one.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+	const styleOf = (one) => one.ownerDocument.defaultView.getComputedStyle(one)
+	/** The element whose document or shadow holds this one's, or its parent, as they are laid out. */
+	const above = (one) => one.assignedSlot ?? one.parentElement ?? one.getRootNode().host ?? null
+	/** The frame of this realm's own that a document stands in; none for the realm's first. */
+	const frameOf = (one) =>
+		one.ownerDocument === document ? null : one.ownerDocument.defaultView.frameElement
+	const unhidden = (one) => {
+		const frame = frameOf(one)
+		return (
+			one.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+			(frame === null || seen(frame))
+		)
+	}
 	const seen = (one) => {
 		const box = one.getBoundingClientRect()
 		return box.width > 0 && box.height > 0 && unhidden(one)
 	}
-	const hit = (one, x, y) => {
-		let at = document.elementFromPoint(x, y)
+	/** What lies at a point of an element's document, through its shadow roots. */
+	const topmost = (one, { x, y }) => {
+		let at = one.ownerDocument.elementFromPoint(x, y)
 		while (at?.shadowRoot) {
 			const inner = at.shadowRoot.elementFromPoint(x, y)
 			if (inner === null || inner === at) {
@@ -828,18 +870,103 @@
 			}
 			at = inner
 		}
-		for (let up = at; up; up = up.parentNode ?? up.host) {
+		return at
+	}
+	const hit = (one, point) => {
+		for (let up = topmost(one, point); up; up = up.parentNode ?? up.host) {
 			if (up === one || (up.localName === "label" && up.control === one)) {
 				return true
 			}
 		}
 		return false
 	}
-	const pointOf = (one) => {
-		const box = [...one.getClientRects()].find((each) => each.width > 0 && each.height > 0)
-		return box === undefined ? undefined : { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+	const boxOf = (one) => {
+		const { x, y, width, height } = one.getBoundingClientRect()
+		return { x, y, width, height }
 	}
-	const onScreen = ({ x, y }) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight
+	/** Where one is and where a person would put the finger on it, in its own document. */
+	const placeIn = (one) => {
+		const box = [...one.getClientRects()].find((each) => each.width > 0 && each.height > 0)
+		return {
+			box: boxOf(one),
+			point: box === undefined ? null : { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+		}
+	}
+	/** The same as the document the frame stands in has it: past its border, drawn as large as the frame is. */
+	const framed = (frame, { box, point }) => {
+		const { x, y, width, height } = frame.getBoundingClientRect()
+		const style = styleOf(frame)
+		const [wide, high] = [width / frame.offsetWidth, height / frame.offsetHeight]
+		const left = x + (frame.clientLeft + Number.parseFloat(style.paddingLeft)) * wide
+		const top = y + (frame.clientTop + Number.parseFloat(style.paddingTop)) * high
+		return {
+			box: {
+				x: left + box.x * wide,
+				y: top + box.y * high,
+				width: box.width * wide,
+				height: box.height * high
+			},
+			point: point && { x: left + point.x * wide, y: top + point.y * high }
+		}
+	}
+	const inView = (one, { x, y }) => {
+		const { innerWidth, innerHeight } = one.ownerDocument.defaultView
+		return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight
+	}
+	/** Bring a point on one to the middle of all that scrolls around it, in its own document, and say how far it went. */
+	const centred = (one, point) => {
+		const before = boxOf(one)
+		const moved = () => {
+			const now = boxOf(one)
+			return { x: now.x - before.x, y: now.y - before.y }
+		}
+		const { defaultView: view, scrollingElement } = one.ownerDocument
+		for (let up = one; up !== null && styleOf(up).position !== "fixed"; up = above(up)) {
+			const around = above(up)
+			if (around !== null) {
+				const box =
+					around === scrollingElement
+						? { x: 0, y: 0, width: view.innerWidth, height: view.innerHeight }
+						: boxOf(around)
+				const { x, y } = moved()
+				around.scrollBy({
+					left: point.x + x - box.x - box.width / 2,
+					top: point.y + y - box.y - box.height / 2,
+					behavior: "instant"
+				})
+			}
+		}
+		return moved()
+	}
+	/**
+	 * Where a person reaches one, out through every frame of this realm that it stands in, or why they do not. Each
+	 * frame shows no more than its own window, and what covers the frame covers what is in it.
+	 */
+	const reached = (one, place, scrolls) => {
+		let [at, { box, point }] = [one, place]
+		for (;;) {
+			if (point === null) {
+				return { box: outer(frameOf(at), box), why: "hidden" }
+			}
+			if (scrolls && !inView(at, point)) {
+				const { x, y } = centred(at, point)
+				point = { x: point.x + x, y: point.y + y }
+				box = { ...box, x: box.x + x, y: box.y + y }
+			}
+			const why = !inView(at, point) ? "outside" : hit(at, point) ? undefined : "covered"
+			const frame = frameOf(at)
+			if (why !== undefined) {
+				return { box: outer(frame, box), why }
+			}
+			if (frame === null) {
+				return { box, point }
+			}
+			;({ box, point } = framed(frame, { box, point }))
+			at = frame
+		}
+	}
+	const outer = (frame, box) =>
+		frame === null ? box : outer(frameOf(frame), framed(frame, { box, point: null }).box)
 	const disabled = (one) => one.matches(":disabled") || one.closest("[aria-disabled=true]") !== null
 	const PLAIN = new Set([
 		"",
@@ -850,9 +977,13 @@
 		"InlineTextBox",
 		"LineBreak"
 	])
+	/** Whether the keyboard is with one, in its document and every document that holds it. */
+	const focusedOn = (one) => {
+		const frame = frameOf(one)
+		return one.getRootNode().activeElement === one && (frame === null || focusedOn(frame))
+	}
 	const described = (one) => {
-		const box = one.getBoundingClientRect()
-		const point = pointOf(one)
+		const { box, why } = reached(one, placeIn(one), false)
 		const holds = "value" in one && typeof one.value === "string" && one.localName !== "button"
 		const checks =
 			one.type === "checkbox" || one.type === "radio"
@@ -866,9 +997,21 @@
 			value: holds ? one.value : null,
 			checked: checks,
 			disabled: disabled(one),
-			focused: one.getRootNode().activeElement === one,
-			reachable: point !== undefined && onScreen(point) && hit(one, point.x, point.y),
-			box: { x: box.x, y: box.y, width: box.width, height: box.height }
+			focused: focusedOn(one),
+			reachable: why === undefined,
+			box
+		}
+	}
+	/** What another realm says of what its frame shows, as it is where the frame stands. */
+	const shownIn = (frame, node) => {
+		const { box } = node
+		const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+		const { box: here, why } = reached(frame, framed(frame, { box, point: middle }), false)
+		return {
+			...node,
+			focused: node.focused && focusedOn(frame),
+			reachable: node.reachable && why === undefined,
+			box: here
 		}
 	}
 	const nameOf = (one) =>
@@ -889,19 +1032,35 @@
 		}
 		return found
 	}
-	const look = () => {
-		const all = everything()
-		const visible = all.filter(seen)
+	/** What the realm shows, with what `given` says of each frame that is a realm of its own, by that realm's name. */
+	const look = (given) => {
+		const all = everything(document)
 		const facts = {}
 		const overflows = []
+		const texts = [document.body?.innerText]
+		const nodes = []
 		for (const one of all) {
 			const fact = one.getAttribute("data-fact")
 			if (fact !== null && unhidden(one)) {
 				facts[fact] = spaced(one.textContent)
 			}
-		}
-		for (const one of visible) {
-			overflows.push(...cutOff(one, getComputedStyle(one)))
+			if (!seen(one)) {
+				continue
+			}
+			overflows.push(...cutOff(one, styleOf(one)))
+			const inner = given[clock.frames.get(one)]
+			const own = innerOf(one)
+			if (!PLAIN.has(one.computedRole)) {
+				nodes.push(described(one))
+			}
+			if (own !== null) {
+				texts.push(own.body?.innerText)
+			} else if (inner !== undefined) {
+				texts.push(inner.text)
+				nodes.push(...inner.nodes.map((node) => shownIn(one, node)))
+				overflows.push(...inner.overflows)
+				Object.assign(facts, inner.facts)
+			}
 		}
 		const wide = document.scrollingElement
 		if (wide !== null && wide.scrollWidth > wide.clientWidth) {
@@ -910,62 +1069,109 @@
 		return JSON.stringify({
 			path: location.pathname + location.search,
 			title: document.title,
-			text: spaced(document.body?.innerText),
-			nodes: visible.filter((one) => !PLAIN.has(one.computedRole)).map(described),
+			text: spaced(texts.join(" ")),
+			nodes,
 			facts,
 			overflows,
 			visibility: document.visibilityState
 		})
 	}
 
-	const matching = (target, within) => {
-		const inside = () => (within === undefined ? everything() : [...within.querySelectorAll("*")])
+	const matching = (target, inside) => {
 		switch (target.kind) {
 			case "role":
-				return inside().filter(
+				return inside.filter(
 					(one) => one.computedRole === target.role && spaced(one.computedName) === target.name
 				)
 			case "label":
-				return inside().filter(
+				return inside.filter(
 					(one) =>
 						one.matches("input,textarea,select,[contenteditable],[role=textbox],[role=combobox]") &&
 						spaced(one.computedName) === target.label
 				)
 			case "text": {
-				const all = inside().filter((one) => spaced(one.innerText) === target.text)
+				const all = inside.filter((one) => spaced(one.innerText) === target.text)
 				return all.filter((one) => !all.some((other) => other !== one && one.contains(other)))
 			}
 			case "css":
-				return inside().filter((one) => one.matches(target.selector))
-			case "within":
-				return matching(target.outer, within)
-					.filter(seen)
-					.flatMap((outer) => matching(target.inner, outer))
-			case "nth":
-				return matching(target.of, within)
-					.filter(seen)
-					.slice(target.at, target.at + 1)
+				return inside.filter((one) => one.matches(target.selector))
 		}
 	}
-	/** Where a person would put the finger: the one visible match, brought on screen; or why nobody could. */
-	const point = (target) => {
-		const answer = () => {
-			const all = matching(target, undefined)
-			const visible = all.filter(seen)
-			if (visible.length !== 1) {
-				return { why: all.length === 0 ? "absent" : visible.length === 0 ? "hidden" : "several" }
-			}
-			const [one] = visible
-			if (disabled(one)) {
-				return { why: "disabled" }
-			}
-			if (!onScreen(pointOf(one))) {
-				one.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
-			}
-			const at = pointOf(one)
-			return !onScreen(at) ? { why: "outside" } : hit(one, at.x, at.y) ? at : { why: "covered" }
+	/**
+	 * What a simple target names here, under the one at `at` or everywhere: each by its place among all the realm shows,
+	 * and among them, in document order, each frame that is a realm of its own, in which the layer looks on (page.ts).
+	 */
+	const find = (target, at) => {
+		const all = everything(document)
+		const places = new Map(all.map((one, place) => [one, place]))
+		const inside = at === null ? all : everything(all[at])
+		const found = new Set(matching(target, inside))
+		const frames = at === null ? inside : [all[at], ...inside]
+		return JSON.stringify(
+			[...new Set([...frames, ...inside])].flatMap((one) => [
+				...(found.has(one) ? [{ at: places.get(one), frame: null, seen: seen(one) }] : []),
+				...(clock.frames.has(one) && innerOf(one) === null
+					? [{ at: places.get(one), frame: clock.frames.get(one), seen: seen(one) }]
+					: [])
+			])
+		)
+	}
+	/** Where a person would put the finger on the one at `at`, brought on screen; or why nobody could. */
+	const reach = (at) => {
+		const one = everything(document)[at]
+		return JSON.stringify(disabled(one) ? { why: "disabled" } : reached(one, placeIn(one), true))
+	}
+	const framesOf = (name) => everything(document).find((one) => clock.frames.get(one) === name)
+	/** The same of a place in a frame that is a realm of its own, which its realm brought into its window. */
+	const through = (name, place) => {
+		const frame = framesOf(name)
+		return JSON.stringify(
+			frame === undefined ? { why: "hidden" } : reached(frame, framed(frame, place), true)
+		)
+	}
+	/** Whether the keyboard is with such a frame. */
+	const holds = (name) => {
+		const frame = framesOf(name)
+		return frame !== undefined && focusedOn(frame)
+	}
+	/** Two frames of the browser's own: what was laid out before them is drawn where Chrome then looks for a pointer. */
+	const drawn = () => new Promise((resolve) => native.frame(() => native.frame(() => resolve())))
+	/** A person acted in a frame of the page, which counts as an act on each that holds it. */
+	const acted = () => {
+		clock.acted = clock.now
+	}
+	/** This frame is the realm of that name. */
+	const names = (frame, name) => {
+		clock.frames.set(frame, name)
+	}
+	/** Who waits for a frame to have heard all that was sent it, by its realm's name. */
+	const waiting = new Map()
+	const PING = "@bjornpagen/testing/browser frame"
+	/** Told once the frame of that name has heard all this page sent it, and this page all that came from it: whether anyone could see it drawn. */
+	const flushed = (name) => {
+		const frame = framesOf(name)
+		if (frame === undefined) {
+			return false
 		}
-		return JSON.stringify(answer())
+		const heard = new Promise((resolve) => waiting.set(name, resolve))
+		frame.contentWindow.postMessage([PING, name, false], "*")
+		return heard.then(() => {
+			const { box } = reached(frame, placeIn(frame), false)
+			const { innerWidth, innerHeight } = globalThis
+			return (
+				clock.drawn &&
+				seen(frame) &&
+				box.x < innerWidth &&
+				box.y < innerHeight &&
+				box.x + box.width > 0 &&
+				box.y + box.height > 0
+			)
+		})
+	}
+	/** The frame left its document, and answers for it no more. */
+	const unheard = (name) => {
+		waiting.get(name)?.()
+		waiting.delete(name)
 	}
 
 	/** Leave the full screen as a person does who presses its key, where the page fills it. */
@@ -973,12 +1179,6 @@
 		const filled = document.fullscreenElement !== null
 		await (filled ? document.exitFullscreen() : undefined)
 		return filled
-	}
-
-	/** Where the one a target names is, for a stroke over it. */
-	const boxOf = (target) => {
-		const { x, y, width, height } = matching(target, undefined).find(seen).getBoundingClientRect()
-		return JSON.stringify({ x, y, width, height })
 	}
 
 	globalThis.addEventListener(
@@ -1076,11 +1276,10 @@
 		if (!native.isPage) {
 			return
 		}
-		const top = globalThis.top === globalThis
 		if (attended !== document) {
 			attended = document
 			clock.documents.add(document)
-			focused = !clock.away && document.visibilityState === "visible"
+			focused = !clock.away && document.visibilityState === "visible" && keeps()
 			going = undefined
 			new MutationObserver(() => {
 				clock.stirred = true
@@ -1090,19 +1289,23 @@
 				attributes: true,
 				characterData: true
 			})
-			if (top) {
-				globalThis.addEventListener("visibilitychange", covered, true)
-				globalThis.addEventListener("visibilitychange", uncovered)
+			globalThis.addEventListener("visibilitychange", covered, true)
+			globalThis.addEventListener("visibilitychange", uncovered)
+			if (shared === undefined) {
 				document.addEventListener("visibilitychange", seenAs, true)
 				document.addEventListener("freeze", () => told("frozen", "", ""), true)
 				document.addEventListener("resume", () => told("resumed", "", ""), true)
 				seenAs()
 			}
-		} else if (top && document.visibilityState !== standing) {
+		} else if (shared === undefined && document.visibilityState !== standing) {
 			document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
 			clock.worked += 1
 		}
 	}
+	/** Whether the keyboard is with this document once its tab has it, and not with a frame in it: one frame alone hears of it. */
+	const keeps = () =>
+		document.activeElement?.localName !== "iframe" &&
+		(globalThis.top === globalThis || native.focused.call(document))
 	/** A page loses the focus before it is hidden and has it again after it is seen, whichever of the two Chrome says first. */
 	const covered = () => {
 		if (document.visibilityState === "hidden" && focused && !clock.away) {
@@ -1110,7 +1313,7 @@
 		}
 	}
 	const uncovered = () => {
-		if (document.visibilityState === "visible" && !focused && !clock.away) {
+		if (document.visibilityState === "visible" && !focused && !clock.away && keeps()) {
 			focusing(true)
 		}
 	}
@@ -1135,10 +1338,15 @@
 			return
 		}
 		clock.away = away
-		if (focused === away && document.activeElement?.tagName !== "IFRAME") {
-			focusing(!away)
+		for (const each of clock.documents) {
+			each.defaultView?.[KEY].turned(away)
 		}
 		clock.worked += 1
+	}
+	const turned = (away) => {
+		if (focused === away && keeps()) {
+			focusing(!away)
+		}
 	}
 	const set = (now) => {
 		clock.now = Math.max(clock.now, now)
@@ -1186,9 +1394,17 @@
 			aside,
 			settle,
 			look,
-			point,
+			find,
+			reach,
+			through,
+			holds,
+			drawn,
+			acted,
+			names,
+			flushed,
+			unheard,
 			unfill,
-			boxOf,
+			turned,
 			on: { put, added, cancel, told, machine: native.machine }
 		}
 	})

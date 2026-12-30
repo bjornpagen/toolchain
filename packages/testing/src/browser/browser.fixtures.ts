@@ -12,6 +12,7 @@ import {
 import { button, chance, css, label, link, nth, text, within } from "#browser/browser.ts"
 import { chromeOf, chromes, listening } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
+import { FRAME_PAGES } from "#browser/frames.fixtures.ts"
 import { opened } from "#browser/page.ts"
 import { type Browsing, browsing, doorman, plantedCode } from "#browser/person.ts"
 import { signalled } from "#browser/signal.ts"
@@ -532,7 +533,8 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/branches", ["text/html", BRANCHES.page]],
 	[BRANCH_SCRIPT, ["text/javascript", BRANCHES.script]],
 	["/worker.js", ["text/javascript", WORKER]],
-	["/service.js", ["text/javascript", SERVICE]]
+	["/service.js", ["text/javascript", SERVICE]],
+	...FRAME_PAGES
 ])
 
 /** What a walk may ask of its server: every note it was sent, in order. */
@@ -1670,7 +1672,7 @@ export const ownChrome = Need.overRun(chromes, {
 	budget: 1_000,
 	open: (value) =>
 		Effect.gen(function* () {
-			const cdp = yield* chromeOf(value)
+			const cdp = yield* chromeOf(value, 1)
 			const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
 			const door = yield* doorman(cdp)
 			const remains = Effect.gen(function* () {

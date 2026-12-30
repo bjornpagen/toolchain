@@ -29,28 +29,41 @@ export type Sitting = Readonly<{
 	signal: Signal
 }>
 
-const Point = Schema.fromJsonString(
-	Schema.Union([
-		Schema.Struct({ x: Schema.Finite, y: Schema.Finite }),
-		Schema.Struct({
-			why: Schema.Literals(["absent", "several", "hidden", "covered", "disabled", "outside"])
-		})
-	])
-)
-const Box = Schema.fromJsonString(
-	Schema.Struct({
+/** Where one is in its realm's window and where the finger goes on it, or why it cannot (realm.js reach). */
+const Place = Schema.Struct({
+	box: Schema.Struct({
 		x: Schema.Finite,
 		y: Schema.Finite,
 		width: Schema.Finite,
 		height: Schema.Finite
-	})
+	}),
+	point: Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
+})
+type Place = typeof Place.Type
+const Reached = Schema.fromJsonString(
+	Schema.Union([
+		Place,
+		Schema.Struct({ why: Schema.Literals(["hidden", "covered", "disabled", "outside"]) })
+	])
 )
+/** What a simple target names in one realm, and the realm's frames among them, in document order (realm.js find). */
+const Finds = Schema.fromJsonString(
+	Schema.Struct({
+		at: Schema.Finite,
+		frame: Schema.NullOr(Schema.String),
+		seen: Schema.Boolean
+	}).pipe(Schema.Array)
+)
+/** An element of one of the tab's realms, by its place among all that one shows. */
+type Found = Readonly<{ realm: Realm; at: number; seen: boolean }>
 const Shown = Schema.fromJsonString(Look)
 
 const History = Schema.Struct({
 	currentIndex: Schema.Finite,
 	entries: Schema.Array(Schema.Struct({ id: Schema.Finite, url: Schema.String }))
 })
+
+type Simple = Exclude<Target, Readonly<{ kind: "within" | "nth" }>>
 
 /** A target in words, as a report names it. */
 const named = (target: Target): string => {
@@ -168,6 +181,16 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				: Effect.void
 		)
 	)
+	/** The frames of a realm that are realms of their own and hold a document now. */
+	const framesOf = (one: Realm): ReadonlyArray<Realm> =>
+		Arr.filter(person.realms(), (each) => each.parent === one && each.named && !each.leaving)
+	const family = (one: Realm): ReadonlyArray<Realm> => [one, ...Arr.flatMap(framesOf(one), family)]
+	const aside = (away: boolean) =>
+		Effect.forEach(
+			family(realm),
+			(one) => Effect.ignore(person.evaluate(one, `${PLANTED}.aside(${jsonOf(away)})`, nothing)),
+			{ concurrency: "unbounded", discard: true }
+		)
 	/** Nobody touches what they do not see, and a touch brings the keyboard back to the tab. */
 	const reached = Effect.gen(function* () {
 		yield* shut
@@ -178,7 +201,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				message: "nobody sees the tab: bring it to the front first"
 			})
 		}
-		yield* Effect.ignore(person.evaluate(realm, `${PLANTED}.aside(false)`, nothing))
+		yield* aside(false)
 	})
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
@@ -186,7 +209,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			Effect.catch((failure) => (failure.ended ? Effect.void : Effect.die(failure))),
 			Effect.asVoid
 		)
-	const acting = <E, F>(unless: Effect.Effect<void, F>, body: Effect.Effect<void, E>) =>
+	const rested = <E, F>(unless: Effect.Effect<void, F>, body: Effect.Effect<void, E>) =>
 		Effect.gen(function* () {
 			yield* clock.settle
 			yield* unless
@@ -195,27 +218,119 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			yield* clock.settle
 		})
 	/** An act on what the page shows. */
-	const act = <E>(body: Effect.Effect<void, E>) => acting(reached, body)
+	const act = <E>(body: Effect.Effect<void, E>) => rested(reached, body)
 	/** An act on the tab itself, whatever it is on its way to. */
-	const over = <E>(body: Effect.Effect<void, E>) => acting(gone, body)
-	/** What the page answers, or that it is gone; anything else is the layer's own fault. */
-	const asked = <A>(expression: string, as: Schema.Codec<A, unknown>) =>
-		Effect.catch(person.evaluate(realm, expression, as), (failure) =>
+	const over = <E>(body: Effect.Effect<void, E>) => rested(gone, body)
+	/** What the realm answers, or that the tab is gone; anything else is the layer's own fault. */
+	const askedOf = <A>(one: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
+		Effect.catch(person.evaluate(one, `${PLANTED}.${expression}`, as), (failure) =>
 			Effect.andThen(shut, Effect.die(failure))
 		)
 	/** Whether the page filled the screen, which it now leaves: the key for that is its browser's, and it hears of none. */
-	const unfilled = asked(`${PLANTED}.unfill()`, Schema.Boolean)
-	const pointed = (target: Target) =>
+	const unfilled = askedOf(realm, "unfill()", Schema.Boolean)
+	/** What the target names in a realm and the frames in it, or under one element of it, in document order. */
+	const simple = (
+		target: Simple,
+		one: Realm,
+		under: number | null
+	): Effect.Effect<ReadonlyArray<Found>, PageGone> =>
 		Effect.gen(function* () {
-			const point = yield* asked(`${PLANTED}.point(${jsonOf(target)})`, Point)
-			if ("why" in point) {
-				return yield* CannotAct.make({
-					target: named(target),
-					why: point.why,
-					message: `${named(target)} is ${point.why}`
-				})
+			const finds = yield* askedOf(one, `find(${jsonOf(target)}, ${jsonOf(under)})`, Finds)
+			const found = yield* Effect.forEach(finds, ({ at, frame, seen }) =>
+				frame === null
+					? Effect.succeed([{ realm: one, at, seen }])
+					: Option.match(
+							Arr.findFirst(framesOf(one), (each) => each.target === frame),
+							{
+								onNone: () => Effect.succeed([]),
+								onSome: (inner) =>
+									Effect.map(simple(target, inner, null), (all) =>
+										Arr.map(all, (each) => ({ ...each, seen: each.seen && seen }))
+									)
+							}
+						)
+			)
+			return Arr.flatten(found)
+		})
+	const matching = (
+		target: Target,
+		under: Found | undefined
+	): Effect.Effect<ReadonlyArray<Found>, PageGone> => {
+		switch (target.kind) {
+			case "within":
+				return matching(target.outer, under).pipe(
+					Effect.flatMap((all) =>
+						Effect.forEach(
+							Arr.filter(all, (outer) => outer.seen),
+							(outer) => matching(target.inner, outer)
+						)
+					),
+					Effect.map(Arr.flatten)
+				)
+			case "nth":
+				return Effect.map(matching(target.of, under), (all) =>
+					Arr.take(
+						Arr.drop(
+							Arr.filter(all, (one) => one.seen),
+							target.at
+						),
+						1
+					)
+				)
+			case "role":
+			case "label":
+			case "text":
+			case "css":
+				return simple(target, under?.realm ?? realm, under?.at ?? null)
+		}
+	}
+	const cannot = (target: Target, why: CannotAct["why"]) =>
+		CannotAct.make({ target: named(target), why, message: `${named(target)} is ${why}` })
+	/** Where a person reaches the one visible match, brought on screen in every window it is in. */
+	const placed = (target: Target) =>
+		Effect.gen(function* () {
+			const all = yield* matching(target, undefined)
+			const visible = Arr.filter(all, (one) => one.seen)
+			const [one] = visible
+			if (one === undefined || visible.length > 1) {
+				return yield* cannot(
+					target,
+					all.length === 0 ? "absent" : one === undefined ? "hidden" : "several"
+				)
 			}
-			return point
+			const out = (from: Realm, place: Place): Effect.Effect<Place, CannotAct | PageGone> =>
+				from.parent === undefined
+					? Effect.succeed(place)
+					: reaching(from.parent, `through(${jsonOf(from.target)}, ${jsonOf(place)})`)
+			const reaching = (
+				at: Realm,
+				expression: string
+			): Effect.Effect<Place, CannotAct | PageGone> =>
+				Effect.flatMap(askedOf(at, expression, Reached), (place) =>
+					"why" in place ? cannot(target, place.why) : out(at, place)
+				)
+			const found = yield* reaching(one.realm, `reach(${jsonOf(one.at)})`)
+			if (one.realm !== realm) {
+				yield* askedOf(realm, "drawn()", nothing)
+				yield* acting(one.realm)
+			}
+			return found
+		})
+	/** What a person does in a frame they do in each page that holds it. */
+	const acting = (one: Realm): Effect.Effect<void, PageGone> =>
+		one.parent === undefined
+			? Effect.void
+			: Effect.andThen(askedOf(one.parent, "acted()", nothing), acting(one.parent))
+	const pointed = (target: Target) => Effect.map(placed(target), ({ point }) => point)
+	/** The keyboard's realm, which a key goes to. */
+	const typing = (one: Realm): Effect.Effect<Realm, PageGone> =>
+		Effect.gen(function* () {
+			for (const inner of framesOf(one)) {
+				if (yield* askedOf(one, `holds(${jsonOf(inner.target)})`, Schema.Boolean)) {
+					return yield* typing(inner)
+				}
+			}
+			return one
 		})
 	const mouse = (
 		type: string,
@@ -305,8 +420,6 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 		})
 	const ended = passing(() => false)
-	const aside = (away: boolean) =>
-		Effect.ignore(person.evaluate(realm, `${PLANTED}.aside(${jsonOf(away)})`, nothing))
 	/** Another app is over a window before it is seen again, or its page would hear of a focus it never had. */
 	const standing = (where: Standing) =>
 		Effect.gen(function* () {
@@ -335,10 +448,25 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				yield* passing(() => realm.frozen)
 			}
 		})
+	/** What a realm shows, with what its frames do, in its own words. */
+	const shownBy = (one: Realm): Effect.Effect<string, CdpFailed> =>
+		Effect.gen(function* () {
+			const inner = yield* Effect.forEach(framesOf(one), (each) =>
+				shownBy(each).pipe(
+					Effect.map((shown) => `${jsonOf(each.target)}: ${shown}`),
+					Effect.option
+				)
+			)
+			const given = Arr.join(Arr.getSomes(inner), ", ")
+			return yield* person.evaluate(one, `${PLANTED}.look({${given}})`, Schema.String)
+		})
 	const look = Effect.gen(function* () {
 		yield* clock.settle
 		yield* shut
-		return yield* asked(`${PLANTED}.look()`, Shown)
+		return yield* shownBy(realm).pipe(
+			Effect.catch((failure) => Effect.andThen(shut, Effect.die(failure))),
+			Effect.flatMap((shown) => Effect.orDie(Schema.decodeEffect(Shown)(shown)))
+		)
 	})
 	const page: Page = {
 		click: (at) => act(pointed(at).pipe(Effect.flatMap(press))),
@@ -392,8 +520,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		stroke: (on, path) =>
 			act(
 				Effect.gen(function* () {
-					yield* pointed(on)
-					const box = yield* asked(`${PLANTED}.boxOf(${jsonOf(on)})`, Box)
+					const { box } = yield* placed(on)
 					const points = Arr.map(path, (spot) => ({
 						x: box.x + spot.x * box.width,
 						y: box.y + spot.y * box.height
@@ -414,9 +541,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 							)
 						)
 					)
+					const typed = typing(realm).pipe(Effect.flatMap(acting), Effect.andThen(struck))
 					return name === "Escape"
-						? Effect.flatMap(unfilled, (left) => (left ? Effect.void : struck))
-						: struck
+						? Effect.flatMap(unfilled, (left) => (left ? Effect.void : typed))
+						: typed
 				})
 			),
 		scroll: (at, by) =>

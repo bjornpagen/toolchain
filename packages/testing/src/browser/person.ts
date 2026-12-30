@@ -97,6 +97,9 @@ export type Realm = {
 	readonly kind: "page" | "iframe" | "worker" | "service_worker"
 	readonly session: string
 	readonly target: string
+	/** The realm whose page a frame stands in, and whether that one knows by now which of its frames this is. */
+	readonly parent: Realm | undefined
+	named: boolean
 	/** What it is to its person: its kind, its script's path, and which of those of the same it is. */
 	readonly name: string
 	readonly open: Map<string, Asked>
@@ -293,6 +296,8 @@ const Cookies = Schema.Struct({
 		})
 	)
 })
+const Owner = Schema.Struct({ backendNodeId: Schema.Finite })
+const Resolved = Schema.Struct({ object: Schema.Struct({ objectId: Schema.String }) })
 const Context = Schema.Struct({ browserContextId: Schema.String })
 const Windowed = Schema.Struct({ windowId: Schema.Finite })
 const Versions = Schema.Array(
@@ -312,6 +317,10 @@ const KINDS: ReadonlyMap<string, Realm["kind"]> = new Map([
 	["shared_worker", "worker"],
 	["service_worker", "service_worker"]
 ])
+
+/** The tab a realm is in. */
+export const tabOf = (realm: Realm): Realm =>
+	realm.parent === undefined ? realm : tabOf(realm.parent)
 
 /** A request just asked for. */
 const askedFor = (
@@ -436,9 +445,9 @@ export const browsing = (
 					userAgent: setting.agent,
 					acceptLanguage: device.language
 				})
+				tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands !== "mouse" })
 				if (realm.kind === "page") {
 					tell("Emulation.setDeviceMetricsOverride", metricsOf())
-					tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands !== "mouse" })
 				}
 				tell("Page.addScriptToEvaluateOnNewDocument", {
 					source: `${setting.planted}\n;${startOf(realm)}`,
@@ -457,9 +466,12 @@ export const browsing = (
 				tell("Runtime.runIfWaitingForDebugger", {})
 			}
 		}
+		/** The scale is their Chrome's own (browser/chrome.ts): one set here Chrome keeps from the frames of the page. */
 		const metricsOf = () => ({
 			...metrics,
-			deviceScaleFactor: device.scale,
+			screenWidth: device.width,
+			screenHeight: device.height,
+			deviceScaleFactor: 0,
 			mobile: device.hands === "touch"
 		})
 		const conditionsOf = (now: boolean) => ({
@@ -479,6 +491,14 @@ export const browsing = (
 				}
 			}
 		}
+		/** A frame that leaves its document answers its page no more. */
+		const unheard = (realm: Realm): void => {
+			if (realm.parent !== undefined && realm.parent.gone === undefined) {
+				cdp.tell(realm.parent.session, "Runtime.evaluate", {
+					expression: `${PLANTED}?.unheard(${jsonOf(realm.target)})`
+				})
+			}
+		}
 		const parted = (realm: Realm): void => {
 			awaited += realm.speaks && online ? 1 : 0
 		}
@@ -490,6 +510,7 @@ export const browsing = (
 			realm.speaks = false
 			forget(realm, () => true)
 			realm.loading.clear()
+			unheard(realm)
 			if (why === "crashed" && !realm.killed) {
 				crashes.push(realm.kind)
 			}
@@ -515,6 +536,8 @@ export const browsing = (
 				kind,
 				session,
 				target,
+				parent: kind === "iframe" ? parent : undefined,
+				named: false,
 				name: `${named} ${String(made.get(named) ?? 0)}`,
 				open: new Map(),
 				loading: new Set(),
@@ -611,7 +634,7 @@ export const browsing = (
 					unsent(realm, text)
 					return
 				case "dragging":
-					realm.dragging = true
+					tabOf(realm).dragging = true
 					return
 				case "seen":
 					realm.seen = text === "visible"
@@ -767,6 +790,7 @@ export const browsing = (
 					) {
 						realm.leaving = true
 						realm.left.bump()
+						unheard(realm)
 					}
 					break
 				case "Page.frameStartedLoading":
@@ -786,6 +810,7 @@ export const browsing = (
 					const top = memberOf(frame, "parentId") === undefined
 					if (top) {
 						parted(realm)
+						unheard(realm)
 						realm.speaks =
 							realm.kind === "page" &&
 							memberOf(frame, "unreachableUrl") === undefined &&
@@ -1031,6 +1056,50 @@ export const browsing = (
 				cdp.tell(realm.session, "Page.removeScriptToEvaluateOnNewDocument", { identifier: old })
 			})
 
+		/** Chrome's word on which of its page's frames a realm is, for that page to know it by. */
+		const named = (realm: Realm, parent: Realm): Effect.Effect<void, CdpFailed> =>
+			Effect.gen(function* () {
+				if (realm.named) {
+					return
+				}
+				const { backendNodeId } = yield* cdp.send(
+					parent.session,
+					"DOM.getFrameOwner",
+					{ frameId: realm.target },
+					Owner
+				)
+				const { object } = yield* cdp.send(
+					parent.session,
+					"DOM.resolveNode",
+					{ backendNodeId },
+					Resolved
+				)
+				yield* cdp.send(
+					parent.session,
+					"Runtime.callFunctionOn",
+					{
+						objectId: object.objectId,
+						functionDeclaration: `function () { ${PLANTED}.names(this, ${jsonOf(realm.target)}) }`
+					},
+					nothing
+				)
+				realm.named = true
+			})
+		/** Whether anyone sees a realm drawn, once a frame has heard its page and its page the frame. */
+		const drawn = (realm: Realm): Effect.Effect<boolean> => {
+			const { parent } = realm
+			return parent === undefined
+				? Effect.succeed(true)
+				: Effect.andThen(
+						unlessLeft(parent, named(realm, parent), Effect.void),
+						Effect.suspend(() =>
+							realm.leaving || realm.gone !== undefined
+								? Effect.succeed(false)
+								: evaluate(parent, `${PLANTED}.flushed(${jsonOf(realm.target)})`, Schema.Boolean)
+						)
+					).pipe(Effect.orElseSucceed(() => false))
+		}
+
 		const unrest = (): string | undefined => {
 			const all = living()
 			const still = new Set(
@@ -1177,10 +1246,11 @@ export const browsing = (
 							)
 					}
 					const report = yield* renewed(realm).pipe(
-						Effect.andThen(
+						Effect.andThen(drawn(realm)),
+						Effect.flatMap((seen) =>
 							evaluate(
 								realm,
-								`${PLANTED}?.settle(${jsonOf(frame)}) ?? ${jsonOf(jsonOf({ ...NOT_YET, next: null }))}`,
+								`${PLANTED}?.settle(${jsonOf(frame)}, ${jsonOf(seen)}) ?? ${jsonOf(jsonOf({ ...NOT_YET, next: null }))}`,
 								Report
 							)
 						),

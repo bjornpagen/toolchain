@@ -165,11 +165,12 @@ const readsOf = (path: string): ReadonlyArray<ReturnType<typeof contentReadOf>> 
 type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agent: string; planted: string }>
 
 const warmed = (
-	value: Chromes
+	value: Chromes,
+	scale: number
 ): Effect.Effect<Warm, NeedFailed, Scope.Scope | FileSystem.FileSystem> =>
 	Effect.gen(function* () {
 		const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
-		const cdp = yield* chromeOf(value)
+		const cdp = yield* chromeOf(value, scale)
 		const { userAgent } = yield* cdp.send(
 			undefined,
 			"Browser.getVersion",
@@ -245,28 +246,30 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 						const scope = yield* Effect.scope
 						const fs = yield* FileSystem.FileSystem
 						const worker = yield* WorkerIndex
-						const [scratch, make, first] = yield* Effect.all(
-							[Scratch.dir.open, server.open(shared), warmed(value)],
-							{ concurrency: "unbounded" }
-						)
+						const [scratch, make] = yield* Effect.all([Scratch.dir.open, server.open(shared)], {
+							concurrency: "unbounded"
+						})
 						guardRecorded(Arr.flatMap(server.reads(shared), readsOf), undefined, server.key)
-						let warm = first
+						const warm = new Map<number, Warm>()
 						const turn = yield* Semaphore.make(1)
-						/** The worker's Chrome; one that died is followed by one other, however many cases ask at once. */
-						const living = turn.withPermit(
-							Effect.gen(function* () {
-								if (warm.cdp.ended() !== undefined) {
-									warm = yield* warmed(value).pipe(
+						/** The worker's Chrome of a scale; one that died is followed by one other, however many cases ask at once. */
+						const living = (scale: number) =>
+							turn.withPermit(
+								Effect.gen(function* () {
+									const known = warm.get(scale)
+									if (known !== undefined && known.cdp.ended() === undefined) {
+										return known
+									}
+									const next = yield* warmed(value, scale).pipe(
 										Effect.provideService(Scope.Scope, scope),
 										Effect.provideService(FileSystem.FileSystem, fs)
 									)
-								}
-								return warm
-							})
-						)
+									warm.set(scale, next)
+									return next
+								})
+							)
 						const begin = (beginning: Beginning) =>
 							Effect.gen(function* () {
-								const { cdp, agent, planted, doorman: door } = yield* living
 								const blocks = yield* Beside
 								const id = `w${String(worker.index)}-${randomUUID()}`
 								const seed = seedOf(beginning.chance)
@@ -296,6 +299,14 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 									Effect.gen(function* () {
 										const name = `person ${String(met)}`
 										met += 1
+										const {
+											cdp,
+											agent,
+											planted,
+											doorman: door
+										} = yield* living(device.scale).pipe(
+											Effect.mapError(({ message }) => BrowserFailed.make({ message }))
+										)
 										const browser = yield* browsing(
 											{
 												cdp,
