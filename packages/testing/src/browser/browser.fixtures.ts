@@ -781,16 +781,21 @@ const HANDLED: ReadonlyArray<
 	[
 		"what stands chosen, and where a slider stands",
 		(page) =>
-			page.read(`(document.body.insertAdjacentHTML("beforeend", ${CHOSEN}), "")`, Schema.String).pipe(
-				Effect.andThen(page.look),
-				Effect.map(({ nodes }) =>
-					Arr.map(
-						Arr.filter(nodes, ({ name }) => Str.startsWith("Way ")(name)),
-						({ name, checked, value }) =>
-							Arr.join([name, ...Arr.map(Arr.getSomes([checked]), String), ...Arr.getSomes([value])], " ")
+			page
+				.read(`(document.body.insertAdjacentHTML("beforeend", ${CHOSEN}), "")`, Schema.String)
+				.pipe(
+					Effect.andThen(page.look),
+					Effect.map(({ nodes }) =>
+						Arr.map(
+							Arr.filter(nodes, ({ name }) => Str.startsWith("Way ")(name)),
+							({ name, checked, value }) =>
+								Arr.join(
+									[name, ...Arr.map(Arr.getSomes([checked]), String), ...Arr.getSomes([value])],
+									" "
+								)
+						)
 					)
-				)
-			),
+				),
 		[
 			"Way box true on",
 			"Way radio true",

@@ -616,7 +616,10 @@
 		}
 		/** One device has one screen, though the Chrome it is a window of has another for each. */
 		if ("isExtended" in Screen.prototype) {
-			Object.defineProperty(Screen.prototype, "isExtended", { get: () => false, configurable: true })
+			Object.defineProperty(Screen.prototype, "isExtended", {
+				get: () => false,
+				configurable: true
+			})
 		}
 		/** Chrome lets a page do what only a person may ask for within five seconds of their act, here of the case. */
 		Object.defineProperty(UserActivation.prototype, "isActive", {
