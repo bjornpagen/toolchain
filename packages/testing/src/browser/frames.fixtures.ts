@@ -14,7 +14,7 @@ const OUTER = `<!doctype html><title>Outer</title><meta name="viewport" content=
 <button>Mine</button> <button id="hide">Cover</button><button id="away">Remove</button><button id="fill">Fill</button>
 <p data-fact="page">0</p><p data-fact="outside"></p><p data-fact="active">no</p><p data-fact="shared">outer</p>
 <div style="position: absolute; top: 1200px; left: 16px; zoom: 1.25">
-<div id="hold"></div><button>Mine</button><div id="over" hidden style="position: absolute; inset: 0"></div></div>
+<div id="hold"></div><button id="under">Mine</button><div id="over" hidden style="position: absolute; inset: 0"></div></div>
 <script>
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
 const frame = document.createElement("iframe")
@@ -23,6 +23,7 @@ const kind = location.search.slice(1)
 const heard = []
 for (const name of ["focus", "blur"]) { addEventListener(name, () => { heard.push(name); fact("outside", heard.join(" ")) }) }
 document.querySelector("#hide").onclick = () => { document.querySelector("#over").hidden = false }
+document.querySelector("#under").onclick = () => { fact("page", "under") }
 document.querySelector("#fill").onclick = () => { document.documentElement.requestFullscreen() }
 document.querySelector("#away").onclick = () => { frame.remove() }
 addEventListener("message", ({ data, source }) => {
@@ -187,6 +188,20 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 				return [look.facts["beats"], nodeOf(look, "Far").reachable]
 			}),
 		shows: () => ["10", false]
+	},
+	{
+		name: "a button of the page brought up to where its frame stood until then",
+		does: (page, _, it) =>
+			Effect.gen(function* () {
+				yield* page.read(
+					"(document.querySelector('iframe').style.height = '1400px', scrollTo(0, 1300), '')",
+					Schema.String
+				)
+				yield* it.clock.advance(1_000)
+				yield* page.click(css("#under"))
+				return yield* factOf(page, "page")
+			}),
+		shows: () => ["under"]
 	},
 	{
 		name: "where it all is",

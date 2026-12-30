@@ -1899,12 +1899,12 @@ export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
 	{
 		address,
 		served,
-		closed,
+		shut,
 		network
 	}: Readonly<{
 		address: (typeof ADDRESSED)[number]
 		served: boolean
-		closed: boolean
+		shut: boolean
 		network: Network
 	}>
 ) {
@@ -1920,7 +1920,7 @@ export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
 	)
 	yield* person.network(network)
 	yield* page.read(`${noteTo(address)} && ''`, Schema.String)
-	const away = closed ? page.close : Effect.exit(page.go("/notes"))
+	const away = shut ? page.close : Effect.exit(page.go("/notes"))
 	yield* away
 	yield* person.network({ kind: "back" })
 	yield* person.tab("/reached")

@@ -286,7 +286,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	}
 	const cannot = (target: Target, why: CannotAct["why"]) =>
 		CannotAct.make({ target: named(target), why, message: `${named(target)} is ${why}` })
-	/** Where a person reaches the one visible match, brought on screen in every window it is in. */
+	/**
+	 * Where a person reaches the one visible match, brought on screen in every window it is in. Chrome gives a press to the
+	 * frame it last drew there, so a page that holds one is drawn anew first.
+	 */
 	const placed = (target: Target) =>
 		Effect.gen(function* () {
 			const all = yield* matching(target, undefined)
@@ -310,8 +313,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					"why" in place ? cannot(target, place.why) : out(at, place)
 				)
 			const found = yield* reaching(one.realm, `reach(${jsonOf(one.at)})`)
-			if (one.realm !== realm) {
+			if (framesOf(realm).length > 0) {
 				yield* askedOf(realm, "drawn()", nothing)
+			}
+			if (one.realm !== realm) {
 				yield* acting(one.realm)
 			}
 			return found

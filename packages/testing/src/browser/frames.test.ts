@@ -102,10 +102,15 @@ export const aFrameIsLivedInAsItsPage = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/page.ts",
-				original:
-					'\t\t\t\tyield* askedOf(realm, "drawn()", nothing)\n\t\t\t\tyield* acting(one.realm)\n',
-				replacement: '\t\t\t\tyield* askedOf(realm, "drawn()", nothing)\n',
+				original: "\t\t\t\tyield* acting(one.realm)\n",
+				replacement: "\t\t\t\tyield* Effect.void\n",
 				why: "What a person does in a frame counts for no act on the page that holds it; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: "\t\t\tif (framesOf(realm).length > 0) {\n",
+				replacement: "\t\t\tif (one.realm !== realm) {\n",
+				why: "A button brought up to where a frame stood is pressed before Chrome drew it there, and the frame has the press; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",

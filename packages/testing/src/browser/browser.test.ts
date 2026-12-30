@@ -417,7 +417,7 @@ export const aPageIsLeftUnderEachNetwork = property.exhaust(
 	finite((source) => ({
 		address: source.draw(element(ADDRESSED)),
 		served: source.draw(boolean),
-		closed: source.draw(boolean),
+		shut: source.draw(boolean),
 		network: source.draw(element([{ kind: "off" }, { kind: "back" }] as const))
 	})),
 	{
