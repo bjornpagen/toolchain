@@ -6,6 +6,8 @@
 import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
 import {
+	BRANCH_NAMES,
+	BRANCH_SCRIPT,
 	EMPTY,
 	endings,
 	faultsOf,
@@ -16,6 +18,7 @@ import {
 	noteWalk,
 	notes,
 	ownChrome,
+	passedBy,
 	REFUSED,
 	refusals,
 	secondsPassed,
@@ -24,8 +27,9 @@ import {
 	wild
 } from "#browser/browser.fixtures.ts"
 import { browsed, button, chance, label } from "#browser/browser.ts"
-import { array, int } from "#gen.ts"
+import { array, boolean, element, int } from "#gen.ts"
 import { property } from "#property.ts"
+import { perceptionOf } from "#runner/perceive.ts"
 
 export const everyClockIsTheCases = property.explore(
 	(source) => ({
@@ -238,3 +242,46 @@ export const nothingOutlivesItsCase = property.explore(array(endings, { min: 1, 
 	budget: WALK_BUDGET,
 	kills: []
 })
+
+export const aPagesBlocksAreItsCases = property.explore(
+	(source) => ({
+		pressed: source.draw(array(element(BRANCH_NAMES), { min: 1, max: 4 })),
+		loadedAgain: source.draw(boolean)
+	}),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		guide: { blocks: [BRANCH_SCRIPT] },
+		check:
+			({ stand }) =>
+			({ pressed, loadedAgain }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const perception = yield* perceptionOf
+					const walk = Effect.gen(function* () {
+						const it = yield* begun.begin({ chance: 0, start: MORNING })
+						const person = yield* it.browser.person(LAPTOP)
+						const page = yield* person.tab("/branches")
+						yield* Effect.forEach(pressed, (name) => page.click(button(name)), { discard: true })
+						if (loadedAgain) {
+							yield* page.reload
+						}
+					})
+					const [, trace] = yield* perception.perceive(
+						{ kind: "blocks", files: [BRANCH_SCRIPT] },
+						Effect.scoped(walk)
+					)
+					assert.deepEqual(
+						passedBy(trace),
+						Arr.filter(BRANCH_NAMES, (name) => !Arr.contains(pressed, name))
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a case perceived by blocks says of each branch of its page's script whether the case ran it, whether or not the page was loaded again since"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: []
+	}
+)

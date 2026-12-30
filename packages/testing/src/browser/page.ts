@@ -185,6 +185,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	const navigating = (method: string, params: Readonly<Record<string, unknown>>) =>
 		Effect.scoped(
 			Effect.gen(function* () {
+				yield* person.take
 				const before = realm.navigations
 				const answer = { given: false }
 				const sending = yield* send(method, params).pipe(
@@ -301,7 +302,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			yield* over(navigating("Page.reload", {}))
 		}),
 		front: over(send("Page.bringToFront", {})),
-		close: over(send("Page.close", {}).pipe(Effect.andThen(ended))),
+		close: over(person.take.pipe(Effect.andThen(send("Page.close", {})), Effect.andThen(ended))),
 		crash: over(
 			Effect.suspend(() => {
 				realm.killed = true

@@ -3,7 +3,14 @@ import { type Cdp, nothing } from "#browser/cdp.ts"
 import { chromeOf, type Chromes, chromes } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
 import { opened, pageOf, type Sitting } from "#browser/page.ts"
-import { type Browsing, browsing, plantedCode, type Realm } from "#browser/person.ts"
+import {
+	type Browsing,
+	browsing,
+	type Doorman,
+	doorman,
+	plantedCode,
+	type Realm
+} from "#browser/person.ts"
 import { signalled } from "#browser/signal.ts"
 import {
 	type Beginning,
@@ -27,6 +34,7 @@ import { between, fnv1a32, wordsOf } from "#random.ts"
 import { Scratch } from "#resources/scratch.ts"
 import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
 import { guardOwnPort, guardRecorded } from "#runner/observe.ts"
+import { Beside } from "#runner/perceive.ts"
 
 /**
  * The browser layer: a property's case with a browser of its own, whose every clock, request and chance is the case's
@@ -127,7 +135,7 @@ const owned = (port: number): Effect.Effect<void, never, Scope.Scope> =>
 	)
 
 /** A worker's Chrome, and what every case on it needs of it once. */
-type Warm = Readonly<{ cdp: Cdp; agent: string; planted: string }>
+type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agent: string; planted: string }>
 
 const failed = (error: Readonly<{ message: string }>): NeedFailed =>
 	NeedFailed.make({ need: "@bjornpagen/testing/browser", message: error.message })
@@ -144,13 +152,12 @@ const warmed = (
 			{},
 			Schema.Struct({ userAgent: Schema.String })
 		)
-		yield* cdp.send(
-			undefined,
-			"Target.setAutoAttach",
-			{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
-			nothing
-		)
-		return { cdp, planted, agent: Str.replace("HeadlessChrome", "Chrome")(userAgent) }
+		return {
+			cdp,
+			planted,
+			doorman: yield* doorman(cdp),
+			agent: Str.replace("HeadlessChrome", "Chrome")(userAgent)
+		}
 	}).pipe(Effect.mapError((error) => (error._tag === "NeedFailed" ? error : failed(error))))
 
 /** A person of the case, in their own scope inside the case's. */
@@ -232,8 +239,9 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 										Effect.provideService(FileSystem.FileSystem, fs)
 									)
 								}
+								const blocks = yield* Beside
 								last += 1
-								const { cdp, agent, planted } = warm
+								const { cdp, agent, planted, doorman: door } = warm
 								const id = `w${String(worker.index)}-${String(last)}`
 								const seed = seedOf(beginning.chance)
 								const own: Own = {
@@ -266,6 +274,7 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 										const browser = yield* browsing(
 											{
 												cdp,
+												doorman: door,
 												chromes: value,
 												planted,
 												agent,
@@ -274,7 +283,8 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 												origins: new Map([...served.routes, [ORIGIN, served.port]]),
 												seed,
 												signal,
-												now: () => at.now
+												now: () => at.now,
+												blocks
 											},
 											device
 										).pipe(

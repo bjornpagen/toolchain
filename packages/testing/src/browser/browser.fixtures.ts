@@ -1,10 +1,18 @@
-import { Array as Arr, Effect, FileSystem, Option, Schema, type Scope, Struct } from "effect"
+import {
+	Array as Arr,
+	Effect,
+	FileSystem,
+	Option,
+	Schema,
+	type Scope,
+	String as Str,
+	Struct
+} from "effect"
 import { button, chance, label } from "#browser/browser.ts"
-import { nothing } from "#browser/cdp.ts"
 import { chromeOf, chromes, listening } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
 import { opened } from "#browser/page.ts"
-import { type Browsing, browsing, plantedCode } from "#browser/person.ts"
+import { type Browsing, browsing, doorman, plantedCode } from "#browser/person.ts"
 import { signalled } from "#browser/signal.ts"
 import {
 	type Device,
@@ -21,6 +29,8 @@ import {
 } from "#browser/types.ts"
 import { array, boolean, element, finite, type Gen, int } from "#gen.ts"
 import { Need, NeedFailed } from "#property.ts"
+import type { Trace } from "#runner/protocol.ts"
+import { classOf } from "#sense.ts"
 
 const http = process.getBuiltinModule("node:http")
 
@@ -136,11 +146,48 @@ document.querySelector("#share").addEventListener("click", () => {
 })
 </script>`
 
+/** A script with a branch for each of its page's buttons, and the page. */
+const BRANCHES = {
+	page: `<!doctype html><title>Branches</title><button>a</button><button>b</button><button>c</button>
+<script src="/branches.js"></script>`,
+	script: `addEventListener("click", (event) => {
+	const pressed = event.target.textContent
+	if (pressed === "a") {
+		document.title = "a"
+	}
+	if (pressed === "b") {
+		document.title = "b"
+	}
+	if (pressed === "c") {
+		document.title = "c"
+	}
+})`
+} as const
+
+/** The buttons that page has. */
+export const BRANCH_NAMES = ["a", "b", "c"] as const
+
+/** The script, as a guide names it. */
+export const BRANCH_SCRIPT = "/branches.js"
+
+/** The branches a trace says its case passed by: V8 counts one that ran as often as what encloses it with that. */
+export const passedBy = (trace: Trace): ReadonlyArray<string> =>
+	Arr.filter(BRANCH_NAMES, (name) => {
+		const at = Option.getOrThrow(Str.indexOf(`{\n\t\tdocument.title = "${name}"`)(BRANCHES.script))
+		return Arr.some(
+			trace,
+			([range, count]) =>
+				count === classOf(0) && Str.includes(`${BRANCH_SCRIPT}:${String(at)}:`)(range)
+		)
+	})
+
 const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/notes", ["text/html", NOTES]],
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
 	["/share", ["text/html", SHARE]],
+	["/branches", ["text/html", BRANCHES.page]],
+	[BRANCH_SCRIPT, ["text/javascript", BRANCHES.script]],
 	["/worker.js", ["text/javascript", WORKER]],
 	["/service.js", ["text/javascript", SERVICE]]
 ])
@@ -373,7 +420,7 @@ export const EMPTY: Readonly<{
 	extra: number
 }> = {
 	contexts: [],
-	targets: ["page about:blank", "browser_ui chrome://omnibox-popup.top-chrome/"],
+	targets: [],
 	extra: 0
 }
 
@@ -385,12 +432,7 @@ export const ownChrome = Need.overRun(chromes, {
 		Effect.gen(function* () {
 			const cdp = yield* chromeOf(value)
 			const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
-			yield* cdp.send(
-				undefined,
-				"Target.setAutoAttach",
-				{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
-				nothing
-			)
+			const door = yield* doorman(cdp)
 			const remains = Effect.gen(function* () {
 				const { browserContextIds } = yield* cdp.send(
 					undefined,
@@ -427,6 +469,7 @@ export const ownChrome = Need.overRun(chromes, {
 							const person = yield* browsing(
 								{
 									cdp,
+									doorman: door,
 									chromes: value,
 									planted,
 									agent: "a browser",
@@ -435,7 +478,8 @@ export const ownChrome = Need.overRun(chromes, {
 									origins: new Map([[ORIGIN, served.port]]),
 									seed: FIRST,
 									signal,
-									now: () => MORNING
+									now: () => MORNING,
+									blocks: undefined
 								},
 								LAPTOP
 							)

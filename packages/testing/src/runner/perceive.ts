@@ -19,6 +19,16 @@ export class Perception extends Context.Service<
 >()("@bjornpagen/testing/runner/perceive/Perception") {}
 
 /**
+ * Where a case's other processes put the blocks they counted for it, their scripts' URLs ending as the sense's files
+ * do: a browser's pages (browser/person.ts), merged into the case's trace; none where the case is not perceived by
+ * blocks, so nothing counts them.
+ */
+export const Beside = Context.Reference<Array<ScriptCoverage> | undefined>(
+	"@bjornpagen/testing/runner/perceive/Beside",
+	{ defaultValue: () => undefined }
+)
+
+/**
  * The trace of the coverage V8 took, of the scripts whose URL (without its query) ends with one of `files`: each range
  * with the class of its count, the larger class where two copies of one file report one range.
  */
@@ -69,9 +79,10 @@ export const perceptionOf: Effect.Effect<Context.Service.Shape<typeof Perception
 				case "blocks":
 					return Effect.gen(function* () {
 						yield* Effect.sync(blocksTaken)
-						const value = yield* effect
+						const beside: Array<ScriptCoverage> = []
+						const value = yield* Effect.provideService(effect, Beside, beside)
 						const after = yield* Effect.sync(blocksTaken)
-						return [value, traceOf(after, sense.files)] as const
+						return [value, traceOf(Arr.appendAll(after, beside), sense.files)] as const
 					})
 			}
 		}

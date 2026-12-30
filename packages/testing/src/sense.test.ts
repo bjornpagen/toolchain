@@ -56,7 +56,7 @@ export const senseIndependence = property.exhaust(finite(array(boolean, { min: 2
 	kills: [
 		{
 			file: "packages/testing/src/runner/perceive.ts",
-			original: "\t\t\t\t\t\treturn [value, traceOf(after, sense.files)] as const",
+			original: "\t\t\t\t\t\treturn [value, traceOf(Arr.appendAll(after, beside), sense.files)] as const",
 			replacement: "\t\t\t\t\t\treturn [value, []] as const",
 			why: "A case perceived by blocks gives back an empty trace, so a guided search perceives nothing of the code it runs (sense-v8-blind, re-anchored from sense.ts's v8Coverage to runner/perceive.ts, the sense a guided search reads); the sense independence property fails."
 		}

@@ -1,5 +1,6 @@
 import {
 	Array as Arr,
+	Cause,
 	Effect,
 	Exit,
 	FileSystem,
@@ -33,6 +34,7 @@ import {
 } from "#browser/types.ts"
 import { fnv1a32 } from "#random.ts"
 import type { NeedFailed } from "#runner/services.ts"
+import type { ScriptCoverage } from "#sense.ts"
 
 /**
  * One person's browser: a context of Chrome's with an empty profile, its proxy, and every realm that runs in it (a
@@ -106,6 +108,8 @@ export type Realm = {
 	gone: "closed" | "crashed" | undefined
 	/** The walk itself killed it. */
 	killed: boolean
+	/** How much was asked of it and not answered: one that hangs answers nothing more, so nothing more is asked. */
+	asking: number
 	/** What a pointer that began to drag carries, as Chrome holds it for us. */
 	dragged: unknown
 }
@@ -130,12 +134,15 @@ export type Browsing = Readonly<{
 	settle: (realm: Realm, frame: boolean) => Effect.Effect<void>
 	answer: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
 	network: (state: Network) => Effect.Effect<void>
+	/** Take the blocks the realms ran since the last take, before a load drops their count. */
+	take: Effect.Effect<void>
 	resize: (realm: Realm, width: number, height: number) => Effect.Effect<void>
 	trouble: () => Trouble
 }>
 
 export type Setting = Readonly<{
 	cdp: Cdp
+	doorman: Doorman
 	chromes: Chromes
 	/** The page code every realm is given, and Chrome's own name for itself. */
 	planted: string
@@ -147,7 +154,51 @@ export type Setting = Readonly<{
 	seed: Seed
 	signal: Signal
 	now: () => number
+	/** Where the blocks the person's realms run are counted; nothing counts them without it (runner/perceive.ts Beside). */
+	blocks: Array<ScriptCoverage> | undefined
 }>
+
+/**
+ * Who is told of a Chrome's new targets: the person whose context a target is in. Chrome holds each target until it is
+ * let run, so one in nobody's context (Chrome's own first tab; a service worker that began as its person's context
+ * ended) is let run and let go: Chrome keeps a target for as long as anyone is attached to it.
+ */
+export type Doorman = Readonly<{
+	claim: (context: string, attached: (event: CdpEvent) => void) => () => void
+}>
+
+/** The doorman of a Chrome, from which on every target it makes waits for whoever claimed its context. */
+export const doorman = (cdp: Cdp): Effect.Effect<Doorman, CdpFailed> =>
+	Effect.gen(function* () {
+		const claims = new Map<string, (event: CdpEvent) => void>()
+		cdp.hear((event) => {
+			if (event.method !== "Target.attachedToTarget" || event.session !== undefined) {
+				return
+			}
+			const claim = claims.get(textOf(memberOf(event.params, "targetInfo"), "browserContextId"))
+			if (claim !== undefined) {
+				claim(event)
+				return
+			}
+			const session = textOf(event.params, "sessionId")
+			cdp.tell(session, "Runtime.runIfWaitingForDebugger", {})
+			cdp.tell(undefined, "Target.detachFromTarget", { sessionId: session })
+		})
+		yield* cdp.send(
+			undefined,
+			"Target.setAutoAttach",
+			{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+			nothing
+		)
+		return {
+			claim: (context, attached) => {
+				claims.set(context, attached)
+				return () => {
+					claims.delete(context)
+				}
+			}
+		}
+	})
 
 const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
 
@@ -176,6 +227,24 @@ const SETTINGS: Readonly<Record<Answer, string>> = {
 const Told = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]))
 const readTold = Schema.decodeUnknownOption(Told)
 const Added = Schema.Struct({ identifier: Schema.String })
+const Taken = Schema.Struct({
+	result: Schema.Array(
+		Schema.Struct({
+			url: Schema.String,
+			functions: Schema.Array(
+				Schema.Struct({
+					ranges: Schema.Array(
+						Schema.Struct({
+							startOffset: Schema.Finite,
+							endOffset: Schema.Finite,
+							count: Schema.Finite
+						})
+					)
+				})
+			)
+		})
+	)
+})
 const Context = Schema.Struct({ browserContextId: Schema.String })
 const Versions = Schema.Array(
 	Schema.Struct({
@@ -224,8 +293,6 @@ export const browsing = (
 		const uncaught: Array<Trouble["uncaught"][number]> = []
 		const crashes: Array<string> = []
 		const made = new Map<string, number>()
-		/** Heard until its context is gone: a service worker that starts while it ends must still be let run, or it stays. */
-		const mine: { context: string | undefined } = { context: undefined }
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
 		let online = true
@@ -250,6 +317,10 @@ export const browsing = (
 			tell("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
 			tell("Runtime.enable", {})
 			tell("Runtime.addBinding", { name: "__caseTold" })
+			if (setting.blocks !== undefined) {
+				tell("Profiler.enable", {})
+				tell("Profiler.startPreciseCoverage", { callCount: true, detailed: true })
+			}
 			if (!online) {
 				tell("Network.emulateNetworkConditions", conditionsOf(false))
 			}
@@ -326,9 +397,6 @@ export const browsing = (
 			const target = textOf(info, "targetId")
 			const kind = KINDS.get(textOf(info, "type"))
 			const parent = realms.get(event.session ?? "")
-			if (parent === undefined && textOf(info, "browserContextId") !== mine.context) {
-				return
-			}
 			const paused = memberOf(event.params, "waitingForDebugger") === true
 			if (kind === undefined || byTarget.has(target)) {
 				cdp.tell(session, "Runtime.runIfWaitingForDebugger", {})
@@ -353,6 +421,7 @@ export const browsing = (
 				left: signalled(),
 				gone: undefined,
 				killed: false,
+				asking: 0,
 				dragged: undefined
 			}
 			counted(made, named, 1)
@@ -363,6 +432,7 @@ export const browsing = (
 				parent.workers += 1
 			}
 			ready(realm, paused)
+			signal.bump()
 		}
 
 		const requested = (realm: Realm, params: CdpEvent["params"]): void => {
@@ -429,8 +499,9 @@ export const browsing = (
 
 		const heard = (event: CdpEvent): void => {
 			if (event.method === "Target.attachedToTarget") {
-				attached(event)
-				signal.bump()
+				if (realms.has(event.session ?? "")) {
+					attached(event)
+				}
 				return
 			}
 			if (event.method === "Target.detachedFromTarget") {
@@ -530,6 +601,7 @@ export const browsing = (
 					const top = memberOf(frame, "parentId") === undefined
 					if (top) {
 						realm.documents += 1
+						realm.asking = 0
 						realm.leaving = false
 						realm.workers = 0
 					}
@@ -589,10 +661,6 @@ export const browsing = (
 			Effect.ignore(
 				cdp.send(undefined, "Target.detachFromTarget", { sessionId: realm.session }, nothing)
 			)
-		yield* Effect.acquireRelease(
-			Effect.sync(() => cdp.hear(heard)),
-			(off) => Effect.sync(off)
-		)
 		const { browserContextId: context } = yield* Effect.acquireRelease(
 			cdp.send(
 				undefined,
@@ -605,7 +673,8 @@ export const browsing = (
 				Context
 			),
 			({ browserContextId }) =>
-				shut.pipe(
+				take.pipe(
+					Effect.andThen(shut),
 					Effect.andThen(
 						cdp.send(undefined, "Target.disposeBrowserContext", { browserContextId }, nothing)
 					),
@@ -620,8 +689,42 @@ export const browsing = (
 					Effect.ignore
 				)
 		).pipe(Effect.mapError(browserFailed))
-		mine.context = context
+		yield* Effect.acquireRelease(
+			Effect.sync(() => [cdp.hear(heard), setting.doorman.claim(context, attached)]),
+			(offs) => Effect.sync(() => Arr.forEach(offs, (off) => off()))
+		)
 
+		const answered = <A>(
+			realm: Realm,
+			method: string,
+			params: Readonly<Record<string, unknown>>,
+			as: Schema.Codec<A, unknown>
+		): Effect.Effect<A, CdpFailed> =>
+			Effect.suspend(() => {
+				realm.asking += 1
+				return cdp.send(realm.session, method, params, as).pipe(
+					Effect.onExit((exit) =>
+						Effect.sync(() => {
+							realm.asking -= Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? 0 : 1
+						})
+					)
+				)
+			})
+		const take = Effect.suspend(() => {
+			const { blocks } = setting
+			return blocks === undefined
+				? Effect.void
+				: Effect.forEach(
+						Arr.filter(living(), (realm) => realm.asking === 0 && !realm.leaving),
+						(realm) =>
+							answered(realm, "Profiler.takePreciseCoverage", {}, Taken).pipe(
+								Effect.map(({ result }) => Arr.forEach(result, (script) => blocks.push(script))),
+								Effect.exit,
+								Effect.raceFirst(realm.left.past(realm.left.count()))
+							),
+						{ concurrency: "unbounded", discard: true }
+					)
+		})
 		const evaluate = <A>(realm: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
 			Effect.gen(function* () {
 				const failed = (message: string) =>
@@ -631,8 +734,8 @@ export const browsing = (
 					return yield* left
 				}
 				const reply = yield* Effect.raceFirst(
-					cdp.send(
-						realm.session,
+					answered(
+						realm,
 						"Runtime.evaluate",
 						{ expression, awaitPromise: true, returnByValue: true },
 						Evaluated
@@ -777,6 +880,7 @@ export const browsing = (
 			realms: living,
 			unrest,
 			evaluate,
+			take,
 			set: (now) =>
 				Effect.forEach(
 					living(),
