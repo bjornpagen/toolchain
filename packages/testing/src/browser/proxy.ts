@@ -337,10 +337,6 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			const url = addressOf(request, "http")
 			const port = portOf(url)
 			const use = request.headers["sec-fetch-dest"] ?? "empty"
-			if (state.kind === "off") {
-				request.socket.destroy()
-				return
-			}
 			if (port === undefined) {
 				refuse(url, request.socket)
 				return
@@ -354,6 +350,15 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				}
 				return
 			}
+			const kept = request.method === "GET" && !HELD.has(use)
+			if (!kept && request.method !== "OPTIONS") {
+				arrived.set(url, (arrived.get(url) ?? 0) + 1)
+			}
+			if (state.kind === "off") {
+				request.socket.destroy()
+				signal.bump()
+				return
+			}
 			const exchange = exchangeOf(
 				url,
 				request.method ?? "GET",
@@ -363,14 +368,11 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					request.socket.destroy()
 				}
 			)
-			if (request.method === "GET" && !HELD.has(use)) {
+			if (kept) {
 				passed(request, response, exchange)
 				return
 			}
 			open.add(exchange)
-			if (request.method !== "OPTIONS") {
-				arrived.set(url, (arrived.get(url) ?? 0) + 1)
-			}
 			response.on("close", ended(exchange))
 			signal.bump()
 			collected(request, (body) => {
@@ -384,10 +386,6 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		})
 		server.on("connect", (request, socket) => {
 			const address = new URL(`https://${request.url ?? ""}`).origin
-			if (state.kind === "off") {
-				socket.destroy()
-				return
-			}
 			const secure = wiring.origins.has(address)
 			if (!secure && new URL(`http://${request.url ?? ""}`).origin !== ORIGIN) {
 				refuse(address, socket)
@@ -411,6 +409,10 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			const port = portOf(url)
 			if (port === undefined) {
 				refuse(url, socket)
+				return
+			}
+			if (state.kind === "off") {
+				socket.destroy()
 				return
 			}
 			const exchange = exchangeOf(url, "GET", port, false, () => socket.destroy())

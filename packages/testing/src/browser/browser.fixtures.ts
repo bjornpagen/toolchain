@@ -1888,3 +1888,42 @@ export const ownChrome = Need.overRun(chromes, {
 			})
 		)
 })
+
+/** Where a page's last notes go: to its server, or to an address that is nobody's. */
+export const ADDRESSED = ["/save", "http://elsewhere.test/note"] as const
+const noteTo = (address: string): string =>
+	`fetch("${address}", { method: "POST", body: "left", keepalive: true }).catch(() => undefined)`
+/** How many notes its server was left by a page that sent one, and one more as it was left, once its person has the network again. */
+export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
+	{ browser, server }: Case<Shelf>,
+	{
+		address,
+		served,
+		closed,
+		network
+	}: Readonly<{
+		address: (typeof ADDRESSED)[number]
+		served: boolean
+		closed: boolean
+		network: Network
+	}>
+) {
+	const person = yield* browser.person(LAPTOP)
+	const page = yield* person.tab("/reached")
+	if (served) {
+		yield* page.click(button("Serve"))
+		yield* page.reload
+	}
+	yield* page.read(
+		`addEventListener("pagehide", () => { ${noteTo(address)} }) ?? ''`,
+		Schema.String
+	)
+	yield* person.network(network)
+	yield* page.read(`${noteTo(address)} && ''`, Schema.String)
+	const away = closed ? page.close : Effect.exit(page.go("/notes"))
+	yield* away
+	yield* person.network({ kind: "back" })
+	yield* person.tab("/reached")
+	const saved = yield* server.saved
+	return Arr.filter(saved, (note) => note === "left").length
+})

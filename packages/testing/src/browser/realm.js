@@ -458,6 +458,7 @@
 		const respond = FetchEvent.prototype.respondWith
 		put(FetchEvent.prototype, "respondWith", function (given) {
 			answering.add(this)
+			told("answers", this.request.url, "")
 			const answer = Promise.resolve(given)
 			const done = () => told("let", this.request.url, "")
 			answer.then(done, done)

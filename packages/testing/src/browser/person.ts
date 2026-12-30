@@ -452,7 +452,7 @@ export const browsing = (
 				tell("Profiler.startPreciseCoverage", { callCount: true, detailed: true })
 			}
 			if (!online) {
-				tell("Network.emulateNetworkConditions", conditionsOf(false))
+				tell("Network.overrideNetworkState", conditionsOf(false))
 			}
 			if (realm.kind === "page" || realm.kind === "iframe") {
 				tell("Page.enable", {})
@@ -510,7 +510,7 @@ export const browsing = (
 			for (const [id, one] of realm.open) {
 				if (of(one)) {
 					realm.open.delete(id)
-					if (one.lasting && online) {
+					if (one.lasting) {
 						counted(lasting, one.url, 1)
 					}
 				}
@@ -525,7 +525,7 @@ export const browsing = (
 			}
 		}
 		const parted = (realm: Realm): void => {
-			awaited += realm.speaks && online ? 1 : 0
+			awaited += realm.speaks ? 1 : 0
 		}
 		const end = (realm: Realm, why: "closed" | "crashed"): void => {
 			realm.gone = why
@@ -541,6 +541,11 @@ export const browsing = (
 			}
 		}
 
+		/** Whether an address is nobody's here: what is sent there is refused before anyone can say it arrived. */
+		const outside = (url: string): boolean => {
+			const { origin } = new URL(Str.startsWith("ws")(url) ? `http${Str.slice(2)(url)}` : url)
+			return !setting.origins.has(origin)
+		}
 		const bare = (text: string): string => Str.replaceAll(ORIGIN, "")(text)
 		/** What a script's address says of it on every run: Chrome names what a page made itself by chance of its own. */
 		const scriptOf = (url: string): string => (Str.startsWith("blob:")(url) ? "blob:" : bare(url))
@@ -642,6 +647,9 @@ export const browsing = (
 					return
 				case "let":
 					counted(holding, text, -1)
+					return
+				case "answers":
+					counted(sent, text, -1)
 					return
 				case "last":
 					awaited -= 1
@@ -1248,6 +1256,7 @@ export const browsing = (
 			}
 			for (const url of lasting.keys()) {
 				if (
+					!outside(url) &&
 					(sent.get(url) ?? 0) > proxy.arrived(url) &&
 					!Arr.some(lines, (line) => line.url === url)
 				) {
@@ -1402,7 +1411,7 @@ export const browsing = (
 				Effect.suspend(() => {
 					online = state.kind !== "off"
 					const saying = everywhere((realm) =>
-						posted(realm, "Network.emulateNetworkConditions", conditionsOf(online))
+						posted(realm, "Network.overrideNetworkState", conditionsOf(online))
 					)
 					const set = Effect.sync(() => proxy.network(state))
 					return online ? Effect.andThen(set, saying) : Effect.andThen(saying, set)
@@ -1413,10 +1422,6 @@ export const browsing = (
 					return posted(realm, "Emulation.setDeviceMetricsOverride", metricsOf())
 				}),
 			trouble: () => {
-				const outside = (url: string): boolean => {
-					const { origin } = new URL(Str.startsWith("ws")(url) ? `http${Str.slice(2)(url)}` : url)
-					return !setting.origins.has(origin)
-				}
 				const unnamed = Arr.filter(
 					proxy.refused(),
 					(address) => !Arr.some([...asked], (url) => Str.startsWith(address)(url))

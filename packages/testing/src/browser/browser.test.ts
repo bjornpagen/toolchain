@@ -6,25 +6,29 @@
 import { Array as Arr, Deferred, Effect, Schema } from "effect"
 import { assert } from "#assert.ts"
 import {
+	ADDRESSED,
 	BRANCH_NAMES,
 	BRANCH_SCRIPT,
-	DEED_NAMES,
 	DEEDS,
+	DEED_NAMES,
+	EMPTY,
+	LAPTOP,
+	MORNING,
+	NO_TROUBLE,
+	PHONE,
+	TABLET,
+	WALK_BUDGET,
 	chanceWalk,
 	desks,
-	EMPTY,
 	endings,
 	faultsOf,
 	hung,
-	LAPTOP,
+	leftBy,
 	lenses,
-	MORNING,
-	NO_TROUBLE,
 	noteWalk,
 	notes,
 	ownChrome,
 	passedBy,
-	PHONE,
 	plainNetworks,
 	recorded,
 	recordings,
@@ -33,11 +37,9 @@ import {
 	soundedAfter,
 	stayed,
 	stays,
-	TABLET,
 	takenBy,
 	toldOf,
 	turns,
-	WALK_BUDGET,
 	walks,
 	wild
 } from "#browser/browser.fixtures.ts"
@@ -406,6 +408,54 @@ export const theNetworkIsAsSet = property.explore(
 				original: '\t\t\t\tif (state.kind === "deaf") {\n',
 				replacement: '\t\t\t\tif (state.kind === "off") {\n',
 				why: "A deaf network gives the page its answers, so no walk ever meets the double send; the property fails."
+			}
+		]
+	}
+)
+
+export const aPageIsLeftUnderEachNetwork = property.exhaust(
+	finite((source) => ({
+		address: source.draw(element(ADDRESSED)),
+		served: source.draw(boolean),
+		closed: source.draw(boolean),
+		network: source.draw(element([{ kind: "off" }, { kind: "back" }] as const))
+	})),
+	{
+		box: "each way a page is left with its last notes on their way",
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(way) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const left = yield* leftBy(it, way)
+					assert.equal(left, way.network.kind === "off" || way.address !== "/save" ? 0 : 2)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "what a page sends as it is left reaches its server where there is a network, is lost where there is none, however soon that comes back, and nobody waits for it after"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: "\t\t\t\t\t!outside(url) &&\n",
+				replacement: "",
+				why: "A note to an address that is nobody's is waited for once its page is gone; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: 'if (!kept && request.method !== "OPTIONS") {',
+				replacement: 'if (!kept && request.method !== "OPTIONS" && state.kind !== "off") {',
+				why: "What was sent without a network is waited for though it is lost; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '\t\t\t\tcase "answers":\n\t\t\t\t\tcounted(sent, text, -1)\n',
+				replacement: '\t\t\t\tcase "answers":\n',
+				why: "A request its service worker answered is waited for at the server too; the property fails."
 			}
 		]
 	}
