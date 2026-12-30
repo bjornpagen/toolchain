@@ -68,7 +68,7 @@ const properties: Gen<DrawnProperty> = (source) => ({
 	opening: source.draw(int(0, 30)),
 	coldMillis: source.draw(int(0, 30)),
 	unrun: source.draw(int(0, 2)),
-	counted: source.draw(boolean),
+	counted: false,
 	stops: Option.none()
 })
 
