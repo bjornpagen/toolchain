@@ -1126,6 +1126,24 @@ const HANDLED: ReadonlyArray<
 		"500 500 0"
 	],
 	[
+		"an animation with no end where the layout is watched",
+		(page, _, it) =>
+			page
+				.read(
+					`(() => {
+						new ResizeObserver(() => undefined).observe(document.body)
+						globalThis.beats = document.body.animate({ opacity: [0, 1] }, { duration: 2000, iterations: Infinity })
+						return ""
+					})()`,
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(it.clock.advance(1_001)),
+					Effect.andThen(page.read("String(Math.round(beats.currentTime))", Schema.String))
+				),
+		"1001"
+	],
+	[
 		"a camera nobody sees",
 		(page, person, it) =>
 			Effect.gen(function* () {

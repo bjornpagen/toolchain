@@ -492,6 +492,12 @@ export const eachWayInIsSeen = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/browser/realm.js",
+				original: "if (!isSame(Number(animation.currentTime), clock.now - began)) {",
+				replacement: "if (Number(animation.currentTime) !== clock.now - began) {",
+				why: "An animation Chrome gives back a last bit off is put in its place again with every frame, so a page that watches its layout never comes to rest (2026-12-30, a drag question's nudge); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
 				original: "if (scrolls && !(inView(at, point) && hit(at, point))) {",
 				replacement: "if (scrolls && !inView(at, point)) {",
 				why: "A person does not scroll to what a bar at the foot of the window lies over, and is told it is covered; the property fails."
