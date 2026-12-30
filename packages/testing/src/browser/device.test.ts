@@ -169,13 +169,13 @@ export const aPictureIsOfWhatThePersonSees = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/browser/page.ts",
-				original: "\t\t\tlast.pointed = Option.some(at)\n",
-				replacement: "\t\t\tlast.pointed = Option.none()\n",
+				original: "\t\t\ttouched.pointed = Option.some(at)\n",
+				replacement: "\t\t\ttouched.pointed = Option.none()\n",
 				why: "A film cannot show where its person pressed; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/page.ts",
-				original: "\t\t\tyield* clock.settle\n\t\t\tyield* seen\n",
+				original: "\t\t\tyield* clock.settle\n\t\t\tyield* watched\n",
 				replacement: "\t\t\tyield* clock.settle\n\t\t\tyield* shut\n",
 				why: "Chrome draws no tab that is put away, and a film of a person who left waits for ever; the property fails."
 			}

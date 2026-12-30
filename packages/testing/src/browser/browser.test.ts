@@ -498,6 +498,12 @@ export const eachWayInIsSeen = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
+				original: "scrolled ||= x !== 0 || y !== 0",
+				replacement: "scrolled = false",
+				why: "A press goes where the thing stood before the page answered the scroll that brought it on screen, and lands on its neighbour (2026-12-30, the answer under a hint that goes away); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
 				original: "if (scrolls && !(inView(at, point) && hit(at, point))) {",
 				replacement: "if (scrolls && !inView(at, point)) {",
 				why: "A person does not scroll to what a bar at the foot of the window lies over, and is told it is covered; the property fails."

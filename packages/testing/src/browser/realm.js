@@ -1031,12 +1031,14 @@
 	 */
 	const reached = (one, place, scrolls) => {
 		let [at, { box, point }] = [one, place]
+		let scrolled = false
 		for (;;) {
 			if (point === null) {
 				return { box: outer(frameOf(at), box), why: "hidden" }
 			}
 			if (scrolls && !(inView(at, point) && hit(at, point))) {
 				const { x, y } = centred(at, point)
+				scrolled ||= x !== 0 || y !== 0
 				point = { x: point.x + x, y: point.y + y }
 				box = { ...box, x: box.x + x, y: box.y + y }
 			}
@@ -1046,7 +1048,7 @@
 				return { box: outer(frame, box), why }
 			}
 			if (frame === null) {
-				return { box, point }
+				return { box, point, scrolled }
 			}
 			;({ box, point } = framed(frame, { box, point }))
 			at = frame

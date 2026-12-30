@@ -964,6 +964,27 @@ const HANDLED: ReadonlyArray<
 		"200"
 	],
 	[
+		"a press on what the page moves as it comes into view",
+		(page) =>
+			page
+				.read(
+					`(() => {
+					const area = document.createElement("div")
+					area.style = "height: 200px; overflow: auto; overflow-anchor: none"
+					area.innerHTML = '<p style="height: 900px"></p><button style="display: block; height: 40px">First</button><button style="display: block; height: 40px">Second</button><p style="height: 900px"></p>'
+					area.addEventListener("scroll", () => { area.firstChild.style.height = "940px" })
+					document.body.prepend(area)
+					return ""
+				})()`,
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(page.click(button("Second"))),
+					Effect.andThen(page.read("document.activeElement.textContent", Schema.String))
+				),
+		"Second"
+	],
+	[
 		"what is cut off and what is covered",
 		(page) =>
 			Effect.map(page.look, ({ overflows, nodes }) => [
