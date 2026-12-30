@@ -27,7 +27,8 @@ import {
  * stops), which every window's `ahead` counts, so the search ends (Scheduler.ended) with them still ahead. A search a
  * failure stops (`stops`) stops in its window `window` (from 0) once `after` of the window's cases have finished, as
  * the pool's does (pool.ts ranInOrder): its queued units of the window are dropped (Scheduler.drop) and it ends at once,
- * while those already sent to a worker run on, read by no search; none for a search that runs every window.
+ * while those already sent to a worker run on, read by no search; none for a search that runs every window. A search
+ * that counts its space first (`counted`, an exhaustion's) queues one unit of no case before its first window.
  */
 type DrawnProperty = Readonly<{
 	caseMillis: number
@@ -35,6 +36,7 @@ type DrawnProperty = Readonly<{
 	opening: number
 	coldMillis: number
 	unrun: number
+	counted: boolean
 	stops: Option.Option<Readonly<{ window: number; after: number }>>
 }>
 
@@ -66,6 +68,7 @@ const properties: Gen<DrawnProperty> = (source) => ({
 	opening: source.draw(int(0, 30)),
 	coldMillis: source.draw(int(0, 30)),
 	unrun: source.draw(int(0, 2)),
+	counted: source.draw(boolean),
 	stops: Option.none()
 })
 
@@ -154,6 +157,7 @@ export const coldCheap: Gen<Workload> = (source) => {
 						opening: 0,
 						coldMillis: source.draw(int(50, 200)),
 						unrun: 0,
+						counted: false,
 						stops: Option.none()
 					}
 				]
@@ -185,6 +189,7 @@ export const outgrowing: Gen<Workload> = (source) => {
 						opening: 0,
 						coldMillis: 0,
 						unrun: 0,
+						counted: false,
 						stops: Option.none()
 					}
 				]
@@ -203,6 +208,7 @@ export const oneCaseEach: Gen<Workload> = (source) => {
 	const importing = source.draw(int(1, 20))
 	const starting = source.draw(int(1, 10))
 	const caseMillis = source.draw(int(importing + starting, 3 * (importing + starting)))
+	const counted = source.draw(boolean)
 	return {
 		starting,
 		trip: 0,
@@ -218,6 +224,7 @@ export const oneCaseEach: Gen<Workload> = (source) => {
 					opening: 0,
 					coldMillis: 0,
 					unrun: 0,
+					counted,
 					stops: Option.none()
 				}))
 			}
@@ -250,6 +257,7 @@ export const tripBound: Gen<Workload> = (source) => {
 						opening: 0,
 						coldMillis: 0,
 						unrun: 0,
+						counted: false,
 						stops: Option.none()
 					}
 				]
@@ -307,6 +315,7 @@ export const workloadOfChain = (chain: ChainBeside): Workload => ({
 					opening: 0,
 					coldMillis: 0,
 					unrun: 0,
+					counted: false,
 					stops: Option.none()
 				},
 				{
@@ -315,6 +324,7 @@ export const workloadOfChain = (chain: ChainBeside): Workload => ({
 					opening: 0,
 					coldMillis: 0,
 					unrun: 0,
+					counted: false,
 					stops: Option.none()
 				}
 			]
@@ -368,6 +378,7 @@ export const workloadOfStopping = (stopping: Stopping): Workload => {
 		opening: 0,
 		coldMillis: 0,
 		unrun: stopping.unrun,
+		counted: false,
 		stops: Option.some({ window: 1, after: stopping.after })
 	}
 	const beside: DrawnProperty = {
@@ -376,6 +387,7 @@ export const workloadOfStopping = (stopping: Stopping): Workload => {
 		opening: 0,
 		coldMillis: 0,
 		unrun: 0,
+		counted: false,
 		stops: Option.none()
 	}
 	return {
@@ -493,6 +505,8 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 			caseMillis: drawn.caseMillis,
 			windows: drawn.windows,
 			unrun: drawn.unrun,
+			toCount: drawn.counted,
+			counted: false,
 			stops: drawn.stops,
 			next: 0,
 			outstanding: 0,
@@ -513,6 +527,25 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 	let measuredTo = 0
 
 	const queueNext = (search: (typeof searches)[number]) => {
+		if (search.toCount) {
+			search.toCount = false
+			search.outstanding = 1
+			ids += 1
+			units += 1
+			scheduler.enqueue({
+				id: ids,
+				kind: search.kind,
+				property: search.property,
+				module: search.module,
+				cases: 0,
+				ahead: search.windows.length + search.unrun,
+				caseMillis: 0,
+				importing: search.importing,
+				opening: search.opening,
+				coldMillis: 0
+			})
+			return
+		}
 		Option.map(Arr.get(search.windows, search.next), (cases) => {
 			search.next += 1
 			search.outstanding = cases
@@ -767,14 +800,16 @@ export const simulate = (workload: Workload, forking: Forking): Ran => {
 		Option.map(Arr.head(worker.sent), (unit) => {
 			worker.sent = Arr.drop(worker.sent, 1)
 			runs.set(unit.id, (runs.get(unit.id) ?? 0) + 1)
-			scheduler.finished(unit.property, 1, unit.caseMillis)
+			scheduler.finished(unit.property, unit.cases, unit.caseMillis)
 			scheduler.occupied(
 				worker.index,
 				unit,
-				1,
+				unit.cases,
 				unit.caseMillis + (worker.cold ? unit.coldMillis : 0) + workload.trip
 			)
-			worker.warm.add(unit.property)
+			if (unit.cases > 0) {
+				worker.warm.add(unit.property)
+			}
 			ended.set(unit.property, now)
 			scheduler.ran(worker.index, unit, view)
 			if (worker.sent.length === 0) {
@@ -1038,6 +1073,7 @@ export const workloadOfLike = (like: LikeModules): Workload => ({
 				opening: 0,
 				coldMillis: 0,
 				unrun: 0,
+				counted: false,
 				stops: Option.none()
 			}
 		]

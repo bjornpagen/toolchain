@@ -549,6 +549,12 @@ export const oneCaseEachSpreads = property.explore(oneCaseEach, {
 	kills: [
 		{
 			file: "packages/testing/src/runner/schedule.ts",
+			original: "if (unit.cases > 0 && !firstGiven.has(unit.property)) {",
+			replacement: "if (!firstGiven.has(unit.property)) {",
+			why: "The count of an exhaustion's space, which runs no case, is taken for its first unit, so the one case that follows counts no work and the module stays on the workers it has; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/schedule.ts",
 			original:
 				"\t\treturn sum === undefined || occupancies.has(property) ? 0 : sum.millis / sum.count",
 			replacement: "\t\treturn sum === undefined || occupancies.has(property) ? 0 : 0",

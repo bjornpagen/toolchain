@@ -307,7 +307,7 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	const occupancies = new Map<string, Sum>()
 	/** What the first units of each module's properties held a worker that had run one of the module before (occupied). */
 	const firsts = new Map<string, Sum>()
-	/** Each property's unit first given to a worker, by its id. */
+	/** Each property's unit of a case or more first given to a worker, by its id. */
 	const firstGiven = new Map<string, number>()
 	const enteredOn: Array<Set<string>> = Array.from({ length: workers }, () => new Set())
 	const imports = new Map<string, number>()
@@ -359,10 +359,10 @@ export const schedulerOf = <U extends Scheduled>(workers: number): Scheduler<U> 
 	/** The expected work of units workers were given. */
 	const workOf = (units: ReadonlyArray<U>): number => Num.sumAll(Arr.map(units, workOfUnit))
 
-	/** Units were given to a worker: the first of each property not given before is its first unit. */
+	/** Units were given to a worker: the first of each property not given before that runs a case is its first unit. */
 	const given = (units: ReadonlyArray<U>) => {
 		for (const unit of units) {
-			if (!firstGiven.has(unit.property)) {
+			if (unit.cases > 0 && !firstGiven.has(unit.property)) {
 				firstGiven.set(unit.property, unit.id)
 			}
 		}
