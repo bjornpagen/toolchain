@@ -52,7 +52,7 @@ export const aConnectionsLineHoldsNoNul = property.exhaust(targets, {
 })
 
 export const theGuardSortsEachAct = property.exhaust(acts, {
-	box: "one act in a unit's window: a connection to the run's own server, another's or one under its own directory, a file's bytes, an absent path's probe, a path's resolution, a link's text, a file's status, the process's own file, a child that reads a file, a Node child or a traced one that reads a file and outlives its unit",
+	box: "one act in a unit's window: a connection to the run's own server, another's or one under its own directory, to a loopback port its own, told so, no longer so or another's, a fetch from its own, a file's bytes, an absent path's probe, a path's resolution, a link's text, a file's status, the process's own file, a child that reads a file, a Node child or a traced one that reads a file and outlives its unit",
 	needs: { directory: Scratch.dir, checkout: Checkout.dir },
 	situations: [],
 	check:
@@ -66,15 +66,33 @@ export const theGuardSortsEachAct = property.exhaust(acts, {
 			}),
 	oracle: {
 		kind: "specification",
-		name: "a connection to the run's own server is a read of its PostgreSQL, one under the process's own directory nothing, and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live child's as far as its record or its trace goes; a status is an observation; the process's own data is nothing"
+		name: "a connection to the run's own server is a read of its PostgreSQL, one under the process's own directory or to a loopback port of its own nothing, and any other an observation; bytes, an absent probe, a resolution, a link and a child's reads are keyable reads, a live child's as far as its record or its trace goes; a status is an observation; the process's own data is nothing"
 	},
 	kept: [],
 	kills: [
 		{
 			file: "packages/testing/src/runner/observe.ts",
-			original: "\t\t\tif (isOwn(target)) {\n\t\t\t\treturn registered\n\t\t\t}\n",
-			replacement: "",
+			original: "if (isOwn(target) || isOwnPort(target)) {",
+			replacement: "if (isOwnPort(target)) {",
 			why: "A connection to a socket under the process's own directory is an observation, so a worker that keeps a compiler's API server listening where it told it (grizzle's warm type checker) is unclean for life; the connection under its own directory fails."
+		},
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: '\t\t\t\t\tserver.once("close", guardOwnPort(address.port))\n',
+			replacement: "",
+			why: "A connection to the process's own server over loopback is an observation, as before, so no property that starts a server of its own (every browser walk) is ever cached; the connection to its own port fails."
+		},
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\tif (!isOwnPort(fetchedFrom(args[0]))) {\n",
+			replacement: "\t\t\tif (true) {\n",
+			why: "A fetch from the process's own server is an observation, as before, so a property that asks its own server is never cached; the fetch fails."
+		},
+		{
+			file: "packages/testing/src/runner/observe.ts",
+			original: "\t\t\tguard.ports.delete(port)\n",
+			replacement: "",
+			why: "A port once its own stays its own, so a connection to whatever listens there after a case ends is taken for its own and a verdict resting on another's server is cached; the port no longer its own fails."
 		},
 		{
 			file: "packages/testing/src/runner/intercept.ts",

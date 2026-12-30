@@ -16,7 +16,7 @@ import { allowanceVariable, processors } from "#workers.ts"
  * The variables of the runner's environment every worker is given, by what needs them: the account (HOME, USER,
  * LOGNAME, SHELL), where programs are (PATH), the locale and time zone (LANG, LC_ALL, TZ), the places the account's
  * tools keep their files (TMPDIR and the XDG directories), the account's systemd manager, which a cluster's holds and
- * leases ask (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS), the clusters' certificate authority (PGSSLROOTCERT), and
+ * leases ask (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS), the machine's Chrome (CHROME_PATH, browser/chrome.ts), the clusters' certificate authority (PGSSLROOTCERT), and
  * the toolchain-test cache the runner's own starter named (cache-home.ts cacheVariable: a mutant's image's,
  * which every pool and load started under that mutant then keeps its cache in, and no other). No
  * compile cache variable is among them: a child's compile cache is the runner's to state (childEnvironmentOf), and the
@@ -41,6 +41,7 @@ const WORKER_VARIABLES = [
 	"PGSSLROOTCERT",
 	"TOOLCHAIN_PG_BIN",
 	"PG_BIN",
+	"CHROME_PATH",
 	cacheVariable
 ] as const
 

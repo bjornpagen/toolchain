@@ -10,7 +10,9 @@ import { ran } from "#runner/consumer.fixtures.ts"
 
 /**
  * One act: connecting to a socket the run's own server listens at (one the guard was told of), to another's, or to one
- * the process listens at under a directory it made (as a compiler's API server it started listens); reading
+ * the process listens at under a directory it made (as a compiler's API server it started listens); connecting to a
+ * loopback port, or fetching from one, the process's own server listens at, or the guard was told is its own and may be
+ * told is no longer; reading
  * a file's bytes; probing a path that is not there; resolving a path through realpath's callback form, which walks it
  * with lstat, stat and readlink; reading a symbolic link's text; reading a file's status; reading what the process made
  * itself; starting a child process that reads a file (cat, which the guard traces under strace once given its reader);
@@ -21,6 +23,11 @@ const ACTS = [
 	"a connection to the run's own server",
 	"a connection to another server",
 	"a connection to a socket under its own directory",
+	"a connection to a port its own server listens at",
+	"a fetch from its own server",
+	"a connection to a port it was told is its own",
+	"a connection to a port no longer its own",
+	"a connection to a port that is not its own",
 	"a file's bytes read",
 	"a path probed and absent",
 	"a path resolved",
@@ -88,6 +95,16 @@ const actText = (act: Act): string => {
 			return "await connected(otherSocket)"
 		case "a connection to a socket under its own directory":
 			return "fs.mkdirSync(here + '/served'); const own = await listening(here + '/served/api.sock'); await connected(here + '/served/api.sock'); own.close()"
+		case "a connection to a port its own server listens at":
+			return "const own = await listening(0); await connected(own.address().port); own.close()"
+		case "a fetch from its own server":
+			return "const own = http.createServer((_, answer) => answer.end('x')); await new Promise((resolve) => own.listen(0, '127.0.0.1', resolve)); await (await fetch('http://c1.localhost:' + own.address().port + '/')).text(); own.closeAllConnections(); own.close()"
+		case "a connection to a port it was told is its own":
+			return "guardOwnPort(1); await refused(1)"
+		case "a connection to a port no longer its own":
+			return "guardOwnPort(1)(); await refused(1)"
+		case "a connection to a port that is not its own":
+			return "await refused(1)"
 		case "a file's bytes read":
 			return "fs.readFileSync(data)"
 		case "a path probed and absent":
@@ -121,6 +138,11 @@ const afterText = (act: Act): string => {
 		case "a connection to the run's own server":
 		case "a connection to another server":
 		case "a connection to a socket under its own directory":
+		case "a connection to a port its own server listens at":
+		case "a fetch from its own server":
+		case "a connection to a port it was told is its own":
+		case "a connection to a port no longer its own":
+		case "a connection to a port that is not its own":
 		case "a file's bytes read":
 		case "a path probed and absent":
 		case "a path resolved":
@@ -146,13 +168,14 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 		.pathToFileURL(`${checkout}/src/runner/child-record.ts`).href
 	return Arr.join(
 		[
-			`import { guardInstalled, guardWindow, guardDrain, guardServers, guardChildren } from "${observe}"`,
+			`import { guardInstalled, guardWindow, guardDrain, guardServers, guardOwnPort, guardChildren } from "${observe}"`,
 			"let observed = null",
 			"guardInstalled((observation) => { observed = observed ?? (observation.kind === 'child' ? observation.command : observation.kind) })",
 			`const { childReader } = await import("${recorded}")`,
 			"guardChildren(childReader)",
 			'const fs = await import("node:fs")',
 			'const net = await import("node:net")',
+			'const http = await import("node:http")',
 			'const child = await import("node:child_process")',
 			"const here = process.argv[2]",
 			"const data = here + '/data.txt'",
@@ -163,6 +186,7 @@ const programOf = (checkout: CheckoutDir, act: Act): string => {
 			"const servers = [await listening(ownSocket), await listening(otherSocket)]",
 			"guardServers({ addresses: [ownSocket], holds: [] })",
 			"const connected = (path) => new Promise((resolve) => { const socket = net.connect(path, () => { socket.destroy(); resolve() }) })",
+			"const refused = (port) => new Promise((resolve) => net.connect(port, '127.0.0.1').on('error', () => resolve()))",
 			"guardWindow({ kind: 'open', property: 'planted' })",
 			actText(act),
 			"const reads = guardDrain().reads.filter((read) => read.kind === 'postgres' || read.path.startsWith(here)).map((read) => read.kind + ' ' + read.path.replace(here, '<here>'))",
@@ -236,7 +260,8 @@ export const madeOf = (directory: string, checkout: CheckoutDir, act: Act) =>
 
 /**
  * What the guard must make of `act`, by the specification: a connection to the run's own server a read of the
- * PostgreSQL that serves it, to one under the process's own directory nothing, to another an observation; a file's bytes a read of the file, an absent path's probe a read
+ * PostgreSQL that serves it, to one under the process's own directory nothing, to a loopback port its own server listens
+ * at or it was told is its own nothing, for as long as it is, to another an observation; a file's bytes a read of the file, an absent path's probe a read
  * of its presence, a path's resolution a read of where it resolves to and nothing of realpath's own walk of it, a link's
  * text a read of the link; a file's status an observation, which no key holds; what the process made itself nothing at
  * all; a child's reads, under strace, reads of what it read (the file among them); a child still running as its unit
@@ -251,6 +276,16 @@ export const expectedOf = (act: Act): Made => {
 			return { reads: [], observed: "network" }
 		case "a connection to a socket under its own directory":
 			return { reads: [], observed: null }
+		case "a connection to a port its own server listens at":
+			return { reads: [], observed: null }
+		case "a fetch from its own server":
+			return { reads: [], observed: null }
+		case "a connection to a port it was told is its own":
+			return { reads: [], observed: null }
+		case "a connection to a port no longer its own":
+			return { reads: [], observed: "network" }
+		case "a connection to a port that is not its own":
+			return { reads: [], observed: "network" }
 		case "a file's bytes read":
 			return { reads: ["file <here>/data.txt"], observed: null }
 		case "a path probed and absent":

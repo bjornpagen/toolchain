@@ -91,7 +91,8 @@ import type { ContentKind } from "#traces.ts"
  * watchdog thread, runner/work.ts's and usage.ts's reads of /proc, live.ts processWorkNow's of a child's tree among them, resources/scratch.ts's remover), and the toolchain
  * digest keys them, as are the acts of a fiber doing the runner's own work (runner/infrastructure.ts: a worker's
  * services built, a cluster's members held, brought up and settled, its sessions opened), which the worker tells the
- * guard of (guardRunnerOwn). A connection to one of the run's own servers (guardServers: its cluster's members) is a
+ * guard of (guardRunnerOwn). A connection to a loopback port the process's own server listens at, or one it was told is its own
+ * (guardOwnPort: a run's browser, a case's server), is nothing, and to any other an observation. A connection to one of the run's own servers (guardServers: its cluster's members) is a
  * keyable read of the PostgreSQL that serves it, the runner's or a property's alike, never an observation: the server's
  * state is the run's own, clones of templates its closures declare.
  *
@@ -267,6 +268,21 @@ const connectionTargetOf = (args: ReadonlyArray<unknown>): string => {
 	return String(first)
 }
 
+/** A loopback connection's target (connectionTargetOf), by its port; every name under `localhost` is loopback (RFC 6761). */
+const LOOPBACK = regex(
+	"^(?:localhost|[^:/]+\\.localhost|127\\.0\\.0\\.1|::1|\\[::1\\]):(?<port>[0-9]+)$"
+)
+
+/** A fetch's target as a connection's (connectionTargetOf), where its first argument names a URL: its host and port. */
+const fetchedFrom = (given: unknown): string => {
+	const address =
+		typeof given === "object" && given !== null && "url" in given
+			? String(given.url)
+			: String(given)
+	const url = URL.parse(address)
+	return url === null ? address : `${url.hostname}:${url.port}`
+}
+
 /** Where a connection goes, as its first argument names it: a path, a port, or an options object's path, host and port. */
 const targetOf = (given: unknown): string => {
 	if (typeof given === "object" && given !== null) {
@@ -327,6 +343,7 @@ const guard: {
 	readerStarted: () => void
 	observed: (observation: Observation, owner: ActOwner, made: string | undefined) => void
 	servers: Set<string>
+	ports: Map<number, number>
 	held: Set<string>
 	runnersOwn: () => boolean
 	collecting: () => CollectedActs | undefined
@@ -351,6 +368,7 @@ const guard: {
 	readerStarted: () => undefined,
 	observed: () => undefined,
 	servers: new Set(),
+	ports: new Map(),
 	held: new Set(),
 	runnersOwn: () => false,
 	collecting: () => undefined,
@@ -473,6 +491,24 @@ export const guardServers = (
 	}
 	for (const held of server.holds) {
 		guard.held.add(held)
+	}
+}
+
+/**
+ * Tells the guard a loopback port something the property's own work or its run's needs started listens at (a browser, a
+ * case's server in a child process), until the act given back is called: a connection to it, or a fetch from it, is no
+ * act of its own, since what serves it is the run's, whose reads the guard keys as it keys theirs. A server this process
+ * itself listens with is its own without being told (guardInstalled).
+ */
+export const guardOwnPort = (port: number): (() => void) => {
+	guard.ports.set(port, (guard.ports.get(port) ?? 0) + 1)
+	return () => {
+		const left = (guard.ports.get(port) ?? 1) - 1
+		if (left === 0) {
+			guard.ports.delete(port)
+		} else {
+			guard.ports.set(port, left)
+		}
 	}
 }
 
@@ -1117,13 +1153,36 @@ export const guardInstalled = (
 	 * Socket, fetch's), by its first arguments: to one of the run's own servers (guardServers), a keyable read of the
 	 * PostgreSQL that serves it, the runner's or a property's alike; to a socket under the process's own data (isOwn: a
 	 * directory it made), nothing, the server there being one its own children started (a compiler's API server listening
-	 * where the process told it), whose reads the guard keys as it keys theirs; to anything else, an observation. Every socket that
+	 * where the process told it), whose reads the guard keys as it keys theirs; to a loopback port that is its own (a
+	 * server of this process listens there now, or the guard was told of it, guardOwnPort), nothing for the same reason,
+	 * as a fetch from one is; to anything else, an observation. Every socket that
 	 * connects, whoever's, is registered as the process's own (guardSockets) until it closes: connect answers its
 	 * socket.
 	 */
 	const sockets = new Map<object, Connected>()
 	guard.sockets = sockets
-	const Socket = process.getBuiltinModule("node:net").Socket
+	const { Server, Socket } = process.getBuiltinModule("node:net")
+	const isOwnPort = (target: string): boolean => {
+		const port = LOOPBACK.exec(target)?.groups.port
+		return port !== undefined && guard.ports.has(Number(port))
+	}
+	wrapped(
+		Server.prototype,
+		"listen",
+		() => (answer) => {
+			const server = answer.kind === "gave" ? answer.value : undefined
+			if (server instanceof Server) {
+				server.prependOnceListener("listening", () => {
+					const address = server.address()
+					if (typeof address === "object" && address !== null) {
+						server.once("close", guardOwnPort(address.port))
+					}
+				})
+			}
+			return answer
+		},
+		asIs
+	)
 	const registered = (answer: Answer): Answer => {
 		const socket = answer.kind === "gave" ? answer.value : undefined
 		if (!(socket instanceof Socket)) {
@@ -1149,7 +1208,7 @@ export const guardInstalled = (
 				traced({ kind: "postgres", path: "", outcome: "present" }, guard.collecting(), ownerNow())
 				return registered
 			}
-			if (isOwn(target)) {
+			if (isOwn(target) || isOwnPort(target)) {
 				return registered
 			}
 			saw({ kind: "network", call: "connect", target })
@@ -1162,7 +1221,9 @@ export const guardInstalled = (
 		globalHost,
 		"fetch",
 		(args) => {
-			saw({ kind: "network", call: "fetch", target: targetOf(args[0]) })
+			if (!isOwnPort(fetchedFrom(args[0]))) {
+				saw({ kind: "network", call: "fetch", target: targetOf(args[0]) })
+			}
 			return undefined
 		},
 		asIs
