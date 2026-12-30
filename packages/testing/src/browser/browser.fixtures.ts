@@ -16,6 +16,7 @@ import { FRAME_PAGES } from "#browser/frames.fixtures.ts"
 import { opened } from "#browser/page.ts"
 import { type Browsing, browsing, doorman, plantedCode } from "#browser/person.ts"
 import { signalled } from "#browser/signal.ts"
+import { accept, closed, framed, messagesIn } from "#browser/socket.ts"
 import {
 	type Answer,
 	type Case,
@@ -540,33 +541,27 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 /** What a walk may ask of its server: every note it was sent, in order. */
 type Shelf = Readonly<{ saved: Effect.Effect<ReadonlyArray<string>> }>
 
-/** Answers a WebSocket's first message with itself: a short text, so its length and its mask are one and four bytes. */
+/** Answers each message of a WebSocket with itself. */
 const echoed = (
 	request: import("node:http").IncomingMessage,
 	socket: import("node:stream").Duplex
 ): void => {
-	const accept = crypto
-		.createHash("sha1")
-		.update(`${request.headers["sec-websocket-key"] ?? ""}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-		.digest("base64")
-	socket.write(
-		`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`
-	)
+	accept(request, socket)
 	socket.on("error", () => socket.destroy())
-	socket.once("data", (frame: Buffer) => {
-		const length = (frame[1] ?? 0) & 0x7f
-		const word = Buffer.from(frame.subarray(6, 6 + length)).map(
-			(byte, at) => byte ^ (frame[2 + (at % 4)] ?? 0)
-		)
-		socket.write(Buffer.concat([Buffer.from([0x81, length]), word]))
-	})
+	socket.on(
+		"data",
+		messagesIn({
+			message: (body) => socket.write(framed(body.toString("utf8"))),
+			close: () => socket.end(closed())
+		})
+	)
 }
 
-/** The pretend outside service: it says one word, to any page. */
-const outside = () =>
+/** A server that says one thing, to any page. */
+export const saying = (type: string, body: string) =>
 	http.createServer((_, response) => {
-		response.writeHead(200, { "access-control-allow-origin": "*" })
-		response.end("a word")
+		response.writeHead(200, { "access-control-allow-origin": "*", "content-type": type })
+		response.end(body)
 	})
 
 /** A server without timers, once its process has read all that has come to its sockets: how much that was. */
@@ -579,7 +574,8 @@ const reading = (name: string, worked: () => number): Party => ({
 	})
 })
 
-const ending = (server: import("node:http").Server) =>
+/** A server that listens until the scope closes. */
+export const ending = (server: import("node:http").Server) =>
 	Effect.acquireRelease(listening(server), () =>
 		Effect.sync(() => {
 			server.close()
@@ -672,7 +668,7 @@ export const notes: Server<string, Shelf> = {
 					echoed(request, socket)
 				})
 				const port = yield* ending(server)
-				const beyond = yield* ending(outside())
+				const beyond = yield* ending(saying("text/plain", "a word"))
 				return {
 					port,
 					routes: new Map([["https://outside.example", beyond]]),

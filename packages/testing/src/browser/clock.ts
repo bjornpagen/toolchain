@@ -48,6 +48,12 @@ export const clockOf = (one: Case): Moving => {
 	const realms = () => Arr.flatMap(one.people(), (person) => person.realms())
 	/** The signal's count when the case last came to rest: nothing has happened since while it stands. */
 	let rested = -1
+	/** What the parties had done by then: one that acted since, unasked by any page, has something on its way to one. */
+	let doneAtRest = ""
+	const doneBy = Effect.map(
+		Effect.forEach(one.parties, (party) => party.settle, all),
+		(done) => Arr.join(Arr.map(done, String), " ")
+	)
 	const calm = (frame: boolean): Effect.Effect<void, PartyFailed> =>
 		Effect.gen(function* () {
 			let before = ""
@@ -66,7 +72,7 @@ export const clockOf = (one: Case): Moving => {
 					{ ...all, discard: true }
 				)
 				framed = true
-				const done = yield* Effect.forEach(one.parties, (party) => party.settle, all)
+				const done = yield* doneBy
 				const handed = Arr.reduce(one.people(), 0, (sum, person) => sum + person.proxy.handed())
 				const unanswered = handed === 0 ? 0 : handed - (yield* one.waiting)
 				if (unanswered > 0 || Arr.some(one.people(), (person) => person.unrest() !== undefined)) {
@@ -74,11 +80,12 @@ export const clockOf = (one: Case): Moving => {
 					continue
 				}
 				const now = Arr.join(
-					Arr.map([...Arr.map(realms(), (realm) => realm.report.worked), ...done], String),
+					[...Arr.map(realms(), (realm) => String(realm.report.worked)), done],
 					" "
 				)
 				if (signal.count() === seen && now === before) {
 					rested = seen
+					doneAtRest = done
 					return
 				}
 				before = now
@@ -97,7 +104,10 @@ export const clockOf = (one: Case): Moving => {
 	const rest = (frame: boolean): Effect.Effect<void, PartyFailed> =>
 		Effect.gen(function* () {
 			if (!frame && rested === signal.count()) {
-				return
+				const done = yield* doneBy
+				if (done === doneAtRest && rested === signal.count()) {
+					return
+				}
 			}
 			yield* calm(frame)
 			for (let held = releasable(); held.length > 0; held = releasable()) {

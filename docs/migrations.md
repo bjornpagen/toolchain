@@ -2,6 +2,23 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## A page's call to Daily goes on with nobody at the other end (2026-12-30)
+
+Nothing to change: repin. Used by a repository whose page joins a Daily room.
+
+`callRoom(own, machine)` of `@bjornpagen/testing/browser/call` is the far side of a case's calls. Its `routes`, `party`
+and `waiting` go into the server's `Served`; its handle answers the walk: `answer` (`open`, `slow`, `refuse`, `away`),
+`end` (`eject`, `delete`), and `seen`, all Daily saw and when.
+
+The page runs daily-js as the repository installs it. `machine` is the file daily-js fetches from Daily as it first
+joins, for the version installed: `https://c.daily.co/call-machine/versioned/<version>/static/call-machine-object-bundle.js`.
+It is Daily's own code and not in this repository; name its file in the server's `reads`. A version whose file is not
+the one named is answered 404, which daily-js says as `load-attempt-failed`.
+
+What a walk proves with it is what the page does as a call begins, stands, breaks and ends, by Daily's own code. It
+does not prove that a picture or a sound reaches Daily, that a recording begins or is kept, or anything of a second
+person in the room: no media leaves the page.
+
 ## The minutes a package's properties prove are counted by cell (2026-12-30)
 
 Nothing to change: repin. A repository that wants the count adds a table of minutes and names cells in its walks.

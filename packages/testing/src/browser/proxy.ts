@@ -2,6 +2,7 @@ import { regex } from "arkregex"
 import { Array as Arr, DateTime, Effect, Record as Rec, type Scope, String as Str } from "effect"
 import { listening } from "#browser/chrome.ts"
 import type { Signal } from "#browser/signal.ts"
+import { messagesIn } from "#browser/socket.ts"
 import { type Network, ORIGIN, type Stream } from "#browser/types.ts"
 import { NeedFailed } from "#runner/services.ts"
 
@@ -99,41 +100,6 @@ const LAST = "/@bjornpagen/testing/last"
 const CONNECTIONS_A_HOST = 6
 
 const hostOf = (url: string): string => new URL(url).host
-
-/** Count the messages whose frames pass, in either direction of a WebSocket (RFC 6455, 5.2). */
-const messagesIn = (counted: () => void) => {
-	let head = Buffer.alloc(0)
-	let left = 0
-	return (bytes: Buffer): void => {
-		let rest = bytes
-		while (rest.length > 0) {
-			if (left > 0) {
-				const passed = Math.min(left, rest.length)
-				left -= passed
-				rest = rest.subarray(passed)
-				continue
-			}
-			head = Buffer.concat([head, rest.subarray(0, 1)])
-			rest = rest.subarray(1)
-			const short = (head[1] ?? 0) & 0x7f
-			const extended = short === 126 ? 2 : short === 127 ? 8 : 0
-			const masked = ((head[1] ?? 0) & 0x80) === 0 ? 0 : 4
-			if (head.length < 2 || head.length < 2 + extended + masked) {
-				continue
-			}
-			left =
-				extended === 0
-					? short
-					: extended === 2
-						? head.readUInt16BE(2)
-						: Number(head.readBigUInt64BE(2))
-			if (((head[0] ?? 0) & 0x80) !== 0 && ((head[0] ?? 0) & 0x0f) < 8) {
-				counted()
-			}
-			head = Buffer.alloc(0)
-		}
-	}
-}
 
 const collected = (from: IncomingMessage, whole: (body: Buffer) => void): void => {
 	const parts: Array<Buffer> = []
@@ -476,14 +442,15 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					)
 					socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Arr.join(lines, "")}\r\n`)
 					moved(exchange, "socket")
-					const down = messagesIn(() => {
-						exchange.down += 1
-						signal.bump()
-					})
-					const up = messagesIn(() => {
-						exchange.up += 1
-						signal.bump()
-					})
+					const counting = (way: "up" | "down") =>
+						messagesIn({
+							message: () => {
+								exchange[way] += 1
+								signal.bump()
+							},
+							close: () => undefined
+						})
+					const [down, up] = [counting("down"), counting("up")]
 					const [toPage, toServer] = [
 						(bytes: Buffer): void => {
 							down(bytes)
