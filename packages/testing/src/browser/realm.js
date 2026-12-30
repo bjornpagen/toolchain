@@ -299,7 +299,7 @@
 	/**
 	 * Once the page is known here to fill its screen, or no longer to, lay every document of the realm out anew, and leave
 	 * it as it was: with the first layout of a frame's document after that, Chrome puts its scrolling back to where it
-	 * stood before, whenever that layout comes.
+	 * stood before, whenever that layout comes. A document with nothing in it yet has none.
 	 */
 	const laidOut = async (filled) => {
 		while (native.filled.matches !== filled) {
@@ -313,7 +313,7 @@
 			const before = each.adoptedStyleSheets
 			for (const sheets of [[...before, sheet], before]) {
 				each.adoptedStyleSheets = sheets
-				each.documentElement.getBoundingClientRect()
+				each.documentElement?.getBoundingClientRect()
 			}
 		}
 	}

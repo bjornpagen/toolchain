@@ -48,7 +48,7 @@ button { width: 100px; height: 30px } @keyframes go { from { left: 0 } to { left
 <div id="pad" style="top: 40px; left: 20px; width: 200px; height: 80px; background: #eee; touch-action: none"></div>
 <div id="card" draggable="true" style="top: 130px; left: 10px; width: 60px; height: 40px; background: #ccc">Card</div>
 <div id="slot" style="top: 130px; left: 120px; width: 60px; height: 40px; background: #ddd">Slot</div>
-<button id="far" style="top: 1400px; left: 40px">Far</button><button id="serve" style="top: 1500px; left: 40px">Serve</button>
+<button id="far" style="top: 1400px; left: 40px">Far</button><button id="serve" style="top: 1500px; left: 40px">Serve</button><button id="empty" style="top: 1550px; left: 40px">Empty</button>
 <p style="top: 1600px"><b data-fact="clicks">0</b> <b data-fact="field"></b> <b data-fact="stroke"></b> <b data-fact="slot">empty</b>
 <b data-fact="frame">0</b> <b data-fact="inside"></b> <b data-fact="beats">0</b> <b data-fact="grown">0</b> <b data-fact="scrolled">0</b>
 <b data-fact="shared">inner</b></p><i id="moves" style="top: 180px">.</i>
@@ -73,6 +73,7 @@ const heard = []
 for (const name of ["focus", "blur"]) { addEventListener(name, () => { heard.push(name); fact("inside", heard.join(" ")) }) }
 addEventListener("message", async ({ data }) => { fact("frame", data); await null; parent.postMessage(data + 1, "*") })
 at("#serve").onclick = () => { at("#pad").style.height = "90px"; parent.postMessage(1, "*") }
+at("#empty").onclick = () => { const root = document.documentElement; root.remove(); setTimeout(() => document.append(root), 500) }
 new ResizeObserver(() => more("grown")).observe(at("#pad"))
 addEventListener("scroll", () => fact("scrolled", scrollY))
 setInterval(() => more("beats"), 100)
@@ -233,6 +234,18 @@ const DEEDS: Arr.NonEmptyReadonlyArray<Deed> = [
 				return [told, outside, ...(yield* factOf(page, "clicks"))]
 			}),
 		shows: () => ["several", "absent", "3"]
+	},
+	{
+		name: "a frame with nothing in its document yet as its page fills the screen",
+		does: (page, _, it) =>
+			Effect.gen(function* () {
+				yield* page.click(button("Empty"))
+				yield* page.click(button("Fill"))
+				yield* it.clock.advance(1_000)
+				yield* page.click(button("Far"))
+				return yield* factOf(page, "clicks")
+			}),
+		shows: () => ["1"]
 	},
 	{
 		name: "another app over the tab whose frame has the keyboard, and back",

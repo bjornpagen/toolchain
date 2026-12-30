@@ -142,6 +142,12 @@ export const aFrameIsLivedInAsItsPage = property.exhaust(
 				original: "void (filled === clock.filled ? Promise.resolve() : laidOut(filled)).then(() =>",
 				replacement: "void Promise.resolve().then(() =>",
 				why: "A frame Chrome runs apart is scrolled back under the finger once its page fills the screen; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "\t\t\t\teach.documentElement?.getBoundingClientRect()\n",
+				replacement: "\t\t\t\teach.documentElement.getBoundingClientRect()\n",
+				why: "A frame with nothing in its document yet never answers once its page fills the screen; the property fails."
 			}
 		]
 	}
