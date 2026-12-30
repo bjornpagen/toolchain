@@ -45,6 +45,8 @@ export type Proxy = Readonly<{
 	/** Scripts, styles and images on their way. */
 	passing: () => number
 	lines: () => ReadonlyArray<Line>
+	/** How many exchanges of an address have ever come here. */
+	arrived: (url: string) => number
 	/** Whether the address's host has as many exchanges open as Chrome opens to one host. */
 	crowded: (url: string) => boolean
 	refused: () => ReadonlyArray<string>
@@ -143,6 +145,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		const failed: Array<Readonly<{ method: string; path: string; status: number }>> = []
 		let state: Network = { kind: "back" }
 		let passing = 0
+		const arrived = new Map<string, number>()
 		const pathOf = (url: string): string =>
 			Str.startsWith(wiring.own)(url) ? Str.slice(wiring.own.length)(url) : url
 		const refuse = (address: string, socket: Duplex): void => {
@@ -309,6 +312,9 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				return
 			}
 			open.add(exchange)
+			if (request.method !== "OPTIONS") {
+				arrived.set(url, (arrived.get(url) ?? 0) + 1)
+			}
 			response.on("close", ended(exchange))
 			signal.bump()
 			collected(request, (body) => {
@@ -434,6 +440,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					up,
 					down
 				})),
+			arrived: (url) => arrived.get(url) ?? 0,
 			crowded: (url) =>
 				Arr.filter([...open], (one) => hostOf(one.url) === hostOf(url)).length >=
 				CONNECTIONS_A_HOST,

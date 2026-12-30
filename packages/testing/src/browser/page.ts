@@ -1,0 +1,368 @@
+import { Array as Arr, Effect, Fiber, Option, Schema, String as Str } from "effect"
+import { type Cdp, type CdpFailed, jsonOf, nothing } from "#browser/cdp.ts"
+import type { Moving } from "#browser/clock.ts"
+import type { Browsing, Realm } from "#browser/person.ts"
+import type { Signal } from "#browser/signal.ts"
+import {
+	BrowserFailed,
+	CannotAct,
+	Look,
+	NotReached,
+	type Page,
+	PageGone,
+	type PartyFailed,
+	ReadFailed,
+	type Target
+} from "#browser/types.ts"
+
+/**
+ * A tab, in a person's hands: every act is the browser's own input event at the place the page itself says the target
+ * is, after a hit test there, and comes to rest before and after at one instant of the case.
+ */
+
+export type Sitting = Readonly<{
+	cdp: Cdp
+	clock: Moving
+	person: Browsing
+	signal: Signal
+	/** The case's origin, `http://<id>.localhost:<port>`. */
+	origin: string
+}>
+
+const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
+
+const Point = Schema.fromJsonString(
+	Schema.Union([
+		Schema.Struct({ x: Schema.Finite, y: Schema.Finite }),
+		Schema.Struct({
+			why: Schema.Literals(["absent", "several", "hidden", "covered", "disabled", "outside"])
+		})
+	])
+)
+const Shown = Schema.fromJsonString(Look)
+
+const History = Schema.Struct({
+	currentIndex: Schema.Finite,
+	entries: Schema.Array(Schema.Struct({ id: Schema.Finite }))
+})
+
+/** A target in words, as a report names it. */
+export const named = (target: Target): string => {
+	switch (target.kind) {
+		case "role":
+			return `${target.role} "${target.name}"`
+		case "label":
+			return `field "${target.label}"`
+		case "text":
+			return `text "${target.text}"`
+		case "css":
+			return target.selector
+		case "within":
+			return `${named(target.inner)} in ${named(target.outer)}`
+		case "nth":
+			return `${named(target.of)}, number ${String(target.at)}`
+	}
+}
+
+const MODIFIERS: ReadonlyMap<string, number> = new Map([
+	["Alt", 1],
+	["Control", 2],
+	["Meta", 4],
+	["Shift", 8]
+])
+
+/** The keys that are no letter: what each types, if anything, and its Windows key code, which pages still read. */
+const KEYS: ReadonlyMap<string, Readonly<{ code: number; text: string }>> = new Map([
+	["Enter", { code: 13, text: "\r" }],
+	["Tab", { code: 9, text: "" }],
+	["Backspace", { code: 8, text: "" }],
+	["Delete", { code: 46, text: "" }],
+	["Escape", { code: 27, text: "" }],
+	["Space", { code: 32, text: " " }],
+	["ArrowLeft", { code: 37, text: "" }],
+	["ArrowUp", { code: 38, text: "" }],
+	["ArrowRight", { code: 39, text: "" }],
+	["ArrowDown", { code: 40, text: "" }],
+	["Home", { code: 36, text: "" }],
+	["End", { code: 35, text: "" }],
+	["PageUp", { code: 33, text: "" }],
+	["PageDown", { code: 34, text: "" }]
+])
+
+/** One key's press as Chrome takes it, with the modifiers held. */
+const keyed = (name: string, modifiers: number): Readonly<Record<string, unknown>> => {
+	const special = KEYS.get(name)
+	const upper: string = Str.toUpperCase(name)
+	const lower: string = Str.toLowerCase(name)
+	const letter = name.length === 1 && upper !== lower
+	const text = (modifiers & 7) === 0 ? (special?.text ?? name) : ""
+	return {
+		modifiers,
+		key: name === "Space" ? " " : name,
+		code: letter ? `Key${upper}` : special === undefined ? "" : name,
+		windowsVirtualKeyCode: special?.code ?? Option.getOrElse(Str.codePointAt(0)(upper), () => 0),
+		...(text === "" ? {} : { text })
+	}
+}
+
+/** The page a realm is, as its person's walk holds it. */
+export const pageOf = (sitting: Sitting, realm: Realm): Page => {
+	const { cdp, clock, person, signal } = sitting
+	const gone = Effect.suspend(() =>
+		realm.gone === undefined
+			? Effect.void
+			: PageGone.make({ why: realm.gone, message: `the tab ${realm.gone}` })
+	)
+	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
+	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
+		Effect.ignore(cdp.send(realm.session, method, params, nothing))
+	const together = (sends: ReadonlyArray<Effect.Effect<void>>) =>
+		Effect.all(sends, { concurrency: "unbounded", discard: true })
+	const act = <E>(body: Effect.Effect<void, E>) =>
+		Effect.gen(function* () {
+			yield* clock.settle
+			yield* gone
+			yield* body
+			signal.bump()
+			yield* clock.settle
+		})
+	/** What the page answers, or that it is gone; anything else is the layer's own fault. */
+	const asked = <A>(expression: string, as: Schema.Codec<A, unknown>) =>
+		Effect.catch(person.evaluate(realm, expression, as), (failure) =>
+			Effect.andThen(gone, Effect.die(failure))
+		)
+	const pointed = (target: Target) =>
+		Effect.gen(function* () {
+			const point = yield* asked(`${PLANTED}.point(${jsonOf(target)})`, Point)
+			if ("why" in point) {
+				return yield* CannotAct.make({
+					target: named(target),
+					why: point.why,
+					message: `${named(target)} is ${point.why}`
+				})
+			}
+			return point
+		})
+	const mouse = (
+		type: string,
+		at: Readonly<{ x: number; y: number }>,
+		more: Readonly<Record<string, unknown>>
+	) => send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...more })
+	const held = { button: "left", buttons: 1 }
+	const clicks = (at: Readonly<{ x: number; y: number }>, times: ReadonlyArray<number>) =>
+		together([
+			mouse("mouseMoved", at, {}),
+			...Arr.flatMap(times, (clickCount) => [
+				mouse("mousePressed", at, { ...held, clickCount }),
+				mouse("mouseReleased", at, { button: "left", clickCount })
+			])
+		])
+	const finger = (at: Readonly<{ x: number; y: number }>) =>
+		together([
+			send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] }),
+			send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+		])
+	const press = person.device.hands === "touch" ? finger : (at: Point) => clicks(at, [1])
+	const stroke = (key: Readonly<Record<string, unknown>>) => {
+		const { text: _, ...released } = key
+		return [
+			send("Input.dispatchKeyEvent", { type: "text" in key ? "keyDown" : "rawKeyDown", ...key }),
+			send("Input.dispatchKeyEvent", { type: "keyUp", ...released })
+		]
+	}
+	/** Begin a navigation and see it begun, or refused: its command answers only once the network let the page go. */
+	const navigating = (method: string, params: Readonly<Record<string, unknown>>) =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const before = realm.navigations
+				const answer = { given: false }
+				const sending = yield* send(method, params).pipe(
+					Effect.andThen(
+						Effect.sync(() => {
+							answer.given = true
+							signal.bump()
+						})
+					),
+					Effect.forkScoped
+				)
+				for (
+					let seen = signal.count();
+					realm.navigations === before && !answer.given && realm.gone === undefined;
+					seen = signal.count()
+				) {
+					yield* signal.past(seen)
+				}
+				yield* Fiber.interrupt(sending)
+			})
+		)
+	const ended = Effect.gen(function* () {
+		for (let seen = signal.count(); realm.gone === undefined; seen = signal.count()) {
+			yield* signal.past(seen)
+		}
+	})
+	const look = Effect.gen(function* () {
+		yield* clock.settle
+		yield* gone
+		return yield* asked(`${PLANTED}.look()`, Shown)
+	})
+	const page: Page = {
+		click: (at) => act(pointed(at).pipe(Effect.flatMap(press))),
+		doubleClick: (at) => act(pointed(at).pipe(Effect.flatMap((point) => clicks(point, [1, 2])))),
+		tap: (at) => act(pointed(at).pipe(Effect.flatMap(finger))),
+		type: (into, text) =>
+			act(
+				Effect.gen(function* () {
+					const field = yield* pointed(into)
+					yield* press(field)
+					yield* together(
+						Arr.flatMap(Arr.fromIterable(text), (letter) =>
+							stroke(keyed(letter === "\n" ? "Enter" : letter, 0))
+						)
+					)
+				})
+			),
+		drag: (from, to, steps) =>
+			act(
+				Effect.gen(function* () {
+					const [start, end] = [yield* pointed(from), yield* pointed(to)]
+					const way = Array.from({ length: steps }, (_, step) => ({
+						x: start.x + ((end.x - start.x) * (step + 1)) / steps,
+						y: start.y + ((end.y - start.y) * (step + 1)) / steps
+					}))
+					realm.dragged = undefined
+					yield* send("Input.setInterceptDrags", { enabled: true })
+					yield* together([
+						mouse("mouseMoved", start, {}),
+						mouse("mousePressed", start, { ...held, clickCount: 1 }),
+						...Arr.map(way, (point) => mouse("mouseMoved", point, held))
+					])
+					yield* clock.settle
+					const data = realm.dragged
+					if (data !== undefined) {
+						yield* together(
+							Arr.map(["dragEnter", "dragOver", "drop"], (type) =>
+								send("Input.dispatchDragEvent", { type, x: end.x, y: end.y, data })
+							)
+						)
+					}
+					yield* mouse("mouseReleased", end, { button: "left", clickCount: 1 })
+				})
+			),
+		key: (chord) =>
+			act(
+				Effect.suspend(() => {
+					const parts = Str.split(chord === "+" ? "Plus" : chord, "+")
+					const name = Arr.lastNonEmpty(parts)
+					return together(
+						stroke(
+							keyed(
+								name === "Plus" ? "+" : name,
+								Arr.reduce(parts, 0, (bits, part) => bits | (MODIFIERS.get(part) ?? 0))
+							)
+						)
+					)
+				})
+			),
+		scroll: (at, by) =>
+			act(
+				pointed(at).pipe(
+					Effect.flatMap((point) => mouse("mouseWheel", point, { deltaX: by.x, deltaY: by.y }))
+				)
+			).pipe(Effect.andThen(clock.framed)),
+		go: (path) => act(navigating("Page.navigate", { url: `${sitting.origin}${path}` })),
+		back: act(
+			Effect.gen(function* () {
+				const { currentIndex, entries } = yield* Effect.orDie(
+					cdp.send(realm.session, "Page.getNavigationHistory", {}, History)
+				)
+				const entry = entries[currentIndex - 1]
+				if (entry !== undefined && currentIndex > 1) {
+					yield* navigating("Page.navigateToHistoryEntry", { entryId: entry.id })
+				}
+			})
+		),
+		reload: Effect.gen(function* () {
+			yield* clock.settle
+			if (realm.gone === "crashed") {
+				realm.gone = undefined
+				realm.killed = false
+			}
+			yield* act(navigating("Page.reload", {}))
+		}),
+		front: act(send("Page.bringToFront", {})),
+		close: act(send("Page.close", {}).pipe(Effect.andThen(ended))),
+		crash: act(
+			Effect.suspend(() => {
+				realm.killed = true
+				cdp.tell(realm.session, "Page.crash", {})
+				return ended
+			})
+		),
+		resize: (width, height) => act(person.resize(realm, width, height).pipe(Effect.ignore)),
+		look,
+		until: (what, holds, within) =>
+			Effect.gen(function* () {
+				const end = (yield* clock.now) + within
+				for (;;) {
+					const last = yield* look
+					if (holds(last)) {
+						return last
+					}
+					const now = yield* clock.now
+					const due = yield* clock.next
+					if (Option.isNone(due) || due.value > end) {
+						return yield* NotReached.make({
+							what,
+							last,
+							message: `${what}: not within ${String(within)} ms of the case, ${
+								Option.isNone(due) ? "nothing waits for its clock" : "though its clock went on"
+							}; the page shows "${last.text}"`
+						})
+					}
+					yield* clock.advance(due.value - now)
+				}
+			}),
+		read: (expression, as) =>
+			Effect.gen(function* () {
+				yield* clock.settle
+				yield* gone
+				return yield* Effect.catch(person.evaluate(realm, expression, as), (failure: CdpFailed) =>
+					Effect.andThen(gone, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
+				)
+			})
+	}
+	return page
+}
+
+type Point = Readonly<{ x: number; y: number }>
+
+/** A tab opened on the case's origin, at `path`; one that is gone once it opened says so at its first act. */
+export const opened = (
+	sitting: Sitting,
+	path: string
+): Effect.Effect<Page, BrowserFailed | PartyFailed> => {
+	const { cdp, person, signal } = sitting
+	return Effect.gen(function* () {
+		const { targetId } = yield* Effect.mapError(
+			cdp.send(
+				undefined,
+				"Target.createTarget",
+				{ url: "about:blank", browserContextId: person.context },
+				Schema.Struct({ targetId: Schema.String })
+			),
+			(failure) => BrowserFailed.make({ message: `no tab: ${failure.message}` })
+		)
+		const found = () => Arr.findFirst(person.realms(), (realm) => realm.target === targetId)
+		for (let seen = signal.count(); Option.isNone(found()); seen = signal.count()) {
+			yield* signal.past(seen)
+		}
+		const page = pageOf(sitting, Option.getOrThrow(found()))
+		yield* page.go(path).pipe(
+			Effect.catchTags({
+				PageGone: () => Effect.void,
+				CannotAct: (failure) => Effect.die(failure)
+			})
+		)
+		return page
+	})
+}

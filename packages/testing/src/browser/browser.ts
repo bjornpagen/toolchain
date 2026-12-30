@@ -1,0 +1,306 @@
+import { Array as Arr, Effect, FileSystem, Schema, Scope, String as Str } from "effect"
+import { type Cdp, nothing } from "#browser/cdp.ts"
+import { chromeOf, type Chromes, chromes } from "#browser/chrome.ts"
+import { clockOf } from "#browser/clock.ts"
+import { opened, pageOf, type Sitting } from "#browser/page.ts"
+import { type Browsing, browsing, plantedCode, type Realm } from "#browser/person.ts"
+import { signalled } from "#browser/signal.ts"
+import {
+	type Beginning,
+	BrowserFailed,
+	browserFailed,
+	type Case,
+	type Device,
+	type Own,
+	type Page,
+	type Person,
+	type Seed,
+	type Server,
+	type Stand,
+	type Stream,
+	type Target
+} from "#browser/types.ts"
+import { type Gen, int } from "#gen.ts"
+import { Need, NeedFailed, WorkerIndex } from "#property.ts"
+import { between, fnv1a32, wordsOf } from "#random.ts"
+import { Scratch } from "#resources/scratch.ts"
+import { contentReadOf, NODE_SEEING } from "#runner/intercept.ts"
+import { guardOwnPort, guardRecorded } from "#runner/observe.ts"
+
+/**
+ * The browser layer: a property's case with a browser of its own, whose every clock, request and chance is the case's
+ * (browser/types.ts for the contract). A walk states `needs: { stand: browsed(server) }` and begins its case with
+ * `stand.begin`.
+ */
+
+export type {
+	Act,
+	Answer,
+	Beginning,
+	Browser,
+	Case,
+	Clock,
+	Cookie,
+	Device,
+	Look,
+	Network,
+	Own,
+	Page,
+	Party,
+	Permission,
+	Person,
+	Seed,
+	Seen,
+	Served,
+	Server,
+	Stand,
+	Stream,
+	Target,
+	Trouble,
+	WalkFailed
+} from "#browser/types.ts"
+export {
+	BrowserFailed,
+	CannotAct,
+	NotReached,
+	PageGone,
+	PartyFailed,
+	ReadFailed
+} from "#browser/types.ts"
+
+/** A case's chance: put it in the walk's mix beside its swarm. It shrinks to 0, where the first in order always goes. */
+export const chance: Gen<number> = int(0, 2 ** 32 - 1)
+
+/** Someone the reader finds by role and name, as a screen reader says them. */
+export const role = (of: string, name: string): Target => ({ kind: "role", role: of, name })
+/** The button of this name. */
+export const button = (name: string): Target => role("button", name)
+/** The link of this name. */
+export const link = (name: string): Target => role("link", name)
+/** The field this label names. */
+export const label = (of: string): Target => ({ kind: "label", label: of })
+/** The innermost element whose whole visible text this is. */
+export const text = (of: string): Target => ({ kind: "text", text: of })
+/** What a CSS selector finds, where nothing a person perceives names it. */
+export const css = (selector: string): Target => ({ kind: "css", selector })
+/** `inner` inside `outer`. */
+export const within = (outer: Target, inner: Target): Target => ({ kind: "within", outer, inner })
+/** The `at`-th of several, from 0. */
+export const nth = (at: number, of: Target): Target => ({ kind: "nth", at, of })
+
+/** A case's streams, each its own words of the one chance, begun once and drawn on from there. */
+const seedOf = (drawn: number): Seed => {
+	const streams = new Map<string, Stream>()
+	return {
+		stream: (name) => {
+			const known = streams.get(name)
+			if (known !== undefined) {
+				return known
+			}
+			const words = wordsOf(drawn ^ fnv1a32(name))
+			const stream: Stream = {
+				below: (bound) => (drawn === 0 || bound <= 1 ? 0 : between(words, 0, bound - 1))
+			}
+			streams.set(name, stream)
+			return stream
+		},
+		uuid: (name) => {
+			const words = wordsOf(drawn ^ fnv1a32(`uuid ${name}`))
+			const digits = Arr.join(
+				Arr.makeBy(4, () => Str.padStart(8, "0")(words.next().toString(16))),
+				""
+			)
+			const part = (from: number, to: number) => Str.slice(from, to)(digits)
+			return `${part(0, 8)}-${part(8, 12)}-4${part(13, 16)}-a${part(17, 20)}-${part(20, 32)}`
+		}
+	}
+}
+
+/** Guard the case's own ports while it lives (runner/observe.ts guardOwnPort). */
+const owned = (port: number): Effect.Effect<void, never, Scope.Scope> =>
+	Effect.asVoid(
+		Effect.acquireRelease(
+			Effect.sync(() => guardOwnPort(port)),
+			(back) => Effect.sync(back)
+		)
+	)
+
+/** A worker's Chrome, and what every case on it needs of it once. */
+type Warm = Readonly<{ cdp: Cdp; agent: string; planted: string }>
+
+const failed = (error: Readonly<{ message: string }>): NeedFailed =>
+	NeedFailed.make({ need: "@bjornpagen/testing/browser", message: error.message })
+
+const warmed = (
+	value: Chromes
+): Effect.Effect<Warm, NeedFailed, Scope.Scope | FileSystem.FileSystem> =>
+	Effect.gen(function* () {
+		const planted = yield* Effect.flatMap(FileSystem.FileSystem, plantedCode)
+		const cdp = yield* chromeOf(value)
+		const { userAgent } = yield* cdp.send(
+			undefined,
+			"Browser.getVersion",
+			{},
+			Schema.Struct({ userAgent: Schema.String })
+		)
+		yield* cdp.send(
+			undefined,
+			"Target.setAutoAttach",
+			{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+			nothing
+		)
+		return { cdp, planted, agent: Str.replace("HeadlessChrome", "Chrome")(userAgent) }
+	}).pipe(Effect.mapError((error) => (error._tag === "NeedFailed" ? error : failed(error))))
+
+/** A person of the case, in their own scope inside the case's. */
+const personOf = (sitting: Sitting, person: Browsing): Person => {
+	const { cdp, clock } = sitting
+	const pages = new Map<Realm, Page>()
+	const pageAt = (realm: Realm): Page => {
+		const page = pages.get(realm) ?? pageOf(sitting, realm)
+		pages.set(realm, page)
+		return page
+	}
+	const tabs = () =>
+		Arr.map(
+			Arr.filter(person.realms(), (realm) => realm.kind === "page"),
+			pageAt
+		)
+	return {
+		tab: (path) => opened(sitting, path),
+		carry: (cookies) =>
+			cdp
+				.send(
+					undefined,
+					"Storage.setCookies",
+					{
+						browserContextId: person.context,
+						cookies: Arr.map(cookies, (cookie) => ({ ...cookie, url: sitting.origin, path: "/" }))
+					},
+					nothing
+				)
+				.pipe(Effect.mapError(browserFailed), Effect.asVoid),
+		permission: person.answer,
+		network: person.network,
+		tabs: Effect.sync(tabs),
+		trouble: Effect.sync(person.trouble),
+		reopen: Effect.gen(function* () {
+			yield* clock.settle
+			yield* Effect.forEach(tabs(), (page) => Effect.ignore(page.close), { discard: true })
+			yield* clock.settle
+		})
+	}
+}
+
+/**
+ * The need of a walk in `server`'s app: a Chrome for the worker, outside its guard and its tracer, and for each case a
+ * stand to begin it on (browser/types.ts Stand).
+ */
+export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
+	const key = `@bjornpagen/testing/browser ${server.key}`
+	const over = Need.overRun(chromes, {
+		key,
+		budget: server.budget,
+		open: (value) =>
+			Need.overRun(server.shared, {
+				key,
+				budget: server.budget,
+				open: (shared) =>
+					Effect.gen(function* () {
+						const scope = yield* Effect.scope
+						const fs = yield* FileSystem.FileSystem
+						const worker = yield* WorkerIndex
+						const [scratch, make, first] = yield* Effect.all(
+							[Scratch.dir.open, server.open(shared), warmed(value)],
+							{ concurrency: "unbounded" }
+						)
+						guardRecorded(
+							Arr.map(server.reads(shared), (path) =>
+								contentReadOf(NODE_SEEING, "file", path, "present")
+							),
+							undefined,
+							server.key
+						)
+						let warm = first
+						let last = 0
+						const begin = (beginning: Beginning) =>
+							Effect.gen(function* () {
+								if (warm.cdp.ended() !== undefined) {
+									warm = yield* warmed(value).pipe(
+										Effect.provideService(Scope.Scope, scope),
+										Effect.provideService(FileSystem.FileSystem, fs)
+									)
+								}
+								last += 1
+								const { cdp, agent, planted } = warm
+								const id = `w${String(worker.index)}-${String(last)}`
+								const originOf = (port: number) => `http://${id}.localhost:${String(port)}`
+								const seed = seedOf(beginning.chance)
+								const own: Own = {
+									id,
+									seed,
+									start: beginning.start,
+									directory: yield* scratch,
+									serves: owned,
+									origin: originOf
+								}
+								const served = yield* make(own)
+								const origin = originOf(served.port)
+								yield* Effect.forEach([served.port, ...served.routes.values()], owned)
+								const people: Array<Browsing> = []
+								const at = { now: beginning.start }
+								const signal = signalled()
+								const clock = clockOf({
+									start: beginning.start,
+									people: () => people,
+									parties: served.parties,
+									waiting: served.waiting,
+									signal,
+									order: seed.stream("order"),
+									at
+								})
+								let met = 0
+								const person = (device: Device) =>
+									Effect.gen(function* () {
+										const name = `person ${String(met)}`
+										met += 1
+										const browser = yield* browsing(
+											{
+												cdp,
+												chromes: value,
+												planted,
+												agent,
+												id,
+												name,
+												own: origin,
+												origins: new Map([...served.routes, [origin, served.port]]),
+												seed,
+												signal,
+												now: () => at.now
+											},
+											device
+										).pipe(
+											Effect.mapError((failure) => BrowserFailed.make({ message: failure.message }))
+										)
+										yield* Effect.acquireRelease(
+											Effect.sync(() => people.push(browser)),
+											() => Effect.sync(() => people.splice(people.indexOf(browser), 1))
+										)
+										return personOf({ cdp, clock, person: browser, signal, origin }, browser)
+									})
+								const one: Case<H> = {
+									id,
+									origin,
+									seed,
+									clock,
+									browser: { person },
+									server: served.handle
+								}
+								return one
+							})
+						return { begin }
+					}).pipe(Effect.map(Effect.succeed))
+			}).open
+	})
+	return { ...over, runNeeds: [chromes, server.shared] }
+}

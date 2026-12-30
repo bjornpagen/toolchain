@@ -201,6 +201,16 @@
 			}
 		}
 	}
+	/** A request that outlives its page says so, or its page's end would look like its own. */
+	if (globalThis.fetch !== undefined) {
+		const original = globalThis.fetch
+		put(globalThis, "fetch", function (...args) {
+			if (args[1]?.keepalive ?? args[0]?.keepalive) {
+				told("lasting", new Request(...args).url, "")
+			}
+			return original.apply(this ?? globalThis, args)
+		})
+	}
 	/** An answer comes whole but an event stream's, so its body is read to its end with no more of the network. */
 	for (const name of ["text", "json", "arrayBuffer", "blob", "bytes", "formData"]) {
 		const original = Response.prototype[name]
@@ -333,7 +343,17 @@
 		}
 	}
 
+	const TOLD_AT_MOST = 1000
+	const FAULTS = new Set(["error", "warning", "uncaught"])
+	let said = 0
+	/** Tell the layer; of faults a realm tells so many, and how many more it had when it settles. */
 	const told = (kind, text, where) => {
+		if (FAULTS.has(kind)) {
+			said += 1
+			if (said > TOLD_AT_MOST) {
+				return
+			}
+		}
 		globalThis.__caseTold?.(JSON.stringify([kind, String(text).slice(0, 2000), where]))
 	}
 	const placeOf = (stack, skip) => {
@@ -367,17 +387,12 @@
 				: undefined
 		return [...(first === undefined ? [] : [first]), ...rest.map(shown)].join(" ")
 	}
-	const TOLD_AT_MOST = 1000
-	let said = 0
 	for (const [name, level] of [
 		["error", "error"],
 		["warn", "warning"]
 	]) {
 		put(globalThis.console, name, (...args) => {
-			said += 1
-			if (said <= TOLD_AT_MOST) {
-				told(level, worded(args), placeOf(new Error().stack, 1))
-			}
+			told(level, worded(args), placeOf(new Error().stack, 1))
 		})
 	}
 	/** The rest a flood said past what is told, reported as a count when the realm settles. */

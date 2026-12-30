@@ -1,0 +1,156 @@
+import { Array as Arr, Effect, Option, Order } from "effect"
+import type { Browsing } from "#browser/person.ts"
+import type { Signal } from "#browser/signal.ts"
+import type { Clock, Party, PartyFailed, Stream } from "#browser/types.ts"
+
+/**
+ * The case's one clock, and what moves it. Time stands still while anything runs. The case is at rest when a whole
+ * round over every realm and party, with nothing on its way between them, changes nothing; then one request or answer
+ * the network holds is let go, chosen by the seed, and the case comes to rest again, until the network holds none that
+ * is due. So two requests in flight together meet the server, and their answers the page, one at a time and in an
+ * order the replay token gives back.
+ */
+
+export type Moving = Clock &
+	Readonly<{
+		/** Come to rest, passing a frame of the browser's own first (a wheel's scroll comes with one). */
+		framed: Effect.Effect<void, PartyFailed>
+		/** When the next timer, latency or animation is due; none when nothing waits for the clock. */
+		next: Effect.Effect<Option.Option<number>, PartyFailed>
+	}>
+
+export type Case = Readonly<{
+	start: number
+	people: () => ReadonlyArray<Browsing>
+	parties: ReadonlyArray<Party>
+	waiting: Effect.Effect<number, PartyFailed>
+	signal: Signal
+	/** Which of what the network holds goes next. */
+	order: Stream
+	/** The instant everything of the case reads. */
+	at: { now: number }
+}>
+
+const all = { concurrency: "unbounded" } as const
+
+const earliest = (instants: ReadonlyArray<Option.Option<number>>): Option.Option<number> =>
+	Arr.reduce(Arr.getSomes(instants), Option.none<number>(), (first, instant) =>
+		Option.some(
+			Math.min(
+				Option.getOrElse(first, () => instant),
+				instant
+			)
+		)
+	)
+
+/** The clock of a case, standing at its start. */
+export const clockOf = (one: Case): Moving => {
+	const { signal, at } = one
+	const realms = () => Arr.flatMap(one.people(), (person) => person.realms())
+	/** The signal's count when the case last came to rest: nothing has happened since while it stands. */
+	let rested = -1
+	const calm = (frame: boolean): Effect.Effect<void, PartyFailed> =>
+		Effect.gen(function* () {
+			let before = ""
+			let framed = !frame
+			for (;;) {
+				const seen = signal.count()
+				yield* Effect.forEach(
+					one.people(),
+					(person) =>
+						Effect.forEach(
+							person.realms(),
+							(realm) => person.settle(realm, !framed && realm.kind === "page"),
+							{ ...all, discard: true }
+						),
+					{ ...all, discard: true }
+				)
+				framed = true
+				const done = yield* Effect.forEach(one.parties, (party) => party.settle, all)
+				const handed = Arr.reduce(one.people(), 0, (sum, person) => sum + person.proxy.handed())
+				const unanswered = handed === 0 ? 0 : handed - (yield* one.waiting)
+				if (unanswered > 0 || Arr.some(one.people(), (person) => person.unrest() !== undefined)) {
+					yield* signal.past(seen)
+					continue
+				}
+				const now = Arr.join(
+					Arr.map([...Arr.map(realms(), (realm) => realm.report.worked), ...done], String),
+					" "
+				)
+				if (signal.count() === seen && now === before) {
+					rested = seen
+					return
+				}
+				before = now
+			}
+		})
+	const releasable = () =>
+		Arr.sort(
+			Arr.flatMap(one.people(), (person, place) =>
+				Arr.map(
+					Arr.filter(person.proxy.held(), (held) => held.due <= at.now),
+					(held) => ({ held, order: `${String(place)} ${held.order}` })
+				)
+			),
+			Order.mapInput(Order.String, (each: Readonly<{ order: string }>) => each.order)
+		)
+	const rest = (frame: boolean): Effect.Effect<void, PartyFailed> =>
+		Effect.gen(function* () {
+			if (!frame && rested === signal.count()) {
+				return
+			}
+			yield* calm(frame)
+			for (let held = releasable(); held.length > 0; held = releasable()) {
+				held[one.order.below(held.length)]?.held.release()
+				yield* calm(false)
+			}
+		})
+	const settle = rest(false)
+	const next = Effect.gen(function* () {
+		yield* settle
+		const parties = yield* Effect.forEach(one.parties, (party) => party.next, all)
+		return earliest([
+			...parties,
+			...Arr.map(realms(), (realm) => realm.report.next),
+			...Arr.flatMap(one.people(), (person) =>
+				Arr.map(person.proxy.held(), (held) => Option.some(held.due))
+			)
+		])
+	})
+	const moved = (to: number): Effect.Effect<void, PartyFailed> =>
+		Effect.gen(function* () {
+			at.now = Math.max(at.now, to)
+			yield* Effect.forEach(one.parties, (party) => party.set(at.now), { ...all, discard: true })
+			yield* Effect.forEach(one.people(), (person) => person.set(at.now), { ...all, discard: true })
+			signal.bump()
+			yield* settle
+		})
+	return {
+		now: Effect.sync(() => at.now),
+		settle,
+		framed: rest(true),
+		next,
+		leap: (by) =>
+			Effect.andThen(
+				settle,
+				Effect.suspend(() => moved(at.now + by))
+			),
+		advance: (by) =>
+			Effect.gen(function* () {
+				yield* settle
+				const end = at.now + by
+				for (;;) {
+					const due = yield* next
+					yield* moved(
+						Math.min(
+							Option.getOrElse(due, () => end),
+							end
+						)
+					)
+					if (at.now >= end) {
+						return
+					}
+				}
+			})
+	}
+}

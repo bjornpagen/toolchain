@@ -1,0 +1,790 @@
+import {
+	Array as Arr,
+	Effect,
+	Exit,
+	FileSystem,
+	Option,
+	Schema,
+	type Scope,
+	String as Str
+} from "effect"
+import {
+	type Cdp,
+	type CdpEvent,
+	CdpFailed,
+	jsonOf,
+	memberOf,
+	nothing,
+	textOf
+} from "#browser/cdp.ts"
+import type { Chromes } from "#browser/chrome.ts"
+import { type Proxy, proxied } from "#browser/proxy.ts"
+import type { Signal } from "#browser/signal.ts"
+import {
+	type Answer,
+	BrowserFailed,
+	browserFailed,
+	type Device,
+	type Network,
+	type Permission,
+	type Seed,
+	type Trouble
+} from "#browser/types.ts"
+import { fnv1a32 } from "#random.ts"
+import type { NeedFailed } from "#runner/services.ts"
+
+/**
+ * One person's browser: a context of Chrome's with an empty profile, its proxy, and every realm that runs in it (a
+ * tab, a frame from elsewhere, a worker, a service worker), each readied before its first line runs. It keeps what each
+ * realm has under way, by Chrome's own account of its requests, so the clock (browser/clock.ts) can tell a page that
+ * waits for the case from one that still runs.
+ */
+
+/** What a realm says once it has settled (realm.js settle). */
+const Report = Schema.fromJsonString(
+	Schema.Struct({
+		worked: Schema.Finite,
+		next: Schema.OptionFromNullOr(Schema.Finite),
+		unsaid: Schema.Finite,
+		workers: Schema.Finite,
+		extended: Schema.Finite
+	})
+)
+export type Report = typeof Report.Type
+
+const NOT_YET: Report = { worked: 0, next: Option.none(), unsaid: 0, workers: 0, extended: 0 }
+
+const Evaluated = Schema.Struct({
+	result: Schema.Struct({ value: Schema.optionalKey(Schema.Unknown) }),
+	exceptionDetails: Schema.optionalKey(
+		Schema.Struct({
+			text: Schema.String,
+			exception: Schema.optionalKey(
+				Schema.Struct({ description: Schema.optionalKey(Schema.String) })
+			)
+		})
+	)
+})
+
+type Asked = {
+	url: string
+	readonly method: string
+	readonly type: string
+	readonly frame: string
+	readonly loader: string
+	readonly lasting: boolean
+	way: "whole" | "opening" | "socket"
+	up: number
+	down: number
+}
+
+/** A place where the person's code runs. */
+export type Realm = {
+	readonly kind: "page" | "iframe" | "worker" | "service_worker"
+	readonly session: string
+	readonly target: string
+	/** Which of the person's realms it is, in the order they were made. */
+	readonly place: number
+	readonly open: Map<string, Asked>
+	readonly loading: Set<string>
+	/** Workers Chrome gave us of those the realm made. */
+	workers: number
+	/** Navigations begun and documents shown, so an act that begins one knows it has. */
+	navigations: number
+	documents: number
+	/** The start script that stands for the realm's next document, and what it was written for. */
+	start: string
+	started: string
+	report: Report
+	gone: "closed" | "crashed" | undefined
+	/** The walk itself killed it. */
+	killed: boolean
+	/** What a pointer that began to drag carries, as Chrome holds it for us. */
+	dragged: unknown
+}
+
+export type Browsing = Readonly<{
+	context: string
+	device: Device
+	proxy: Proxy
+	realms: () => ReadonlyArray<Realm>
+	/** Why the person's side has not come to rest, or nothing. */
+	unrest: () => string | undefined
+	evaluate: <A>(
+		realm: Realm,
+		expression: string,
+		as: Schema.Codec<A, unknown>
+	) => Effect.Effect<A, CdpFailed>
+	/**
+	 * Move every realm to `now`, their next documents with them. A realm that ends under a call here is no failure of the
+	 * call's: its end is known by its own event.
+	 */
+	set: (now: number) => Effect.Effect<void>
+	settle: (realm: Realm, frame: boolean) => Effect.Effect<void>
+	answer: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
+	network: (state: Network) => Effect.Effect<void>
+	resize: (realm: Realm, width: number, height: number) => Effect.Effect<void, CdpFailed>
+	trouble: () => Trouble
+}>
+
+export type Setting = Readonly<{
+	cdp: Cdp
+	chromes: Chromes
+	/** The page code every realm is given, and Chrome's own name for itself. */
+	planted: string
+	agent: string
+	id: string
+	/** The person's name inside the case, `person 0`, which its streams are named by. */
+	name: string
+	own: string
+	origins: ReadonlyMap<string, number>
+	seed: Seed
+	signal: Signal
+	now: () => number
+}>
+
+const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
+
+const KEPT_AT_MOST = 1000
+
+/** What Chrome calls the types of request a document's load does not wait for. */
+const LOOSE: ReadonlySet<string> = new Set(["Fetch", "XHR", "Ping", "EventSource", "WebSocket"])
+
+/** Chrome's own calls home, by the end of their host, where no page of the case asked for the address itself. */
+const CHROMES_OWN = [".google.com", ".googleapis.com", ".gvt1.com", ".gstatic.com"] as const
+
+const PERMISSIONS: Readonly<Record<Permission, string>> = {
+	camera: "camera",
+	microphone: "microphone",
+	screen: "display-capture",
+	clipboard: "clipboard-read",
+	notifications: "notifications"
+}
+const SETTINGS: Readonly<Record<Answer, string>> = {
+	granted: "granted",
+	denied: "denied",
+	blocked: "granted",
+	ask: "prompt"
+}
+
+const Told = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]))
+const readTold = Schema.decodeUnknownOption(Told)
+const Added = Schema.Struct({ identifier: Schema.String })
+const Context = Schema.Struct({ browserContextId: Schema.String })
+const Versions = Schema.Array(
+	Schema.Struct({
+		versionId: Schema.String,
+		registrationId: Schema.String,
+		status: Schema.String,
+		targetId: Schema.optionalKey(Schema.String)
+	})
+)
+const readVersions = Schema.decodeUnknownOption(Versions)
+
+const KINDS: ReadonlyMap<string, Realm["kind"]> = new Map([
+	["page", "page"],
+	["iframe", "iframe"],
+	["worker", "worker"],
+	["shared_worker", "worker"],
+	["service_worker", "service_worker"]
+])
+
+const counted = (into: Map<string, number>, key: string, by: number): void => {
+	into.set(key, (into.get(key) ?? 0) + by)
+}
+
+/** The text of the page code every realm is given (realm.js), read once a worker. */
+export const plantedCode = (fs: FileSystem.FileSystem): Effect.Effect<string, BrowserFailed> =>
+	Effect.mapError(fs.readFileString(new URL("realm.js", import.meta.url).pathname), (error) =>
+		BrowserFailed.make({ message: error.message })
+	)
+
+/** A person at `device`, with an empty profile, until the scope closes; nothing of theirs outlives it. */
+export const browsing = (
+	setting: Setting,
+	device: Device
+): Effect.Effect<Browsing, BrowserFailed | NeedFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const { cdp, signal } = setting
+		const realms = new Map<string, Realm>()
+		const byTarget = new Map<string, Realm>()
+		const holding = new Map<string, number>()
+		const sent = new Map<string, number>()
+		const lasting = new Map<string, number>()
+		const toLast = new Map<string, number>()
+		const versions = new Map<string, (typeof Versions.Type)[number]>()
+		const asked = new Set<string>()
+		const console: Array<Trouble["console"][number]> = []
+		const uncaught: Array<Trouble["uncaught"][number]> = []
+		const crashes: Array<string> = []
+		let made = 0
+		let dropped = 0
+		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
+		let online = true
+		let metrics = { width: device.width, height: device.height }
+		const words = setting.seed.stream(setting.name)
+		const base = words.below(2 ** 32)
+		const proxy = yield* proxied({
+			id: setting.id,
+			own: setting.own,
+			origins: setting.origins,
+			key: setting.chromes.key,
+			certificate: setting.chromes.certificate,
+			signal,
+			now: setting.now,
+			draw: setting.seed.stream(`${setting.name} latency`)
+		})
+		const { browserContextId: context } = yield* Effect.acquireRelease(
+			cdp.send(
+				undefined,
+				"Target.createBrowserContext",
+				{
+					proxyServer: `http://127.0.0.1:${String(proxy.port)}`,
+					proxyBypassList: "<-loopback>",
+					disposeOnDetach: true
+				},
+				Context
+			),
+			({ browserContextId }) =>
+				Effect.ignore(
+					cdp.send(undefined, "Target.disposeBrowserContext", { browserContextId }, nothing)
+				)
+		).pipe(Effect.mapError(browserFailed))
+
+		const startOf = (realm: Realm): string =>
+			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${String(realm.place)} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
+		const ready = (realm: Realm, paused: boolean): void => {
+			const tell = (method: string, params: Readonly<Record<string, unknown>>) => {
+				cdp.tell(realm.session, method, params)
+			}
+			tell("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+			tell("Runtime.addBinding", { name: "__caseTold" })
+			if (!online) {
+				tell("Network.emulateNetworkConditions", conditionsOf(false))
+			}
+			if (realm.kind === "page" || realm.kind === "iframe") {
+				tell("Page.enable", {})
+				tell("Inspector.enable", {})
+				tell("Log.enable", {})
+				tell("Accessibility.enable", {})
+				tell("ServiceWorker.enable", {})
+				tell("Emulation.setTimezoneOverride", { timezoneId: device.timezone })
+				tell("Emulation.setLocaleOverride", { locale: device.language })
+				tell("Emulation.setUserAgentOverride", {
+					userAgent: setting.agent,
+					acceptLanguage: device.language
+				})
+				if (realm.kind === "page") {
+					tell("Emulation.setDeviceMetricsOverride", metricsOf())
+					tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands === "touch" })
+				}
+				tell("Page.addScriptToEvaluateOnNewDocument", {
+					source: `${setting.planted}\n;${startOf(realm)}`,
+					runImmediately: true
+				})
+			} else {
+				tell("Runtime.evaluate", { expression: `${setting.planted}\n;${startOf(realm)}` })
+			}
+			tell("Target.setAutoAttach", {
+				autoAttach: true,
+				waitForDebuggerOnStart: true,
+				flatten: true
+			})
+			if (paused) {
+				tell("Runtime.runIfWaitingForDebugger", {})
+			}
+		}
+		const metricsOf = () => ({
+			...metrics,
+			deviceScaleFactor: device.scale,
+			mobile: device.hands === "touch"
+		})
+		const conditionsOf = (now: boolean) => ({
+			offline: !now,
+			latency: 0,
+			downloadThroughput: -1,
+			uploadThroughput: -1
+		})
+		/** The realm's requests that its end, or its document's, ended with it; one sent to outlive it goes on. */
+		const forget = (realm: Realm, of: (one: Asked) => boolean): void => {
+			for (const [id, one] of realm.open) {
+				if (of(one)) {
+					realm.open.delete(id)
+					if (one.lasting && online) {
+						counted(lasting, one.url, 1)
+					}
+				}
+			}
+		}
+		const end = (realm: Realm, why: "closed" | "crashed"): void => {
+			realm.gone = why
+			forget(realm, () => true)
+			realm.loading.clear()
+			if (why === "crashed" && !realm.killed) {
+				crashes.push(realm.kind)
+			}
+		}
+
+		const attached = (event: CdpEvent): void => {
+			const session = textOf(event.params, "sessionId")
+			const info = memberOf(event.params, "targetInfo")
+			const target = textOf(info, "targetId")
+			const kind = KINDS.get(textOf(info, "type"))
+			const parent = realms.get(event.session ?? "")
+			if (parent === undefined && textOf(info, "browserContextId") !== context) {
+				return
+			}
+			const paused = memberOf(event.params, "waitingForDebugger") === true
+			if (kind === undefined || byTarget.has(target)) {
+				cdp.tell(session, "Runtime.runIfWaitingForDebugger", {})
+				cdp.tell(event.session, "Target.detachFromTarget", { sessionId: session })
+				return
+			}
+			const realm: Realm = {
+				kind,
+				session,
+				target,
+				place: made,
+				open: new Map(),
+				loading: new Set(),
+				workers: 0,
+				navigations: 0,
+				documents: 0,
+				start: "1",
+				started: "",
+				report: NOT_YET,
+				gone: undefined,
+				killed: false,
+				dragged: undefined
+			}
+			made += 1
+			realm.started = startOf(realm)
+			realms.set(session, realm)
+			byTarget.set(target, realm)
+			if (parent !== undefined && kind === "worker") {
+				parent.workers += 1
+			}
+			ready(realm, paused)
+		}
+
+		const requested = (realm: Realm, params: CdpEvent["params"]): void => {
+			const request = memberOf(params, "request")
+			const url = textOf(request, "url")
+			const type = textOf(params, "type")
+			if (type === "Preflight" || !Str.startsWith("http")(url)) {
+				return
+			}
+			asked.add(url)
+			const whole = Str.split(url, "#")[0]
+			const kept = toLast.get(whole) ?? 0
+			if (kept > 0) {
+				counted(toLast, whole, -1)
+			}
+			counted(sent, whole, 1)
+			realm.open.set(textOf(params, "requestId"), {
+				url: whole,
+				method: textOf(request, "method"),
+				type,
+				frame: textOf(params, "frameId"),
+				loader: textOf(params, "loaderId"),
+				lasting: kept > 0 || type === "Ping",
+				way: "whole",
+				up: 0,
+				down: 0
+			})
+		}
+		const told = (payload: string): void => {
+			const [kind, text, where] = Option.getOrElse(readTold(payload), () => ["", "", ""] as const)
+			switch (kind) {
+				case "held":
+					counted(holding, text, 1)
+					return
+				case "let":
+					counted(holding, text, -1)
+					return
+				case "lasting":
+					counted(toLast, text, 1)
+					return
+				case "uncaught":
+					uncaught.push({ text: bare(text), where })
+					return
+				case "error":
+				case "warning":
+					said({ level: kind, text: bare(text), where })
+					return
+			}
+		}
+		const bare = (text: string): string => Str.replaceAll(setting.own, "")(text)
+		const said = (fact: Trouble["console"][number]): void => {
+			if (console.length < KEPT_AT_MOST) {
+				console.push(fact)
+			} else {
+				dropped += 1
+			}
+		}
+
+		const heard = (event: CdpEvent): void => {
+			if (event.method === "Target.attachedToTarget") {
+				attached(event)
+				signal.bump()
+				return
+			}
+			if (event.method === "Target.detachedFromTarget") {
+				const realm = realms.get(textOf(event.params, "sessionId"))
+				if (realm !== undefined) {
+					end(realm, "closed")
+					realms.delete(realm.session)
+					byTarget.delete(realm.target)
+					signal.bump()
+				}
+				return
+			}
+			if (event.method === "Connection.ended") {
+				for (const realm of realms.values()) {
+					end(realm, "crashed")
+				}
+				signal.bump()
+				return
+			}
+			const realm = realms.get(event.session ?? "")
+			if (realm === undefined) {
+				return
+			}
+			const { params } = event
+			const request = realm.open.get(textOf(params, "requestId"))
+			switch (event.method) {
+				case "Network.requestWillBeSent":
+					requested(realm, params)
+					break
+				case "Network.webSocketCreated": {
+					const url = textOf(params, "url")
+					asked.add(url)
+					realm.open.set(textOf(params, "requestId"), {
+						url,
+						method: "GET",
+						type: "WebSocket",
+						frame: "",
+						loader: "",
+						lasting: false,
+						way: "opening",
+						up: 0,
+						down: 0
+					})
+					break
+				}
+				case "Network.webSocketHandshakeResponseReceived":
+					if (request !== undefined) {
+						request.way = "socket"
+					}
+					break
+				case "Network.webSocketFrameSent":
+					if (request !== undefined) {
+						request.up += 1
+					}
+					break
+				case "Network.webSocketFrameReceived":
+					if (request !== undefined) {
+						request.down += 1
+					}
+					break
+				case "Network.dataReceived":
+					if (request !== undefined) {
+						request.down += Number(memberOf(params, "dataLength"))
+					}
+					break
+				case "Network.loadingFinished":
+				case "Network.loadingFailed":
+				case "Network.webSocketClosed":
+					realm.open.delete(textOf(params, "requestId"))
+					break
+				case "Page.frameStartedLoading":
+					realm.loading.add(textOf(params, "frameId"))
+					realm.navigations += 1
+					break
+				case "Page.navigatedWithinDocument":
+					realm.navigations += 1
+					break
+				case "Page.frameStoppedLoading":
+					realm.loading.delete(textOf(params, "frameId"))
+					break
+				case "Page.frameNavigated": {
+					const frame = memberOf(params, "frame")
+					const [id, loader] = [textOf(frame, "id"), textOf(frame, "loaderId")]
+					const top = memberOf(frame, "parentId") === undefined
+					if (top) {
+						realm.documents += 1
+						realm.workers = 0
+					}
+					forget(realm, (one) => one.loader !== loader && (top || one.frame === id))
+					break
+				}
+				case "Page.frameDetached": {
+					const id = textOf(params, "frameId")
+					realm.loading.delete(id)
+					if (textOf(params, "reason") !== "swap") {
+						forget(realm, (one) => one.frame === id)
+					}
+					break
+				}
+				case "Page.javascriptDialogOpening":
+					cdp.tell(realm.session, "Page.handleJavaScriptDialog", { accept: true })
+					break
+				case "Input.dragIntercepted":
+					realm.dragged = memberOf(params, "data")
+					break
+				case "Inspector.targetCrashed":
+					end(realm, "crashed")
+					break
+				case "ServiceWorker.workerVersionUpdated":
+					for (const version of Option.getOrElse(
+						readVersions(memberOf(params, "versions")),
+						() => []
+					)) {
+						versions.set(version.versionId, version)
+					}
+					break
+				case "Runtime.bindingCalled":
+					told(textOf(params, "payload"))
+					break
+				case "Log.entryAdded": {
+					const entry = memberOf(params, "entry")
+					const level = textOf(entry, "level")
+					if (level === "error" || level === "warning") {
+						said({ level, text: bare(textOf(entry, "text")), where: bare(textOf(entry, "url")) })
+					}
+					break
+				}
+				default:
+					return
+			}
+			signal.bump()
+		}
+		yield* Effect.acquireRelease(
+			Effect.sync(() => cdp.hear(heard)),
+			(off) => Effect.sync(off)
+		)
+
+		const evaluate = <A>(realm: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
+			Effect.gen(function* () {
+				const failed = (message: string) =>
+					CdpFailed.make({ method: "Runtime.evaluate", ended: false, message })
+				const reply = yield* cdp.send(
+					realm.session,
+					"Runtime.evaluate",
+					{ expression, awaitPromise: true, returnByValue: true },
+					Evaluated
+				)
+				if (reply.exceptionDetails !== undefined) {
+					const { exception, text } = reply.exceptionDetails
+					return yield* failed(exception?.description ?? text)
+				}
+				return yield* Effect.mapError(Schema.decodeUnknownEffect(as)(reply.result.value), (error) =>
+					failed(error.message)
+				)
+			})
+		const living = (): ReadonlyArray<Realm> =>
+			Arr.filter([...realms.values()], (realm) => realm.gone === undefined)
+		/** The realm's next document begins at the case's instant, with chance of its own. */
+		const renewed = (realm: Realm): Effect.Effect<void, CdpFailed> =>
+			Effect.gen(function* () {
+				const source = startOf(realm)
+				if (realm.started === source || (realm.kind !== "page" && realm.kind !== "iframe")) {
+					return
+				}
+				const old = realm.start
+				realm.started = source
+				const { identifier } = yield* cdp.send(
+					realm.session,
+					"Page.addScriptToEvaluateOnNewDocument",
+					{ source: `${setting.planted}\n;${source}` },
+					Added
+				)
+				realm.start = identifier
+				cdp.tell(realm.session, "Page.removeScriptToEvaluateOnNewDocument", { identifier: old })
+			})
+
+		const unrest = (): string | undefined => {
+			const all = living()
+			const lines = proxy.lines()
+			const open = Arr.flatMap(all, (realm) => [...realm.open.values()])
+			if (proxy.passing() > 0) {
+				return "a script, a style or an image is on its way"
+			}
+			const urls = new Set([
+				...Arr.map(open, (one) => one.url),
+				...Arr.map(lines, (line) => line.url)
+			])
+			for (const url of urls) {
+				const here = Arr.filter(lines, (line) => line.url === url)
+				const there = Arr.filter(open, (one) => one.url === url)
+				const missing = there.length - here.length
+				if (missing > 0) {
+					const held = (holding.get(url) ?? 0) >= missing
+					const cached =
+						here.length > 0 &&
+						Arr.every(there, (one) => one.method === "GET" && one.way === "whole")
+					if (!held && !cached && !proxy.crowded(url)) {
+						return `a request for ${url} is on its way`
+					}
+				}
+				if (missing < 0 && !lasting.has(url)) {
+					return `a request for ${url} is ending`
+				}
+				const sums = (of: (line: Readonly<{ up: number; down: number }>) => number) =>
+					Arr.reduce(here, 0, (sum, one) => sum + of(one)) -
+					Arr.reduce(there, 0, (sum, one) => sum + of(one))
+				if (
+					Arr.some(here, (line) => line.way !== "whole") &&
+					(sums((one) => one.down) !== 0 ||
+						(Arr.some(here, (line) => line.way === "socket") && sums((one) => one.up) !== 0))
+				) {
+					return `what ${url} streams is on its way`
+				}
+			}
+			for (const url of lasting.keys()) {
+				if (
+					(sent.get(url) ?? 0) > proxy.arrived(url) &&
+					!Arr.some(lines, (line) => line.url === url)
+				) {
+					return `a request for ${url} outlives its page and is on its way`
+				}
+			}
+			const blocked = Arr.some(open, (one) => !LOOSE.has(one.type))
+			for (const realm of all) {
+				if (realm.loading.size > 0 && !blocked) {
+					return "a page is loading"
+				}
+				if (realm.report.workers > realm.workers) {
+					return "a worker is starting"
+				}
+			}
+			if (Arr.some(all, (realm) => realm.kind === "page")) {
+				for (const version of versions.values()) {
+					const realm = byTarget.get(version.targetId ?? "")
+					const alone = !Arr.some(
+						[...versions.values()],
+						(other) =>
+							other.registrationId === version.registrationId &&
+							(other.status === "activated" || other.status === "activating")
+					)
+					const moving =
+						version.status === "new" ||
+						version.status === "installing" ||
+						version.status === "activating" ||
+						(version.status === "installed" && alone)
+					if (moving && (realm === undefined || realm.report.extended === 0)) {
+						return `a service worker is ${version.status}`
+					}
+				}
+			}
+			return undefined
+		}
+
+		return {
+			context,
+			device,
+			proxy,
+			realms: living,
+			unrest,
+			evaluate,
+			set: (now) =>
+				Effect.forEach(
+					living(),
+					(realm) =>
+						renewed(realm).pipe(
+							Effect.andThen(evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)),
+							Effect.exit
+						),
+					{ concurrency: "unbounded", discard: true }
+				),
+			settle: (realm, frame) =>
+				Effect.gen(function* () {
+					const report = yield* renewed(realm).pipe(
+						Effect.andThen(
+							evaluate(
+								realm,
+								`${PLANTED}?.settle(${jsonOf(frame)}) ?? ${jsonOf(jsonOf({ ...NOT_YET, next: null }))}`,
+								Report
+							)
+						),
+						Effect.exit
+					)
+					if (Exit.isSuccess(report)) {
+						realm.report = report.value
+						dropped += report.value.unsaid
+					} else {
+						signal.bump()
+					}
+				}),
+			answer: (what, answer) =>
+				Effect.gen(function* () {
+					answers = { ...answers, [what]: answer }
+					yield* Effect.mapError(
+						cdp.send(
+							undefined,
+							"Browser.setPermission",
+							{
+								permission: { name: PERMISSIONS[what] },
+								setting: SETTINGS[answer],
+								browserContextId: context
+							},
+							nothing
+						),
+						browserFailed
+					)
+					yield* Effect.forEach(
+						living(),
+						(realm) =>
+							Effect.exit(evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)),
+						{ concurrency: "unbounded", discard: true }
+					)
+				}),
+			network: (state) =>
+				Effect.gen(function* () {
+					online = state.kind !== "off"
+					yield* Effect.forEach(
+						living(),
+						(realm) =>
+							Effect.exit(
+								cdp.send(
+									realm.session,
+									"Network.emulateNetworkConditions",
+									conditionsOf(online),
+									nothing
+								)
+							),
+						{ concurrency: "unbounded", discard: true }
+					)
+					proxy.network(state)
+				}),
+			resize: (realm, width, height) =>
+				Effect.suspend(() => {
+					metrics = { width, height }
+					return cdp.send(realm.session, "Emulation.setDeviceMetricsOverride", metricsOf(), nothing)
+				}),
+			trouble: () => {
+				const outside = (url: string): boolean => {
+					const { origin } = new URL(Str.startsWith("ws")(url) ? `http${Str.slice(2)(url)}` : url)
+					return !setting.origins.has(origin)
+				}
+				const unnamed = Arr.filter(
+					proxy.refused(),
+					(address) => !Arr.some([...asked], (url) => Str.startsWith(address)(url))
+				)
+				const home = (address: string): boolean =>
+					Arr.some(CHROMES_OWN, (own) => Str.endsWith(own)(new URL(address).hostname))
+				return {
+					console,
+					dropped,
+					uncaught,
+					crashes,
+					egress: Arr.dedupe([
+						...Arr.filter([...asked], outside),
+						...Arr.filter(unnamed, (address) => !home(address))
+					]),
+					sealed: Arr.filter(unnamed, home).length,
+					failed: proxy.failed()
+				}
+			}
+		}
+	})
