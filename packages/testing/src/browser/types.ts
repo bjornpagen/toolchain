@@ -23,7 +23,8 @@ export type Party = Readonly<{
 	/**
 	 * Wait until nothing it started is still running, then answer how many pieces of work it has done since it began
 	 * (a counter that only grows). The case is settled when one whole round over all parties changes no counter. It
-	 * waits on completion, never on a duration. A party that runs nothing by itself answers 0.
+	 * waits on completion, never on a duration. A party that runs nothing by itself answers 0. A server with sockets
+	 * first lets its event loop turn, so that it has read what came to them, and counts that.
 	 */
 	settle: Effect.Effect<number, PartyFailed>
 }>
@@ -161,7 +162,7 @@ export type Person = Readonly<{
 	/** Set cookies on the case's origin before the first tab: a signed-in start. */
 	carry: (cookies: ReadonlyArray<Cookie>) => Effect.Effect<void, BrowserFailed>
 	permission: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
-	network: (state: Network) => Effect.Effect<void, BrowserFailed>
+	network: (state: Network) => Effect.Effect<void, BrowserFailed | PartyFailed>
 	/** Tabs open now, in order of opening: also those the app itself opened. */
 	tabs: Effect.Effect<ReadonlyArray<Page>>
 	/** Everything that went wrong so far, in all tabs, workers and service workers of this person. */
@@ -214,7 +215,7 @@ export type Page = Readonly<{
 	tap: (at: Target) => Act
 	/** Focus the field by a click, then one key event per character. Adds to what stands there. */
 	type: (into: Target, text: string) => Act
-	/** Pointer down on `from`, moves in `steps`, up on `to`. */
+	/** Mouse or finger down on `from`, moves in `steps`, up on `to`. A finger begins no HTML drag: that takes a long press. */
 	drag: (from: Target, to: Target, steps: number) => Act
 	/** One key or chord on the focused element: `"Enter"`, `"Tab"`, `"Control+z"`. */
 	key: (chord: string) => Act

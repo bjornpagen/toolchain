@@ -108,8 +108,12 @@ export type Realm = {
 	gone: "closed" | "crashed" | undefined
 	/** The walk itself killed it. */
 	killed: boolean
+	/** Its document says a last word as it ends (realm.js). */
+	speaks: boolean
 	/** How much was asked of it and not answered: one that hangs answers nothing more, so nothing more is asked. */
 	asking: number
+	/** The page let a drag begin, of which Chrome then tells what it carries. */
+	dragging: boolean
 	/** What a pointer that began to drag carries, as Chrome holds it for us. */
 	dragged: unknown
 }
@@ -225,6 +229,7 @@ const SETTINGS: Readonly<Record<Answer, string>> = {
 }
 
 const Told = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]))
+const readLast = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)))
 const readTold = Schema.decodeUnknownOption(Told)
 const Added = Schema.Struct({ identifier: Schema.String })
 const Taken = Schema.Struct({
@@ -296,6 +301,8 @@ export const browsing = (
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
 		let online = true
+		/** Last words of documents that ended, still to come. */
+		let awaited = 0
 		let metrics = { width: device.width, height: device.height }
 		const words = setting.seed.stream(setting.name)
 		const base = words.below(2 ** 32)
@@ -306,7 +313,15 @@ export const browsing = (
 			certificate: setting.chromes.certificate,
 			signal,
 			now: setting.now,
-			draw: setting.seed.stream(`${setting.name} latency`)
+			draw: setting.seed.stream(`${setting.name} latency`),
+			last: (word) => {
+				awaited -= 1
+				for (const url of Option.getOrElse(readLast(word), () => [])) {
+					counted(sent, url, 1)
+					counted(lasting, url, 1)
+				}
+				signal.bump()
+			}
 		})
 		const startOf = (realm: Realm): string =>
 			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
@@ -381,8 +396,15 @@ export const browsing = (
 				}
 			}
 		}
+		const parted = (realm: Realm): void => {
+			awaited += realm.speaks && online ? 1 : 0
+		}
 		const end = (realm: Realm, why: "closed" | "crashed"): void => {
 			realm.gone = why
+			if (why === "closed") {
+				parted(realm)
+			}
+			realm.speaks = false
 			forget(realm, () => true)
 			realm.loading.clear()
 			if (why === "crashed" && !realm.killed) {
@@ -421,7 +443,9 @@ export const browsing = (
 				left: signalled(),
 				gone: undefined,
 				killed: false,
+				speaks: false,
 				asking: 0,
+				dragging: false,
 				dragged: undefined
 			}
 			counted(made, named, 1)
@@ -461,7 +485,7 @@ export const browsing = (
 				down: 0
 			})
 		}
-		const told = (payload: string): void => {
+		const told = (realm: Realm, payload: string): void => {
 			const [kind, text, where] = Option.getOrElse(readTold(payload), () => ["", "", ""] as const)
 			switch (kind) {
 				case "held":
@@ -469,6 +493,9 @@ export const browsing = (
 					return
 				case "let":
 					counted(holding, text, -1)
+					return
+				case "dragging":
+					realm.dragging = true
 					return
 				case "lasting":
 					counted(toLast, text, 1)
@@ -600,6 +627,11 @@ export const browsing = (
 					const [id, loader] = [textOf(frame, "id"), textOf(frame, "loaderId")]
 					const top = memberOf(frame, "parentId") === undefined
 					if (top) {
+						parted(realm)
+						realm.speaks =
+							realm.kind === "page" &&
+							memberOf(frame, "unreachableUrl") === undefined &&
+							Str.startsWith(ORIGIN)(textOf(frame, "url"))
 						realm.documents += 1
 						realm.asking = 0
 						realm.leaving = false
@@ -634,7 +666,7 @@ export const browsing = (
 					}
 					break
 				case "Runtime.bindingCalled":
-					told(textOf(params, "payload"))
+					told(realm, textOf(params, "payload"))
 					break
 				case "Log.entryAdded": {
 					const entry = memberOf(params, "entry")
@@ -800,6 +832,9 @@ export const browsing = (
 			const all = living()
 			const lines = proxy.lines()
 			const open = Arr.flatMap(all, (realm) => [...realm.open.values()])
+			if (awaited > 0) {
+				return "the last word of a document that ended is on its way"
+			}
 			if (proxy.passing() > 0) {
 				return "an answer is on its way"
 			}

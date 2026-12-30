@@ -168,11 +168,17 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				mouse("mouseReleased", at, { button: "left", clickCount })
 			])
 		])
-	const finger = (at: Readonly<{ x: number; y: number }>) =>
+	/** A finger is wide: Chrome gives what lands within ten pixels of a button to the button, as on a phone. */
+	const touch = (type: string, touchPoints: ReadonlyArray<Point>) =>
+		send("Input.dispatchTouchEvent", { type, touchPoints })
+	/** A finger put down at the first point, moved over the rest and lifted there. */
+	const stroked = (points: Arr.NonEmptyReadonlyArray<Point>) =>
 		together([
-			send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] }),
-			send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+			touch("touchStart", [Arr.headNonEmpty(points)]),
+			...Arr.map(Arr.tailNonEmpty(points), (point) => touch("touchMove", [point])),
+			touch("touchEnd", [])
 		])
+	const finger = (at: Point) => stroked([at])
 	const press = person.device.hands === "touch" ? finger : (at: Point) => clicks(at, [1])
 	const stroke = (key: Readonly<Record<string, unknown>>) => {
 		const { text: _, ...released } = key
@@ -207,11 +213,14 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				yield* Fiber.interrupt(sending)
 			})
 		)
-	const ended = Effect.gen(function* () {
-		for (let seen = signal.count(); realm.gone === undefined; seen = signal.count()) {
-			yield* signal.past(seen)
-		}
-	})
+	/** Wait until this holds, or the tab is gone. */
+	const passing = (holds: () => boolean) =>
+		Effect.gen(function* () {
+			for (let seen = signal.count(); realm.gone === undefined && !holds(); seen = signal.count()) {
+				yield* signal.past(seen)
+			}
+		})
+	const ended = passing(() => false)
 	const look = Effect.gen(function* () {
 		yield* clock.settle
 		yield* shut
@@ -241,6 +250,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 						x: start.x + ((end.x - start.x) * (step + 1)) / steps,
 						y: start.y + ((end.y - start.y) * (step + 1)) / steps
 					}))
+					if (person.device.hands === "touch") {
+						return yield* stroked([start, ...way])
+					}
+					realm.dragging = false
 					realm.dragged = undefined
 					yield* send("Input.setInterceptDrags", { enabled: true })
 					yield* together([
@@ -248,7 +261,9 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 						mouse("mousePressed", start, { ...held, clickCount: 1 }),
 						...Arr.map(way, (point) => mouse("mouseMoved", point, held))
 					])
+					signal.bump()
 					yield* clock.settle
+					yield* passing(() => !realm.dragging || realm.dragged !== undefined)
 					const data = realm.dragged
 					if (data !== undefined) {
 						yield* together(

@@ -8,7 +8,7 @@ import {
 	String as Str,
 	Struct
 } from "effect"
-import { button, chance, label } from "#browser/browser.ts"
+import { button, chance, css, label } from "#browser/browser.ts"
 import { chromeOf, chromes, listening } from "#browser/chrome.ts"
 import { clockOf } from "#browser/clock.ts"
 import { opened } from "#browser/page.ts"
@@ -19,7 +19,9 @@ import {
 	type Look,
 	type Network,
 	type Own,
+	type Page,
 	type Party,
+	type Person,
 	type Seed,
 	type Server,
 	type Stand,
@@ -33,6 +35,17 @@ import type { Trace } from "#runner/protocol.ts"
 import { classOf } from "#sense.ts"
 
 const http = process.getBuiltinModule("node:http")
+const crypto = process.getBuiltinModule("node:crypto")
+
+/** A phone, held in a hand. */
+export const PHONE: Device = {
+	width: 390,
+	height: 844,
+	scale: 3,
+	hands: "touch",
+	timezone: "America/Chicago",
+	language: "es-US"
+}
 
 /** A laptop, for a walk whose law is not the device's. */
 export const LAPTOP: Device = {
@@ -181,11 +194,50 @@ export const passedBy = (trace: Trace): ReadonlyArray<string> =>
 		)
 	})
 
+/** A page with one thing for each way a person or a server reaches it. */
+const REACHED = `<!doctype html><title>Reached</title>
+<meta name="viewport" content="width=device-width"><style>div { padding: 30px }</style><p data-fact="cookie"></p><p data-fact="hands"></p><p data-fact="dated"></p>
+<p data-fact="stream"></p><p data-fact="socket"></p><p data-fact="outside"></p><p data-fact="kept"></p><p data-fact="slot"></p>
+<button id="touch">Touch</button><button id="stream">Stream</button><button id="socket">Socket</button>
+<button id="outside">Outside</button><button id="open">Open</button><button id="keep">Keep</button>
+<div id="card" style="touch-action: none" draggable="true">Card</div><div id="slot">Slot</div>
+<script>
+const on = (id, kind, act) => document.querySelector("#" + id).addEventListener(kind, act)
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+fetch("/cookies").then((answer) => {
+	fact("dated", String(Date.parse(answer.headers.get("date"))))
+	return answer.text()
+}).then((text) => fact("cookie", text))
+fact("kept", localStorage.getItem("kept") || "nothing")
+on("touch", "pointerdown", (event) => fact("hands", event.pointerType))
+on("stream", "click", () => { new EventSource("/stream").onmessage = (event) => fact("stream", event.data) })
+on("socket", "click", () => {
+	const socket = new WebSocket("ws://case.localhost/socket")
+	socket.onopen = () => socket.send("hello")
+	socket.onmessage = (event) => fact("socket", event.data)
+})
+on("outside", "click", () => {
+	fetch("https://outside.example/word").then((answer) => answer.text()).then((text) => fact("outside", text))
+})
+on("open", "click", () => window.open("/notes"))
+on("keep", "click", () => localStorage.setItem("kept", "something"))
+on("card", "dragstart", (event) => event.dataTransfer.setData("text/plain", "the card"))
+on("card", "pointerup", (event) => {
+	if (event.pointerType === "touch") {
+		fact("slot", "a finger on " + document.elementFromPoint(event.clientX, event.clientY).id)
+	}
+})
+on("slot", "dragover", (event) => event.preventDefault())
+on("slot", "drop", (event) => { event.preventDefault(); fact("slot", event.dataTransfer.getData("text/plain")) })
+addEventListener("pagehide", () => navigator.sendBeacon("/save", "bye"))
+</script>`
+
 const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/notes", ["text/html", NOTES]],
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
 	["/share", ["text/html", SHARE]],
+	["/reached", ["text/html", REACHED]],
 	["/branches", ["text/html", BRANCHES.page]],
 	[BRANCH_SCRIPT, ["text/javascript", BRANCHES.script]],
 	["/worker.js", ["text/javascript", WORKER]],
@@ -195,12 +247,52 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 /** What a walk may ask of its server: every note it was sent, in order. */
 export type Shelf = Readonly<{ saved: Effect.Effect<ReadonlyArray<string>> }>
 
-const still = (name: string): Party => ({
+/** Answers a WebSocket's first message with itself: a short text, so its length and its mask are one and four bytes. */
+const echoed = (
+	request: import("node:http").IncomingMessage,
+	socket: import("node:stream").Duplex
+): void => {
+	const accept = crypto
+		.createHash("sha1")
+		.update(`${request.headers["sec-websocket-key"] ?? ""}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+		.digest("base64")
+	socket.write(
+		`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`
+	)
+	socket.on("error", () => socket.destroy())
+	socket.once("data", (frame: Buffer) => {
+		const length = (frame[1] ?? 0) & 0x7f
+		const word = Buffer.from(frame.subarray(6, 6 + length)).map(
+			(byte, at) => byte ^ (frame[2 + (at % 4)] ?? 0)
+		)
+		socket.write(Buffer.concat([Buffer.from([0x81, length]), word]))
+	})
+}
+
+/** The pretend outside service: it says one word, to any page. */
+const outside = () =>
+	http.createServer((_, response) => {
+		response.writeHead(200, { "access-control-allow-origin": "*" })
+		response.end("a word")
+	})
+
+/** A server without timers, once its process has read all that has come to its sockets: how much that was. */
+const reading = (name: string, worked: () => number): Party => ({
 	name,
 	set: () => Effect.void,
 	next: Effect.succeedNone,
-	settle: Effect.succeed(0)
+	settle: Effect.callback((resume) => {
+		setImmediate(() => setImmediate(() => resume(Effect.sync(worked))))
+	})
 })
+
+const ending = (server: import("node:http").Server) =>
+	Effect.acquireRelease(listening(server), () =>
+		Effect.sync(() => {
+			server.close()
+			server.closeAllConnections()
+		})
+	)
 
 /** A server of the case's own, in the worker's process, that keeps the case's notes in memory. */
 export const notes: Server<string, Shelf> = {
@@ -232,23 +324,35 @@ export const notes: Server<string, Shelf> = {
 						response.end(Option.getOrElse(Arr.last(saved), () => ""))
 						return
 					}
+					if (path === "/cookies") {
+						response.end(request.headers.cookie ?? "none")
+						return
+					}
+					if (path === "/stream") {
+						response.writeHead(200, { "content-type": "text/event-stream" })
+						response.write("data: said\n\n")
+						return
+					}
 					const page = PAGES.get(path)
 					response.writeHead(page === undefined ? 404 : 200, {
 						"content-type": page?.[0] ?? "text/plain"
 					})
 					response.end(page?.[1] ?? "nothing here")
 				})
-				const port = yield* Effect.acquireRelease(listening(server), () =>
-					Effect.sync(() => {
-						server.close()
-						server.closeAllConnections()
+				let heard = 0
+				server.on("upgrade", (request, socket) => {
+					socket.on("data", () => {
+						heard += 1
 					})
-				)
+					echoed(request, socket)
+				})
+				const port = yield* ending(server)
+				const beyond = yield* ending(outside())
 				return {
 					port,
-					routes: new Map(),
+					routes: new Map([["https://outside.example", beyond]]),
 					waiting: Effect.succeed(0),
-					parties: [still("notes")],
+					parties: [reading("notes", () => heard)],
 					handle: { saved: Effect.sync(() => [...saved]) }
 				}
 			})
@@ -274,6 +378,147 @@ export type Walk = Readonly<{
 		| Readonly<{ kind: "reload" }>
 	>
 }>
+
+/** One way a page is reached: what is done, on a fresh tab, and what is there to see for it. */
+type Deed = Readonly<{
+	does: (person: Person, page: Page, server: Shelf) => Effect.Effect<unknown, WalkFailed>
+	shows: (device: Device) => unknown
+}>
+
+const pressing =
+	(name: string, fact: string): Deed["does"] =>
+	(_, page) =>
+		page.click(button(name)).pipe(
+			Effect.andThen(page.look),
+			Effect.map(({ facts }) => facts[fact])
+		)
+
+/** Their names. */
+export const DEED_NAMES = [
+	"a pointer of the device's kind",
+	"the date of an answer",
+	"an event of a stream",
+	"a message of a socket",
+	"an outside service over https",
+	"a drag",
+	"a cookie carried in",
+	"a tab the page opened",
+	"a beacon of a closed tab",
+	"what a browser keeps while closed"
+] as const
+
+/** Every way a page is reached beside a click, a key and a fetch. */
+export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
+	[
+		"a pointer of the device's kind",
+		{ does: pressing("Touch", "hands"), shows: ({ hands }) => hands }
+	],
+	[
+		"the date of an answer",
+		{
+			does: (_, page) => page.look.pipe(Effect.map(({ facts }) => facts["dated"])),
+			shows: () => String(MORNING)
+		}
+	],
+	["an event of a stream", { does: pressing("Stream", "stream"), shows: () => "said" }],
+	["a message of a socket", { does: pressing("Socket", "socket"), shows: () => "hello" }],
+	[
+		"an outside service over https",
+		{ does: pressing("Outside", "outside"), shows: () => "a word" }
+	],
+	[
+		"a drag",
+		{
+			does: (_, page) =>
+				page.drag(css("#card"), css("#slot"), 4).pipe(
+					Effect.andThen(page.look),
+					Effect.map(({ facts }) => facts["slot"])
+				),
+			shows: ({ hands }) => (hands === "mouse" ? "the card" : "a finger on slot")
+		}
+	],
+	[
+		"a cookie carried in",
+		{
+			does: (person) =>
+				person.carry([{ name: "session", value: "one", httpOnly: true }]).pipe(
+					Effect.andThen(person.tab("/reached")),
+					Effect.flatMap((page) => page.look),
+					Effect.map(({ facts }) => facts["cookie"])
+				),
+			shows: () => "session=one"
+		}
+	],
+	[
+		"a tab the page opened",
+		{
+			does: (person, page) =>
+				page.click(button("Open")).pipe(
+					Effect.andThen(person.tabs),
+					Effect.flatMap((tabs) => Option.getOrElse(Arr.last(tabs), () => page).look),
+					Effect.map(({ path }) => path)
+				),
+			shows: () => "/notes"
+		}
+	],
+	[
+		"a beacon of a closed tab",
+		{
+			does: (_, page, server) =>
+				page.close.pipe(Effect.andThen(server.saved), Effect.map(Arr.last)),
+			shows: () => Option.some("bye")
+		}
+	],
+	[
+		"what a browser keeps while closed",
+		{
+			does: (person, page) =>
+				page.click(button("Keep")).pipe(
+					Effect.andThen(person.reopen),
+					Effect.andThen(person.tabs),
+					Effect.flatMap((tabs) =>
+						person.tab("/reached").pipe(
+							Effect.flatMap((again) => again.look),
+							Effect.map(({ facts }) => [Arr.length(tabs), facts["kept"]])
+						)
+					)
+				),
+			shows: () => [0, "something"]
+		}
+	]
+])
+
+/** What the notes page and its server came to `passed` milliseconds after one key, under one network. */
+export const sentUnder = (
+	state: Network,
+	passed: number
+): Readonly<{ saved: number; state: string }> => {
+	const since = passed - 2_000
+	if (since < 0 || state.kind === "off") {
+		return { saved: 0, state: "unsaved" }
+	}
+	switch (state.kind) {
+		case "back":
+			return { saved: 1, state: "saved" }
+		case "slow":
+			return { saved: 1, state: since >= state.from ? "saved" : "unsaved" }
+		case "deaf":
+			return { saved: 1 + Math.floor(since / 1_000), state: "unsaved" }
+	}
+}
+
+/** A network whose every latency is one, so that what comes of it can be told. */
+export const plainNetworks: Gen<Network> = (source) => {
+	const latency = source.draw(int(1, 3_000))
+	return source.draw(
+		element([
+			{ kind: "back" },
+			{ kind: "off" },
+			{ kind: "deaf" },
+			{ kind: "slow", from: latency, to: latency }
+		] as const satisfies ReadonlyArray<Network>)
+	)
+}
 
 const states = [
 	{ kind: "back" },

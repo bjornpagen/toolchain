@@ -189,7 +189,7 @@ const personOf = (sitting: Sitting, person: Browsing): Person => {
 				)
 				.pipe(Effect.mapError(browserFailed), Effect.asVoid),
 		permission: person.answer,
-		network: person.network,
+		network: (state) => Effect.andThen(clock.settle, person.network(state)),
 		tabs: Effect.sync(tabs),
 		trouble: Effect.sync(person.trouble),
 		reopen: Effect.gen(function* () {

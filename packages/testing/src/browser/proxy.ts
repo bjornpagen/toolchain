@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Record as Rec, type Scope, String as Str } from "effect"
+import { Array as Arr, DateTime, Effect, Record as Rec, type Scope, String as Str } from "effect"
 import { listening } from "#browser/chrome.ts"
 import type { Signal } from "#browser/signal.ts"
 import { type Network, ORIGIN, type Stream } from "#browser/types.ts"
@@ -64,6 +64,8 @@ export type Wiring = Readonly<{
 	signal: Signal
 	now: () => number
 	draw: Stream
+	/** What a document that ended said last. */
+	last: (word: string) => void
 }>
 
 type Exchange = {
@@ -83,6 +85,9 @@ type Exchange = {
 
 /** What stands in a page's way as it loads, by what Chrome says a request is for. */
 const HELD: ReadonlySet<string> = new Set(["empty", "document", "iframe", "frame"])
+
+/** Where a document that ends sends its last word (realm.js), answered here. */
+const LAST = "/@bjornpagen/testing/last"
 
 const CONNECTIONS_A_HOST = 6
 
@@ -129,10 +134,18 @@ const collected = (from: IncomingMessage, whole: (body: Buffer) => void): void =
 	from.on("end", () => whole(Buffer.concat(parts)))
 }
 
+/** The headers of an answer, dated by the case's clock where its server dated it: Chrome counts a cookie's end from there. */
+const datedHeaders = (headers: IncomingHttpHeaders, now: number): IncomingHttpHeaders => ({
+	...headers,
+	connection: "close",
+	...(headers.date === undefined
+		? {}
+		: { date: DateTime.toDateUtc(DateTime.makeUnsafe(now)).toUTCString() })
+})
+
 /** The headers of a whole answer: its body's own length, on a connection that carries nothing after it. */
 const wholeHeaders = (headers: IncomingHttpHeaders, length: number): IncomingHttpHeaders => ({
 	...Rec.filter(headers, (_, name) => name !== "transfer-encoding" && name !== "keep-alive"),
-	connection: "close",
 	...(length === 0 ? {} : { "content-length": String(length) })
 })
 
@@ -222,7 +235,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					return
 				}
 				response.writeHead(status, {
-					...wholeHeaders(from.headers, body.length),
+					...wholeHeaders(datedHeaders(from.headers, wiring.now()), body.length),
 					...(exchange.document ? { "server-timing": timed(from.headers["server-timing"]) } : {})
 				})
 				response.end(body)
@@ -236,7 +249,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		): void => {
 			moved(exchange, "stream")
 			response.on("close", () => from.destroy())
-			response.writeHead(from.statusCode ?? 0, { ...from.headers, connection: "close" })
+			response.writeHead(from.statusCode ?? 0, datedHeaders(from.headers, wiring.now()))
 			response.flushHeaders()
 			from.on("data", (part: Buffer) => {
 				exchange.down += part.length
@@ -307,13 +320,14 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				if (status >= 400) {
 					failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
 				}
-				response.writeHead(status, { ...from.headers, connection: "close" })
+				response.writeHead(status, datedHeaders(from.headers, wiring.now()))
 				from.pipe(response)
 			})
 			asking.end()
 			signal.bump()
 		}
 		const server = http.createServer({ keepAlive: false }, (request, response) => {
+			response.sendDate = false
 			const url = addressOf(request, "http")
 			const port = portOf(url)
 			const use = request.headers["sec-fetch-dest"] ?? "empty"
@@ -325,9 +339,13 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				refuse(url, request.socket)
 				return
 			}
-			if (new URL(url).pathname === "/favicon.ico") {
+			const { pathname } = new URL(url)
+			if (pathname === "/favicon.ico" || pathname === LAST) {
 				response.writeHead(204, { connection: "close" })
 				response.end()
+				if (pathname === LAST) {
+					collected(request, (body) => wiring.last(body.toString("utf8")))
+				}
 				return
 			}
 			const exchange = exchangeOf(
@@ -362,7 +380,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				return
 			}
 			const secure = wiring.origins.has(address)
-			if (!secure && `http://${request.url ?? ""}` !== ORIGIN) {
+			if (!secure && new URL(`http://${request.url ?? ""}`).origin !== ORIGIN) {
 				refuse(address, socket)
 				return
 			}
@@ -389,6 +407,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			const exchange = exchangeOf(url, "GET", port, false, () => socket.destroy())
 			open.add(exchange)
 			socket.on("close", ended(exchange))
+			socket.on("end", () => socket.destroy())
 			socket.on("error", () => socket.destroy())
 			exchange.release = () => {
 				moved(exchange, "handed")
@@ -430,6 +449,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					toServer(early)
 					far.on("data", toPage)
 					socket.on("data", toServer)
+					far.on("end", () => far.end())
 					far.on("close", () => socket.end())
 					far.on("error", () => socket.destroy())
 					socket.on("close", () => far.destroy())

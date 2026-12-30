@@ -8,6 +8,8 @@ import { assert } from "#assert.ts"
 import {
 	BRANCH_NAMES,
 	BRANCH_SCRIPT,
+	DEED_NAMES,
+	DEEDS,
 	EMPTY,
 	endings,
 	faultsOf,
@@ -19,9 +21,12 @@ import {
 	notes,
 	ownChrome,
 	passedBy,
+	PHONE,
+	plainNetworks,
 	REFUSED,
 	refusals,
 	secondsPassed,
+	sentUnder,
 	WALK_BUDGET,
 	walks,
 	wild
@@ -124,6 +129,83 @@ export const theScreensRefusalIsChromes = property.exhaust(refusals, {
 	kept: [],
 	kills: []
 })
+
+export const theNetworkIsAsSet = property.explore(
+	(source) => ({
+		chance: source.draw(chance),
+		state: source.draw(plainNetworks),
+		passed: source.draw(int(1, 6_000))
+	}),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, state, passed }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/notes")
+					yield* person.network(state)
+					yield* page.type(label("Note"), "a")
+					yield* it.clock.advance(passed)
+					const saved = yield* it.server.saved
+					const { facts } = yield* page.look
+					assert.deepEqual(
+						{ saved: Arr.length(saved), state: facts["state"] },
+						sentUnder(state, passed)
+					)
+					yield* person.network({ kind: "back" })
+					const last = yield* page.until("saved", (look) => look.facts["state"] === "saved", 6_000)
+					assert.equal(last.facts["draft"], "a")
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a note sent under each network reaches its server and its page as that network says, and is kept once the network is back"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: []
+	}
+)
+
+export const everyWayInIsSeen = property.explore(
+	(source) => ({
+		chance: source.draw(chance),
+		device: source.draw(element([LAPTOP, PHONE])),
+		deeds: source.draw(array(element(DEED_NAMES), { min: 1, max: 5 }))
+	}),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, device, deeds }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(device)
+					for (const name of deeds) {
+						const page = yield* person.tab("/reached")
+						const deed = DEEDS.get(name)
+						const seen = yield* Effect.suspend(
+							() => deed?.does(person, page, it.server) ?? Effect.succeed("no such deed")
+						)
+						assert.deepEqual({ name, seen }, { name, seen: deed?.shows(device) })
+					}
+					const trouble = yield* person.trouble
+					assert.deepEqual(faultsOf(trouble), NO_TROUBLE)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a touch, a drag, a stream, a socket, an outside service, a cookie, a second tab, a beacon and a browser opened again each reach the page or its server"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: []
+	}
+)
 
 export const aFaultIsAFact = property.explore(chance, {
 	needs: { stand: browsed(notes) },

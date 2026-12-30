@@ -15,6 +15,8 @@
 	if (globalThis[KEY] !== undefined) {
 		return
 	}
+	/** Where a document's last word goes (browser/proxy.ts). */
+	const LAST = "/@bjornpagen/testing/last"
 	const native = {
 		Date,
 		MessageChannel: globalThis.MessageChannel,
@@ -202,12 +204,53 @@
 			}
 		}
 	}
+	/** Chrome tells nobody what a document that is leaving still sends, so its last word names what is to outlive it. */
+	let going
+	if (native.isPage && globalThis.top === globalThis && globalThis.location.protocol === "http:") {
+		const beacon = navigator.sendBeacon
+		put(Navigator.prototype, "sendBeacon", function (...args) {
+			const sent = beacon.apply(this, args)
+			if (sent) {
+				going?.push(new URL(args[0], globalThis.location.href).href)
+			}
+			return sent
+		})
+		const last = () => {
+			beacon.call(navigator, LAST, JSON.stringify(going))
+		}
+		/** A page that is seen hears that it is hidden after this, and nothing later: Chrome lets no page have an unload. */
+		const hidden = () => {
+			if (document.visibilityState === "hidden") {
+				last()
+			} else {
+				globalThis.addEventListener("visibilitychange", last)
+			}
+		}
+		const add = EventTarget.prototype.addEventListener
+		const begun = () => {
+			going = []
+		}
+		add.call(globalThis, "pagehide", begun, true)
+		add.call(globalThis, "pagehide", hidden)
+		put(EventTarget.prototype, "addEventListener", function (...args) {
+			add.apply(this, args)
+			if (args[0] === "pagehide") {
+				globalThis.removeEventListener("pagehide", hidden)
+				add.call(globalThis, "pagehide", hidden)
+			}
+		})
+	}
 	/** A request that outlives its page says so, or its page's end would look like its own. */
 	if (globalThis.fetch !== undefined) {
 		const original = globalThis.fetch
 		put(globalThis, "fetch", function (...args) {
 			if (args[1]?.keepalive ?? args[0]?.keepalive) {
-				told("lasting", new Request(...args).url, "")
+				const { url } = new Request(...args)
+				if (going === undefined) {
+					told("lasting", url, "")
+				} else {
+					going.push(url)
+				}
 			}
 			return original.apply(this ?? globalThis, args)
 		})
@@ -246,6 +289,10 @@
 			return respond.call(this, answer)
 		})
 		globalThis.addEventListener("fetch", (event) => {
+			if (new URL(event.request.url).pathname === LAST) {
+				event.stopImmediatePropagation()
+				return
+			}
 			told("held", event.request.url, "")
 			void hop().then(() => {
 				if (!answering.has(event)) {
@@ -734,6 +781,18 @@
 		}
 		return JSON.stringify(answer())
 	}
+
+	globalThis.addEventListener(
+		"dragstart",
+		(event) => {
+			void hop().then(() => {
+				if (!event.defaultPrevented) {
+					told("dragging", "", "")
+				}
+			})
+		},
+		true
+	)
 
 	const begin = (now, words, answers) => {
 		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
