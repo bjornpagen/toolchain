@@ -3,13 +3,14 @@
  * every clock of a case is the case's own, its network and its chance come from its seed, what a page does wrong is a
  * fact a law reads, and nothing one case does to its tab, its server or its network reaches another's.
  */
-import { Array as Arr, Effect, Schema } from "effect"
+import { Array as Arr, Deferred, Effect, Schema } from "effect"
 import { assert } from "#assert.ts"
 import {
 	BRANCH_NAMES,
 	BRANCH_SCRIPT,
 	DEED_NAMES,
 	DEEDS,
+	chanceWalk,
 	desks,
 	EMPTY,
 	endings,
@@ -110,10 +111,12 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 		(walk) =>
 			Effect.gen(function* () {
 				const begun = yield* stand
-				const [first, again] = yield* Effect.all([
+				const run = Effect.all([
 					Effect.scoped(noteWalk(begun, walk)),
-					Effect.scoped(noteWalk(begun, walk))
+					Effect.scoped(chanceWalk(begun, walk.chance))
 				])
+				const first = yield* run
+				const again = yield* run
 				assert.deepEqual(again, first)
 			}),
 	oracle: {
@@ -128,6 +131,18 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 			original: "wiring.draw.below(state.to - state.from + 1)",
 			replacement: 'process.getBuiltinModule("node:crypto").randomInt(state.to - state.from + 1)',
 			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
+		},
+		{
+			file: "packages/testing/src/browser/clock.ts",
+			original: "one.order.below(held.length)",
+			replacement: 'process.getBuiltinModule("node:crypto").randomInt(held.length)',
+			why: "Of several answers under way the machine's chance says which comes first, so a walk run again meets another order; the property fails."
+		},
+		{
+			file: "packages/testing/src/browser/person.ts",
+			original: '(Str.startsWith("blob:")(url) ? "blob:" : bare(url))',
+			replacement: "bare(url)",
+			why: "A worker made of a text has its chance by an address Chrome draws anew each time; the property fails."
 		}
 	]
 })
@@ -241,6 +256,12 @@ export const aDeviceIsAsTheCaseHasIt = property.exhaust(desks, {
 			original: "\t\tclock.answers = answers\n\t\tagain()\n",
 			replacement: "\t\tclock.answers = answers\n",
 			why: "A page that asked before its person answered never hears the answer; the property fails."
+		},
+		{
+			file: "packages/testing/src/browser/media.js",
+			original: '"Permission denied by user"',
+			replacement: '"Permission denied"',
+			why: "A screen refused by hand reads like one refused by its system's own list, so an app that tells its person what to do tells the wrong thing; the property fails."
 		}
 	]
 })
@@ -402,7 +423,7 @@ export const eachWayInIsSeen = property.exhaust(
 					const page = yield* person.tab("/reached")
 					const deed = DEEDS.get(name)
 					const seen = yield* Effect.suspend(
-						() => deed?.does(person, page, it.server) ?? Effect.succeed("no such deed")
+						() => deed?.does(person, page, it) ?? Effect.succeed("no such deed")
 					)
 					assert.deepEqual({ name, seen }, { name, seen: deed?.shows(device) })
 				}),
@@ -411,7 +432,38 @@ export const eachWayInIsSeen = property.exhaust(
 			name: "what a page does by itself and what reaches it from outside come to what they come to in Chrome, by the instant they were done"
 		},
 		kept: [],
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: '[";:", "Semicolon", 186]',
+				replacement: '[";:", "Semicolon", 59]',
+				why: "A key says the code of the letter it types and not the one Windows gives the key, so a page that reads it acts on another key; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: '\tconst reads = () => answerTo("clipboard")\n',
+				replacement: '\tconst reads = () => "granted"\n',
+				why: "A page reads what its person copied though they refused it, so no walk finds an app that has no way round a refusal; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "Temporal.Instant.fromEpochMilliseconds(clock.now)",
+				replacement: "Temporal.Instant.fromEpochMilliseconds(0)",
+				why: "A page that asks the newest of a browser's clocks reads another instant than its others say; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: 'new URL(`http://${request.url ?? ""}`).origin !== ORIGIN',
+				replacement: '`http://${request.url ?? ""}` !== ORIGIN',
+				why: "A socket to the case's own server is refused, since Chrome names its port (2026-12-30, before this property); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: ": { date: DateTime.toDateUtc(DateTime.makeUnsafe(now)).toUTCString() })",
+				replacement: ": {})",
+				why: "An answer carries the machine's date, so a page that reads it, and Chrome, which counts a cookie's end from it, see another time than the case's; the property fails."
+			}
+		]
 	}
 )
 
@@ -435,7 +487,7 @@ export const everyWayInIsSeen = property.explore(
 						const page = yield* person.tab("/reached")
 						const deed = DEEDS.get(name)
 						const seen = yield* Effect.suspend(
-							() => deed?.does(person, page, it.server) ?? Effect.succeed("no such deed")
+							() => deed?.does(person, page, it) ?? Effect.succeed("no such deed")
 						)
 						assert.deepEqual({ name, seen }, { name, seen: deed?.shows(device) })
 					}
@@ -448,27 +500,14 @@ export const everyWayInIsSeen = property.explore(
 		},
 		kept: [
 			{
-				token: ReplayToken("src/browser/browser.test.ts#everyWayInIsSeen:-:0.1.1.c"),
+				token: ReplayToken("src/browser/browser.test.ts#everyWayInIsSeen:-:0.1.1.7"),
 				reason:
 					"a finger drawn across a page took the tab back to about:blank, Chrome's own gesture, decided by the real speed of the finger",
 				since: "2026-12-29"
 			}
 		],
 		budget: WALK_BUDGET,
-		kills: [
-			{
-				file: "packages/testing/src/browser/proxy.ts",
-				original: 'new URL(`http://${request.url ?? ""}`).origin !== ORIGIN',
-				replacement: '`http://${request.url ?? ""}` !== ORIGIN',
-				why: "A socket to the case's own server is refused, since Chrome names its port (2026-12-30, before this property); the property fails."
-			},
-			{
-				file: "packages/testing/src/browser/proxy.ts",
-				original: ": { date: DateTime.toDateUtc(DateTime.makeUnsafe(now)).toUTCString() })",
-				replacement: ": {})",
-				why: "An answer carries the machine's date, so a page that reads it, and Chrome, which counts a cookie's end from it, see another time than the case's; the property fails."
-			}
-		]
+		kills: []
 	}
 )
 
@@ -485,7 +524,9 @@ export const aFaultIsAFact = property.explore(chance, {
 				const page = yield* person.tab("/faults")
 				yield* page.click(button("Throw"))
 				yield* page.click(button("Reach"))
+				yield* page.click(button("Miss"))
 				yield* page.click(button("Flood"))
+				yield* page.click(button("Throw"))
 				const look = yield* page.look
 				assert.equal(look.facts["state"], "refused")
 				const trouble = yield* person.trouble
@@ -494,8 +535,9 @@ export const aFaultIsAFact = property.explore(chance, {
 					{
 						...NO_TROUBLE,
 						console: 1_000,
-						dropped: 19_001,
-						uncaught: [{ text: "Uncaught Error: thrown", where: "/faults:8:27" }],
+						dropped: 19_002,
+						uncaught: Arr.replicate({ text: "Uncaught Error: thrown", where: "/faults:9:27" }, 2),
+						failed: [{ method: "GET", path: "/nowhere", status: 404 }],
 						egress: ["https://elsewhere.example/beacon"]
 					}
 				)
@@ -573,9 +615,13 @@ export const aBadWalkHurtsNoOther = property.explore(array(walks, { min: 1, max:
 				const alone = yield* each(1)
 				const beside = yield* Effect.scoped(
 					Effect.gen(function* () {
-						yield* Effect.forkScoped(hung(begun))
-						yield* Effect.forkScoped(wild(begun))
-						return yield* each("unbounded")
+						const round = yield* Deferred.make<void>()
+						const hanging = yield* Effect.forkScoped(hung(begun))
+						yield* Effect.forkScoped(wild(begun, round))
+						yield* Deferred.await(round)
+						const seen = yield* each("unbounded")
+						assert.equal(hanging.pollUnsafe(), undefined)
+						return seen
 					})
 				)
 				assert.deepEqual(beside, alone)

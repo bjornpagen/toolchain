@@ -489,8 +489,18 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			Effect.gen(function* () {
 				yield* clock.settle
 				yield* shut
-				return yield* Effect.catch(person.evaluate(realm, expression, as), (failure: CdpFailed) =>
-					Effect.andThen(shut, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
+				const reading = yield* Effect.forkChild(person.evaluate(realm, expression, as), {
+					startImmediately: true
+				})
+				signal.bump()
+				for (let seen = signal.count(); reading.pollUnsafe() === undefined; seen = signal.count()) {
+					yield* clock.settle
+					yield* Effect.raceFirst(signal.past(seen), Fiber.await(reading))
+				}
+				return yield* Fiber.join(reading).pipe(
+					Effect.catch((failure: CdpFailed) =>
+						Effect.andThen(shut, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
+					)
 				)
 			})
 	}

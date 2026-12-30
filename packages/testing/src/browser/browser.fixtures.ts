@@ -1,5 +1,6 @@
 import {
 	Array as Arr,
+	Deferred,
 	Effect,
 	FileSystem,
 	Option,
@@ -16,6 +17,7 @@ import { type Browsing, browsing, doorman, plantedCode } from "#browser/person.t
 import { signalled } from "#browser/signal.ts"
 import {
 	type Answer,
+	type Case,
 	type Device,
 	type Gear,
 	type Look,
@@ -120,11 +122,12 @@ fetch("/draft").then((answer) => answer.text()).then((text) => {
 /** A page of buttons, each of which does one bad thing. */
 const FAULTS = `<!doctype html><title>Faults</title>
 <button id="hang">Hang</button><button id="flood">Flood</button><button id="throw">Throw</button>
-<button id="reach">Reach</button><p data-fact="state">ready</p>
+<button id="reach">Reach</button><button id="miss">Miss</button><p data-fact="state">ready</p>
 <script>
 const on = (id, act) => document.querySelector("#" + id).addEventListener("click", act)
 on("hang", () => { fetch("/draft"); for (;;) {} })
 on("flood", () => { for (let at = 0; at < 20000; at += 1) { console.error("flood " + at) } })
+on("miss", () => fetch("/nowhere"))
 on("throw", () => { throw new Error("thrown") })
 on("reach", () => { fetch("https://elsewhere.example/beacon").catch(() => {
 	document.querySelector("[data-fact=state]").textContent = "refused"
@@ -150,6 +153,15 @@ navigator.serviceWorker.addEventListener("message", (event) => fact("service", e
 navigator.serviceWorker.register("/service.js").then(() => navigator.serviceWorker.ready).then(({ active }) => {
 	setInterval(() => active.postMessage("time"), 1000)
 })
+</script>`
+
+/** A page of chance alone. */
+const CHANCE = `<!doctype html><title>Chance</title><p data-fact="page"></p><p data-fact="worker"></p>
+<script>
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+fact("page", [Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(4)).join(" ")].join(" "))
+new Worker(URL.createObjectURL(new Blob(["postMessage(Math.random() + crypto.randomUUID())"]))).onmessage = (event) => fact("worker", event.data)
+for (const body of "abcdef") { fetch("/save", { method: "POST", body }) }
 </script>`
 
 const WORKER = `postMessage(Date.now()); setInterval(() => postMessage(Date.now()), 1000)`
@@ -507,6 +519,7 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
 	["/lab", ["text/html", LAB]],
+	["/chance", ["text/html", CHANCE]],
 	["/hands", ["text/html", HANDS]],
 	[
 		"/dot.svg",
@@ -603,6 +616,11 @@ export const notes: Server<string, Shelf> = {
 						response.end(Option.getOrElse(Arr.last(saved), () => ""))
 						return
 					}
+					if (path === "/brief") {
+						response.setHeader("set-cookie", "brief=1; Max-Age=60")
+						response.end("given")
+						return
+					}
 					if (path === "/cookies") {
 						response.end(request.headers.cookie ?? "none")
 						return
@@ -677,7 +695,7 @@ export type Walk = Readonly<{
 
 /** One way a page is reached: what is done, on a fresh tab, and what is there to see for it. */
 type Deed = Readonly<{
-	does: (person: Person, page: Page, server: Shelf) => Effect.Effect<unknown, WalkFailed>
+	does: (person: Person, page: Page, it: Case<Shelf>) => Effect.Effect<unknown, WalkFailed>
 	shows: (device: Device) => unknown
 }>
 
@@ -707,7 +725,11 @@ const SIGNS = Buffer.from(Arr.range(32, 126)).toString("latin1")
 
 /** What is done by hand on a page made for it, and what comes of it on every device. */
 const HANDLED: ReadonlyArray<
-	readonly [string, (page: Page, person: Person) => Effect.Effect<unknown, WalkFailed>, unknown]
+	readonly [
+		string,
+		(page: Page, person: Person, it: Case<Shelf>) => Effect.Effect<unknown, WalkFailed>,
+		unknown
+	]
 > = [
 	[
 		"every sign typed",
@@ -910,6 +932,117 @@ const HANDLED: ReadonlyArray<
 				return facts["said"]
 			}),
 		"full window hidden visible"
+	],
+	[
+		"more than a page may still send as it ends",
+		(page, _, it) =>
+			page
+				.read(
+					"addEventListener('pagehide', () => navigator.sendBeacon('/save', 'x'.repeat(65_000))) ?? ''",
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(page.close),
+					Effect.andThen(it.server.saved),
+					Effect.map((saved) =>
+						Arr.last(saved).pipe(Option.match({ onNone: () => 0, onSome: Str.length }))
+					)
+				),
+		65_000
+	],
+	[
+		"cookies that end by the clock",
+		(page, _, it) =>
+			Effect.gen(function* () {
+				const brief = page.read(
+					"document.cookie = 'mine=1; max-age=60'; fetch('/brief').then(() => fetch('/cookies')).then((answer) => answer.text())",
+					Schema.String
+				)
+				const late = page.read(
+					"fetch('/cookies').then((answer) => answer.text()).then((text) => text + document.cookie)",
+					Schema.String
+				)
+				const before = yield* brief
+				yield* it.clock.leap(59_000)
+				const still = yield* late
+				yield* it.clock.leap(2_000)
+				const after = yield* late
+				return Arr.map([before, still, after], (seen) =>
+					Arr.map(["mine=1", "brief=1"], (cookie) => Str.includes(cookie)(seen))
+				)
+			}),
+		[
+			[true, true],
+			[true, true],
+			[false, false]
+		]
+	],
+	[
+		"an animation that stands and one in a frame",
+		(page, _, it) =>
+			page
+				.read(
+					`(async () => {
+						const frame = document.createElement("iframe")
+						frame.srcdoc = "<p>In</p>"
+						document.body.append(frame)
+						await new Promise((resolve) => { frame.onload = resolve })
+						const moves = [document.body, frame.contentDocument.body, document.body].map((one) => one.animate({ opacity: [0, 1] }, 1000))
+						moves[2].pause()
+						globalThis.moves = moves
+						return ""
+					})()`,
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(it.clock.advance(500)),
+					Effect.andThen(
+						page.read("moves.map((one) => Math.round(one.currentTime)).join(' ')", Schema.String)
+					)
+				),
+		"500 500 0"
+	],
+	[
+		"a camera nobody sees",
+		(page, person, it) =>
+			Effect.gen(function* () {
+				yield* person.permission("camera", "granted")
+				yield* page.read(
+					`(async () => {
+						const seen = document.createElement("video")
+						seen.style.display = "none"
+						seen.muted = true
+						document.body.append(seen)
+						seen.srcObject = await navigator.mediaDevices.getUserMedia({ video: true })
+						await seen.play()
+						return ""
+					})()`,
+					Schema.String
+				)
+				yield* person.equip({ kind: "camera", state: "blank" })
+				yield* it.clock.advance(3_000)
+				return yield* page.read("String(document.querySelector('video').paused)", Schema.String)
+			}),
+		"false"
+	],
+	[
+		"a call that finds no way out",
+		(page) =>
+			page.read(
+				`(async () => {
+					const call = new RTCPeerConnection()
+					const ways = []
+					call.onicecandidate = ({ candidate }) => { if (candidate?.candidate) { ways.push(candidate.candidate) } }
+					call.createDataChannel("one")
+					const done = new Promise((resolve) => { call.onicegatheringstatechange = () => { if (call.iceGatheringState === "complete") { resolve() } } })
+					await call.setLocalDescription()
+					await done
+					call.close()
+					return ways.length
+				})()`,
+				Schema.Finite
+			),
+		0
 	]
 ]
 
@@ -922,8 +1055,12 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	[
 		"the date of an answer",
 		{
-			does: (_, page) => page.look.pipe(Effect.map(({ facts }) => facts["dated"])),
-			shows: () => String(MORNING)
+			does: (_, page, it) =>
+				page.look.pipe(
+					Effect.map(({ facts }) => facts["dated"]),
+					Effect.zipWith(it.clock.now, (dated, now) => Number(dated) - now)
+				),
+			shows: () => 0
 		}
 	],
 	["an event of a stream", { does: pressing("Stream", "stream"), shows: () => "said" }],
@@ -1025,21 +1162,20 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	[
 		"a beacon of a closed tab",
 		{
-			does: (_, page, server) =>
-				page.close.pipe(Effect.andThen(server.saved), Effect.map(Arr.last)),
+			does: (_, page, it) => page.close.pipe(Effect.andThen(it.server.saved), Effect.map(Arr.last)),
 			shows: () => Option.some("bye")
 		}
 	],
 	[
 		"a beacon of a tab with a service worker",
 		{
-			does: (_, page, server) =>
+			does: (_, page, it) =>
 				page
 					.click(button("Serve"))
 					.pipe(
 						Effect.andThen(page.reload),
 						Effect.andThen(page.close),
-						Effect.andThen(server.saved),
+						Effect.andThen(it.server.saved),
 						Effect.map(Arr.takeRight(2))
 					),
 			shows: () => ["bye", "bye"]
@@ -1077,7 +1213,8 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	...Arr.map(HANDLED, ([name, does, shows]): readonly [string, Deed] => [
 		name,
 		{
-			does: (person) => Effect.flatMap(person.tab("/hands"), (page) => does(page, person)),
+			does: (person, _, it) =>
+				Effect.flatMap(person.tab("/hands"), (page) => does(page, person, it)),
 			shows: () => shows
 		}
 	])
@@ -1429,6 +1566,20 @@ export const noteWalk = (
 		return { looks, last, saved, trouble: faultsOf(trouble) }
 	})
 
+/** All the chance there is in a page: its own, its worker's of no address, and which of four requests under way comes first. */
+export const chanceWalk = (
+	stand: Stand<Shelf>,
+	drawn: number
+): Effect.Effect<Readonly<Record<string, unknown>>, WalkFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const it = yield* stand.begin({ chance: drawn, start: MORNING })
+		const person = yield* it.browser.person(LAPTOP)
+		const page = yield* person.tab("/chance")
+		const { facts } = yield* page.look
+		const saved = yield* it.server.saved
+		return { id: it.seed.uuid("one"), facts, saved }
+	})
+
 /** What the clocks page shows once so many milliseconds of the case have passed since it opened. */
 export const secondsPassed = (
 	passed: number
@@ -1451,14 +1602,23 @@ export const hung = (stand: Stand<Shelf>): Effect.Effect<void, WalkFailed, Scope
 		yield* page.click(button("Hang"))
 	})
 
-/** A walk that kills its tab, loads it again and floods its console, over and over. */
-export const wild = (stand: Stand<Shelf>): Effect.Effect<void, WalkFailed, Scope.Scope> =>
+/** A walk that kills its tab, loads it again and floods its console, over and over: `begun` once it did all that. */
+export const wild = (
+	stand: Stand<Shelf>,
+	begun: Deferred.Deferred<void>
+): Effect.Effect<void, WalkFailed, Scope.Scope> =>
 	Effect.gen(function* () {
 		const it = yield* stand.begin({ chance: 0, start: MORNING })
 		const person = yield* it.browser.person(LAPTOP)
 		const page = yield* person.tab("/faults")
 		return yield* Effect.forever(
-			page.click(button("Flood")).pipe(Effect.andThen(page.crash), Effect.andThen(page.reload))
+			page
+				.click(button("Flood"))
+				.pipe(
+					Effect.andThen(page.crash),
+					Effect.andThen(page.reload),
+					Effect.andThen(Deferred.succeed(begun, undefined))
+				)
 		)
 	})
 

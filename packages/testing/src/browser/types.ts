@@ -269,7 +269,10 @@ export type Page = Readonly<{
 		holds: (look: Look) => boolean,
 		within: number
 	) => Effect.Effect<Look, NotReached | PageGone | PartyFailed>
-	/** For a law only: an expression read in the page, decoded. Not a way to act. */
+	/**
+	 * For a law only: an expression read in the page, decoded. Not a way to act. A promise it gives is waited for, with
+	 * what that asks of the network; nothing moves the clock for it.
+	 */
 	read: <A>(
 		expression: string,
 		as: Schema.Codec<A, Schema.Json>
