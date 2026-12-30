@@ -78,10 +78,10 @@ export const everyClockIsTheCases = property.explore(
 		budget: WALK_BUDGET,
 		kills: [
 			{
-				file: "packages/testing/src/browser/person.ts",
-				original: '\t\t\t\ttell("Animation.setPlaybackRate", { playbackRate: 0 })\n',
+				file: "packages/testing/src/browser/realm.js",
+				original: "\t\t\t\tanimation.finish()\n",
 				replacement: "",
-				why: "A CSS animation runs by the machine's clock, so the page hears its end when the machine comes to it; the property fails."
+				why: "A CSS animation the case's clock has come to the end of is not told to end, so its page never hears that it did; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
@@ -117,7 +117,7 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 		{
 			file: "packages/testing/src/browser/proxy.ts",
 			original: "wiring.draw.below(state.to - state.from + 1)",
-			replacement: "Math.floor(Math.random() * (state.to - state.from + 1))",
+			replacement: 'process.getBuiltinModule("node:crypto").randomInt(state.to - state.from + 1)',
 			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
 		}
 	]

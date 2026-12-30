@@ -80,7 +80,7 @@ export const faultsOf = (trouble: Trouble): Omit<Trouble, "sealed"> =>
  */
 const NOTES = `<!doctype html><title>Notes</title>
 <label>Note <textarea id="note"></textarea></label>
-<p>Draft: <span data-fact="draft"></span> <span data-fact="state">loading</span></p>
+<p>Draft: <span data-fact="draft"></span> <span data-fact="state">loading</span> <span data-fact="at"></span></p>
 <script>
 const note = document.querySelector("#note")
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
@@ -90,6 +90,7 @@ const send = async () => {
 	try {
 		const answer = await fetch("/save", { method: "POST", body: text })
 		if (!answer.ok) { throw new Error("refused") }
+		fact("at", Date.now())
 		fact("state", note.value === text ? "saved" : "unsaved")
 	} catch {
 		fact("state", "unsaved")
@@ -106,6 +107,7 @@ fetch("/draft").then((answer) => answer.text()).then((text) => {
 	note.value = text
 	fact("draft", text || "none")
 	fact("state", "saved")
+	fact("at", Date.now())
 })
 </script>`
 
@@ -538,10 +540,12 @@ export const plainNetworks: Gen<Network> = (source) => {
 	)
 }
 
+const SLOW = { kind: "slow", from: 100, to: 3_000 } as const satisfies Network
+
 const states = [
 	{ kind: "back" },
 	{ kind: "off" },
-	{ kind: "slow", from: 100, to: 3_000 },
+	SLOW,
 	{ kind: "deaf" }
 ] as const satisfies ReadonlyArray<Network>
 
@@ -577,7 +581,7 @@ export const WALK_BUDGET = {
 	series: 1
 } as const
 
-/** Everything a law can read of a walk: each step's look, what the server was sent and what went wrong. */
+/** Everything a law can read of a walk: each step's look, the page loaded again over a slow network, what the server was sent and what went wrong. */
 export const noteWalk = (
 	stand: Stand<Shelf>,
 	walk: Walk
@@ -606,8 +610,11 @@ export const noteWalk = (
 			)
 			looks.push(look)
 		}
+		yield* person.network(SLOW)
+		yield* page.reload
+		const last = yield* page.until("saved", (look) => look.facts["state"] === "saved", 10_000)
 		const [saved, trouble] = yield* Effect.all([it.server.saved, person.trouble])
-		return { looks, saved, trouble: faultsOf(trouble) }
+		return { looks, last, saved, trouble: faultsOf(trouble) }
 	})
 
 /** What the clocks page shows once so many milliseconds of the case have passed since it opened. */

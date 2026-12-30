@@ -49,7 +49,7 @@ export const aWalksVerdictIsKept = property.exhaust(pageChanges, {
 			file: "packages/testing/src/browser/chrome.ts",
 			original: "\t\tyield* told(value.port)\n",
 			replacement:
-				'\t\tyield* told(value.port)\n\t\tprocess.getBuiltinModule("node:child_process").spawn("/opt/google/chrome/chrome", ["--version"])\n',
+				'\t\tyield* told(value.port)\n\t\tprocess.getBuiltinModule("node:child_process").spawn("/opt/google/chrome/chrome", ["--headless=new", "--user-data-dir=/tmp/toolchain-chrome-followed", "--dump-dom", "about:blank"])\n',
 			why: "A Chrome is a child of the worker's own, so its tracer follows every process of it, slows each of its calls and finds reads no key holds; the property fails."
 		},
 		{

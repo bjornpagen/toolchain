@@ -50,18 +50,21 @@ import { property } from "@bjornpagen/testing/property"
 
 const page = new URL("./page.html", import.meta.url).pathname
 
-const app: Server<string, undefined> = {
+const app: Server<number, undefined> = {
 	key: "kept",
 	budget: 2_000,
-	shared: { key: "kept page", budget: 1_000, value: Schema.String, open: () => Effect.sync(() => readFileSync(page, "utf8")) },
-	reads: () => [page],
-	open: (text) => Effect.succeed(() => Effect.gen(function* () {
+	shared: { key: "kept page", budget: 1_000, value: Schema.Finite, open: () => {
+		const text = readFileSync(page, "utf8")
 		const server = createServer((_, response) => { response.setHeader("content-type", "text/html"); response.end(text) })
-		const port = yield* Effect.acquireRelease(
+		return Effect.acquireRelease(
 			Effect.callback<number>((resume) => { server.listen(0, "127.0.0.1", () => resume(Effect.succeed((server.address() as { port: number }).port))) }),
 			() => Effect.sync(() => { server.close(); server.closeAllConnections() })
 		)
-		return { port, routes: new Map(), waiting: Effect.succeed(0), handle: undefined, parties: [{ name: "kept", set: () => Effect.void, next: Effect.succeed(Option.none()), settle: Effect.succeed(0) }] }
+	} },
+	reads: () => [page],
+	open: (port) => Effect.succeed(() => Effect.succeed({
+		port, routes: new Map(), waiting: Effect.succeed(0), handle: undefined,
+		parties: [{ name: "kept", set: () => Effect.void, next: Effect.succeed(Option.none()), settle: Effect.succeed(0) }]
 	}))
 }
 
