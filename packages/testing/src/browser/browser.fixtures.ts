@@ -536,7 +536,7 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 ])
 
 /** What a walk may ask of its server: every note it was sent, in order. */
-export type Shelf = Readonly<{ saved: Effect.Effect<ReadonlyArray<string>> }>
+type Shelf = Readonly<{ saved: Effect.Effect<ReadonlyArray<string>> }>
 
 /** Answers a WebSocket's first message with itself: a short text, so its length and its mask are one and four bytes. */
 const echoed = (
@@ -683,7 +683,7 @@ export const notes: Server<string, Shelf> = {
 }
 
 /** A walk of the notes page: what decides its chance, and its steps. */
-export type Walk = Readonly<{
+type Walk = Readonly<{
 	chance: number
 	steps: ReadonlyArray<
 		| Readonly<{ kind: "write"; text: string }>
@@ -1290,9 +1290,7 @@ export const walks: Gen<Walk> = (source) => ({
 })
 
 /** Where a tab is put, or how long it is left there. */
-export type Stay =
-	| Readonly<{ kind: "stand"; where: Standing }>
-	| Readonly<{ kind: "wait"; by: number }>
+type Stay = Readonly<{ kind: "stand"; where: Standing }> | Readonly<{ kind: "wait"; by: number }>
 
 /** Every way to come and go, a while at each. */
 export const stays: Gen<ReadonlyArray<Stay>> = array(
@@ -1376,7 +1374,7 @@ export const stayed = (
 }
 
 /** What is done to a sound of two seconds. */
-export type Turn = "Play" | "Pause" | "Seek" | number
+type Turn = "Play" | "Pause" | "Seek" | number
 
 /** Its buttons, and waits between them. */
 export const turns: Gen<ReadonlyArray<Turn>> = array(
@@ -1491,7 +1489,7 @@ export const takenBy = (
 }
 
 /** A while of a recording: the microphone as it does then, or the lid closed. */
-export type While = Readonly<{ ear: "works" | "blank"; by: number }> | Readonly<{ lid: number }>
+type While = Readonly<{ ear: "works" | "blank"; by: number }> | Readonly<{ lid: number }>
 
 /** A recording's whiles. */
 export const recordings: Gen<ReadonlyArray<While>> = array(
@@ -1623,7 +1621,7 @@ export const wild = (
 	})
 
 /** How a walk is cut short: with its page hung, or once so many things have happened to its browser. */
-export type Ending = Readonly<{ hung: boolean; after: number }>
+type Ending = Readonly<{ hung: boolean; after: number }>
 
 /** Every way to cut a walk short, from before its context was made to a few loads later. */
 export const endings: Gen<Ending> = (source) => ({

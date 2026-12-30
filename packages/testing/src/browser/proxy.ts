@@ -26,10 +26,10 @@ const http = process.getBuiltinModule("node:http")
 const tls = process.getBuiltinModule("node:tls")
 
 /** Something here that waits to be let go: when its latency ends, and what orders it, the same on every run. */
-export type Held = Readonly<{ order: string; due: number; release: () => void }>
+type Held = Readonly<{ order: string; due: number; release: () => void }>
 
 /** An exchange open here, as the page's side can be compared with it (browser/person.ts). */
-export type Line = Readonly<{
+type Line = Readonly<{
 	url: string
 	way: "whole" | "stream" | "socket"
 	/** Messages received from the page, on a socket. */
@@ -56,7 +56,7 @@ export type Proxy = Readonly<{
 }>
 
 /** What a person's network is made of. */
-export type Wiring = Readonly<{
+type Wiring = Readonly<{
 	id: string
 	/** The case's own origin, and the outside ones, each to the loopback port that answers it. */
 	origins: ReadonlyMap<string, number>

@@ -19,7 +19,7 @@ export type Moving = Clock &
 		next: Effect.Effect<Option.Option<number>, PartyFailed>
 	}>
 
-export type Case = Readonly<{
+type Case = Readonly<{
 	people: () => ReadonlyArray<Browsing>
 	parties: ReadonlyArray<Party>
 	waiting: Effect.Effect<number, PartyFailed>

@@ -363,9 +363,7 @@ export type Rotating =
 	| Readonly<{ kind: "counted"; cases: number }>
 
 /** How a stream is cut into the series its processes are sent: into even shares, or `cases` cases to each. */
-export type Series =
-	| Readonly<{ kind: "even shares" }>
-	| Readonly<{ kind: "counted"; cases: number }>
+type Series = Readonly<{ kind: "even shares" }> | Readonly<{ kind: "counted"; cases: number }>
 
 /** The runner's own budgets. */
 export const runnerLimits: Limits = {

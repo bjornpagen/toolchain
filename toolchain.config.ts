@@ -2,7 +2,8 @@ import { toolchain } from "@bjornpagen/devtools/config"
 
 /** The toolchain repository's own decisions: the rules and diagnostics it rejects, the grizzle pack, whose standard the
  * testing library is held to, and the properties pack, since its tests are the runner's properties; the packs' names are
- * oxlint.config.ts's. */
+ * oxlint.config.ts's. The two scripts excepted are the browser layer's page code, evaluated in Chrome as the text they
+ * are. */
 export default toolchain({
 	rejected: {
 		rules: {
@@ -112,7 +113,11 @@ export default toolchain({
 		{ rule: "rejected-diagnostics", files: ["packages/devtools/src/workspace/fixtures/"] },
 		{ rule: "effect-plugin-block", files: ["packages/devtools/src/workspace/fixtures/"] },
 		{ rule: "effect-free-packages", files: ["packages/devtools/src/workspace/fixtures/"] },
-		{ rule: "project-roots", files: ["packages/devtools/src/workspace/fixtures/"] }
+		{ rule: "project-roots", files: ["packages/devtools/src/workspace/fixtures/"] },
+		{
+			rule: "ts-only-extensions",
+			files: ["packages/testing/src/browser/media.js", "packages/testing/src/browser/realm.js"]
+		}
 	],
 	effectFree: [],
 	packs: { grizzle: true, properties: true },

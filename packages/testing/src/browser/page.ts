@@ -53,7 +53,7 @@ const History = Schema.Struct({
 })
 
 /** A target in words, as a report names it. */
-export const named = (target: Target): string => {
+const named = (target: Target): string => {
 	switch (target.kind) {
 		case "role":
 			return `${target.role} "${target.name}"`

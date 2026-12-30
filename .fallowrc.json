@@ -6,6 +6,8 @@
 		"packages/devtools/src/oxlint/fixtures.config.ts",
 		"packages/devtools/src/style/classes.config.ts",
 		"packages/devtools/src/workspace/core-lint-stated.ts",
+		"packages/testing/src/browser/media.js",
+		"packages/testing/src/browser/realm.js",
 		"packages/testing/src/mutate/hook.ts",
 		"packages/testing/src/mutate/specifiers.fixtures.ts",
 		"packages/testing/src/mutate/templates.fixtures.ts",

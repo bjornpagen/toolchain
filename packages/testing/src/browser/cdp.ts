@@ -21,7 +21,7 @@ export class CdpFailed extends Schema.TaggedError<CdpFailed, { readonly brand: u
 ) {}
 
 /** A session's name, none for the browser's own. */
-export type Session = string | undefined
+type Session = string | undefined
 
 /** What Chrome tells unasked. */
 export type CdpEvent = Readonly<{

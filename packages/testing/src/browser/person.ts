@@ -55,7 +55,7 @@ const Report = Schema.fromJsonString(
 		loading: Schema.Array(Schema.String)
 	})
 )
-export type Report = typeof Report.Type
+type Report = typeof Report.Type
 
 const NOT_YET: Report = {
 	worked: 0,
@@ -164,7 +164,7 @@ export type Browsing = Readonly<{
 	trouble: () => Trouble
 }>
 
-export type Setting = Readonly<{
+type Setting = Readonly<{
 	cdp: Cdp
 	doorman: Doorman
 	chromes: Chromes
