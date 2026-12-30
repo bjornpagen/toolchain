@@ -147,19 +147,23 @@ export const aPictureIsOfWhatThePersonSees = property.exhaust(
 							first: first.pointed,
 							pointed,
 							size: sizeOf(jpeg),
-							after: { look: yield* page.look, now: yield* it.clock.now }
+							after: { look: yield* page.look, now: yield* it.clock.now },
+							unseen: yield* Effect.andThen(page.stand("hidden"), Effect.flip(page.picture)).pipe(
+								Effect.map(({ _tag }) => _tag)
+							)
 						},
 						{
 							first: Option.none(),
 							pointed: middle,
 							size: { width: device.width * device.scale, height: device.height * device.scale },
-							after: before
+							after: before,
+							unseen: "CannotAct"
 						}
 					)
 				}),
 		oracle: {
 			kind: "specification",
-			name: "a picture has every pixel of the person's screen, tells where they last pointed, and leaves the page and its clock as they were"
+			name: "a picture has every pixel of the person's screen, tells where they last pointed, leaves the page and its clock as they were, and is of no tab that nobody sees"
 		},
 		kept: [],
 		kills: [
@@ -168,6 +172,12 @@ export const aPictureIsOfWhatThePersonSees = property.exhaust(
 				original: "\t\t\tlast.pointed = Option.some(at)\n",
 				replacement: "\t\t\tlast.pointed = Option.none()\n",
 				why: "A film cannot show where its person pressed; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: "\t\t\tyield* clock.settle\n\t\t\tyield* seen\n",
+				replacement: "\t\t\tyield* clock.settle\n\t\t\tyield* shut\n",
+				why: "Chrome draws no tab that is put away, and a film of a person who left waits for ever; the property fails."
 			}
 		]
 	}

@@ -196,18 +196,23 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			(one) => Effect.ignore(person.evaluate(one, `${PLANTED}.aside(${jsonOf(away)})`, nothing)),
 			{ concurrency: "unbounded", discard: true }
 		)
+	const seen = Effect.andThen(
+		shut,
+		Effect.suspend(() =>
+			realm.seen && !realm.frozen
+				? Effect.void
+				: CannotAct.make({
+						target: "the tab",
+						why: "hidden",
+						message: "nobody sees the tab: bring it to the front first"
+					})
+		)
+	)
 	/** Nobody touches what they do not see, and a touch brings the keyboard back to the tab. */
-	const reached = Effect.gen(function* () {
-		yield* shut
-		if (!realm.seen || realm.frozen) {
-			return yield* CannotAct.make({
-				target: "the tab",
-				why: "hidden",
-				message: "nobody sees the tab: bring it to the front first"
-			})
-		}
-		yield* aside(false)
-	})
+	const reached = Effect.andThen(
+		seen,
+		Effect.suspend(() => aside(false))
+	)
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
 		cdp.send(realm.session, method, params, nothing).pipe(
@@ -664,7 +669,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}),
 		picture: Effect.gen(function* () {
 			yield* clock.settle
-			yield* shut
+			yield* seen
 			const { data } = yield* Effect.catch(
 				cdp.send(realm.session, "Page.captureScreenshot", DRAWN, Drawn),
 				(failure) => Effect.andThen(shut, Effect.die(failure))

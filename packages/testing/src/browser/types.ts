@@ -292,8 +292,11 @@ export type Page = Readonly<{
 		expression: string,
 		as: Schema.Codec<A, Schema.Json>
 	) => Effect.Effect<A, PageGone | PartyFailed | ReadFailed>
-	/** For a film only: what the tab shows now, settled, as Chrome draws it. Nothing is judged by it and it moves nothing. */
-	picture: Effect.Effect<Picture, PageGone | PartyFailed>
+	/**
+	 * For a film only: what the tab shows now, settled, as Chrome draws it. Nothing is judged by it and it moves nothing.
+	 * A tab nobody sees is not drawn: `CannotAct`.
+	 */
+	picture: Effect.Effect<Picture, CannotAct | PageGone | PartyFailed>
 }>
 
 /** One picture of a tab, and where the person last pointed in it, which Chrome does not draw. Pixels of the page. */
