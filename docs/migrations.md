@@ -2,6 +2,31 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## A walk's device says which app shows the page, and how far its clock is off (2026-12-30)
+
+A `Device` of `@bjornpagen/testing/browser` has two more fields, and none of its fields may be left out. Add to each:
+
+```ts
+ahead: 0,
+app: "chrome"
+```
+
+`ahead` is how many milliseconds the device's clock is ahead of the case's, behind it where negative: what its pages
+read as the time of day. What waits, waits by the case's clock.
+
+`app: "timeback"` shows the page as the TimeBack app of a Mac does (Electron 45.8.2, Chromium 156): its user agent and
+client hints, every permission given unasked, the screen shared by `getUserMedia` with no picker, no `prompt`, no full
+screen, no hold on a tab the page opens, and a page that asks before it is left stays. The engine under it is the Chrome
+the walk runs in. It does not hold the app's own keys while it guards a test, the order of its tabs, the sign-in and PDF
+addresses it opens in windows of its own, or a sound of the desktop.
+
+`person.tab` and `page.go` take a whole address of a routed host as well as a path of the case's origin.
+
+`Served.waiting` is asked again for as long as a request is neither answered nor said to wait, so a server that finds
+out late that it waits for the clock no longer hangs its case. It is asked often: keep it cheap.
+
+A camera shows a person sitting there, drawn, where it showed a plain picture.
+
 ## A page's call to Daily goes on with nobody at the other end (2026-12-30)
 
 Nothing to change: repin. Used by a repository whose page joins a Daily room.

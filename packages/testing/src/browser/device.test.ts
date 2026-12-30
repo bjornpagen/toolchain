@@ -29,6 +29,79 @@ export const aPageIsToldItsDevice = property.exhaust(
 			name: "a page in the TimeBack app is answered as Electron 45 and the app's source answered, one in Chrome as Chrome is, and each reads its own device's time of day"
 		},
 		kept: [],
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "\tconst wall = () => clock.now + clock.ahead\n",
+				replacement: "\tconst wall = () => clock.now\n",
+				why: "A device's own clock is every device's, so a page on a slow one reads the time of the case; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "\t\tget: () => clock.began + clock.ahead,",
+				replacement: "\t\tget: () => clock.began,",
+				why: "A page's beginning is told by the case's clock and the time of day by the device's, so the two do not agree; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "\t\t\t\t\tconst left = native.Date.parse(end) - wall()\n",
+				replacement: "\t\t\t\t\tconst left = native.Date.parse(end) - clock.now\n",
+				why: "A cookie a slow device's page gives a minute is over before it is written; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/media.js",
+				original:
+					'\t\tif (clock.app === "timeback" && constraints.video?.mandatory?.chromeMediaSource === "desktop") {\n',
+				replacement:
+					'\t\tif (clock.app === "timeback" && constraints.video?.mandatory?.chromeMediaSource === "screen") {\n',
+				why: "The app's screen is taken for its camera; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/media.js",
+				original:
+					'\t\tif (clock.app === "timeback") {\n\t\t\treturn refused("NotSupportedError", "Not supported")\n\t\t}\n',
+				replacement: "",
+				why: "The app answers a page's wish to share the screen as Chrome does, which it cannot; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/desktop.js",
+				original: '\t\tput(globalThis, "chrome", {})\n',
+				replacement: "",
+				why: "The app shows a page what only Chrome has; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/desktop.js",
+				original:
+					'\t\t\tHERE.has(name) ? open(address, name, features) : open(address, "_blank", "noopener")\n',
+				replacement: "\t\t\topen(address, name, features)\n",
+				why: "A page in the app holds the tab it opened, which there it never does; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/desktop.js",
+				original: '\t\t\t\tadded(clock.now, undefined, suppressed, "machine")\n',
+				replacement: '\t\t\t\tadded(clock.now, undefined, () => {}, "machine")\n',
+				why: "The app gives a page the whole screen, which it keeps for itself; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '\t\t\t\t\t\t\tdevice.app === "chrome" ||\n',
+				replacement: '\t\t\t\t\t\t\tString(device.app) !== "" ||\n',
+				why: "A page in the app that asks before it is left is left, where the app keeps it; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: "\t\t\t\t\t\t\trealm.closing ||\n",
+				replacement: "",
+				why: "A tab the app closes stays, because its page asked; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original:
+					'\t\tif (device.app === "timeback") {\n\t\t\tyield* Effect.forEach(Rec.keys(PERMISSIONS)',
+				replacement:
+					'\t\tif (String(device.app) === "") {\n\t\t\tyield* Effect.forEach(Rec.keys(PERMISSIONS)',
+				why: "The app's pages wait to be let to the camera, which the app lets them to unasked; the property fails."
+			}
+		]
 	}
 )

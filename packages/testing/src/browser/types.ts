@@ -306,7 +306,7 @@ const Seen = Schema.Struct({
 	checked: Schema.OptionFromNullOr(Schema.Boolean),
 	disabled: Schema.Boolean,
 	focused: Schema.Boolean,
-	/** Whether a click at its centre would reach it. */
+	/** Whether a click at its centre would reach it with the page as it stands: an act on one out of the screen scrolls to it first. */
 	reachable: Schema.Boolean,
 	box: Schema.Struct({
 		x: Schema.Finite,
