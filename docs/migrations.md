@@ -2,6 +2,12 @@
 
 Chronological migration notes for repositories pinning `vendor/toolchain` to a newer commit.
 
+## Effect diagnostics and tooling updates (2026-12-29)
+
+Repin `vendor/toolchain` and align shared catalog entries with `@effect/tsgo` >=0.81.1, oxfmt >=0.85.0,
+oxlint 1.100.0 and turbo >=2.11.18. Refresh the lockfile with pnpm 12.31.0. The shared compiler configuration
+now checks `reexportBarrelImport` and `reexportNamespaceImport` at error severity.
+
 ## What a property's cases read or observe is its own alone (2026-12-26)
 
 Nothing to change: repin.

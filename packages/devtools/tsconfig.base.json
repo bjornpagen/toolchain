@@ -162,6 +162,8 @@
 					"redundantMapError": "error",
 					"redundantOrDie": "error",
 					"redundantSchemaTagIdentifier": "error",
+					"reexportBarrelImport": "error",
+					"reexportNamespaceImport": "error",
 					"resultMatchToFromResult": "error",
 					"returnEffectInGen": "error",
 					"runEffectInsideEffect": "error",
