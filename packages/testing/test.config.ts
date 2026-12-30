@@ -58,6 +58,7 @@ export default defineRunner({
 		"src/gen.test.ts",
 		"src/traces.test.ts",
 		"src/workers.test.ts",
+		"src/browser/*.test.ts",
 		"src/oracle.test.ts",
 		"src/matcher.test.ts",
 		"src/budget-docs.test.ts",

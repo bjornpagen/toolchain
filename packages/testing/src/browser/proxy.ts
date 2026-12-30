@@ -11,6 +11,7 @@ import { NeedFailed } from "#runner/services.ts"
  * until the case's clock lets one go, so the case's seed decides their order and never the machine; a script, a style
  * or an image passes at once, since a page holds its own load for it.
  *
+ * The tab's icon no page named, Chrome asks for by itself some time after a load: it is answered here with none.
  * Each connection carries one exchange: Chrome sends a request again by itself when a connection it reuses breaks, and
  * a lost answer must stay lost.
  */
@@ -42,7 +43,7 @@ export type Proxy = Readonly<{
 	held: () => ReadonlyArray<Held>
 	/** Exchanges the server has and has not answered. */
 	handed: () => number
-	/** Scripts, styles and images on their way. */
+	/** Scripts, styles and images on their way, and what is on its way to or from here. */
 	passing: () => number
 	lines: () => ReadonlyArray<Line>
 	/** How many exchanges of an address have ever come here. */
@@ -70,6 +71,7 @@ type Exchange = {
 	readonly url: string
 	readonly method: string
 	readonly port: number
+	readonly document: boolean
 	stage: "arriving" | "asked" | "handed" | "answered" | "going" | "stream" | "socket"
 	order: string
 	due: number
@@ -190,6 +192,15 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			exchange.stage = stage
 			signal.bump()
 		}
+		/** The instant a document comes at, told to the page code that begins with it (realm.js begin). */
+		const timed = (own: string | ReadonlyArray<string> | undefined): string =>
+			Arr.join(
+				[
+					...Arr.fromIterable(own === undefined ? [] : [String(own)]),
+					`case;desc="${String(wiring.now())}"`
+				],
+				", "
+			)
 		const answered = (
 			exchange: Exchange,
 			response: ServerResponse,
@@ -211,7 +222,10 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					response.socket?.destroy()
 					return
 				}
-				response.writeHead(status, wholeHeaders(from.headers, body.length))
+				response.writeHead(status, {
+					...wholeHeaders(from.headers, body.length),
+					...(exchange.document ? { "server-timing": timed(from.headers["server-timing"]) } : {})
+				})
 				response.end(body)
 			}
 			moved(exchange, "answered")
@@ -257,10 +271,17 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			})
 			asking.end(body)
 		}
-		const exchangeOf = (url: string, method: string, port: number, cut: () => void): Exchange => ({
+		const exchangeOf = (
+			url: string,
+			method: string,
+			port: number,
+			document: boolean,
+			cut: () => void
+		): Exchange => ({
 			url,
 			method,
 			port,
+			document,
 			stage: "arriving",
 			order: `${method} ${pathOf(url)}`,
 			due: 0,
@@ -296,6 +317,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		const server = http.createServer({ keepAlive: false }, (request, response) => {
 			const url = addressOf(request, "http")
 			const port = portOf(url)
+			const use = request.headers["sec-fetch-dest"] ?? "empty"
 			if (state.kind === "off") {
 				request.socket.destroy()
 				return
@@ -304,10 +326,21 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				refuse(url, request.socket)
 				return
 			}
-			const exchange = exchangeOf(url, request.method ?? "GET", port, () => {
-				request.socket.destroy()
-			})
-			if (request.method === "GET" && !HELD.has(request.headers["sec-fetch-dest"] ?? "empty")) {
+			if (new URL(url).pathname === "/favicon.ico") {
+				response.writeHead(204, { connection: "close" })
+				response.end()
+				return
+			}
+			const exchange = exchangeOf(
+				url,
+				request.method ?? "GET",
+				port,
+				HELD.has(use) && use !== "empty",
+				() => {
+					request.socket.destroy()
+				}
+			)
+			if (request.method === "GET" && !HELD.has(use)) {
 				passed(request, response, exchange)
 				return
 			}
@@ -354,7 +387,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				refuse(url, socket)
 				return
 			}
-			const exchange = exchangeOf(url, "GET", port, () => socket.destroy())
+			const exchange = exchangeOf(url, "GET", port, false, () => socket.destroy())
 			open.add(exchange)
 			socket.on("close", ended(exchange))
 			socket.on("error", () => socket.destroy())
@@ -432,7 +465,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			},
 			held: () => Arr.appendAll(at("asked"), at("answered")),
 			handed: () => at("handed").length,
-			passing: () => passing,
+			passing: () => passing + at("arriving").length + at("going").length,
 			lines: () =>
 				Arr.map([...open], ({ url, stage, up, down }) => ({
 					url,

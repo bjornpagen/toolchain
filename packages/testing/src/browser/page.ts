@@ -113,23 +113,35 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			? Effect.void
 			: PageGone.make({ why: realm.gone, message: `the tab ${realm.gone}` })
 	)
+	const shut = Effect.andThen(
+		gone,
+		Effect.suspend(() =>
+			realm.leaving
+				? PageGone.make({ why: "leaving", message: "the tab is on its way to another document" })
+				: Effect.void
+		)
+	)
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
 		Effect.ignore(cdp.send(realm.session, method, params, nothing))
 	const together = (sends: ReadonlyArray<Effect.Effect<void>>) =>
 		Effect.all(sends, { concurrency: "unbounded", discard: true })
-	const act = <E>(body: Effect.Effect<void, E>) =>
+	const acting = <E, F>(unless: Effect.Effect<void, F>, body: Effect.Effect<void, E>) =>
 		Effect.gen(function* () {
 			yield* clock.settle
-			yield* gone
+			yield* unless
 			yield* body
 			signal.bump()
 			yield* clock.settle
 		})
+	/** An act on what the page shows. */
+	const act = <E>(body: Effect.Effect<void, E>) => acting(shut, body)
+	/** An act on the tab itself, whatever it is on its way to. */
+	const over = <E>(body: Effect.Effect<void, E>) => acting(gone, body)
 	/** What the page answers, or that it is gone; anything else is the layer's own fault. */
 	const asked = <A>(expression: string, as: Schema.Codec<A, unknown>) =>
 		Effect.catch(person.evaluate(realm, expression, as), (failure) =>
-			Effect.andThen(gone, Effect.die(failure))
+			Effect.andThen(shut, Effect.die(failure))
 		)
 	const pointed = (target: Target) =>
 		Effect.gen(function* () {
@@ -202,7 +214,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	})
 	const look = Effect.gen(function* () {
 		yield* clock.settle
-		yield* gone
+		yield* shut
 		return yield* asked(`${PLANTED}.look()`, Shown)
 	})
 	const page: Page = {
@@ -269,8 +281,8 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					Effect.flatMap((point) => mouse("mouseWheel", point, { deltaX: by.x, deltaY: by.y }))
 				)
 			).pipe(Effect.andThen(clock.framed)),
-		go: (path) => act(navigating("Page.navigate", { url: `${sitting.origin}${path}` })),
-		back: act(
+		go: (path) => over(navigating("Page.navigate", { url: `${sitting.origin}${path}` })),
+		back: over(
 			Effect.gen(function* () {
 				const { currentIndex, entries } = yield* Effect.orDie(
 					cdp.send(realm.session, "Page.getNavigationHistory", {}, History)
@@ -287,26 +299,32 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				realm.gone = undefined
 				realm.killed = false
 			}
-			yield* act(navigating("Page.reload", {}))
+			yield* over(navigating("Page.reload", {}))
 		}),
-		front: act(send("Page.bringToFront", {})),
-		close: act(send("Page.close", {}).pipe(Effect.andThen(ended))),
-		crash: act(
+		front: over(send("Page.bringToFront", {})),
+		close: over(send("Page.close", {}).pipe(Effect.andThen(ended))),
+		crash: over(
 			Effect.suspend(() => {
 				realm.killed = true
 				cdp.tell(realm.session, "Page.crash", {})
 				return ended
 			})
 		),
-		resize: (width, height) => act(person.resize(realm, width, height).pipe(Effect.ignore)),
+		resize: (width, height) => over(person.resize(realm, width, height).pipe(Effect.ignore)),
 		look,
 		until: (what, holds, within) =>
 			Effect.gen(function* () {
 				const end = (yield* clock.now) + within
 				for (;;) {
-					const last = yield* look
-					if (holds(last)) {
-						return last
+					const last = yield* look.pipe(
+						Effect.asSome,
+						Effect.catchIf(
+							(failure) => failure._tag === "PageGone" && failure.why === "leaving",
+							() => Effect.succeedNone
+						)
+					)
+					if (Option.isSome(last) && holds(last.value)) {
+						return last.value
 					}
 					const now = yield* clock.now
 					const due = yield* clock.next
@@ -316,7 +334,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 							last,
 							message: `${what}: not within ${String(within)} ms of the case, ${
 								Option.isNone(due) ? "nothing waits for its clock" : "though its clock went on"
-							}; the page shows "${last.text}"`
+							}; the page shows "${Option.match(last, { onNone: () => "nothing, on its way to another document", onSome: (seen) => seen.text })}"`
 						})
 					}
 					yield* clock.advance(due.value - now)
@@ -325,9 +343,9 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		read: (expression, as) =>
 			Effect.gen(function* () {
 				yield* clock.settle
-				yield* gone
+				yield* shut
 				return yield* Effect.catch(person.evaluate(realm, expression, as), (failure: CdpFailed) =>
-					Effect.andThen(gone, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
+					Effect.andThen(shut, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
 				)
 			})
 	}

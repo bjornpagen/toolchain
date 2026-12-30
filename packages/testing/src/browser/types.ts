@@ -312,15 +312,18 @@ export class CannotAct extends Schema.TaggedError<CannotAct, { readonly brand: u
 		message: Schema.String
 	}
 ) {}
-/** The tab is closed or its process died. */
+/**
+ * The tab is closed, its process died, or it is on its way to another document that the network still holds: Chrome
+ * lets nobody into the old one then. `until` waits such a way out.
+ */
 export class PageGone extends Schema.TaggedError<PageGone, { readonly brand: unique symbol }>()(
 	"PageGone",
-	{ why: Schema.Literals(["closed", "crashed"]), message: Schema.String }
+	{ why: Schema.Literals(["closed", "crashed", "leaving"]), message: Schema.String }
 ) {}
 /** What a walk waited for did not come within the time of the case it gave. */
 export class NotReached extends Schema.TaggedError<NotReached, { readonly brand: unique symbol }>()(
 	"NotReached",
-	{ what: Schema.String, last: Look, message: Schema.String }
+	{ what: Schema.String, last: Schema.Option(Look), message: Schema.String }
 ) {}
 /** Something that lives by the case's clock could not follow it. */
 export class PartyFailed extends Schema.TaggedError<

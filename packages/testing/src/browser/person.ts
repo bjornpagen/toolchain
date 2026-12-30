@@ -19,7 +19,7 @@ import {
 } from "#browser/cdp.ts"
 import type { Chromes } from "#browser/chrome.ts"
 import { type Proxy, proxied } from "#browser/proxy.ts"
-import type { Signal } from "#browser/signal.ts"
+import { type Signal, signalled } from "#browser/signal.ts"
 import {
 	type Answer,
 	BrowserFailed,
@@ -96,6 +96,12 @@ export type Realm = {
 	start: string
 	started: string
 	report: Report
+	/**
+	 * On its way to another document, from the navigation's start to the new document or its refusal. Chrome lets nobody
+	 * into the old document then, whoever began it, so it stands still, and what was asked of it is told at once.
+	 */
+	leaving: boolean
+	readonly left: Signal
 	gone: "closed" | "crashed" | undefined
 	/** The walk itself killed it. */
 	killed: boolean
@@ -353,6 +359,8 @@ export const browsing = (
 				start: "1",
 				started: "",
 				report: NOT_YET,
+				leaving: false,
+				left: signalled(),
 				gone: undefined,
 				killed: false,
 				dragged: undefined
@@ -497,6 +505,15 @@ export const browsing = (
 				case "Network.webSocketClosed":
 					realm.open.delete(textOf(params, "requestId"))
 					break
+				case "Page.frameStartedNavigating":
+					if (
+						textOf(params, "frameId") === realm.target &&
+						!Str.includes("ameDocument")(textOf(params, "navigationType"))
+					) {
+						realm.leaving = true
+						realm.left.bump()
+					}
+					break
 				case "Page.frameStartedLoading":
 					realm.loading.add(textOf(params, "frameId"))
 					realm.navigations += 1
@@ -506,6 +523,7 @@ export const browsing = (
 					break
 				case "Page.frameStoppedLoading":
 					realm.loading.delete(textOf(params, "frameId"))
+					realm.leaving &&= textOf(params, "frameId") !== realm.target
 					break
 				case "Page.frameNavigated": {
 					const frame = memberOf(params, "frame")
@@ -513,6 +531,7 @@ export const browsing = (
 					const top = memberOf(frame, "parentId") === undefined
 					if (top) {
 						realm.documents += 1
+						realm.leaving = false
 						realm.workers = 0
 					}
 					forget(realm, (one) => one.loader !== loader && (top || one.frame === id))
@@ -568,11 +587,18 @@ export const browsing = (
 			Effect.gen(function* () {
 				const failed = (message: string) =>
 					CdpFailed.make({ method: "Runtime.evaluate", ended: false, message })
-				const reply = yield* cdp.send(
-					realm.session,
-					"Runtime.evaluate",
-					{ expression, awaitPromise: true, returnByValue: true },
-					Evaluated
+				const left = failed("the page is on its way to another document")
+				if (realm.leaving) {
+					return yield* left
+				}
+				const reply = yield* Effect.raceFirst(
+					cdp.send(
+						realm.session,
+						"Runtime.evaluate",
+						{ expression, awaitPromise: true, returnByValue: true },
+						Evaluated
+					),
+					Effect.andThen(realm.left.past(realm.left.count()), left)
 				)
 				if (reply.exceptionDetails !== undefined) {
 					const { exception, text } = reply.exceptionDetails
@@ -588,16 +614,30 @@ export const browsing = (
 		const renewed = (realm: Realm): Effect.Effect<void, CdpFailed> =>
 			Effect.gen(function* () {
 				const source = startOf(realm)
-				if (realm.started === source || (realm.kind !== "page" && realm.kind !== "iframe")) {
+				if (
+					realm.leaving ||
+					realm.started === source ||
+					(realm.kind !== "page" && realm.kind !== "iframe")
+				) {
 					return
 				}
 				const old = realm.start
 				realm.started = source
-				const { identifier } = yield* cdp.send(
-					realm.session,
-					"Page.addScriptToEvaluateOnNewDocument",
-					{ source: `${setting.planted}\n;${source}` },
-					Added
+				const { identifier } = yield* Effect.raceFirst(
+					cdp.send(
+						realm.session,
+						"Page.addScriptToEvaluateOnNewDocument",
+						{ source: `${setting.planted}\n;${source}` },
+						Added
+					),
+					Effect.andThen(
+						realm.left.past(realm.left.count()),
+						CdpFailed.make({
+							method: "Page.addScriptToEvaluateOnNewDocument",
+							ended: false,
+							message: "left"
+						})
+					)
 				)
 				realm.start = identifier
 				cdp.tell(realm.session, "Page.removeScriptToEvaluateOnNewDocument", { identifier: old })
@@ -608,7 +648,7 @@ export const browsing = (
 			const lines = proxy.lines()
 			const open = Arr.flatMap(all, (realm) => [...realm.open.values()])
 			if (proxy.passing() > 0) {
-				return "a script, a style or an image is on its way"
+				return "an answer is on its way"
 			}
 			const urls = new Set([
 				...Arr.map(open, (one) => one.url),
@@ -713,7 +753,7 @@ export const browsing = (
 						realm.report = report.value
 						dropped += report.value.unsaid
 					} else {
-						signal.bump()
+						realm.report = { ...realm.report, next: Option.none() }
 					}
 				}),
 			answer: (what, answer) =>

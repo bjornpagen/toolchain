@@ -761,8 +761,11 @@
 			})
 		}
 		if (shared === undefined) {
-			clock.now = now
-			clock.began = now
+			/** The answer that brought the document says when it came: later than this script where the network was slow. */
+			const [arrival] = globalThis.performance.getEntriesByType("navigation")
+			const came = arrival?.serverTiming?.find((each) => each.name === "case")?.description ?? 0
+			clock.now = Math.max(now, Number(came))
+			clock.began = clock.now
 			clock.answers = answers
 		}
 	}

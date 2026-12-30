@@ -16,10 +16,11 @@ export const signalled = (): Signal => {
 		count: () => count,
 		bump: () => {
 			count += 1
-			for (const wake of waiting) {
+			const woken = [...waiting]
+			waiting.clear()
+			for (const wake of woken) {
 				wake()
 			}
-			waiting.clear()
 		},
 		past: (seen) =>
 			Effect.callback<void>((resume) => {
