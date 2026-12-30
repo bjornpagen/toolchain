@@ -1208,7 +1208,9 @@ export const browsing = (
 					Arr.filter(open, (one) => one.url === url && one.answered).length
 				)
 			const passing = proxy.passing()
-			if (Arr.some(passing, (url) => Arr.filter(passing, (one) => one === url).length > kept(url))) {
+			if (
+				Arr.some(passing, (url) => Arr.filter(passing, (one) => one === url).length > kept(url))
+			) {
 				return "an answer is on its way"
 			}
 			const urls = new Set([

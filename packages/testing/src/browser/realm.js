@@ -415,7 +415,9 @@
 		const original = globalThis.fetch
 		put(globalThis, "fetch", function (...args) {
 			const lasts = args[1]?.keepalive ?? args[0]?.keepalive
-			const { href } = lasts ? new URL(args[0].url ?? args[0], globalThis.location.href) : { href: "" }
+			const { href } = lasts
+				? new URL(args[0].url ?? args[0], globalThis.location.href)
+				: { href: "" }
 			if (lasts) {
 				told(going === undefined ? "lasting" : "parting", href, "")
 				going?.push(href)
