@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Record as Rec, type Scope, String as Str } from "effect"
 import { listening } from "#browser/chrome.ts"
 import type { Signal } from "#browser/signal.ts"
-import type { Network, Stream } from "#browser/types.ts"
+import { type Network, ORIGIN, type Stream } from "#browser/types.ts"
 import { NeedFailed } from "#runner/services.ts"
 
 /**
@@ -59,7 +59,6 @@ export type Wiring = Readonly<{
 	id: string
 	/** The case's own origin, and the outside ones, each to the loopback port that answers it. */
 	origins: ReadonlyMap<string, number>
-	own: string
 	key: string
 	certificate: string
 	signal: Signal
@@ -149,7 +148,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		let passing = 0
 		const arrived = new Map<string, number>()
 		const pathOf = (url: string): string =>
-			Str.startsWith(wiring.own)(url) ? Str.slice(wiring.own.length)(url) : url
+			Str.startsWith(ORIGIN)(url) ? Str.slice(ORIGIN.length)(url) : url
 		const refuse = (address: string, socket: Duplex): void => {
 			refused.push(address)
 			socket.destroy()
@@ -363,7 +362,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				return
 			}
 			const secure = wiring.origins.has(address)
-			if (!secure && `http://${request.url ?? ""}` !== wiring.own) {
+			if (!secure && `http://${request.url ?? ""}` !== ORIGIN) {
 				refuse(address, socket)
 				return
 			}

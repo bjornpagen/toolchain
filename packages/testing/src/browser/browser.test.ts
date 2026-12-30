@@ -1,38 +1,185 @@
 /**
- * The browser layer (browser/browser.ts) on a small page and server of its own (browser.fixtures.ts).
+ * The browser layer (browser/browser.ts) on a small page and server of its own (browser.fixtures.ts), in a real Chrome:
+ * every clock of a case is the case's own, its network and its chance come from its seed, what a page does wrong is a
+ * fact a law reads, and nothing one case does to its tab, its server or its network reaches another's.
  */
-import { Effect } from "effect"
+import { Array as Arr, Effect } from "effect"
 import { assert } from "#assert.ts"
-import { faultsOf, LAPTOP, MORNING, NO_TROUBLE, notes } from "#browser/browser.fixtures.ts"
-import { browsed, chance, label } from "#browser/browser.ts"
+import {
+	faultsOf,
+	LAPTOP,
+	MORNING,
+	NO_TROUBLE,
+	noteWalk,
+	notes,
+	REFUSED,
+	refusals,
+	secondsPassed,
+	WALK_BUDGET,
+	walks
+} from "#browser/browser.fixtures.ts"
+import { browsed, button, chance, label } from "#browser/browser.ts"
+import { array, int } from "#gen.ts"
 import { property } from "#property.ts"
 
-export const aNoteIsKept = property.explore(chance, {
+export const everyClockIsTheCases = property.explore(
+	(source) => ({
+		chance: source.draw(chance),
+		steps: source.draw(array(int(1, 2_500), { min: 1, max: 5 }))
+	}),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(walk) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: walk.chance, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/clocks")
+					let passed = 0
+					for (const step of walk.steps) {
+						yield* it.clock.advance(step)
+						passed += step
+						const { facts } = yield* page.look
+						assert.deepEqual(
+							{
+								page: facts["page"],
+								worker: facts["worker"],
+								service: facts["service"],
+								faded: facts["faded"]
+							},
+							secondsPassed(passed)
+						)
+					}
+					const trouble = yield* person.trouble
+					assert.deepEqual(faultsOf(trouble), NO_TROUBLE)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a page, its worker, its service worker and its animation each say the second the case's clock came to"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: []
+	}
+)
+
+export const theSameChanceIsTheSameRun = property.explore(walks, {
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		(walk) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const [first, again] = yield* Effect.all([
+					Effect.scoped(noteWalk(begun, walk)),
+					Effect.scoped(noteWalk(begun, walk))
+				])
+				assert.deepEqual(again, first)
+			}),
+	oracle: {
+		kind: "universal",
+		name: "a walk run again from its chance shows, sends and fails the same, to the byte"
+	},
+	kept: [],
+	budget: WALK_BUDGET,
+	kills: []
+})
+
+export const theScreensRefusalIsChromes = property.exhaust(refusals, {
+	box: "each way a request to share the screen is refused, alone and after the other",
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		(answers) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const it = yield* begun.begin({ chance: 0, start: MORNING })
+				const person = yield* it.browser.person(LAPTOP)
+				const page = yield* person.tab("/share")
+				for (const answer of answers) {
+					yield* person.permission("screen", answer)
+					yield* page.click(button("Share"))
+					const look = yield* page.look
+					assert.equal(look.facts["state"], REFUSED[answer])
+				}
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the words Chrome 156, Chrome 159 and Edge gave a page whose share was refused by its person or by the system"
+	},
+	kept: [],
+	kills: []
+})
+
+export const aFaultIsAFact = property.explore(chance, {
 	needs: { stand: browsed(notes) },
 	situations: [],
 	check:
 		({ stand }) =>
 		(drawn) =>
 			Effect.gen(function* () {
-				const it = yield* (yield* stand).begin({ chance: drawn, start: MORNING })
+				const begun = yield* stand
+				const it = yield* begun.begin({ chance: drawn, start: MORNING })
+				const person = yield* it.browser.person(LAPTOP)
+				const page = yield* person.tab("/faults")
+				yield* page.click(button("Throw"))
+				yield* page.click(button("Reach"))
+				yield* page.click(button("Flood"))
+				const look = yield* page.look
+				assert.equal(look.facts["state"], "refused")
+				const trouble = yield* person.trouble
+				assert.deepEqual(
+					{ ...faultsOf(trouble), console: Arr.length(trouble.console) },
+					{
+						...NO_TROUBLE,
+						console: 1_000,
+						dropped: 19_001,
+						uncaught: [{ text: "Uncaught Error: thrown", where: "/faults:8:27" }],
+						egress: ["https://elsewhere.example/beacon"]
+					}
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "an uncaught error, a request to an address outside the case and a flood of errors are each in the person's trouble"
+	},
+	kept: [],
+	budget: WALK_BUDGET,
+	kills: []
+})
+
+export const aCrashedTabComesBack = property.explore(chance, {
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		(drawn) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const it = yield* begun.begin({ chance: drawn, start: MORNING })
 				const person = yield* it.browser.person(LAPTOP)
 				const page = yield* person.tab("/notes")
-				yield* page.type(label("Note"), "ab")
-				const typed = yield* page.look
-				assert.equal(typed.facts["draft"], "ab")
-				assert.equal(typed.facts["state"], "unsaved")
-				yield* it.clock.advance(2_000)
-				const later = yield* page.look
-				assert.equal(later.facts["state"], "saved")
-				const [saved, trouble] = yield* Effect.all([it.server.saved, person.trouble])
-				assert.deepEqual(saved, ["ab"])
+				yield* page.type(label("Note"), "kept")
+				yield* it.clock.advance(3_000)
+				yield* page.crash
+				const gone = yield* Effect.flip(page.look)
+				assert.equal(gone._tag, "PageGone")
+				yield* page.reload
+				const look = yield* page.look
+				assert.equal(look.facts["draft"], "kept")
+				const trouble = yield* person.trouble
 				assert.deepEqual(faultsOf(trouble), NO_TROUBLE)
 			}),
 	oracle: {
 		kind: "specification",
-		name: "what was typed is on the page, and sent two seconds later"
+		name: "a tab whose process the case killed is gone until it is loaded again, and then shows what its server kept"
 	},
 	kept: [],
-	budget: { floor: 1, steered: 0, rotating: 0, shrink: 0, window: 64, series: 1 },
+	budget: WALK_BUDGET,
 	kills: []
 })

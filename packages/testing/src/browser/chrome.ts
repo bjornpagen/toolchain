@@ -45,6 +45,8 @@ const flagsOf = (profile: string, trusted: string): ReadonlyArray<string> => [
 	"--no-default-browser-check",
 	"--password-store=basic",
 	"--disable-gpu",
+	"--disable-auto-reload",
+	"--disable-dinosaur-easter-egg",
 	"--disable-background-networking",
 	"--disable-background-timer-throttling",
 	"--disable-backgrounding-occluded-windows",

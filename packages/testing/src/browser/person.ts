@@ -26,6 +26,7 @@ import {
 	browserFailed,
 	type Device,
 	type Network,
+	ORIGIN,
 	type Permission,
 	type Seed,
 	type Trouble
@@ -83,8 +84,8 @@ export type Realm = {
 	readonly kind: "page" | "iframe" | "worker" | "service_worker"
 	readonly session: string
 	readonly target: string
-	/** Which of the person's realms it is, in the order they were made. */
-	readonly place: number
+	/** What it is to its person: its kind, its script's path, and which of those of the same it is. */
+	readonly name: string
 	readonly open: Map<string, Asked>
 	readonly loading: Set<string>
 	/** Workers Chrome gave us of those the realm made. */
@@ -142,7 +143,6 @@ export type Setting = Readonly<{
 	id: string
 	/** The person's name inside the case, `person 0`, which its streams are named by. */
 	name: string
-	own: string
 	origins: ReadonlyMap<string, number>
 	seed: Seed
 	signal: Signal
@@ -223,7 +223,7 @@ export const browsing = (
 		const console: Array<Trouble["console"][number]> = []
 		const uncaught: Array<Trouble["uncaught"][number]> = []
 		const crashes: Array<string> = []
-		let made = 0
+		const made = new Map<string, number>()
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
 		let online = true
@@ -232,7 +232,6 @@ export const browsing = (
 		const base = words.below(2 ** 32)
 		const proxy = yield* proxied({
 			id: setting.id,
-			own: setting.own,
 			origins: setting.origins,
 			key: setting.chromes.key,
 			certificate: setting.chromes.certificate,
@@ -258,12 +257,13 @@ export const browsing = (
 		).pipe(Effect.mapError(browserFailed))
 
 		const startOf = (realm: Realm): string =>
-			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${String(realm.place)} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
+			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
 		const ready = (realm: Realm, paused: boolean): void => {
 			const tell = (method: string, params: Readonly<Record<string, unknown>>) => {
 				cdp.tell(realm.session, method, params)
 			}
 			tell("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+			tell("Runtime.enable", {})
 			tell("Runtime.addBinding", { name: "__caseTold" })
 			if (!online) {
 				tell("Network.emulateNetworkConditions", conditionsOf(false))
@@ -274,6 +274,8 @@ export const browsing = (
 				tell("Log.enable", {})
 				tell("Accessibility.enable", {})
 				tell("ServiceWorker.enable", {})
+				tell("Animation.enable", {})
+				tell("Animation.setPlaybackRate", { playbackRate: 0 })
 				tell("Emulation.setTimezoneOverride", { timezoneId: device.timezone })
 				tell("Emulation.setLocaleOverride", { locale: device.language })
 				tell("Emulation.setUserAgentOverride", {
@@ -294,7 +296,8 @@ export const browsing = (
 			tell("Target.setAutoAttach", {
 				autoAttach: true,
 				waitForDebuggerOnStart: true,
-				flatten: true
+				flatten: true,
+				filter: [{ type: "service_worker", exclude: true }, {}]
 			})
 			if (paused) {
 				tell("Runtime.runIfWaitingForDebugger", {})
@@ -331,6 +334,7 @@ export const browsing = (
 			}
 		}
 
+		const bare = (text: string): string => Str.replaceAll(ORIGIN, "")(text)
 		const attached = (event: CdpEvent): void => {
 			const session = textOf(event.params, "sessionId")
 			const info = memberOf(event.params, "targetInfo")
@@ -346,11 +350,12 @@ export const browsing = (
 				cdp.tell(event.session, "Target.detachFromTarget", { sessionId: session })
 				return
 			}
+			const named = `${kind} ${bare(textOf(info, "url"))}`
 			const realm: Realm = {
 				kind,
 				session,
 				target,
-				place: made,
+				name: `${named} ${String(made.get(named) ?? 0)}`,
 				open: new Map(),
 				loading: new Set(),
 				workers: 0,
@@ -365,7 +370,7 @@ export const browsing = (
 				killed: false,
 				dragged: undefined
 			}
-			made += 1
+			counted(made, named, 1)
 			realm.started = startOf(realm)
 			realms.set(session, realm)
 			byTarget.set(target, realm)
@@ -422,12 +427,18 @@ export const browsing = (
 					return
 			}
 		}
-		const bare = (text: string): string => Str.replaceAll(setting.own, "")(text)
 		const said = (fact: Trouble["console"][number]): void => {
 			if (console.length < KEPT_AT_MOST) {
 				console.push(fact)
 			} else {
 				dropped += 1
+			}
+		}
+
+		/** A worker's script is asked for by its page and named by the worker, and which of the two hears its end varies. */
+		const finished = (id: string): void => {
+			for (const realm of realms.values()) {
+				realm.open.delete(id)
 			}
 		}
 
@@ -503,7 +514,10 @@ export const browsing = (
 				case "Network.loadingFinished":
 				case "Network.loadingFailed":
 				case "Network.webSocketClosed":
-					realm.open.delete(textOf(params, "requestId"))
+					finished(textOf(params, "requestId"))
+					break
+				case "Inspector.workerScriptLoaded":
+					finished(realm.target)
 					break
 				case "Page.frameStartedNavigating":
 					if (

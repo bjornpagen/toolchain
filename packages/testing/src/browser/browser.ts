@@ -11,6 +11,7 @@ import {
 	browserFailed,
 	type Case,
 	type Device,
+	ORIGIN,
 	type Own,
 	type Page,
 	type Person,
@@ -175,7 +176,7 @@ const personOf = (sitting: Sitting, person: Browsing): Person => {
 					"Storage.setCookies",
 					{
 						browserContextId: person.context,
-						cookies: Arr.map(cookies, (cookie) => ({ ...cookie, url: sitting.origin, path: "/" }))
+						cookies: Arr.map(cookies, (cookie) => ({ ...cookie, url: ORIGIN, path: "/" }))
 					},
 					nothing
 				)
@@ -234,7 +235,6 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 								last += 1
 								const { cdp, agent, planted } = warm
 								const id = `w${String(worker.index)}-${String(last)}`
-								const originOf = (port: number) => `http://${id}.localhost:${String(port)}`
 								const seed = seedOf(beginning.chance)
 								const own: Own = {
 									id,
@@ -242,10 +242,9 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 									start: beginning.start,
 									directory: yield* scratch,
 									serves: owned,
-									origin: originOf
+									origin: ORIGIN
 								}
 								const served = yield* make(own)
-								const origin = originOf(served.port)
 								yield* Effect.forEach([served.port, ...served.routes.values()], owned)
 								const people: Array<Browsing> = []
 								const at = { now: beginning.start }
@@ -272,8 +271,7 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 												agent,
 												id,
 												name,
-												own: origin,
-												origins: new Map([...served.routes, [origin, served.port]]),
+												origins: new Map([...served.routes, [ORIGIN, served.port]]),
 												seed,
 												signal,
 												now: () => at.now
@@ -286,11 +284,11 @@ export const browsed = <S, H>(server: Server<S, H>): Need<Stand<H>> => {
 											Effect.sync(() => people.push(browser)),
 											() => Effect.sync(() => people.splice(people.indexOf(browser), 1))
 										)
-										return personOf({ cdp, clock, person: browser, signal, origin }, browser)
+										return personOf({ cdp, clock, person: browser, signal }, browser)
 									})
 								const one: Case<H> = {
 									id,
-									origin,
+									origin: ORIGIN,
 									seed,
 									clock,
 									browser: { person },

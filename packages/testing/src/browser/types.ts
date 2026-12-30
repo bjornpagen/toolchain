@@ -54,9 +54,12 @@ export type Seed = Readonly<{
 /** A stream's next number, whole, from 0 up to but not including `bound`. */
 export type Stream = Readonly<{ below: (bound: number) => number }>
 
+/** The origin of every case's page: a secure context, and an address only the case's own network knows. */
+export const ORIGIN = "http://case.localhost"
+
 /** What the layer gives a server that begins a case. */
 export type Own = Readonly<{
-	/** Unique in the run, `[a-z0-9-]`. The page's host is `<id>.localhost`; every request carries `x-case: <id>`. */
+	/** Unique in the run, `[a-z0-9-]`. Every request carries `x-case: <id>`; nothing the page shows holds it. */
 	id: string
 	seed: Seed
 	/** The case's first instant: start your database clock and fakes at it. */
@@ -69,8 +72,11 @@ export type Own = Readonly<{
 	 * the ports of `Served`, need nothing.
 	 */
 	serves: (port: number) => Effect.Effect<void, never, Scope.Scope>
-	/** The address the page will show, `http://<id>.localhost:<port>`, once `port` is known. */
-	origin: (port: number) => string
+	/**
+	 * The address the page shows, the same for every case, so a run and its replay read alike to the byte. Only the
+	 * case's own browser finds it: at `Served.port`.
+	 */
+	origin: string
 }>
 
 /** What one case talks to. */
@@ -265,14 +271,14 @@ export type Seen = typeof Seen.Type
 
 /** The visible facts of a page, as plain data. A gone page has none: it is `PageGone`. */
 export const Look = Schema.Struct({
-	/** Path and query, without the origin, which differs per case. */
+	/** Path and query, without the origin. */
 	path: Schema.String,
 	title: Schema.String,
 	/** Visible text as a person reads it, white space collapsed. */
 	text: Schema.String,
 	/** Everything with a role a person can see, in document order. */
 	nodes: Schema.Array(Seen),
-	/** Every visible `data-fact="name"` element's text, by name: what an app states for its laws. */
+	/** The text of every `data-fact="name"` element that is not hidden, by name: what an app states for its laws. */
 	facts: Schema.Record(Schema.String, Schema.String),
 	/** Visible elements whose content is cut off, or that stick out of the screen. */
 	overflows: Schema.Array(

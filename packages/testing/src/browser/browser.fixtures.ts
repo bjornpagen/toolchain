@@ -1,6 +1,17 @@
-import { Array as Arr, Effect, Option, Schema, Struct } from "effect"
+import { Array as Arr, Effect, Option, Schema, type Scope, Struct } from "effect"
+import { chance, label } from "#browser/browser.ts"
 import { listening } from "#browser/chrome.ts"
-import type { Device, Party, Server, Trouble } from "#browser/types.ts"
+import type {
+	Device,
+	Look,
+	Network,
+	Party,
+	Server,
+	Stand,
+	Trouble,
+	WalkFailed
+} from "#browser/types.ts"
+import { array, element, finite, type Gen, int } from "#gen.ts"
 
 const http = process.getBuiltinModule("node:http")
 
@@ -186,4 +197,109 @@ export const notes: Server<string, Shelf> = {
 				}
 			})
 		)
+}
+
+/** What a page hears when the screen is refused it, as Chrome 156, Chrome 159 and Edge said it. */
+export const REFUSED = {
+	denied: "NotAllowedError: Permission denied by user",
+	blocked: "NotAllowedError: Permission denied by system"
+} as const
+
+/** One refusal, or one and then the other. */
+export const refusals = finite(array(element(["denied", "blocked"] as const), { min: 1, max: 2 }))
+
+/** A walk of the notes page: what decides its chance, and its steps. */
+export type Walk = Readonly<{
+	chance: number
+	steps: ReadonlyArray<
+		| Readonly<{ kind: "write"; text: string }>
+		| Readonly<{ kind: "wait"; by: number }>
+		| Readonly<{ kind: "network"; state: Network }>
+		| Readonly<{ kind: "reload" }>
+	>
+}>
+
+const states = [
+	{ kind: "back" },
+	{ kind: "off" },
+	{ kind: "slow", from: 100, to: 3_000 },
+	{ kind: "deaf" }
+] as const satisfies ReadonlyArray<Network>
+
+/** Every walk of up to six steps, its page's network with them. */
+export const walks: Gen<Walk> = (source) => ({
+	chance: source.draw(chance),
+	steps: source.draw(
+		array(
+			(step) => {
+				switch (step.pick(0, 3)) {
+					case 0:
+						return { kind: "write", text: step.draw(element(["a", "b", "\n"])) }
+					case 1:
+						return { kind: "wait", by: step.draw(int(1, 5_000)) }
+					case 2:
+						return { kind: "network", state: step.draw(element(states)) }
+					default:
+						return { kind: "reload" }
+				}
+			},
+			{ min: 1, max: 6 }
+		)
+	)
+})
+
+/** How many walks a property here runs: each is long beside its worker's answer, so no more than show what it states. */
+export const WALK_BUDGET = {
+	floor: 12,
+	steered: 0,
+	rotating: 4,
+	shrink: 40,
+	window: 64,
+	series: 1
+} as const
+
+/** Everything a law can read of a walk: each step's look, what the server was sent and what went wrong. */
+export const noteWalk = (
+	stand: Stand<Shelf>,
+	walk: Walk
+): Effect.Effect<Readonly<Record<string, unknown>>, WalkFailed, Scope.Scope> =>
+	Effect.gen(function* () {
+		const it = yield* stand.begin({ chance: walk.chance, start: MORNING })
+		const person = yield* it.browser.person(LAPTOP)
+		const page = yield* person.tab("/notes")
+		const looks: Array<Look | string> = []
+		for (const step of walk.steps) {
+			switch (step.kind) {
+				case "write":
+					yield* Effect.ignore(page.type(label("Note"), step.text))
+					break
+				case "wait":
+					yield* it.clock.advance(step.by)
+					break
+				case "network":
+					yield* person.network(step.state)
+					break
+				case "reload":
+					yield* page.reload
+			}
+			const look = yield* Effect.catchTag(page.look, "PageGone", (failure) =>
+				Effect.succeed(failure.message)
+			)
+			looks.push(look)
+		}
+		const [saved, trouble] = yield* Effect.all([it.server.saved, person.trouble])
+		return { looks, saved, trouble: faultsOf(trouble) }
+	})
+
+/** What the clocks page shows once so many milliseconds of the case have passed since it opened. */
+export const secondsPassed = (
+	passed: number
+): Readonly<Record<"page" | "worker" | "service" | "faded", string>> => {
+	const ticked = passed - (passed % 1_000)
+	return {
+		page: String(MORNING + ticked),
+		worker: String(MORNING + ticked),
+		service: ticked === 0 ? "" : String(MORNING + ticked),
+		faded: passed < 1_500 ? "no" : String(MORNING + 1_500)
+	}
 }

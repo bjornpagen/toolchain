@@ -8,6 +8,7 @@ import {
 	CannotAct,
 	Look,
 	NotReached,
+	ORIGIN,
 	type Page,
 	PageGone,
 	type PartyFailed,
@@ -25,8 +26,6 @@ export type Sitting = Readonly<{
 	clock: Moving
 	person: Browsing
 	signal: Signal
-	/** The case's origin, `http://<id>.localhost:<port>`. */
-	origin: string
 }>
 
 const PLANTED = `globalThis[Symbol.for("@bjornpagen/testing/browser")]`
@@ -281,7 +280,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					Effect.flatMap((point) => mouse("mouseWheel", point, { deltaX: by.x, deltaY: by.y }))
 				)
 			).pipe(Effect.andThen(clock.framed)),
-		go: (path) => over(navigating("Page.navigate", { url: `${sitting.origin}${path}` })),
+		go: (path) => over(navigating("Page.navigate", { url: `${ORIGIN}${path}` })),
 		back: over(
 			Effect.gen(function* () {
 				const { currentIndex, entries } = yield* Effect.orDie(

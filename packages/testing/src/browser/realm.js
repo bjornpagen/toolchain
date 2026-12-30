@@ -48,6 +48,7 @@
 		busy: 0,
 		watched: 0,
 		stirred: false,
+		telling: false,
 		workers: 0,
 		extended: 0,
 		timers: new Map(),
@@ -395,6 +396,10 @@
 			told(level, worded(args), placeOf(new Error().stack, 1))
 		})
 	}
+	/** What nobody reads costs a page nothing: a log line is told to no one. */
+	for (const name of ["log", "info", "debug", "dir", "table", "trace"]) {
+		put(globalThis.console, name, () => undefined)
+	}
 	/** The rest a flood said past what is told, reported as a count when the realm settles. */
 	const unsaid = () => {
 		const more = Math.max(0, said - TOLD_AT_MOST)
@@ -488,24 +493,24 @@
 		}
 	}
 
-	/** Each animation the page runs, by when it began on the case's clock: held still, and put where the clock is. */
+	/** Each animation the page runs, by when it began on the case's clock; its own timeline stands (person.ts ready). That one began or ended, the browser tells the page with its next frame. */
 	const animations = new Map()
 	const animated = () => {
 		for (const animation of globalThis.document?.getAnimations() ?? []) {
-			if (animation.timeline !== document.timeline || animation.playState !== "running") {
-				continue
+			if (animation.timeline === document.timeline && !animations.has(animation)) {
+				animations.set(animation, clock.now)
+				clock.telling = true
 			}
-			animation.pause()
-			animations.set(animation, clock.now - Number(animation.currentTime ?? 0))
 		}
 		let next
 		for (const [animation, began] of animations) {
 			const end = Number(animation.effect?.getComputedTiming().endTime ?? 0)
-			if (animation.playState !== "paused") {
+			if (animation.playState !== "running") {
 				animations.delete(animation)
 			} else if (clock.now - began >= end) {
 				animations.delete(animation)
 				clock.worked += 1
+				clock.telling = true
 				animation.finish()
 			} else {
 				if (animation.currentTime !== clock.now - began) {
@@ -540,11 +545,11 @@
 					continue
 				}
 				if (
-					clock.stirred &&
-					(frame || clock.watched > 0) &&
+					(clock.telling || (clock.stirred && (frame || clock.watched > 0))) &&
 					document.visibilityState === "visible"
 				) {
 					clock.stirred = false
+					clock.telling = false
 					await new Promise((resolve) => native.frame(resolve))
 					continue
 				}
@@ -576,13 +581,10 @@
 		walk(document)
 		return all
 	}
+	const unhidden = (one) => one.checkVisibility({ opacityProperty: true, visibilityProperty: true })
 	const seen = (one) => {
 		const box = one.getBoundingClientRect()
-		return (
-			box.width > 0 &&
-			box.height > 0 &&
-			one.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-		)
+		return box.width > 0 && box.height > 0 && unhidden(one)
 	}
 	const hit = (one, x, y) => {
 		let at = document.elementFromPoint(x, y)
@@ -655,14 +657,17 @@
 		return found
 	}
 	const look = () => {
-		const visible = everything().filter(seen)
+		const all = everything()
+		const visible = all.filter(seen)
 		const facts = {}
 		const overflows = []
-		for (const one of visible) {
+		for (const one of all) {
 			const fact = one.getAttribute("data-fact")
-			if (fact !== null) {
+			if (fact !== null && unhidden(one)) {
 				facts[fact] = spaced(one.textContent)
 			}
+		}
+		for (const one of visible) {
 			overflows.push(...cutOff(one, getComputedStyle(one)))
 		}
 		const wide = document.scrollingElement
@@ -733,7 +738,9 @@
 	const begin = (now, words, answers) => {
 		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
 		let state = words >>> 0
-		for (const letter of `${location.pathname}${location.search}${globalThis.name ?? ""}`) {
+		/** A worker has no location before its first line, and its words are its own by the script it was made of. */
+		const own = native.isPage ? `${location.pathname}${location.search}${globalThis.name}` : ""
+		for (const letter of own) {
 			state = Math.imul(state ^ letter.charCodeAt(0), 0x01000193) >>> 0
 		}
 		const word = () => {
