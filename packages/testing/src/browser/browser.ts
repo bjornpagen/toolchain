@@ -51,6 +51,7 @@ export type {
 	Clock,
 	Cookie,
 	Device,
+	Gear,
 	Look,
 	Network,
 	Own,
@@ -62,7 +63,9 @@ export type {
 	Seen,
 	Served,
 	Server,
+	Spot,
 	Stand,
+	Standing,
 	Stream,
 	Target,
 	Trouble,
@@ -190,6 +193,8 @@ const personOf = (sitting: Sitting, person: Browsing): Person => {
 				.pipe(Effect.mapError(browserFailed), Effect.asVoid),
 		permission: person.answer,
 		network: (state) => Effect.andThen(clock.settle, person.network(state)),
+		equip: (gear) =>
+			clock.settle.pipe(Effect.andThen(person.equip(gear)), Effect.andThen(clock.settle)),
 		tabs: Effect.sync(tabs),
 		trouble: Effect.sync(person.trouble),
 		reopen: Effect.gen(function* () {

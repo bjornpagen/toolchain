@@ -6,7 +6,7 @@
  * everything else is made by `Stand.begin` in the case's scope and dies with it.
  */
 import type { NodeServices } from "@effect/platform-node/NodeServices"
-import { type Effect, type Option, Schema, type Scope } from "effect"
+import { type Array as Arr, type Effect, type Option, Schema, type Scope } from "effect"
 import type { CdpFailed } from "#browser/cdp.ts"
 import type { NeedFailed, RunNeed } from "#property.ts"
 
@@ -146,12 +146,15 @@ export type Browser = Readonly<{
 	person: (device: Device) => Effect.Effect<Person, BrowserFailed, Scope.Scope>
 }>
 
-/** What a person sits at. `hands: "touch"` makes `tap` real touch events and `pointer: coarse` true. */
+/**
+ * What a person sits at, and what they hold: `hands: "touch"` makes every act a finger's, real touch events, and
+ * `pointer: coarse` true; `"pen"` makes every pointer a pen's, with its pressure, on a screen that takes fingers too.
+ */
 export type Device = Readonly<{
 	width: number
 	height: number
 	scale: number
-	hands: "mouse" | "touch"
+	hands: "mouse" | "touch" | "pen"
 	timezone: string
 	language: string
 }>
@@ -163,6 +166,8 @@ export type Person = Readonly<{
 	carry: (cookies: ReadonlyArray<Cookie>) => Effect.Effect<void, BrowserFailed>
 	permission: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
 	network: (state: Network) => Effect.Effect<void, BrowserFailed | PartyFailed>
+	/** Change one of the person's devices; what is live shows it at once. At first camera and microphone work. */
+	equip: (gear: Gear) => Effect.Effect<void, PartyFailed>
 	/** Tabs open now, in order of opening: also those the app itself opened. */
 	tabs: Effect.Effect<ReadonlyArray<Page>>
 	/** Everything that went wrong so far, in all tabs, workers and service workers of this person. */
@@ -179,6 +184,23 @@ export type Permission = "camera" | "microphone" | "screen" | "clipboard" | "not
  * layer answers in the words Chrome 156, Chrome 159 and Edge gave.
  */
 export type Answer = "granted" | "denied" | "blocked" | "ask"
+
+/**
+ * What stands at the person's desk, and how it does. `blank`: a covered lens, a silent microphone. `busy`: another app
+ * holds it, so a page that asks is told it cannot start. `absent`: unplugged, which ends what a page has of it. For the
+ * screen, which surface the person picks when they share; `stopped` = they end the share by the browser's own button.
+ */
+export type Gear =
+	| Readonly<{ kind: "camera" | "microphone"; state: "works" | "blank" | "busy" | "absent" }>
+	| Readonly<{ kind: "screen"; state: "monitor" | "window" | "browser" | "stopped" }>
+
+/**
+ * Where a tab stands for its person. `active`: seen, with the keyboard. `aside`: seen, while another app has the
+ * keyboard. `hidden`: its window is put away, with every tab in it. `frozen`: put away for so long that the system
+ * stops it: it hears that, and then runs nothing until it is `active` again, when what fell due comes late. A closed lid
+ * is a `leap` of the clock; `crash` kills.
+ */
+export type Standing = "active" | "aside" | "hidden" | "frozen"
 
 /**
  * A person's network. `back`: answers come at once, the order of those in flight together drawn from the seed. `off`:
@@ -204,7 +226,7 @@ export type Target =
 
 /**
  * A tab. Actions are the browser's own input events at the target's centre, after a hit test: what a person could not
- * hit fails with `CannotAct`, at once, with no waiting for it to appear. Each action settles before and after, at the
+ * hit fails with `CannotAct`, at once, with no waiting for it to appear, and so does an act in a tab that is not seen. Each action settles before and after, at the
  * same instant: no time passes unless the case's clock is moved.
  */
 export type Page = Readonly<{
@@ -217,6 +239,8 @@ export type Page = Readonly<{
 	type: (into: Target, text: string) => Act
 	/** Mouse or finger down on `from`, moves in `steps`, up on `to`. A finger begins no HTML drag: that takes a long press. */
 	drag: (from: Target, to: Target, steps: number) => Act
+	/** One stroke of the pointer over the element, drawn or written: down at the first point, up at the last. */
+	stroke: (on: Target, path: Arr.NonEmptyReadonlyArray<Spot>) => Act
 	/** One key or chord on the focused element: `"Enter"`, `"Tab"`, `"Control+z"`. */
 	key: (chord: string) => Act
 	scroll: (at: Target, by: Readonly<{ x: number; y: number }>) => Act
@@ -226,6 +250,8 @@ export type Page = Readonly<{
 	reload: Act
 	/** Bring this tab to the front; the person's other tabs become hidden. */
 	front: Act
+	/** Leave the tab, come back to it, or let the system stop it. */
+	stand: (where: Standing) => Act
 	/** Close the tab, unload handlers and beacons included. */
 	close: Act
 	/** The fault: kill the tab's process. `reload` brings it back, as for a person. */
@@ -249,6 +275,9 @@ export type Page = Readonly<{
 		as: Schema.Codec<A, Schema.Json>
 	) => Effect.Effect<A, PageGone | PartyFailed | ReadFailed>
 }>
+
+/** A place in an element, as shares of its width and height from its upper left corner. */
+export type Spot = Readonly<{ x: number; y: number }>
 
 export type Act = Effect.Effect<void, CannotAct | PageGone | PartyFailed>
 

@@ -3,18 +3,20 @@
  * every clock of a case is the case's own, its network and its chance come from its seed, what a page does wrong is a
  * fact a law reads, and nothing one case does to its tab, its server or its network reaches another's.
  */
-import { Array as Arr, Effect } from "effect"
+import { Array as Arr, Effect, Schema } from "effect"
 import { assert } from "#assert.ts"
 import {
 	BRANCH_NAMES,
 	BRANCH_SCRIPT,
 	DEED_NAMES,
 	DEEDS,
+	desks,
 	EMPTY,
 	endings,
 	faultsOf,
 	hung,
 	LAPTOP,
+	lenses,
 	MORNING,
 	NO_TROUBLE,
 	noteWalk,
@@ -23,10 +25,19 @@ import {
 	passedBy,
 	PHONE,
 	plainNetworks,
+	recorded,
+	recordings,
 	REFUSED,
 	refusals,
 	secondsPassed,
 	sentUnder,
+	soundedAfter,
+	stayed,
+	stays,
+	TABLET,
+	takenBy,
+	toldOf,
+	turns,
 	WALK_BUDGET,
 	walks,
 	wild
@@ -149,13 +160,209 @@ export const theScreensRefusalIsChromes = property.exhaust(refusals, {
 	kept: [],
 	kills: [
 		{
-			file: "packages/testing/src/browser/realm.js",
-			original: 'denied: "Permission denied by user"',
-			replacement: 'denied: "Permission denied"',
+			file: "packages/testing/src/browser/media.js",
+			original: '"Permission denied by user"',
+			replacement: '"Permission denied"',
 			why: "A closed share window says what the browser's own refusal says, so an app that tells the two apart is tested against words no Chrome gives; the property fails."
 		}
 	]
 })
+
+export const aTabStandsAsItIsPut = property.explore(
+	(source) => ({ chance: source.draw(chance), steps: source.draw(stays) }),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, steps }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/standing")
+					for (const step of steps) {
+						yield* step.kind === "wait" ? it.clock.advance(step.by) : page.stand(step.where)
+					}
+					const focus = yield* page.read("String(document.hasFocus())", Schema.String)
+					const { facts } = yield* page.look
+					assert.deepEqual({ heard: facts["heard"], beats: facts["beats"], focus }, stayed(steps))
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a page hears of each coming and going in Chrome's order, and its timers wait as Chrome's do for a page hidden or stopped"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: [
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "due: timer.due + (missed + 1) * timer.every",
+				replacement: "due: timer.due + timer.every",
+				why: "A timer that comes late makes up for every beat it missed, so a page back from a closed lid does an hour's work at once, as none does in Chrome; the property fails."
+			}
+		]
+	}
+)
+
+export const aSoundPlaysByTheCasesClock = property.explore(
+	(source) => ({ chance: source.draw(chance), steps: source.draw(turns) }),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, steps }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/sound")
+					for (const step of steps) {
+						yield* typeof step === "number" ? it.clock.advance(step) : page.click(button(step))
+					}
+					const playing = yield* page.read(
+						"({ at: Math.round(tone.currentTime * 1000), paused: tone.paused })",
+						Schema.Struct({ at: Schema.Finite, paused: Schema.Boolean })
+					)
+					const { facts } = yield* page.look
+					assert.deepEqual(
+						{ ...playing, ended: facts["ended"], unasked: facts["unasked"] },
+						{ ...soundedAfter(steps), unasked: "NotAllowedError" }
+					)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a sound of two seconds is as far as the case's clock went while it played, ends when it comes to its end, and plays for no page nobody touched"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: [
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: '\t\t\t\t\tsay(one, "pause", "ended")\n',
+				replacement: "",
+				why: "A sound that has come to its end never says so, so an app that waits for it waits for good; the property fails."
+			}
+		]
+	}
+)
+
+export const aDeviceIsAsTheCaseHasIt = property.exhaust(desks, {
+	box: "each device, each answer of its person and each way it does",
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		({ kind, answer, gear }) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const it = yield* begun.begin({ chance: 0, start: MORNING })
+				const person = yield* it.browser.person(LAPTOP)
+				const page = yield* person.tab("/desk")
+				yield* person.equip(gear)
+				yield* page.click(button(kind))
+				yield* person.permission(gear.kind, answer)
+				const { facts } = yield* page.look
+				assert.equal(facts["state"], toldOf(kind, answer, gear.state))
+			}),
+	oracle: {
+		kind: "specification",
+		name: "the words Chrome gives a page that asks for a camera, a microphone or the screen, and the track it gives"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/browser/realm.js",
+			original: "\t\tclock.answers = answers\n\t\tagain()\n",
+			replacement: "\t\tclock.answers = answers\n",
+			why: "A page that asked before its person answered never hears the answer; the property fails."
+		}
+	]
+})
+
+export const aCameraShowsWhatItIsTold = property.explore(
+	(source) => ({ chance: source.draw(chance), states: source.draw(lenses) }),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, states }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/desk")
+					yield* person.permission("camera", "granted")
+					yield* page.click(button("Camera"))
+					yield* Effect.forEach(states, (state) => person.equip({ kind: "camera", state }), {
+						discard: true
+					})
+					const picture = yield* page.read("picture()", Schema.String)
+					const { facts } = yield* page.look
+					assert.deepEqual({ ended: facts["ended"], picture }, takenBy(states))
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a page that shows a camera shows it light or covered as it is, and hears that it was unplugged"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: [
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: "\t\t\t\ttrack.requestFrame?.()\n",
+				replacement: "",
+				why: "A covered lens goes on showing its last picture, so no walk finds an app that misses a dark camera; the property fails."
+			}
+		]
+	}
+)
+
+export const aRecordingIsAsLongAsItsCase = property.explore(
+	(source) => ({ chance: source.draw(chance), whiles: source.draw(recordings) }),
+	{
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ chance: drawn, whiles }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: drawn, start: MORNING })
+					const person = yield* it.browser.person(LAPTOP)
+					const page = yield* person.tab("/desk")
+					yield* person.permission("microphone", "granted")
+					yield* page.click(button("Record"))
+					for (const one of whiles) {
+						if ("lid" in one) {
+							yield* it.clock.leap(one.lid)
+						} else {
+							yield* person.equip({ kind: "microphone", state: one.ear })
+							yield* it.clock.advance(one.by)
+						}
+					}
+					yield* page.click(button("Stop"))
+					const { facts } = yield* page.look
+					assert.equal(facts["heard"], recorded(whiles))
+				}),
+		oracle: {
+			kind: "specification",
+			name: "what a page recorded decodes to as long as the case's clock ran with the lid open, a voice where the microphone had one"
+		},
+		kept: [],
+		budget: WALK_BUDGET,
+		kills: [
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: "const passedOf = () => Math.min(clock.now, one.due) - one.since",
+				replacement: "const passedOf = () => clock.now - one.since",
+				why: "A recording counts the hours of a closed lid as recorded, so a speech is graded as if its writer had kept silent for them; the property fails."
+			}
+		]
+	}
+)
 
 export const theNetworkIsAsSet = property.explore(
 	(source) => ({
@@ -207,7 +414,7 @@ export const theNetworkIsAsSet = property.explore(
 export const everyWayInIsSeen = property.explore(
 	(source) => ({
 		chance: source.draw(chance),
-		device: source.draw(element([LAPTOP, PHONE])),
+		device: source.draw(element([LAPTOP, PHONE, TABLET])),
 		deeds: source.draw(array(element(DEED_NAMES), { min: 1, max: 5 }))
 	}),
 	{

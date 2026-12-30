@@ -15,7 +15,9 @@ import { opened } from "#browser/page.ts"
 import { type Browsing, browsing, doorman, plantedCode } from "#browser/person.ts"
 import { signalled } from "#browser/signal.ts"
 import {
+	type Answer,
 	type Device,
+	type Gear,
 	type Look,
 	type Network,
 	type Own,
@@ -25,6 +27,7 @@ import {
 	type Seed,
 	type Server,
 	type Stand,
+	type Standing,
 	type Trouble,
 	type WalkFailed,
 	ORIGIN
@@ -59,6 +62,9 @@ export const LAPTOP: Device = {
 
 /** The first instant of a case here: a Monday morning in Chicago. */
 export const MORNING = Date.UTC(2027, 0, 4, 15)
+
+/** A tablet and its pen. */
+export const TABLET: Device = { ...LAPTOP, width: 1024, height: 768, scale: 2, hands: "pen" }
 
 /** Nothing went wrong, but for how often Chrome's own calls home were refused. */
 export const NO_TROUBLE: Omit<Trouble, "sealed"> = {
@@ -203,6 +209,7 @@ const REACHED = `<!doctype html><title>Reached</title>
 <button id="touch">Touch</button><button id="stream">Stream</button><button id="socket">Socket</button>
 <button id="outside">Outside</button><button id="open">Open</button><button id="keep">Keep</button>
 <button id="serve">Serve</button>
+ <div id="pad" style="touch-action: none; height: 100px"></div><p data-fact="stroke"></p>
 <div id="card" style="touch-action: none" draggable="true">Card</div><div id="slot">Slot</div>
 <script>
 const on = (id, kind, act) => document.querySelector("#" + id).addEventListener(kind, act)
@@ -225,6 +232,11 @@ on("outside", "click", () => {
 on("open", "click", () => window.open("/notes"))
 on("keep", "click", () => localStorage.setItem("kept", "something"))
 on("serve", "click", () => navigator.serviceWorker.register("/service.js"))
+const moves = []
+on("pad", "pointermove", (event) => {
+	if (event.buttons > 0) { moves.push([event.pointerType, event.pressure, event.offsetY].join(" ")) }
+})
+on("pad", "pointerup", () => fact("stroke", moves.join(", ")))
 on("card", "dragstart", (event) => event.dataTransfer.setData("text/plain", "the card"))
 on("card", "pointerup", (event) => {
 	if (event.pointerType === "touch") {
@@ -236,12 +248,101 @@ on("slot", "drop", (event) => { event.preventDefault(); fact("slot", event.dataT
 addEventListener("pagehide", () => navigator.sendBeacon("/save", "bye"))
 </script>`
 
+/** A page that says what it hears of its person's coming and going, and the instants of a beat every twenty seconds. */
+const STANDING = `<!doctype html><title>Standing</title>
+<button onclick="open('/notes')">Open</button><p data-fact="heard"></p><p data-fact="beats"></p>
+<script>
+const began = Date.now()
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+const [heard, beats] = [[], []]
+const hear = (word) => { heard.push(word); fact("heard", heard.join(" ")) }
+for (const name of ["blur", "focus"]) { addEventListener(name, () => hear(name)) }
+for (const name of ["freeze", "resume"]) { document.addEventListener(name, () => hear(name)) }
+document.addEventListener("visibilitychange", () => hear(document.visibilityState))
+setInterval(() => { beats.push(Date.now() - began); fact("beats", beats.join(" ")) }, 20000)
+</script>`
+
+/** Two seconds of sound, eight thousand bytes each. */
+const TONE = Buffer.concat([
+	Buffer.from("RIFF"),
+	Buffer.from(Uint32Array.of(16_036).buffer),
+	Buffer.from("WAVEfmt "),
+	Buffer.from(Uint32Array.of(16).buffer),
+	Buffer.from(Uint16Array.of(1, 1).buffer),
+	Buffer.from(Uint32Array.of(8_000, 8_000).buffer),
+	Buffer.from(Uint16Array.of(1, 8).buffer),
+	Buffer.from("data"),
+	Buffer.from(Uint32Array.of(16_000).buffer),
+	Buffer.alloc(16_000, "a wave")
+])
+
+/** A page that plays that sound, and tries to unasked. */
+const SOUND = `<!doctype html><title>Sound</title><audio id="tone" src="/tone.wav"></audio>
+<button id="play">Play</button><button id="pause">Pause</button><button id="seek">Seek</button>
+<p data-fact="unasked"></p><p data-fact="ended"></p>
+<script>
+const tone = document.querySelector("#tone")
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+new Audio("/tone.wav").play().catch((error) => fact("unasked", error.name))
+document.querySelector("#play").onclick = () => tone.play()
+document.querySelector("#pause").onclick = () => tone.pause()
+document.querySelector("#seek").onclick = () => { tone.currentTime = 0.5 }
+tone.onended = () => fact("ended", Date.now())
+</script>`
+
+/** A page that asks for each device, shows what the camera takes, and records the microphone. */
+const DESK = `<!doctype html><title>Desk</title><video id="seen" muted></video>
+<button id="camera">Camera</button><button id="microphone">Microphone</button><button id="screen">Screen</button>
+<button id="record">Record</button><button id="stop">Stop</button>
+<p data-fact="state">ready</p><p data-fact="ended">no</p><p data-fact="heard"></p>
+<script>
+const seen = document.querySelector("#seen")
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+const on = (id, act) => document.querySelector("#" + id).addEventListener("click", act)
+const asks = (ask) => async () => {
+	fact("state", "asking")
+	try {
+		const stream = await ask()
+		const [track] = stream.getTracks()
+		track.onended = () => fact("ended", "yes")
+		if (track.kind === "video") { seen.srcObject = stream; await seen.play() }
+		fact("state", [track.label, track.getSettings().displaySurface].join(" ").trim())
+	} catch (error) { fact("state", error.name + ": " + error.message) }
+}
+on("camera", asks(() => navigator.mediaDevices.getUserMedia({ video: true })))
+on("microphone", asks(() => navigator.mediaDevices.getUserMedia({ audio: true })))
+on("screen", asks(() => navigator.mediaDevices.getDisplayMedia({ video: true })))
+const picture = () => {
+	const canvas = document.createElement("canvas")
+	canvas.width = canvas.height = 1
+	const pen = canvas.getContext("2d")
+	pen.drawImage(seen, 0, 0, 1, 1)
+	return pen.getImageData(0, 0, 1, 1).data[0] > 0 ? "light" : "dark"
+}
+let recorder
+on("record", async () => {
+	recorder = new MediaRecorder(await navigator.mediaDevices.getUserMedia({ audio: true }))
+	const parts = []
+	recorder.ondataavailable = (event) => parts.push(event.data)
+	recorder.onstop = async () => {
+		const sound = await new AudioContext().decodeAudioData(await new Blob(parts).arrayBuffer())
+		const loud = sound.getChannelData(0).some((each) => Math.abs(each) > 0.001)
+		fact("heard", [Math.round(sound.duration * 1000), loud ? "a voice" : "silence"].join(" "))
+	}
+	recorder.start()
+})
+on("stop", () => recorder.stop())
+</script>`
+
 const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/notes", ["text/html", NOTES]],
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
 	["/share", ["text/html", SHARE]],
 	["/reached", ["text/html", REACHED]],
+	["/standing", ["text/html", STANDING]],
+	["/sound", ["text/html", SOUND]],
+	["/desk", ["text/html", DESK]],
 	["/branches", ["text/html", BRANCHES.page]],
 	[BRANCH_SCRIPT, ["text/javascript", BRANCHES.script]],
 	["/worker.js", ["text/javascript", WORKER]],
@@ -337,6 +438,11 @@ export const notes: Server<string, Shelf> = {
 						response.write("data: said\n\n")
 						return
 					}
+					if (path === "/tone.wav") {
+						response.writeHead(200, { "content-type": "audio/wav" })
+						response.end(TONE)
+						return
+					}
 					const page = PAGES.get(path)
 					response.writeHead(page === undefined ? 404 : 200, {
 						"content-type": page?.[0] ?? "text/plain"
@@ -405,6 +511,7 @@ export const DEED_NAMES = [
 	"a message of a socket",
 	"an outside service over https",
 	"a drag",
+	"a stroke",
 	"a cookie carried in",
 	"a tab the page opened",
 	"a beacon of a closed tab",
@@ -439,7 +546,29 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 					Effect.andThen(page.look),
 					Effect.map(({ facts }) => facts["slot"])
 				),
-			shows: ({ hands }) => (hands === "mouse" ? "the card" : "a finger on slot")
+			shows: ({ hands }) => (hands === "touch" ? "a finger on slot" : "the card")
+		}
+	],
+	[
+		"a stroke",
+		{
+			does: (_, page) =>
+				page
+					.stroke(css("#pad"), [
+						{ x: 0.1, y: 0 },
+						{ x: 0.3, y: 0.25 },
+						{ x: 0.5, y: 0.5 },
+						{ x: 0.9, y: 0.75 }
+					])
+					.pipe(
+						Effect.andThen(page.look),
+						Effect.map(({ facts }) => facts["stroke"])
+					),
+			shows: ({ hands }) =>
+				Arr.join(
+					Arr.map([40, 80, 120], (y) => `${hands} ${hands === "touch" ? "1" : "0.5"} ${String(y)}`),
+					", "
+				)
 		}
 	],
 	[
@@ -464,6 +593,22 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 					Effect.map(({ path }) => path)
 				),
 			shows: () => "/notes"
+		}
+	],
+	[
+		"a page covered by a tab it opened",
+		{
+			does: (person) =>
+				Effect.gen(function* () {
+					const page = yield* person.tab("/standing")
+					yield* page.click(button("Open"))
+					const tabs = yield* person.tabs
+					const last = Arr.last(tabs)
+					yield* Option.match(last, { onNone: () => Effect.void, onSome: (tab) => tab.close })
+					const { facts } = yield* page.look
+					return facts["heard"]
+				}),
+			shows: () => "blur hidden visible focus"
 		}
 	],
 	[
@@ -570,6 +715,233 @@ export const walks: Gen<Walk> = (source) => ({
 		)
 	)
 })
+
+/** Where a tab is put, or how long it is left there. */
+export type Stay =
+	| Readonly<{ kind: "stand"; where: Standing }>
+	| Readonly<{ kind: "wait"; by: number }>
+
+/** Every way to come and go, a while at each. */
+export const stays: Gen<ReadonlyArray<Stay>> = array(
+	(step) =>
+		step.draw(boolean)
+			? {
+					kind: "stand",
+					where: step.draw(element(["active", "aside", "hidden", "frozen"] as const))
+				}
+			: { kind: "wait", by: step.draw(int(1, 400_000)) },
+	{ min: 1, max: 6 }
+)
+
+const EVERY = 20_000
+
+/** What a page hears on its way from one standing to another. */
+const heardBetween = (from: Standing, to: Standing): ReadonlyArray<string> => {
+	if (from === to) {
+		return []
+	}
+	const shown = (one: Standing) => one === "active" || one === "aside"
+	return [
+		...(from === "frozen" ? ["resume"] : []),
+		...(from === "active" ? ["blur"] : []),
+		...(shown(from) && !shown(to) ? ["hidden"] : []),
+		...(!shown(from) && shown(to) ? ["visible"] : []),
+		...(to === "active" ? ["focus"] : []),
+		...(to === "frozen" ? ["freeze"] : [])
+	]
+}
+
+/**
+ * What the standing page shows after these stays, by Chrome's rules for a page nobody sees: a beat that comes due more
+ * than five minutes after the page was hidden waits for the next whole minute, one of a frozen page for its return,
+ * and a late one is one beat, on the old measure.
+ */
+export const stayed = (
+	steps: ReadonlyArray<Stay>
+): Readonly<Record<"heard" | "beats" | "focus", string>> => {
+	let [now, due, count, hid]: [number, number, number, number] = [
+		0,
+		EVERY,
+		0,
+		Number.POSITIVE_INFINITY
+	]
+	let where: Standing = "active"
+	const heard: Array<string> = []
+	const beats: Array<number> = []
+	const comes = () => {
+		if (where === "frozen") {
+			return Number.POSITIVE_INFINITY
+		}
+		return due - hid >= 300_000 && count >= 4 ? Math.ceil(due / 60_000) * 60_000 : due
+	}
+	const until = (to: number) => {
+		for (let at = comes(); at <= to; at = comes()) {
+			now = Math.max(now, at)
+			beats.push(now)
+			count += 1
+			due = (Math.floor(now / EVERY) + 1) * EVERY
+		}
+		now = to
+	}
+	for (const step of steps) {
+		if (step.kind === "wait") {
+			until(now + step.by)
+		} else {
+			for (const word of heardBetween(where, step.where)) {
+				heard.push(word)
+			}
+			where = step.where
+			hid = where === "active" || where === "aside" ? Number.POSITIVE_INFINITY : Math.min(hid, now)
+			until(now)
+		}
+	}
+	return {
+		heard: Arr.join(heard, " "),
+		beats: Arr.join(Arr.map(beats, String), " "),
+		focus: String(where === "active")
+	}
+}
+
+/** What is done to a sound of two seconds. */
+export type Turn = "Play" | "Pause" | "Seek" | number
+
+/** Its buttons, and waits between them. */
+export const turns: Gen<ReadonlyArray<Turn>> = array(
+	(step) => step.draw(element(["Play", "Pause", "Seek", step.draw(int(1, 2_500))] as const)),
+	{ min: 1, max: 8 }
+)
+
+/** Where that sound is after them: its place in milliseconds, whether it stands, and when it last came to its end. */
+export const soundedAfter = (
+	steps: ReadonlyArray<Turn>
+): Readonly<{ at: number; paused: boolean; ended: string }> => {
+	let [now, at, playing, ended] = [MORNING, 0, false, ""]
+	for (const step of steps) {
+		if (step === "Play") {
+			at = at === 2_000 ? 0 : at
+			playing = true
+		} else if (step === "Pause") {
+			playing = false
+		} else if (step === "Seek") {
+			at = 500
+		} else {
+			const left = 2_000 - at
+			if (playing && step >= left) {
+				ended = String(now + left)
+				at = 2_000
+				playing = false
+			} else {
+				at += playing ? step : 0
+			}
+			now += step
+		}
+	}
+	return { at, paused: !playing, ended }
+}
+
+/** Every device, whether the page may have it, and how it does. */
+export const desks = finite((source) => {
+	const kind = source.draw(element(["Camera", "Microphone", "Screen"] as const))
+	const answer = source.draw(element(["granted", "denied", "blocked", "ask"] as const))
+	return kind === "Screen"
+		? {
+				kind,
+				answer,
+				gear: {
+					kind: "screen",
+					state: source.draw(element(["monitor", "window", "browser"] as const))
+				} as const
+			}
+		: {
+				kind,
+				answer,
+				gear: {
+					kind: kind === "Camera" ? "camera" : "microphone",
+					state: source.draw(element(["works", "blank", "busy", "absent"] as const))
+				} as const
+			}
+})
+
+const SURFACES = {
+	monitor: "screen:0:0 monitor",
+	window: "window:1:0 window",
+	browser: "web-contents-media-stream://1:1 browser"
+} as const
+
+/** What a page that asks for a device is told, in Chrome's words. */
+export const toldOf = (
+	kind: "Camera" | "Microphone" | "Screen",
+	answer: Answer,
+	state: Gear["state"]
+): string => {
+	if (state === "absent") {
+		return "NotFoundError: Requested device not found"
+	}
+	switch (answer) {
+		case "blocked":
+			return "NotAllowedError: Permission denied by system"
+		case "denied":
+			return `NotAllowedError: Permission denied${kind === "Screen" ? " by user" : ""}`
+		case "ask":
+			return "asking"
+		case "granted":
+			switch (state) {
+				case "busy":
+					return `NotReadableError: Could not start ${kind === "Camera" ? "video" : "audio"} source`
+				case "monitor":
+				case "window":
+				case "browser":
+					return SURFACES[state]
+				case "works":
+				case "blank":
+				case "stopped":
+					return kind
+			}
+	}
+}
+
+/** How a camera does, one after another, while a page shows what it takes. */
+export const lenses = array(element(["works", "blank", "absent"] as const), { min: 1, max: 4 })
+
+/** What that page has: the camera's picture, and black as Chrome paints a stream that ended once it was unplugged. */
+export const takenBy = (
+	ways: ReadonlyArray<"works" | "blank" | "absent">
+): Readonly<{ ended: string; picture: string }> => {
+	const until = Arr.takeWhile(ways, (state) => state !== "absent")
+	const ended = until.length < ways.length
+	const last = Option.getOrElse(Arr.last(until), () => "works")
+	return { ended: ended ? "yes" : "no", picture: !ended && last === "works" ? "light" : "dark" }
+}
+
+/** A while of a recording: the microphone as it does then, or the lid closed. */
+export type While = Readonly<{ ear: "works" | "blank"; by: number }> | Readonly<{ lid: number }>
+
+/** A recording's whiles. */
+export const recordings: Gen<ReadonlyArray<While>> = array(
+	(step) =>
+		step.draw(boolean)
+			? { ear: step.draw(element(["works", "blank"] as const)), by: step.draw(int(100, 3_000)) }
+			: { lid: step.draw(int(5_000, 100_000)) },
+	{ min: 1, max: 4 }
+)
+
+/** What such a recording holds: a second counts whole or, at a closed lid, to its end, and packets of twenty milliseconds. */
+export const recorded = (whiles: ReadonlyArray<While>): string => {
+	let [length, left, voice, ear] = [0, 1_000, false, "works"]
+	for (const one of whiles) {
+		if ("lid" in one) {
+			length += left
+			voice ||= ear === "works"
+			left = 1_000
+		} else {
+			ear = one.ear
+			length += one.by
+			voice ||= ear === "works"
+			left = 1_000 - ((1_000 - left + one.by) % 1_000)
+		}
+	}
+	return `${String(length - (length % 20))} ${voice ? "a voice" : "silence"}`
+}
 
 /** How many walks a property here runs: each is long beside its worker's answer, so no more than show what it states. */
 export const WALK_BUDGET = {

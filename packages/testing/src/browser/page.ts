@@ -13,6 +13,7 @@ import {
 	PageGone,
 	type PartyFailed,
 	ReadFailed,
+	type Standing,
 	type Target
 } from "#browser/types.ts"
 
@@ -37,6 +38,14 @@ const Point = Schema.fromJsonString(
 			why: Schema.Literals(["absent", "several", "hidden", "covered", "disabled", "outside"])
 		})
 	])
+)
+const Box = Schema.fromJsonString(
+	Schema.Struct({
+		x: Schema.Finite,
+		y: Schema.Finite,
+		width: Schema.Finite,
+		height: Schema.Finite
+	})
 )
 const Shown = Schema.fromJsonString(Look)
 
@@ -120,6 +129,18 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				: Effect.void
 		)
 	)
+	/** Nobody touches what they do not see, and a touch brings the keyboard back to the tab. */
+	const reached = Effect.gen(function* () {
+		yield* shut
+		if (!realm.seen || realm.frozen) {
+			return yield* CannotAct.make({
+				target: "the tab",
+				why: "hidden",
+				message: "nobody sees the tab: bring it to the front first"
+			})
+		}
+		yield* Effect.ignore(person.evaluate(realm, `${PLANTED}.aside(false)`, nothing))
+	})
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
 		Effect.ignore(cdp.send(realm.session, method, params, nothing))
@@ -134,7 +155,7 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			yield* clock.settle
 		})
 	/** An act on what the page shows. */
-	const act = <E>(body: Effect.Effect<void, E>) => acting(shut, body)
+	const act = <E>(body: Effect.Effect<void, E>) => acting(reached, body)
 	/** An act on the tab itself, whatever it is on its way to. */
 	const over = <E>(body: Effect.Effect<void, E>) => acting(gone, body)
 	/** What the page answers, or that it is gone; anything else is the layer's own fault. */
@@ -158,27 +179,48 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		type: string,
 		at: Readonly<{ x: number; y: number }>,
 		more: Readonly<Record<string, unknown>>
-	) => send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...more })
-	const held = { button: "left", buttons: 1 }
+	) => send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...held, ...more })
+	const pen = person.device.hands === "pen"
+	const held = pen ? { pointerType: "pen" } : {}
+	/** What presses presses half as hard as it could, as a mouse does by its specification. */
+	const down = { button: "left", buttons: 1, force: 0.5 }
 	const clicks = (at: Readonly<{ x: number; y: number }>, times: ReadonlyArray<number>) =>
 		together([
 			mouse("mouseMoved", at, {}),
 			...Arr.flatMap(times, (clickCount) => [
-				mouse("mousePressed", at, { ...held, clickCount }),
+				mouse("mousePressed", at, { ...down, clickCount }),
 				mouse("mouseReleased", at, { button: "left", clickCount })
 			])
 		])
-	/** A finger is wide: Chrome gives what lands within ten pixels of a button to the button, as on a phone. */
+	const inOrder = (sends: ReadonlyArray<Effect.Effect<void>>) =>
+		Effect.all(sends, { discard: true })
 	const touch = (type: string, touchPoints: ReadonlyArray<Point>) =>
 		send("Input.dispatchTouchEvent", { type, touchPoints })
-	/** A finger put down at the first point, moved over the rest and lifted there. */
+	/**
+	 * A finger put down at the first point, moved over the rest and lifted there. Each move waits for the last to be
+	 * taken: Chrome makes one move of those that come while the page is at work, as many as the machine's load says.
+	 */
 	const stroked = (points: Arr.NonEmptyReadonlyArray<Point>) =>
-		together([
+		inOrder([
 			touch("touchStart", [Arr.headNonEmpty(points)]),
 			...Arr.map(Arr.tailNonEmpty(points), (point) => touch("touchMove", [point])),
 			touch("touchEnd", [])
 		])
+	/** A finger is wide: Chrome gives what lands within ten pixels of a button to the button, as on a phone. */
 	const finger = (at: Point) => stroked([at])
+	/** The same of a mouse or a pen. */
+	const ruled = (points: Arr.NonEmptyReadonlyArray<Point>) => {
+		const first = Arr.headNonEmpty(points)
+		return inOrder([
+			mouse("mouseMoved", first, {}),
+			mouse("mousePressed", first, { ...down, clickCount: 1 }),
+			...Arr.map(Arr.tailNonEmpty(points), (point) => mouse("mouseMoved", point, down)),
+			mouse("mouseReleased", Arr.lastNonEmpty(points), {
+				button: "left",
+				clickCount: 1
+			})
+		])
+	}
 	const press = person.device.hands === "touch" ? finger : (at: Point) => clicks(at, [1])
 	const stroke = (key: Readonly<Record<string, unknown>>) => {
 		const { text: _, ...released } = key
@@ -221,6 +263,32 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 		})
 	const ended = passing(() => false)
+	const aside = (away: boolean) =>
+		Effect.ignore(person.evaluate(realm, `${PLANTED}.aside(${jsonOf(away)})`, nothing))
+	/** Another app is over a window before it is seen again, or its page would hear of a focus it never had. */
+	const standing = (where: Standing) =>
+		Effect.gen(function* () {
+			if (realm.frozen && where !== "frozen") {
+				yield* send("Page.setWebLifecycleState", { state: "active" })
+				yield* passing(() => !realm.frozen)
+			}
+			if (where === "active" || where === "aside") {
+				yield* where === "aside" ? aside(true) : Effect.void
+				yield* person.put(realm, "normal")
+				yield* send("Page.bringToFront", {})
+				yield* passing(() => realm.seen)
+				yield* where === "aside" ? Effect.void : aside(false)
+				return
+			}
+			yield* person.put(realm, "minimized")
+			yield* passing(() => !realm.seen)
+			if (where === "frozen" && !realm.frozen) {
+				signal.bump()
+				yield* clock.settle
+				yield* send("Page.setWebLifecycleState", { state: "frozen" })
+				yield* passing(() => realm.frozen)
+			}
+		})
 	const look = Effect.gen(function* () {
 		yield* clock.settle
 		yield* shut
@@ -256,10 +324,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					realm.dragging = false
 					realm.dragged = undefined
 					yield* send("Input.setInterceptDrags", { enabled: true })
-					yield* together([
+					yield* inOrder([
 						mouse("mouseMoved", start, {}),
-						mouse("mousePressed", start, { ...held, clickCount: 1 }),
-						...Arr.map(way, (point) => mouse("mouseMoved", point, held))
+						mouse("mousePressed", start, { ...down, clickCount: 1 }),
+						...Arr.map(way, (point) => mouse("mouseMoved", point, down))
 					])
 					signal.bump()
 					yield* clock.settle
@@ -273,6 +341,18 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 						)
 					}
 					yield* mouse("mouseReleased", end, { button: "left", clickCount: 1 })
+				})
+			),
+		stroke: (on, path) =>
+			act(
+				Effect.gen(function* () {
+					yield* pointed(on)
+					const box = yield* asked(`${PLANTED}.boxOf(${jsonOf(on)})`, Box)
+					const points = Arr.map(path, (spot) => ({
+						x: box.x + spot.x * box.width,
+						y: box.y + spot.y * box.height
+					}))
+					yield* person.device.hands === "touch" ? stroked(points) : ruled(points)
 				})
 			),
 		key: (chord) =>
@@ -316,7 +396,8 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 			yield* over(navigating("Page.reload", {}))
 		}),
-		front: over(send("Page.bringToFront", {})),
+		front: over(send("Page.bringToFront", {}).pipe(Effect.andThen(passing(() => realm.seen)))),
+		stand: (where) => over(standing(where)),
 		close: over(person.take.pipe(Effect.andThen(send("Page.close", {})), Effect.andThen(ended))),
 		crash: over(
 			Effect.suspend(() => {

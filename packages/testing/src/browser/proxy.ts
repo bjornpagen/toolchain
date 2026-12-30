@@ -86,6 +86,9 @@ type Exchange = {
 /** What stands in a page's way as it loads, by what Chrome says a request is for. */
 const HELD: ReadonlySet<string> = new Set(["empty", "document", "iframe", "frame"])
 
+/** What Chrome reads piece by piece, as far as its element wants it. */
+const PIECEWISE: ReadonlySet<string> = new Set(["audio", "video"])
+
 /** Where a document that ends sends its last word (realm.js), answered here. */
 const LAST = "/@bjornpagen/testing/last"
 
@@ -307,10 +310,12 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			response: ServerResponse,
 			exchange: Exchange
 		): void => {
-			passing += 1
+			/** How much of a sound or a film Chrome reads is its own affair: the page's element says when it has enough. */
+			const whole = PIECEWISE.has(request.headers["sec-fetch-dest"] ?? "") ? 0 : 1
+			passing += whole
 			const asking = upstream(request, exchange, request.headers)
 			response.on("close", () => {
-				passing -= 1
+				passing -= whole
 				asking.destroy()
 				signal.bump()
 			})

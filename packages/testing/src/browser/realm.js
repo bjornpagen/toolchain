@@ -5,8 +5,10 @@
  *
  * Time stands still between two `set`s. Timers, animation frames, idle callbacks, CSS transitions and animations run
  * when the clock reaches them and never by the machine's. `settle` runs all that is due and waits, on completions
- * alone, until no task, message, stored read or digest the page started is still running. What it does not hold: media
- * playback and recording, CSS smooth scrolling, a cross-origin frame's own clock beside its page's.
+ * alone, until no task, message, stored read or digest the page started is still running. A page nobody sees gets its
+ * timers as Chrome gives them: on whole seconds, after five minutes at most once a minute, and no animation frames. What it
+ * does not hold: Web Audio's own clock, CSS smooth scrolling, a cross-origin frame's own clock beside its page's.
+ * Sound, camera, microphone and screen are in media.js.
  *
  * It is read as text and evaluated in the page, so it names nothing outside itself.
  */
@@ -21,7 +23,8 @@
 		Date,
 		MessageChannel: globalThis.MessageChannel,
 		frame: globalThis.requestAnimationFrame?.bind(globalThis),
-		isPage: globalThis.document !== undefined
+		isPage: globalThis.document !== undefined,
+		focused: globalThis.Document?.prototype.hasFocus
 	}
 	const put = (on, name, value) => {
 		if (on !== undefined && on !== null) {
@@ -53,6 +56,17 @@
 		telling: false,
 		workers: 0,
 		extended: 0,
+		/** When the page was last hidden, while it is; when a person last acted on it; whether they look at another app. */
+		hid: undefined,
+		/** When a timer of the page last ran. */
+		woke: -Infinity,
+		acted: -Infinity,
+		away: false,
+		/** What still loads, what waits for a person's answer, and who hears of a change of the devices (media.js). */
+		loading: new Map(),
+		asking: new Set(),
+		equipped: new Set(),
+		gear: { camera: "works", microphone: "works", screen: "monitor" },
 		timers: new Map(),
 		idle: () => undefined,
 		answers: {}
@@ -71,11 +85,26 @@
 	}
 
 	const FRAME = 16
-	const added = (due, every, run) => {
+	/** `kind`: a `task` and a `frame` wait where the page is hidden, what is the `machine`'s own does not. */
+	const added = (due, every, run, kind) => {
 		const id = clock.next
 		clock.next += 1
-		clock.timers.set(id, { due, every, run, depth: clock.depth + 1, of: globalThis })
+		clock.timers.set(id, { due, every, run, kind, depth: clock.depth + 1, of: globalThis })
 		return id
+	}
+	const HIDDEN_LONG = 300_000
+	const MINUTE = 60_000
+	const dueOf = (timer) => {
+		if (clock.hid === undefined || timer.kind === "machine") {
+			return timer.due
+		}
+		if (timer.kind === "frame") {
+			return Infinity
+		}
+		/** Chrome 159, minimized for thirteen minutes: a beat of 300 ms came each minute, one of 95 s was never late. */
+		const often = timer.depth >= 5 && timer.due - clock.woke < MINUTE
+		const grain = often && timer.due - clock.hid >= HIDDEN_LONG ? MINUTE : 1_000
+		return Math.ceil(timer.due / grain) * grain
 	}
 	const delayOf = (delay) => {
 		const whole = Math.max(0, Math.trunc(Number(delay) || 0))
@@ -87,24 +116,29 @@
 		clock.timers.delete(Number(id))
 	}
 	const later = (work, delay, ...args) =>
-		added(clock.now + delayOf(delay), undefined, calling(work, args))
+		added(clock.now + delayOf(delay), undefined, calling(work, args), "task")
 	const elapsed = () => clock.now - clock.began
 	put(globalThis, "setTimeout", later)
 	put(globalThis, "setInterval", (work, delay, ...args) => {
 		const every = Math.max(1, delayOf(delay))
-		return added(clock.now + every, every, calling(work, args))
+		return added(clock.now + every, every, calling(work, args), "task")
 	})
 	put(globalThis, "clearTimeout", cancel)
 	put(globalThis, "clearInterval", cancel)
 	if (native.frame !== undefined) {
 		put(globalThis, "requestAnimationFrame", (work) =>
-			added(clock.now - (clock.now % FRAME) + FRAME, undefined, () => work(elapsed()))
+			added(clock.now - (clock.now % FRAME) + FRAME, undefined, () => work(elapsed()), "frame")
 		)
 		put(globalThis, "cancelAnimationFrame", cancel)
 	}
 	if (globalThis.requestIdleCallback !== undefined) {
 		put(globalThis, "requestIdleCallback", (work) =>
-			added(clock.now, undefined, () => work({ didTimeout: false, timeRemaining: () => 50 }))
+			added(
+				clock.now,
+				undefined,
+				() => work({ didTimeout: false, timeRemaining: () => 50 }),
+				"task"
+			)
 		)
 		put(globalThis, "cancelIdleCallback", cancel)
 	}
@@ -189,7 +223,9 @@
 		FileSystemDirectoryHandle: ["getFileHandle", "getDirectoryHandle", "removeEntry"],
 		FileSystemFileHandle: ["getFile", "createWritable"],
 		Clipboard: ["read", "readText", "write", "writeText"],
-		MediaDevices: ["enumerateDevices"],
+		BaseAudioContext: ["decodeAudioData"],
+		AudioContext: ["close", "resume", "suspend"],
+		OfflineAudioContext: ["startRendering"],
 		Permissions: ["query"],
 		ServiceWorkerContainer: ["register", "getRegistration", "getRegistrations"],
 		ServiceWorkerRegistration: ["update", "unregister"]
@@ -204,19 +240,25 @@
 			}
 		}
 	}
-	/** Chrome tells nobody what a document that is leaving still sends, so its last word names what is to outlive it. */
+	/** Chrome tells of what a document that is leaving still sends if it comes to it, so its last word names all of that. */
 	let going
-	if (native.isPage && globalThis.top === globalThis && globalThis.location.protocol === "http:") {
+	if (native.isPage && globalThis.top === globalThis) {
 		const beacon = navigator.sendBeacon
 		put(Navigator.prototype, "sendBeacon", function (...args) {
+			const { href } = new URL(args[0], globalThis.location.href)
+			if (going !== undefined) {
+				told("parting", href, "")
+			}
 			const sent = beacon.apply(this, args)
 			if (sent) {
-				going?.push(new URL(args[0], globalThis.location.href).href)
+				going?.push(href)
 			}
 			return sent
 		})
 		const last = () => {
-			beacon.call(navigator, `${LAST}?${encodeURIComponent(JSON.stringify(going))}`)
+			if (going !== undefined) {
+				beacon.call(navigator, `${LAST}?${encodeURIComponent(JSON.stringify(going))}`)
+			}
 		}
 		/** A page that is seen hears that it is hidden after this, and nothing later: Chrome lets no page have an unload. */
 		const hidden = () => {
@@ -228,7 +270,7 @@
 		}
 		const add = EventTarget.prototype.addEventListener
 		const begun = () => {
-			going = []
+			going = globalThis.location.protocol === "http:" ? [] : undefined
 		}
 		add.call(globalThis, "pagehide", begun, true)
 		add.call(globalThis, "pagehide", hidden)
@@ -250,6 +292,7 @@
 				if (going === undefined) {
 					told("lasting", url, "")
 				} else {
+					told("parting", url, "")
 					going.push(url)
 				}
 			}
@@ -372,6 +415,15 @@
 			return until(begin.apply(this, args), ["complete", "abort"])
 		})
 	}
+	for (const name of ["readAsArrayBuffer", "readAsDataURL", "readAsText", "readAsBinaryString"]) {
+		const original = globalThis.FileReader?.prototype[name]
+		if (original !== undefined) {
+			put(FileReader.prototype, name, function (...args) {
+				original.apply(this, args)
+				until(this, ["loadend"])
+			})
+		}
+	}
 	/** A message sent is work of its sender's, so a settled round holds none in flight between two realms. */
 	for (const holder of ["MessagePort", "Worker", "ServiceWorker", "Client", "BroadcastChannel"]) {
 		const original = globalThis[holder]?.prototype.postMessage
@@ -407,9 +459,47 @@
 	}
 
 	if (native.isPage) {
-		new MutationObserver(() => {
-			clock.stirred = true
-		}).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
+		/** Every window of a browser without a screen has the focus, so a page that is seen has it from its first line. */
+		put(Document.prototype, "hasFocus", function () {
+			return (
+				!clock.away &&
+				(globalThis.top === globalThis
+					? document.visibilityState === "visible"
+					: native.focused.call(this))
+			)
+		})
+		for (const name of ["focus", "blur", "focusin", "focusout"]) {
+			globalThis.addEventListener(
+				name,
+				(event) => {
+					if (!event.isTrusted) {
+						return
+					}
+					const same = event.target === globalThis && focused === (name === "focus")
+					const early = event.target === globalThis && document.visibilityState === "hidden"
+					if (clock.away || (globalThis.top === globalThis && (same || early))) {
+						event.stopImmediatePropagation()
+					} else if (event.target === globalThis) {
+						focused = name === "focus"
+					}
+				},
+				true
+			)
+		}
+		/** Chrome lets a page do what only a person may ask for within five seconds of their act, here of the case. */
+		Object.defineProperty(UserActivation.prototype, "isActive", {
+			get: () => clock.now - clock.acted < 5_000,
+			configurable: true
+		})
+		for (const name of ["keydown", "mousedown", "pointerup", "touchend"]) {
+			globalThis.addEventListener(
+				name,
+				(event) => {
+					clock.acted = event.isTrusted ? clock.now : clock.acted
+				},
+				true
+			)
+		}
 		for (const name of ["scroll", "resize", "toggle"]) {
 			globalThis.addEventListener(
 				name,
@@ -503,9 +593,7 @@
 		})
 	})
 
-	/** The answers no headless browser gives by itself, in the words Chrome 156, 159 and Edge gave them. */
-	const REFUSALS = { denied: "Permission denied by user", blocked: "Permission denied by system" }
-	const { MediaDevices, Clipboard } = globalThis
+	const { Clipboard } = globalThis
 	for (const name of ["read", "readText"]) {
 		const original = Clipboard?.prototype[name]
 		if (original !== undefined) {
@@ -515,27 +603,6 @@
 					: original.apply(this, args)
 			})
 		}
-	}
-	if (MediaDevices !== undefined) {
-		const answering = (name, asked) => {
-			const original = MediaDevices.prototype[name]
-			put(MediaDevices.prototype, name, function (...args) {
-				const answers = asked(args[0] ?? {}).map((what) => clock.answers[what] ?? "ask")
-				const refused = answers.find((answer) => answer === "blocked" || answer === "denied")
-				if (refused !== undefined && (refused === "blocked" || name === "getDisplayMedia")) {
-					return Promise.reject(new DOMException(REFUSALS[refused], "NotAllowedError"))
-				}
-				if (refused === undefined && answers.includes("ask")) {
-					return new Promise(() => undefined)
-				}
-				return running(original.apply(this, args))
-			})
-		}
-		answering("getDisplayMedia", () => ["screen"])
-		answering("getUserMedia", (wanted) => [
-			...(wanted.video ? ["camera"] : []),
-			...(wanted.audio ? ["microphone"] : [])
-		])
 	}
 
 	const channel = new native.MessageChannel()
@@ -551,8 +618,13 @@
 	const due = () => {
 		let first
 		for (const [id, timer] of clock.timers) {
-			if (first === undefined || timer.due < first.timer.due) {
-				first = { id, timer }
+			const at = dueOf(timer)
+			if (
+				first === undefined ||
+				at < first.at ||
+				(at === first.at && timer.due < first.timer.due)
+			) {
+				first = { id, timer, at }
 			}
 		}
 		return first
@@ -560,9 +632,16 @@
 	const fired = ({ id, timer }) => {
 		clock.timers.delete(id)
 		if (timer.every !== undefined) {
-			clock.timers.set(id, { ...timer, due: timer.due + timer.every })
+			/** One that comes late keeps its beat and makes up for none it missed, as Chrome's does. */
+			const missed = Math.floor((clock.now - timer.due) / timer.every)
+			clock.timers.set(id, {
+				...timer,
+				depth: timer.depth + 1,
+				due: timer.due + (missed + 1) * timer.every
+			})
 		}
 		clock.worked += 1
+		clock.woke = timer.kind === "task" ? clock.now : clock.woke
 		clock.depth = timer.depth
 		try {
 			timer.run()
@@ -608,6 +687,7 @@
 	 * layout and the layout may have changed, or where the layer asks for one (a wheel's scroll comes with a frame).
 	 */
 	const settle = async (frame) => {
+		attend()
 		clock.stirred ||= frame
 		for (;;) {
 			const before = clock.worked
@@ -617,10 +697,10 @@
 				await new Promise((resolve) => {
 					clock.idle = resolve
 				})
-			} else if (first !== undefined && first.timer.due <= clock.now) {
+			} else if (first !== undefined && first.at <= clock.now) {
 				fired(first)
 			} else {
-				const at = Math.min(first?.timer.due ?? Infinity, animated() ?? Infinity)
+				const at = Math.min(first?.at ?? Infinity, animated() ?? Infinity)
 				if (clock.worked !== before) {
 					continue
 				}
@@ -638,7 +718,10 @@
 					next: Number.isFinite(at) ? at : null,
 					unsaid: unsaid(),
 					workers: clock.workers,
-					extended: clock.extended
+					extended: clock.extended,
+					loading: [...clock.loading]
+						.filter(([one, pends]) => pends(one))
+						.map(([one]) => one.currentSrc)
 				})
 			}
 		}
@@ -815,6 +898,12 @@
 		return JSON.stringify(answer())
 	}
 
+	/** Where the one a target names is, for a stroke over it. */
+	const boxOf = (target) => {
+		const { x, y, width, height } = matching(target, undefined).find(seen).getBoundingClientRect()
+		return JSON.stringify({ x, y, width, height })
+	}
+
 	globalThis.addEventListener(
 		"dragstart",
 		(event) => {
@@ -827,7 +916,7 @@
 		true
 	)
 
-	const begin = (now, words, answers) => {
+	const begin = (now, words, answers, gear) => {
 		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
 		let state = words >>> 0
 		/** A worker has no location before its first line, and its words are its own by the script it was made of. */
@@ -866,13 +955,112 @@
 			clock.now = Math.max(now, Number(came))
 			clock.began = clock.now
 			clock.answers = answers
+			clock.gear = gear
 		}
+		attend()
+	}
+	/** Whether anyone sees the page, told to the layer and kept for its timers. */
+	let standing
+	const seenAs = () => {
+		standing = document.visibilityState
+		clock.hid = standing === "hidden" ? (clock.hid ?? clock.now) : undefined
+		told("seen", standing, "")
+	}
+	/**
+	 * Watch the document there is. The window of a tab a page opens goes on from its first, empty document to its next
+	 * with all that was planted, and Chrome runs no start script for that one. And a page that was stopped while it
+	 * opened a tab, as every new tab is until it is ready, hears nothing of being covered by it: it hears it here.
+	 */
+	let attended
+	/** Whether the window has said that it has the focus. Chrome says a new page's now before its first line, now after. */
+	let focused
+	const attend = () => {
+		if (!native.isPage) {
+			return
+		}
+		const top = globalThis.top === globalThis
+		if (attended !== document) {
+			attended = document
+			focused = !clock.away && document.visibilityState === "visible"
+			going = undefined
+			new MutationObserver(() => {
+				clock.stirred = true
+			}).observe(document, {
+				subtree: true,
+				childList: true,
+				attributes: true,
+				characterData: true
+			})
+			if (top) {
+				globalThis.addEventListener("visibilitychange", covered, true)
+				globalThis.addEventListener("visibilitychange", uncovered)
+				document.addEventListener("visibilitychange", seenAs, true)
+				document.addEventListener("freeze", () => told("frozen", "", ""), true)
+				document.addEventListener("resume", () => told("resumed", "", ""), true)
+				seenAs()
+			}
+		} else if (top && document.visibilityState !== standing) {
+			document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+			clock.worked += 1
+		}
+	}
+	/** A page loses the focus before it is hidden and has it again after it is seen, whichever of the two Chrome says first. */
+	const covered = () => {
+		if (document.visibilityState === "hidden" && focused && !clock.away) {
+			focusing(false)
+		}
+	}
+	const uncovered = () => {
+		if (document.visibilityState === "visible" && !focused && !clock.away) {
+			focusing(true)
+		}
+	}
+	const focusing = (has) => {
+		focused = has
+		const one = document.activeElement
+		const say = (on, name, bubbles) =>
+			on?.dispatchEvent(new FocusEvent(name, { bubbles, composed: true }))
+		if (has) {
+			say(globalThis, "focus", false)
+			say(one, "focus", false)
+			say(one, "focusin", true)
+		} else {
+			say(one, "blur", false)
+			say(one, "focusout", true)
+			say(globalThis, "blur", false)
+		}
+	}
+	/** Another app over this one: the page is seen and has no focus. No headless Chrome says this by itself. */
+	const aside = (away) => {
+		if (clock.away === away) {
+			return
+		}
+		clock.away = away
+		if (focused === away && document.activeElement?.tagName !== "IFRAME") {
+			focusing(!away)
+		}
+		clock.worked += 1
 	}
 	const set = (now) => {
 		clock.now = Math.max(clock.now, now)
 	}
+	/** Ask again what waited for an answer or a device. */
+	const again = () => {
+		clock.worked += 1
+		for (const ask of [...clock.asking]) {
+			ask()
+		}
+	}
 	const answer = (answers) => {
 		clock.answers = answers
+		again()
+	}
+	const equip = (gear, ended) => {
+		clock.gear = gear
+		for (const change of [...clock.equipped]) {
+			change(ended)
+		}
+		again()
 	}
 	globalThis.addEventListener("pagehide", () => {
 		for (const [id, timer] of clock.timers) {
@@ -882,6 +1070,18 @@
 		}
 	})
 	Object.defineProperty(globalThis, KEY, {
-		value: { clock, begin, set, answer, settle, look, point }
+		value: {
+			clock,
+			begin,
+			set,
+			answer,
+			equip,
+			aside,
+			settle,
+			look,
+			point,
+			boxOf,
+			on: { put, added, cancel, told }
+		}
 	})
 })()

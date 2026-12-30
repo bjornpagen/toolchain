@@ -8,11 +8,12 @@ const { active, lintConfig } = standard(toolchain)
 /** The toolchain repository's lists for the shared standard; everything else comes from the dev tools' preset. */
 export default defineConfig(
 	lintConfig({
-		/** Beside the fixtures and the output: the one file of page code, which runs in Chrome and never in Node, on globals
+		/** Beside the fixtures and the output: the page code, which runs in Chrome and never in Node, on globals
 		 * the repository has no types for and against the rules its own code keeps (a promise, a timer, a try). */
 		ignorePatterns: [
 			"packages/devtools/src/*/fixtures/**",
 			"packages/testing/src/browser/realm.js",
+			"packages/testing/src/browser/media.js",
 			"out/**"
 		],
 		restrictedImports: { paths: [], patterns: [] },

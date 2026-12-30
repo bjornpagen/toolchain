@@ -26,6 +26,7 @@ import {
 	BrowserFailed,
 	browserFailed,
 	type Device,
+	type Gear,
 	type Network,
 	ORIGIN,
 	type Permission,
@@ -50,12 +51,20 @@ const Report = Schema.fromJsonString(
 		next: Schema.OptionFromNullOr(Schema.Finite),
 		unsaid: Schema.Finite,
 		workers: Schema.Finite,
-		extended: Schema.Finite
+		extended: Schema.Finite,
+		loading: Schema.Array(Schema.String)
 	})
 )
 export type Report = typeof Report.Type
 
-const NOT_YET: Report = { worked: 0, next: Option.none(), unsaid: 0, workers: 0, extended: 0 }
+const NOT_YET: Report = {
+	worked: 0,
+	next: Option.none(),
+	unsaid: 0,
+	workers: 0,
+	extended: 0,
+	loading: []
+}
 
 const Evaluated = Schema.Struct({
 	result: Schema.Struct({ value: Schema.optionalKey(Schema.Unknown) }),
@@ -107,11 +116,17 @@ export type Realm = {
 	 */
 	leaving: boolean
 	readonly left: Signal
+	/** Whether its person sees it, by its own last word on it; the window it is in, once Chrome said which. */
+	seen: boolean
+	window: number | undefined
+	/** The system stopped it: it runs nothing, so nothing is asked of it but the time, and nothing is waited for. */
+	frozen: boolean
 	gone: "closed" | "crashed" | undefined
 	/** The walk itself killed it. */
 	killed: boolean
-	/** Its document says a last word as it ends (realm.js). */
+	/** Its document says a last word as it ends (realm.js), and what that will name, by address: Chrome may tell of it too. */
 	speaks: boolean
+	readonly parting: Map<string, number>
 	/** How much was asked of it and not answered: one that hangs answers nothing more, so nothing more is asked. */
 	asking: number
 	/** The page let a drag begin, of which Chrome then tells what it carries. */
@@ -139,7 +154,10 @@ export type Browsing = Readonly<{
 	set: (now: number) => Effect.Effect<void>
 	settle: (realm: Realm, frame: boolean) => Effect.Effect<void>
 	answer: (what: Permission, answer: Answer) => Effect.Effect<void, BrowserFailed>
+	equip: (gear: Gear) => Effect.Effect<void>
 	network: (state: Network) => Effect.Effect<void>
+	/** Put the window of the realm's tab away, or show it. */
+	put: (realm: Realm, state: "minimized" | "normal") => Effect.Effect<void>
 	/** Take the blocks the realms ran since the last take, before a load drops their count. */
 	take: Effect.Effect<void>
 	resize: (realm: Realm, width: number, height: number) => Effect.Effect<void>
@@ -213,6 +231,9 @@ const KEPT_AT_MOST = 1000
 /** What Chrome calls the types of request a document's load does not wait for. */
 const LOOSE: ReadonlySet<string> = new Set(["Fetch", "XHR", "Ping", "EventSource", "WebSocket"])
 
+/** A sound or a film, read piece by piece as Chrome pleases: its element says when it has enough (media.js). */
+const PIECEWISE = "Media"
+
 /** Chrome's own calls home, by the end of their host, where no page of the case asked for the address itself. */
 const CHROMES_OWN = [".google.com", ".googleapis.com", ".gvt1.com", ".gstatic.com"] as const
 
@@ -253,6 +274,7 @@ const Taken = Schema.Struct({
 	)
 })
 const Context = Schema.Struct({ browserContextId: Schema.String })
+const Windowed = Schema.Struct({ windowId: Schema.Finite })
 const Versions = Schema.Array(
 	Schema.Struct({
 		versionId: Schema.String,
@@ -275,10 +297,15 @@ const counted = (into: Map<string, number>, key: string, by: number): void => {
 	into.set(key, (into.get(key) ?? 0) + by)
 }
 
-/** The text of the page code every realm is given (realm.js), read once a worker. */
+/** The text of the page code every realm is given (realm.js, then media.js), read once a worker. */
 export const plantedCode = (fs: FileSystem.FileSystem): Effect.Effect<string, BrowserFailed> =>
-	Effect.mapError(fs.readFileString(new URL("realm.js", import.meta.url).pathname), (error) =>
-		BrowserFailed.make({ message: error.message })
+	Effect.forEach(["realm.js", "media.js"], (file) =>
+		fs.readFileString(new URL(file, import.meta.url).pathname)
+	).pipe(
+		Effect.mapBoth({
+			onSuccess: Arr.join("\n;"),
+			onFailure: (error) => BrowserFailed.make({ message: error.message })
+		})
 	)
 
 /** A person at `device`, with an empty profile, until the scope closes; nothing of theirs outlives it. */
@@ -302,7 +329,14 @@ export const browsing = (
 		const made = new Map<string, number>()
 		let dropped = 0
 		let answers: Readonly<Partial<Record<Permission, Answer>>> = {}
+		let gear: Readonly<Record<Gear["kind"], string>> = {
+			camera: "works",
+			microphone: "works",
+			screen: "monitor"
+		}
 		let online = true
+		/** The windows put away. */
+		const away = new Set<number>()
 		/** Last words of documents that ended, still to come. */
 		let awaited = 0
 		let metrics = { width: device.width, height: device.height }
@@ -330,7 +364,7 @@ export const browsing = (
 			}
 		})
 		const startOf = (realm: Realm): string =>
-			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)})`
+			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)}, ${jsonOf(gear)})`
 		const ready = (realm: Realm, paused: boolean): void => {
 			const tell = (method: string, params: Readonly<Record<string, unknown>>) => {
 				cdp.tell(realm.session, method, params)
@@ -361,7 +395,7 @@ export const browsing = (
 				})
 				if (realm.kind === "page") {
 					tell("Emulation.setDeviceMetricsOverride", metricsOf())
-					tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands === "touch" })
+					tell("Emulation.setTouchEmulationEnabled", { enabled: device.hands !== "mouse" })
 				}
 				tell("Page.addScriptToEvaluateOnNewDocument", {
 					source: `${setting.planted}\n;${startOf(realm)}`,
@@ -445,8 +479,12 @@ export const browsing = (
 				start: "1",
 				started: "",
 				report: NOT_YET,
+				parting: new Map(),
 				leaving: false,
 				left: signalled(),
+				seen: true,
+				window: undefined,
+				frozen: false,
 				gone: undefined,
 				killed: false,
 				speaks: false,
@@ -473,7 +511,14 @@ export const browsing = (
 				return
 			}
 			asked.add(url)
+			if (type === PIECEWISE) {
+				return
+			}
 			const whole = Str.split(url, "#")[0]
+			if ((realm.parting.get(whole) ?? 0) > 0) {
+				counted(realm.parting, whole, -1)
+				return
+			}
 			const kept = toLast.get(whole) ?? 0
 			if (kept > 0) {
 				counted(toLast, whole, -1)
@@ -506,6 +551,16 @@ export const browsing = (
 					return
 				case "dragging":
 					realm.dragging = true
+					return
+				case "seen":
+					realm.seen = text === "visible"
+					return
+				case "frozen":
+				case "resumed":
+					realm.frozen = kind === "frozen"
+					return
+				case "parting":
+					counted(realm.parting, text, 1)
 					return
 				case "lasting":
 					counted(toLast, text, 1)
@@ -649,6 +704,7 @@ export const browsing = (
 							realm.kind === "page" &&
 							memberOf(frame, "unreachableUrl") === undefined &&
 							Str.startsWith(ORIGIN)(textOf(frame, "url"))
+						realm.parting.clear()
 						realm.documents += 1
 						realm.asking = 0
 						realm.leaving = false
@@ -847,8 +903,16 @@ export const browsing = (
 
 		const unrest = (): string | undefined => {
 			const all = living()
-			const lines = proxy.lines()
-			const open = Arr.flatMap(all, (realm) => [...realm.open.values()])
+			const still = new Set(
+				Arr.flatMap(all, (realm) =>
+					realm.frozen ? Arr.map([...realm.open.values()], (one) => one.url) : []
+				)
+			)
+			const lines = Arr.filter(proxy.lines(), (line) => !still.has(line.url))
+			const open = Arr.filter(
+				Arr.flatMap(all, (realm) => [...realm.open.values()]),
+				(one) => !still.has(one.url)
+			)
 			if (awaited > 0) {
 				return "the last word of a document that ended is on its way"
 			}
@@ -904,6 +968,21 @@ export const browsing = (
 				if (realm.report.workers > realm.workers) {
 					return "a worker is starting"
 				}
+				if (Arr.some(realm.report.loading, (url) => (holding.get(url) ?? 0) === 0)) {
+					return "a sound or a picture is loading"
+				}
+			}
+			const tabs = Arr.filter([...realms.values()], (realm) => realm.kind === "page")
+			for (const tab of tabs) {
+				const beside = Arr.filter(tabs, (other) => other.window === tab.window)
+				const seen = Arr.filter(beside, (other) => other.seen).length
+				if (
+					tab.window === undefined ||
+					(!Arr.some(beside, (other) => other.leaving || other.frozen) &&
+						seen !== (away.has(tab.window) ? 0 : 1))
+				) {
+					return "a tab is coming to the front or leaving it"
+				}
 			}
 			if (Arr.some(all, (realm) => realm.kind === "page")) {
 				for (const version of versions.values()) {
@@ -947,6 +1026,18 @@ export const browsing = (
 				),
 			settle: (realm, frame) =>
 				Effect.gen(function* () {
+					if (realm.frozen) {
+						realm.report = { ...realm.report, next: Option.none(), loading: [] }
+						return
+					}
+					if (realm.kind === "page" && realm.window === undefined) {
+						realm.window = yield* cdp
+							.send(undefined, "Browser.getWindowForTarget", { targetId: realm.target }, Windowed)
+							.pipe(
+								Effect.map(({ windowId }) => windowId),
+								Effect.orElseSucceed(() => -1)
+							)
+					}
 					const report = yield* renewed(realm).pipe(
 						Effect.andThen(
 							evaluate(
@@ -985,6 +1076,40 @@ export const browsing = (
 						(realm) =>
 							Effect.exit(evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)),
 						{ concurrency: "unbounded", discard: true }
+					)
+					signal.bump()
+				}),
+			equip: (one) =>
+				Effect.suspend(() => {
+					gear = one.state === "stopped" ? gear : { ...gear, [one.kind]: one.state }
+					const ended = one.state === "stopped" ? one.kind : ""
+					return Effect.forEach(
+						living(),
+						(realm) =>
+							Effect.exit(
+								evaluate(realm, `${PLANTED}?.equip(${jsonOf(gear)}, ${jsonOf(ended)})`, nothing)
+							),
+						{ concurrency: "unbounded", discard: true }
+					).pipe(Effect.andThen(Effect.sync(() => signal.bump())))
+				}),
+			put: (realm, state) =>
+				Effect.suspend(() => {
+					const { window } = realm
+					if (window === undefined) {
+						return Effect.void
+					}
+					if (state === "minimized") {
+						away.add(window)
+					} else {
+						away.delete(window)
+					}
+					return Effect.ignore(
+						cdp.send(
+							undefined,
+							"Browser.setWindowBounds",
+							{ windowId: window, bounds: { windowState: state } },
+							nothing
+						)
 					)
 				}),
 			network: (state) =>
