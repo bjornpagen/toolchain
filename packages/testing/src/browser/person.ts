@@ -77,6 +77,8 @@ type Asked = {
 	readonly loader: string
 	readonly lasting: boolean
 	way: "whole" | "opening" | "socket"
+	/** The page has heard that its answer began. */
+	answered: boolean
 	up: number
 	down: number
 }
@@ -306,6 +308,14 @@ export const browsing = (
 		let metrics = { width: device.width, height: device.height }
 		const words = setting.seed.stream(setting.name)
 		const base = words.below(2 ** 32)
+		/** A document's last word: what it sent as it left. Told by a service worker, what it names is the worker's to send. */
+		const parting = (word: string): void => {
+			awaited -= 1
+			for (const url of Option.getOrElse(readLast(word), () => [])) {
+				counted(sent, url, 1)
+				counted(lasting, url, 1)
+			}
+		}
 		const proxy = yield* proxied({
 			id: setting.id,
 			origins: setting.origins,
@@ -315,11 +325,7 @@ export const browsing = (
 			now: setting.now,
 			draw: setting.seed.stream(`${setting.name} latency`),
 			last: (word) => {
-				awaited -= 1
-				for (const url of Option.getOrElse(readLast(word), () => [])) {
-					counted(sent, url, 1)
-					counted(lasting, url, 1)
-				}
+				parting(word)
 				signal.bump()
 			}
 		})
@@ -481,6 +487,7 @@ export const browsing = (
 				loader: textOf(params, "loaderId"),
 				lasting: kept > 0 || type === "Ping",
 				way: "whole",
+				answered: false,
 				up: 0,
 				down: 0
 			})
@@ -493,6 +500,9 @@ export const browsing = (
 					return
 				case "let":
 					counted(holding, text, -1)
+					return
+				case "last":
+					awaited -= 1
 					return
 				case "dragging":
 					realm.dragging = true
@@ -569,6 +579,7 @@ export const browsing = (
 						loader: "",
 						lasting: false,
 						way: "opening",
+						answered: false,
 						up: 0,
 						down: 0
 					})
@@ -577,6 +588,12 @@ export const browsing = (
 				case "Network.webSocketHandshakeResponseReceived":
 					if (request !== undefined) {
 						request.way = "socket"
+						request.answered = true
+					}
+					break
+				case "Network.responseReceived":
+					if (request !== undefined) {
+						request.answered = true
 					}
 					break
 				case "Network.webSocketFrameSent":
@@ -863,7 +880,9 @@ export const browsing = (
 					Arr.reduce(there, 0, (sum, one) => sum + of(one))
 				if (
 					Arr.some(here, (line) => line.way !== "whole") &&
-					(sums((one) => one.down) !== 0 ||
+					(Arr.filter(here, (line) => line.way !== "whole").length >
+						Arr.filter(there, (one) => one.answered).length ||
+						sums((one) => one.down) !== 0 ||
 						(Arr.some(here, (line) => line.way === "socket") && sums((one) => one.up) !== 0))
 				) {
 					return `what ${url} streams is on its way`

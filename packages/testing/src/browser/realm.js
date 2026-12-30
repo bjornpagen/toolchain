@@ -216,7 +216,7 @@
 			return sent
 		})
 		const last = () => {
-			beacon.call(navigator, LAST, JSON.stringify(going))
+			beacon.call(navigator, `${LAST}?${encodeURIComponent(JSON.stringify(going))}`)
 		}
 		/** A page that is seen hears that it is hidden after this, and nothing later: Chrome lets no page have an unload. */
 		const hidden = () => {
@@ -241,6 +241,7 @@
 		})
 	}
 	/** A request that outlives its page says so, or its page's end would look like its own. */
+	const network = globalThis.fetch
 	if (globalThis.fetch !== undefined) {
 		const original = globalThis.fetch
 		put(globalThis, "fetch", function (...args) {
@@ -289,8 +290,11 @@
 			return respond.call(this, answer)
 		})
 		globalThis.addEventListener("fetch", (event) => {
-			if (new URL(event.request.url).pathname === LAST) {
+			const { pathname, search } = new URL(event.request.url)
+			if (pathname === LAST) {
 				event.stopImmediatePropagation()
+				told("last", decodeURIComponent(search.slice(1)), "")
+				respond.call(event, new Response())
 				return
 			}
 			told("held", event.request.url, "")
@@ -299,6 +303,32 @@
 					told("let", event.request.url, "")
 				}
 			})
+		})
+		/** What a service worker leaves alone goes on from its page, and is lost if that has ended: this worker sends it, after every listener of its own let it be. */
+		const sending = (event) => {
+			if (event.request.keepalive && !answering.has(event)) {
+				event.respondWith(network(event.request))
+			}
+		}
+		const add = EventTarget.prototype.addEventListener
+		add.call(globalThis, "fetch", sending)
+		put(EventTarget.prototype, "addEventListener", function (...args) {
+			add.apply(this, args)
+			if (args[0] === "fetch") {
+				globalThis.removeEventListener("fetch", sending)
+				add.call(globalThis, "fetch", sending)
+			}
+		})
+		let handler = null
+		Object.defineProperty(globalThis, "onfetch", {
+			configurable: true,
+			enumerable: true,
+			get: () => handler,
+			set: (next) => {
+				globalThis.removeEventListener("fetch", handler)
+				handler = typeof next === "function" ? next : null
+				globalThis.addEventListener("fetch", handler)
+			}
 		})
 		const extend = ExtendableEvent.prototype.waitUntil
 		put(ExtendableEvent.prototype, "waitUntil", function (given) {
@@ -402,7 +432,10 @@
 				return
 			}
 		}
-		globalThis.__caseTold?.(JSON.stringify([kind, String(text).slice(0, 2000), where]))
+		const whole = String(text)
+		globalThis.__caseTold?.(
+			JSON.stringify([kind, FAULTS.has(kind) ? whole.slice(0, 2000) : whole, where])
+		)
 	}
 	const placeOf = (stack, skip) => {
 		const at = String(stack ?? "")

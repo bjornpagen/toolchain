@@ -200,6 +200,7 @@ const REACHED = `<!doctype html><title>Reached</title>
 <p data-fact="stream"></p><p data-fact="socket"></p><p data-fact="outside"></p><p data-fact="kept"></p><p data-fact="slot"></p>
 <button id="touch">Touch</button><button id="stream">Stream</button><button id="socket">Socket</button>
 <button id="outside">Outside</button><button id="open">Open</button><button id="keep">Keep</button>
+<button id="serve">Serve</button>
 <div id="card" style="touch-action: none" draggable="true">Card</div><div id="slot">Slot</div>
 <script>
 const on = (id, kind, act) => document.querySelector("#" + id).addEventListener(kind, act)
@@ -221,6 +222,7 @@ on("outside", "click", () => {
 })
 on("open", "click", () => window.open("/notes"))
 on("keep", "click", () => localStorage.setItem("kept", "something"))
+on("serve", "click", () => navigator.serviceWorker.register("/service.js"))
 on("card", "dragstart", (event) => event.dataTransfer.setData("text/plain", "the card"))
 on("card", "pointerup", (event) => {
 	if (event.pointerType === "touch") {
@@ -404,6 +406,7 @@ export const DEED_NAMES = [
 	"a cookie carried in",
 	"a tab the page opened",
 	"a beacon of a closed tab",
+	"a beacon of a tab with a service worker",
 	"what a browser keeps while closed"
 ] as const
 
@@ -467,6 +470,21 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 			does: (_, page, server) =>
 				page.close.pipe(Effect.andThen(server.saved), Effect.map(Arr.last)),
 			shows: () => Option.some("bye")
+		}
+	],
+	[
+		"a beacon of a tab with a service worker",
+		{
+			does: (_, page, server) =>
+				page
+					.click(button("Serve"))
+					.pipe(
+						Effect.andThen(page.reload),
+						Effect.andThen(page.close),
+						Effect.andThen(server.saved),
+						Effect.map(Arr.takeRight(2))
+					),
+			shows: () => ["bye", "bye"]
 		}
 	],
 	[

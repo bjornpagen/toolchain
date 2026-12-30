@@ -76,7 +76,20 @@ export const everyClockIsTheCases = property.explore(
 		},
 		kept: [],
 		budget: WALK_BUDGET,
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '\t\t\t\ttell("Animation.setPlaybackRate", { playbackRate: 0 })\n',
+				replacement: "",
+				why: "A CSS animation runs by the machine's clock, so the page hears its end when the machine comes to it; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: '\tput(globalThis, "Date", DateOf)\n',
+				replacement: "",
+				why: "A page, its worker and its service worker read the machine's time; the property fails."
+			}
+		]
 	}
 )
 
@@ -100,7 +113,14 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 	},
 	kept: [],
 	budget: WALK_BUDGET,
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/proxy.ts",
+			original: "wiring.draw.below(state.to - state.from + 1)",
+			replacement: "Math.floor(Math.random() * (state.to - state.from + 1))",
+			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
+		}
+	]
 })
 
 export const theScreensRefusalIsChromes = property.exhaust(refusals, {
@@ -127,7 +147,14 @@ export const theScreensRefusalIsChromes = property.exhaust(refusals, {
 		name: "the words Chrome 156, Chrome 159 and Edge gave a page whose share was refused by its person or by the system"
 	},
 	kept: [],
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/realm.js",
+			original: 'denied: "Permission denied by user"',
+			replacement: 'denied: "Permission denied"',
+			why: "A closed share window says what the browser's own refusal says, so an app that tells the two apart is tested against words no Chrome gives; the property fails."
+		}
+	]
 })
 
 export const theNetworkIsAsSet = property.explore(
@@ -166,7 +193,14 @@ export const theNetworkIsAsSet = property.explore(
 		},
 		kept: [],
 		budget: WALK_BUDGET,
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: '\t\t\t\tif (state.kind === "deaf") {\n',
+				replacement: '\t\t\t\tif (state.kind === "off") {\n',
+				why: "A deaf network gives the page its answers, so no walk ever meets the double send; the property fails."
+			}
+		]
 	}
 )
 
@@ -203,7 +237,20 @@ export const everyWayInIsSeen = property.explore(
 		},
 		kept: [],
 		budget: WALK_BUDGET,
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: 'new URL(`http://${request.url ?? ""}`).origin !== ORIGIN',
+				replacement: '`http://${request.url ?? ""}` !== ORIGIN',
+				why: "A socket to the case's own server is refused, since Chrome names its port (2026-12-30, before this property); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: ": { date: DateTime.toDateUtc(DateTime.makeUnsafe(now)).toUTCString() })",
+				replacement: ": {})",
+				why: "An answer carries the machine's date, so a page that reads it, and Chrome, which counts a cookie's end from it, see another time than the case's; the property fails."
+			}
+		]
 	}
 )
 
@@ -241,7 +288,20 @@ export const aFaultIsAFact = property.explore(chance, {
 	},
 	kept: [],
 	budget: WALK_BUDGET,
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/person.ts",
+			original: "\t\t\t\t\t\tdropped += report.value.unsaid\n",
+			replacement: "",
+			why: "What a flood said past what is told is counted nowhere, so a law that reads the count misses it; the property fails."
+		},
+		{
+			file: "packages/testing/src/browser/person.ts",
+			original: "\t\t\t\t\t\t...Arr.filter([...asked], outside),\n",
+			replacement: "",
+			why: "An address outside the case that a page asked for is no fact, so an app that calls out passes; the property fails."
+		}
+	]
 })
 
 export const aCrashedTabComesBack = property.explore(chance, {
@@ -272,7 +332,14 @@ export const aCrashedTabComesBack = property.explore(chance, {
 	},
 	kept: [],
 	budget: WALK_BUDGET,
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/page.ts",
+			original: "\t\t\t\trealm.killed = true\n",
+			replacement: "",
+			why: "A tab the case killed counts as a crash of the app's own; the property fails."
+		}
+	]
 })
 
 export const aBadWalkHurtsNoOther = property.explore(array(walks, { min: 1, max: 4 }), {
@@ -301,7 +368,15 @@ export const aBadWalkHurtsNoOther = property.explore(array(walks, { min: 1, max:
 	},
 	kept: [],
 	budget: WALK_BUDGET,
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/person.ts",
+			original:
+				'\t\t\tconst claim = claims.get(textOf(memberOf(event.params, "targetInfo"), "browserContextId"))\n',
+			replacement: "\t\t\tconst [claim] = claims.values()\n",
+			why: "A tab is given to whichever case came first and not to the one whose context it is in, so walks beside one another take each other's tabs; the property fails."
+		}
+	]
 })
 
 export const nothingOutlivesItsCase = property.explore(array(endings, { min: 1, max: 3 }), {
@@ -322,7 +397,14 @@ export const nothingOutlivesItsCase = property.explore(array(endings, { min: 1, 
 	},
 	kept: [],
 	budget: WALK_BUDGET,
-	kills: []
+	kills: [
+		{
+			file: "packages/testing/src/browser/person.ts",
+			original: '"Target.disposeBrowserContext"',
+			replacement: '"Target.getBrowserContexts"',
+			why: "A case's context stays in its worker's Chrome, with every tab of it; the property fails."
+		}
+	]
 })
 
 export const aPagesBlocksAreItsCases = property.explore(
@@ -364,6 +446,13 @@ export const aPagesBlocksAreItsCases = property.explore(
 		},
 		kept: [],
 		budget: WALK_BUDGET,
-		kills: []
+		kills: [
+			{
+				file: "packages/testing/src/browser/page.ts",
+				original: "\t\t\t\tyield* person.take\n",
+				replacement: "",
+				why: "The blocks a page ran are lost when it is loaded again, so the seeds that reached them look like any other; the property fails."
+			}
+		]
 	}
 )

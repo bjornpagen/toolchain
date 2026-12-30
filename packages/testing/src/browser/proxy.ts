@@ -339,12 +339,12 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				refuse(url, request.socket)
 				return
 			}
-			const { pathname } = new URL(url)
+			const { pathname, search } = new URL(url)
 			if (pathname === "/favicon.ico" || pathname === LAST) {
 				response.writeHead(204, { connection: "close" })
 				response.end()
 				if (pathname === LAST) {
-					collected(request, (body) => wiring.last(body.toString("utf8")))
+					wiring.last(decodeURIComponent(Str.slice(1)(search)))
 				}
 				return
 			}
