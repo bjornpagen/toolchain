@@ -1,3 +1,4 @@
+import { regex } from "arkregex"
 import { Array as Arr, DateTime, Effect, Record as Rec, type Scope, String as Str } from "effect"
 import { listening } from "#browser/chrome.ts"
 import type { Signal } from "#browser/signal.ts"
@@ -66,6 +67,8 @@ export type Wiring = Readonly<{
 	draw: Stream
 	/** What a document that ended said last. */
 	last: (word: string) => void
+	/** A cookie was given that ends at an instant. */
+	aged: () => void
 }>
 
 type Exchange = {
@@ -137,6 +140,9 @@ const collected = (from: IncomingMessage, whole: (body: Buffer) => void): void =
 	from.on("end", () => whole(Buffer.concat(parts)))
 }
 
+/** A cookie that ends by the clock, as its header says it (RFC 6265, 5.2). */
+const AGED = regex(";\\s*(max-age|expires)\\s*=", "i")
+
 /** The headers of an answer, dated by the case's clock where its server dated it: Chrome counts a cookie's end from there. */
 const datedHeaders = (headers: IncomingHttpHeaders, now: number): IncomingHttpHeaders => ({
 	...headers,
@@ -160,6 +166,11 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		const connections = new Set<Duplex>()
 		const refused: Array<string> = []
 		const failed: Array<Readonly<{ method: string; path: string; status: number }>> = []
+		/** Requests the server has and has not answered, whoever still waits for them. */
+		const serving = new Set<import("node:http").ClientRequest>()
+		/** What passes at once, which takes one of its host's connections like any other. */
+		const passes = new Set<Exchange>()
+		let documents = 0
 		let state: Network = { kind: "back" }
 		let passing = 0
 		const arrived = new Map<string, number>()
@@ -207,12 +218,28 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			exchange.stage = stage
 			signal.bump()
 		}
-		/** The instant a document comes at, told to the page code that begins with it (realm.js begin). */
+		const served = (asking: import("node:http").ClientRequest): void => {
+			if (serving.delete(asking)) {
+				signal.bump()
+			}
+		}
+		/** What every answer says of itself as it comes. */
+		const come = (exchange: Exchange, from: IncomingMessage): number => {
+			const status = from.statusCode ?? 0
+			if (status >= 400) {
+				failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
+			}
+			if (Arr.some(from.headers["set-cookie"] ?? [], (cookie) => AGED.test(cookie))) {
+				wiring.aged()
+			}
+			return status
+		}
+		/** The instant a document comes at and which of its person's it is, told to the page code that begins with it (realm.js begin). */
 		const timed = (own: string | ReadonlyArray<string> | undefined): string =>
 			Arr.join(
 				[
 					...Arr.fromIterable(own === undefined ? [] : [String(own)]),
-					`case;desc="${String(wiring.now())}"`
+					`case;desc="${String(wiring.now())} ${String(documents)}"`
 				],
 				", "
 			)
@@ -222,10 +249,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			from: IncomingMessage,
 			body: Buffer
 		): void => {
-			const status = from.statusCode ?? 0
-			if (status >= 400) {
-				failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
-			}
+			const status = come(exchange, from)
 			exchange.order = `${exchange.order} answered`
 			exchange.due =
 				state.kind === "slow"
@@ -237,6 +261,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					response.socket?.destroy()
 					return
 				}
+				documents += exchange.document ? 1 : 0
 				response.writeHead(status, {
 					...wholeHeaders(datedHeaders(from.headers, wiring.now()), body.length),
 					...(exchange.document ? { "server-timing": timed(from.headers["server-timing"]) } : {})
@@ -252,7 +277,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		): void => {
 			moved(exchange, "stream")
 			response.on("close", () => from.destroy())
-			response.writeHead(from.statusCode ?? 0, datedHeaders(from.headers, wiring.now()))
+			response.writeHead(come(exchange, from), datedHeaders(from.headers, wiring.now()))
 			response.flushHeaders()
 			from.on("data", (part: Buffer) => {
 				exchange.down += part.length
@@ -271,7 +296,10 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			moved(exchange, "handed")
 			const { "accept-encoding": _, ...headers } = request.headers
 			const asking = upstream(request, exchange, headers)
+			serving.add(asking)
+			asking.on("close", () => served(asking))
 			const lost = (): void => {
+				served(asking)
 				response.socket?.destroy()
 				ended(exchange)()
 			}
@@ -280,8 +308,12 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				from.on("error", lost)
 				if (Str.startsWith("text/event-stream")(from.headers["content-type"] ?? "")) {
 					streamed(exchange, response, from)
+					served(asking)
 				} else {
-					collected(from, (whole) => answered(exchange, response, from, whole))
+					collected(from, (whole) => {
+						answered(exchange, response, from, whole)
+						served(asking)
+					})
 				}
 			})
 			asking.end(body)
@@ -313,19 +345,18 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			/** How much of a sound or a film Chrome reads is its own affair: the page's element says when it has enough. */
 			const whole = PIECEWISE.has(request.headers["sec-fetch-dest"] ?? "") ? 0 : 1
 			passing += whole
+			passes.add(exchange)
 			const asking = upstream(request, exchange, request.headers)
 			response.on("close", () => {
 				passing -= whole
+				passes.delete(exchange)
 				asking.destroy()
 				signal.bump()
 			})
 			asking.on("error", () => response.destroy())
 			asking.on("response", (from) => {
-				const status = from.statusCode ?? 0
-				if (status >= 400) {
-					failed.push({ method: exchange.method, path: pathOf(exchange.url), status })
-				}
-				response.writeHead(status, datedHeaders(from.headers, wiring.now()))
+				from.on("error", () => response.destroy())
+				response.writeHead(come(exchange, from), datedHeaders(from.headers, wiring.now()))
 				from.pipe(response)
 			})
 			asking.end()
@@ -373,7 +404,10 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			response.on("close", ended(exchange))
 			signal.bump()
 			collected(request, (body) => {
-				exchange.order = `${exchange.order} ${body.toString("latin1")}`
+				/** What Chrome draws by chance between the parts of a form orders nothing. */
+				const [, boundary] = Str.split(request.headers["content-type"] ?? "", "boundary=")
+				const text = body.toString("latin1")
+				exchange.order = `${exchange.order} ${boundary === undefined ? text : Str.replaceAll(boundary, "")(text)}`
 				exchange.release = () => handed(exchange, request, response, body)
 				moved(exchange, "asked")
 			})
@@ -417,15 +451,22 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			exchange.release = () => {
 				moved(exchange, "handed")
 				const asking = upstream(request, exchange, request.headers)
+				serving.add(asking)
+				asking.on("close", () => served(asking))
 				asking.on("error", () => socket.destroy())
 				asking.on("response", (from) => {
 					from.resume()
-					failed.push({ method: "GET", path: pathOf(url), status: from.statusCode ?? 0 })
 					socket.end(
-						`HTTP/1.1 ${String(from.statusCode ?? 0)} Refused\r\nconnection: close\r\n\r\n`
+						`HTTP/1.1 ${String(come(exchange, from))} Refused\r\nconnection: close\r\n\r\n`
 					)
 				})
 				asking.on("upgrade", (from, far, first) => {
+					served(asking)
+					far.on("error", () => socket.destroy())
+					if (socket.destroyed) {
+						far.destroy()
+						return
+					}
 					const lines = Arr.map(
 						Arr.chunksOf(from.rawHeaders, 2),
 						([name, value]) => `${name}: ${value ?? ""}\r\n`
@@ -456,7 +497,6 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 					socket.on("data", toServer)
 					far.on("end", () => far.end())
 					far.on("close", () => socket.end())
-					far.on("error", () => socket.destroy())
 					socket.on("close", () => far.destroy())
 				})
 				asking.end()
@@ -471,6 +511,9 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 			Effect.sync(() => {
 				for (const socket of connections) {
 					socket.destroy()
+				}
+				for (const asking of serving) {
+					asking.destroy()
 				}
 				server.close()
 			})
@@ -488,7 +531,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				signal.bump()
 			},
 			held: () => Arr.appendAll(at("asked"), at("answered")),
-			handed: () => at("handed").length,
+			handed: () => serving.size,
 			passing: () => passing + at("arriving").length + at("going").length,
 			lines: () =>
 				Arr.map([...open], ({ url, stage, up, down }) => ({
@@ -499,7 +542,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				})),
 			arrived: (url) => arrived.get(url) ?? 0,
 			crowded: (url) =>
-				Arr.filter([...open], (one) => hostOf(one.url) === hostOf(url)).length >=
+				Arr.filter([...open, ...passes], (one) => hostOf(one.url) === hostOf(url)).length >=
 				CONNECTIONS_A_HOST,
 			refused: () => refused,
 			failed: () => failed

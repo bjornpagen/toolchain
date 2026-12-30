@@ -27,8 +27,6 @@ import {
 	plainNetworks,
 	recorded,
 	recordings,
-	REFUSED,
-	refusals,
 	secondsPassed,
 	sentUnder,
 	soundedAfter,
@@ -43,7 +41,7 @@ import {
 	wild
 } from "#browser/browser.fixtures.ts"
 import { browsed, button, chance, label } from "#browser/browser.ts"
-import { array, boolean, element, int } from "#gen.ts"
+import { array, boolean, element, finite, int } from "#gen.ts"
 import { property, ReplayToken } from "#property.ts"
 import { perceptionOf } from "#runner/perceive.ts"
 
@@ -130,40 +128,6 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 			original: "wiring.draw.below(state.to - state.from + 1)",
 			replacement: 'process.getBuiltinModule("node:crypto").randomInt(state.to - state.from + 1)',
 			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
-		}
-	]
-})
-
-export const theScreensRefusalIsChromes = property.exhaust(refusals, {
-	box: "each way a request to share the screen is refused, alone and after the other",
-	needs: { stand: browsed(notes) },
-	situations: [],
-	check:
-		({ stand }) =>
-		(answers) =>
-			Effect.gen(function* () {
-				const begun = yield* stand
-				const it = yield* begun.begin({ chance: 0, start: MORNING })
-				const person = yield* it.browser.person(LAPTOP)
-				const page = yield* person.tab("/share")
-				for (const answer of answers) {
-					yield* person.permission("screen", answer)
-					yield* page.click(button("Share"))
-					const look = yield* page.look
-					assert.equal(look.facts["state"], REFUSED[answer])
-				}
-			}),
-	oracle: {
-		kind: "specification",
-		name: "the words Chrome 156, Chrome 159 and Edge gave a page whose share was refused by its person or by the system"
-	},
-	kept: [],
-	kills: [
-		{
-			file: "packages/testing/src/browser/media.js",
-			original: '"Permission denied by user"',
-			replacement: '"Permission denied"',
-			why: "A closed share window says what the browser's own refusal says, so an app that tells the two apart is tested against words no Chrome gives; the property fails."
 		}
 	]
 })
@@ -408,6 +372,38 @@ export const theNetworkIsAsSet = property.explore(
 				why: "A deaf network gives the page its answers, so no walk ever meets the double send; the property fails."
 			}
 		]
+	}
+)
+
+export const eachWayInIsSeen = property.exhaust(
+	finite((source) => ({
+		device: source.draw(element([LAPTOP, PHONE, TABLET])),
+		name: source.draw(element(DEED_NAMES))
+	})),
+	{
+		box: "each way in, on each device",
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			({ device, name }) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const person = yield* it.browser.person(device)
+					const page = yield* person.tab("/reached")
+					const deed = DEEDS.get(name)
+					const seen = yield* Effect.suspend(
+						() => deed?.does(person, page, it.server) ?? Effect.succeed("no such deed")
+					)
+					assert.deepEqual({ name, seen }, { name, seen: deed?.shows(device) })
+				}),
+		oracle: {
+			kind: "specification",
+			name: "what a page does by itself and what reaches it from outside come to what they come to in Chrome, by the instant they were done"
+		},
+		kept: [],
+		kills: []
 	}
 )
 

@@ -7,7 +7,8 @@
  * when the clock reaches them and never by the machine's. `settle` runs all that is due and waits, on completions
  * alone, until no task, message, stored read or digest the page started is still running. A page nobody sees gets its
  * timers as Chrome gives them: on whole seconds, after five minutes at most once a minute, and no animation frames. What it
- * does not hold: Web Audio's own clock, CSS smooth scrolling, a cross-origin frame's own clock beside its page's.
+ * does not hold: Web Audio's own clock, CSS smooth scrolling, a cross-origin frame's own clock beside its page's, and
+ * a document the page wipes once it has loaded (document.open), which loses every listener of this file's with its own.
  * Sound, camera, microphone and screen are in media.js.
  *
  * It is read as text and evaluated in the page, so it names nothing outside itself.
@@ -67,11 +68,25 @@
 		asking: new Set(),
 		equipped: new Set(),
 		gear: { camera: "works", microphone: "works", screen: "monitor" },
+		/** What its person last copied, by type. */
+		board: {},
+		/** The page's document and its frames'. */
+		documents: new Set(),
 		timers: new Map(),
 		idle: () => undefined,
 		answers: {}
 	}
+	/** How much of that is this document's own: a frame taken away at work never hears the end of it. */
+	let mine = 0
+	const entered = () => {
+		mine += 1
+		clock.busy += 1
+	}
 	const left = () => {
+		if (mine === 0) {
+			return
+		}
+		mine -= 1
 		clock.worked += 1
 		clock.busy -= 1
 		if (clock.busy === 0) {
@@ -79,7 +94,7 @@
 		}
 	}
 	const running = (promise) => {
-		clock.busy += 1
+		entered()
 		promise.then(left, left)
 		return promise
 	}
@@ -134,7 +149,7 @@
 	if (globalThis.requestIdleCallback !== undefined) {
 		put(globalThis, "requestIdleCallback", (work) =>
 			added(
-				clock.now,
+				clock.now + delayOf(0),
 				undefined,
 				() => work({ didTimeout: false, timeRemaining: () => 50 }),
 				"task"
@@ -143,25 +158,43 @@
 		put(globalThis, "cancelIdleCallback", cancel)
 	}
 
-	class CaseDate extends native.Date {
-		constructor(...args) {
-			super(...(args.length === 0 ? [clock.now] : args))
-		}
-		static now() {
-			return clock.now
-		}
-	}
 	const DateOf = function (...args) {
 		return new.target === undefined
-			? new CaseDate().toString()
-			: Reflect.construct(CaseDate, args, new.target === DateOf ? CaseDate : new.target)
+			? new DateOf().toString()
+			: Reflect.construct(native.Date, args.length === 0 ? [clock.now] : args, new.target)
 	}
-	DateOf.prototype = native.Date.prototype
-	Object.setPrototypeOf(DateOf, CaseDate)
+	Object.defineProperties(DateOf, Object.getOwnPropertyDescriptors(native.Date))
+	put(DateOf, "now", () => clock.now)
 	native.Date.prototype.constructor = DateOf
-	Object.defineProperty(DateOf, "name", { value: "Date" })
-	Object.defineProperty(DateOf, "length", { value: 7 })
 	put(globalThis, "Date", DateOf)
+	/** An event is of the instant it is first asked for its own, and nothing asks for one's before it is told. */
+	const stamps = new WeakMap()
+	Object.defineProperty(Event.prototype, "timeStamp", {
+		get() {
+			if (!stamps.has(this)) {
+				stamps.set(this, elapsed())
+			}
+			return stamps.get(this)
+		},
+		configurable: true
+	})
+	const NativeFile = globalThis.File
+	const FileOf = function (parts, name, options) {
+		return Reflect.construct(
+			NativeFile,
+			[parts, name, { lastModified: clock.now, ...options }],
+			new.target
+		)
+	}
+	Object.defineProperties(FileOf, Object.getOwnPropertyDescriptors(NativeFile))
+	NativeFile.prototype.constructor = FileOf
+	put(globalThis, "File", FileOf)
+	if (globalThis.AnimationTimeline !== undefined) {
+		Object.defineProperty(AnimationTimeline.prototype, "currentTime", {
+			get: elapsed,
+			configurable: true
+		})
+	}
 	const { Performance, Temporal, Intl, AbortSignal, Scheduler } = globalThis
 	put(Performance?.prototype, "now", elapsed)
 	Object.defineProperty(Performance.prototype, "timeOrigin", {
@@ -184,6 +217,10 @@
 			return (date) => format(date ?? clock.now)
 		},
 		configurable: true
+	})
+	const { formatToParts } = Intl.DateTimeFormat.prototype
+	put(Intl.DateTimeFormat.prototype, "formatToParts", function (date) {
+		return formatToParts.call(this, date ?? clock.now)
 	})
 	put(AbortSignal, "timeout", (delay) => {
 		const controller = new AbortController()
@@ -214,7 +251,9 @@
 			"deriveKey",
 			"generateKey",
 			"importKey",
-			"exportKey"
+			"exportKey",
+			"wrapKey",
+			"unwrapKey"
 		],
 		CacheStorage: ["open", "has", "delete", "keys", "match"],
 		Cache: ["match", "matchAll", "put", "delete", "keys"],
@@ -222,7 +261,10 @@
 		StorageManager: ["getDirectory", "estimate", "persist", "persisted"],
 		FileSystemDirectoryHandle: ["getFileHandle", "getDirectoryHandle", "removeEntry"],
 		FileSystemFileHandle: ["getFile", "createWritable"],
-		Clipboard: ["read", "readText", "write", "writeText"],
+		FileSystemWritableFileStream: ["write", "seek", "truncate", "close"],
+		CookieStore: ["get", "getAll", "set", "delete"],
+		LockManager: ["query"],
+		Worklet: ["addModule"],
 		BaseAudioContext: ["decodeAudioData"],
 		AudioContext: ["close", "resume", "suspend"],
 		OfflineAudioContext: ["startRendering"],
@@ -240,6 +282,24 @@
 			}
 		}
 	}
+	/** One that takes an answer still to come runs once that has come. */
+	for (const name of ["compile", "instantiate", "compileStreaming", "instantiateStreaming"]) {
+		const original = WebAssembly[name]
+		put(WebAssembly, name, (source, ...rest) =>
+			Promise.resolve(source).then((come) => running(original(come, ...rest)))
+		)
+	}
+	/** A lock that is free is given before the answer to a question asked after it, and one that is held is waited for by nobody here. */
+	if (globalThis.LockManager !== undefined) {
+		const request = LockManager.prototype.request
+		put(LockManager.prototype, "request", function (...args) {
+			const granted = request.apply(this, args)
+			const next = () => void this.query()
+			next()
+			granted.then(next, next)
+			return granted
+		})
+	}
 	/** Chrome tells of what a document that is leaving still sends if it comes to it, so its last word names all of that. */
 	let going
 	if (native.isPage && globalThis.top === globalThis) {
@@ -252,12 +312,16 @@
 			const sent = beacon.apply(this, args)
 			if (sent) {
 				going?.push(href)
+			} else if (going === undefined) {
+				told("unsent", href, "")
 			}
 			return sent
 		})
+		/** Where the page has used up what it may send as it ends, its last word goes the other way it knows. */
 		const last = () => {
-			if (going !== undefined) {
-				beacon.call(navigator, `${LAST}?${encodeURIComponent(JSON.stringify(going))}`)
+			const word = JSON.stringify(going)
+			if (going !== undefined && !beacon.call(navigator, `${LAST}?${encodeURIComponent(word)}`)) {
+				told("word", word, "")
 			}
 		}
 		/** A page that is seen hears that it is hidden after this, and nothing later: Chrome lets no page have an unload. */
@@ -287,16 +351,16 @@
 	if (globalThis.fetch !== undefined) {
 		const original = globalThis.fetch
 		put(globalThis, "fetch", function (...args) {
-			if (args[1]?.keepalive ?? args[0]?.keepalive) {
-				const { url } = new Request(...args)
-				if (going === undefined) {
-					told("lasting", url, "")
-				} else {
-					told("parting", url, "")
-					going.push(url)
-				}
+			if (!(args[1]?.keepalive ?? args[0]?.keepalive)) {
+				return original.apply(this ?? globalThis, args)
 			}
-			return original.apply(this ?? globalThis, args)
+			const { href } = new URL(args[0].url ?? args[0], globalThis.location.href)
+			told(going === undefined ? "lasting" : "parting", href, "")
+			going?.push(href)
+			const answer = original.apply(this ?? globalThis, args)
+			/** More than a page may send so is refused by Chrome's page, which tells nobody else. */
+			answer.catch(() => told("unsent", href, ""))
+			return answer
 		})
 	}
 	/** An answer comes whole but an event stream's, so its body is read to its end with no more of the network. */
@@ -390,7 +454,7 @@
 		put(globalThis, "createImageBitmap", (...args) => running(original.apply(globalThis, args)))
 	}
 	const until = (target, ends) => {
-		clock.busy += 1
+		entered()
 		let open = true
 		for (const end of ends) {
 			target.addEventListener(end, () => {
@@ -512,19 +576,19 @@
 	}
 
 	const TOLD_AT_MOST = 1000
-	const FAULTS = new Set(["error", "warning", "uncaught"])
-	let said = 0
+	/** Of each kind of fault, how many a realm had: a flood of one hides none of another. */
+	const said = { error: 0, warning: 0, uncaught: 0 }
 	/** Tell the layer; of faults a realm tells so many, and how many more it had when it settles. */
 	const told = (kind, text, where) => {
-		if (FAULTS.has(kind)) {
-			said += 1
-			if (said > TOLD_AT_MOST) {
+		if (kind in said) {
+			said[kind] += 1
+			if (said[kind] > TOLD_AT_MOST) {
 				return
 			}
 		}
 		const whole = String(text)
 		globalThis.__caseTold?.(
-			JSON.stringify([kind, FAULTS.has(kind) ? whole.slice(0, 2000) : whole, where])
+			JSON.stringify([kind, kind in said ? whole.slice(0, 2000) : whole, where])
 		)
 	}
 	const placeOf = (stack, skip) => {
@@ -572,38 +636,34 @@
 	}
 	/** The rest a flood said past what is told, reported as a count when the realm settles. */
 	const unsaid = () => {
-		const more = Math.max(0, said - TOLD_AT_MOST)
-		said = Math.min(said, TOLD_AT_MOST)
+		let more = 0
+		for (const kind of Object.keys(said)) {
+			more += Math.max(0, said[kind] - TOLD_AT_MOST)
+			said[kind] = Math.min(said[kind], TOLD_AT_MOST)
+		}
 		return more
+	}
+	/** Judged once every listener of the page's own has heard it, and at once in a page that is going. */
+	const uncaught = (event, text, stack) => {
+		const judged = () => {
+			if (!event.defaultPrevented) {
+				told("uncaught", text, placeOf(stack, 0))
+			}
+		}
+		if (going === undefined) {
+			void hop().then(judged)
+		} else {
+			judged()
+		}
 	}
 	globalThis.addEventListener("error", (event) => {
 		if (event.message !== undefined && event.message !== "") {
-			queueMicrotask(() => {
-				if (!event.defaultPrevented) {
-					told("uncaught", event.message, placeOf(event.error?.stack, 0))
-				}
-			})
+			uncaught(event, event.message, event.error?.stack)
 		}
 	})
 	globalThis.addEventListener("unhandledrejection", (event) => {
-		queueMicrotask(() => {
-			if (!event.defaultPrevented) {
-				told("uncaught", shown(event.reason), placeOf(event.reason?.stack, 0))
-			}
-		})
+		uncaught(event, shown(event.reason), event.reason?.stack)
 	})
-
-	const { Clipboard } = globalThis
-	for (const name of ["read", "readText"]) {
-		const original = Clipboard?.prototype[name]
-		if (original !== undefined) {
-			put(Clipboard.prototype, name, function (...args) {
-				return (clock.answers.clipboard ?? "ask") === "ask"
-					? new Promise(() => undefined)
-					: original.apply(this, args)
-			})
-		}
-	}
 
 	const channel = new native.MessageChannel()
 	const hops = []
@@ -652,13 +712,19 @@
 		}
 	}
 
-	/** Each animation the page runs, by when it began on the case's clock; its own timeline stands (person.ts ready). That one began or ended, the browser tells the page with its next frame. */
+	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). That one began or ended, the browser tells the page with its next frame. */
 	const animations = new Map()
 	const animated = () => {
-		for (const animation of globalThis.document?.getAnimations() ?? []) {
-			if (animation.timeline === document.timeline && !animations.has(animation)) {
-				animations.set(animation, clock.now)
-				clock.telling = true
+		for (const each of clock.documents) {
+			for (const animation of each.defaultView === null ? [] : each.getAnimations()) {
+				if (
+					animation.timeline === each.timeline &&
+					animation.playState === "running" &&
+					!animations.has(animation)
+				) {
+					animations.set(animation, clock.now - Number(animation.currentTime ?? 0))
+					clock.telling = true
+				}
 			}
 		}
 		let next
@@ -908,7 +974,7 @@
 		"dragstart",
 		(event) => {
 			void hop().then(() => {
-				if (!event.defaultPrevented) {
+				if (event.isTrusted && !event.defaultPrevented) {
 					told("dragging", "", "")
 				}
 			})
@@ -916,9 +982,13 @@
 		true
 	)
 
-	const begin = (now, words, answers, gear) => {
+	const begin = (now, words, answers, gear, board) => {
 		/** A frame has other words than its page, and a page than the one before it, by its path alone: the origin is the case's. */
-		let state = words >>> 0
+		/** The answer that brought a document says when it came, later than this script where the network was slow, and which it is. */
+		const [arrival] = globalThis.performance.getEntriesByType("navigation")
+		const said = arrival?.serverTiming?.find((each) => each.name === "case")?.description ?? "0 0"
+		const [came, which] = said.split(" ").map(Number)
+		let state = (words ^ Math.imul(which, 0x9e3779b1)) >>> 0
 		/** A worker has no location before its first line, and its words are its own by the script it was made of. */
 		const own = native.isPage ? `${location.pathname}${location.search}${globalThis.name}` : ""
 		for (const letter of own) {
@@ -949,13 +1019,11 @@
 			})
 		}
 		if (shared === undefined) {
-			/** The answer that brought the document says when it came: later than this script where the network was slow. */
-			const [arrival] = globalThis.performance.getEntriesByType("navigation")
-			const came = arrival?.serverTiming?.find((each) => each.name === "case")?.description ?? 0
-			clock.now = Math.max(now, Number(came))
+			clock.now = Math.max(now, came)
 			clock.began = clock.now
 			clock.answers = answers
 			clock.gear = gear
+			clock.board = board
 		}
 		attend()
 	}
@@ -974,6 +1042,25 @@
 	let attended
 	/** Whether the window has said that it has the focus. Chrome says a new page's now before its first line, now after. */
 	let focused
+	/** A cookie a page gives an end by its own clock ends as long from now by Chrome's (person.ts older). */
+	if (native.isPage) {
+		const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie")
+		Object.defineProperty(Document.prototype, "cookie", {
+			...cookie,
+			set(text) {
+				const dated = String(text).replace(/;\s*expires\s*=\s*([^;]+)/i, (whole, end) => {
+					const left = native.Date.parse(end) - clock.now
+					return Number.isNaN(left) || /max-age/i.test(text)
+						? whole
+						: `; max-age=${Math.round(left / 1_000)}`
+				})
+				if (/max-age/i.test(dated)) {
+					told("aged", "", "")
+				}
+				cookie.set.call(this, dated)
+			}
+		})
+	}
 	const attend = () => {
 		if (!native.isPage) {
 			return
@@ -981,6 +1068,7 @@
 		const top = globalThis.top === globalThis
 		if (attended !== document) {
 			attended = document
+			clock.documents.add(document)
 			focused = !clock.away && document.visibilityState === "visible"
 			going = undefined
 			new MutationObserver(() => {
@@ -1055,6 +1143,9 @@
 		clock.answers = answers
 		again()
 	}
+	const copied = (board) => {
+		clock.board = board
+	}
 	const equip = (gear, ended) => {
 		clock.gear = gear
 		for (const change of [...clock.equipped]) {
@@ -1063,6 +1154,10 @@
 		again()
 	}
 	globalThis.addEventListener("pagehide", () => {
+		while (mine > 0) {
+			left()
+		}
+		clock.documents.delete(document)
 		for (const [id, timer] of clock.timers) {
 			if (timer.of === globalThis) {
 				clock.timers.delete(id)
@@ -1075,6 +1170,7 @@
 			begin,
 			set,
 			answer,
+			copied,
 			equip,
 			aside,
 			settle,

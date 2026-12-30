@@ -103,9 +103,8 @@ export type Realm = {
 	readonly loading: Set<string>
 	/** Workers Chrome gave us of those the realm made. */
 	workers: number
-	/** Navigations begun and documents shown, so an act that begins one knows it has. */
+	/** Navigations begun, so an act that begins one knows it has. */
 	navigations: number
-	documents: number
 	/** The start script that stands for the realm's next document, and what it was written for. */
 	start: string
 	started: string
@@ -253,6 +252,9 @@ const SETTINGS: Readonly<Record<Answer, string>> = {
 
 const Told = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String]))
 const readLast = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)))
+const readBoard = Schema.decodeUnknownOption(
+	Schema.fromJsonString(Schema.Record(Schema.String, Schema.String))
+)
 const readTold = Schema.decodeUnknownOption(Told)
 const Added = Schema.Struct({ identifier: Schema.String })
 const Taken = Schema.Struct({
@@ -270,6 +272,20 @@ const Taken = Schema.Struct({
 					)
 				})
 			)
+		})
+	)
+})
+const Cookies = Schema.Struct({
+	cookies: Schema.Array(
+		Schema.Struct({
+			name: Schema.String,
+			value: Schema.String,
+			domain: Schema.String,
+			path: Schema.String,
+			expires: Schema.Finite,
+			httpOnly: Schema.Boolean,
+			secure: Schema.Boolean,
+			sameSite: Schema.optionalKey(Schema.String)
 		})
 	)
 })
@@ -334,7 +350,14 @@ export const browsing = (
 			microphone: "works",
 			screen: "monitor"
 		}
+		/** What they last copied, by type: Chrome without a screen has one clipboard for everyone on it. */
+		let board: Readonly<Record<string, string>> = {}
 		let online = true
+		/** Whether a cookie here ends by the clock, and the instant all such were last moved to. */
+		let aging = false
+		let aged = setting.now()
+		/** Requests to outlive their page that failed, whose page says it next, by address. */
+		const lost = new Map<string, number>()
 		/** The windows put away. */
 		const away = new Set<number>()
 		/** Last words of documents that ended, still to come. */
@@ -346,6 +369,7 @@ export const browsing = (
 		const parting = (word: string): void => {
 			awaited -= 1
 			for (const url of Option.getOrElse(readLast(word), () => [])) {
+				asked.add(url)
 				counted(sent, url, 1)
 				counted(lasting, url, 1)
 			}
@@ -361,10 +385,13 @@ export const browsing = (
 			last: (word) => {
 				parting(word)
 				signal.bump()
+			},
+			aged: () => {
+				aging = true
 			}
 		})
 		const startOf = (realm: Realm): string =>
-			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(`${realm.name} ${String(realm.documents)}`)) >>> 0)}, ${jsonOf(answers)}, ${jsonOf(gear)})`
+			`${PLANTED}.begin(${jsonOf(setting.now())}, ${jsonOf((base ^ fnv1a32(realm.name)) >>> 0)}, ${jsonOf(answers)}, ${jsonOf(gear)}, ${jsonOf(board)})`
 		const ready = (realm: Realm, paused: boolean): void => {
 			const tell = (method: string, params: Readonly<Record<string, unknown>>) => {
 				cdp.tell(realm.session, method, params)
@@ -475,7 +502,6 @@ export const browsing = (
 				loading: new Set(),
 				workers: 0,
 				navigations: 0,
-				documents: 0,
 				start: "1",
 				started: "",
 				report: NOT_YET,
@@ -549,6 +575,23 @@ export const browsing = (
 				case "last":
 					awaited -= 1
 					return
+				case "word":
+					parting(text)
+					return
+				case "copied":
+					board = Option.getOrElse(readBoard(text), () => ({}))
+					for (const other of living()) {
+						cdp.tell(other.session, "Runtime.evaluate", {
+							expression: `${PLANTED}?.copied(${jsonOf(board)})`
+						})
+					}
+					return
+				case "aged":
+					aging = true
+					return
+				case "unsent":
+					unsent(realm, text)
+					return
 				case "dragging":
 					realm.dragging = true
 					return
@@ -582,6 +625,18 @@ export const browsing = (
 			}
 		}
 
+		/** Chrome's page refused what was to outlive it, and says so nowhere else; or it failed, and that was told. */
+		const unsent = (realm: Realm, url: string): void => {
+			const mine = Arr.findLast([...realm.open], ([, one]) => one.lasting && one.url === url)
+			if ((lost.get(url) ?? 0) > 0) {
+				counted(lost, url, -1)
+			} else if (Option.isSome(mine)) {
+				realm.open.delete(mine.value[0])
+				counted(sent, url, -1)
+			} else if ((toLast.get(url) ?? 0) > 0) {
+				counted(toLast, url, -1)
+			}
+		}
 		/** A worker's script is asked for by its page and named by the worker, and which of the two hears its end varies. */
 		const finished = (id: string): void => {
 			for (const realm of realms.values()) {
@@ -666,8 +721,13 @@ export const browsing = (
 						request.down += Number(memberOf(params, "dataLength"))
 					}
 					break
-				case "Network.loadingFinished":
 				case "Network.loadingFailed":
+					if (request?.lasting === true) {
+						counted(lost, request.url, 1)
+					}
+					finished(textOf(params, "requestId"))
+					break
+				case "Network.loadingFinished":
 				case "Network.webSocketClosed":
 					finished(textOf(params, "requestId"))
 					break
@@ -705,7 +765,6 @@ export const browsing = (
 							memberOf(frame, "unreachableUrl") === undefined &&
 							Str.startsWith(ORIGIN)(textOf(frame, "url"))
 						realm.parting.clear()
-						realm.documents += 1
 						realm.asking = 0
 						realm.leaving = false
 						realm.workers = 0
@@ -766,6 +825,39 @@ export const browsing = (
 			Effect.ignore(
 				cdp.send(undefined, "Target.detachFromTarget", { sessionId: realm.session }, nothing)
 			)
+		const living = (): ReadonlyArray<Realm> =>
+			Arr.filter([...realms.values()], (realm) => realm.gone === undefined)
+		const answered = <A>(
+			realm: Realm,
+			method: string,
+			params: Readonly<Record<string, unknown>>,
+			as: Schema.Codec<A, unknown>
+		): Effect.Effect<A, CdpFailed> =>
+			Effect.suspend(() => {
+				realm.asking += 1
+				return cdp.send(realm.session, method, params, as).pipe(
+					Effect.onExit((exit) =>
+						Effect.sync(() => {
+							realm.asking -= Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? 0 : 1
+						})
+					)
+				)
+			})
+		const take = Effect.suspend(() => {
+			const { blocks } = setting
+			return blocks === undefined
+				? Effect.void
+				: Effect.forEach(
+						Arr.filter(living(), (realm) => realm.asking === 0 && !realm.leaving),
+						(realm) =>
+							answered(realm, "Profiler.takePreciseCoverage", {}, Taken).pipe(
+								Effect.map(({ result }) => Arr.forEach(result, (script) => blocks.push(script))),
+								Effect.exit,
+								Effect.raceFirst(realm.left.past(realm.left.count()))
+							),
+						{ concurrency: "unbounded", discard: true }
+					)
+		})
 		const { browserContextId: context } = yield* Effect.acquireRelease(
 			cdp.send(
 				undefined,
@@ -799,37 +891,6 @@ export const browsing = (
 			(offs) => Effect.sync(() => Arr.forEach(offs, (off) => off()))
 		)
 
-		const answered = <A>(
-			realm: Realm,
-			method: string,
-			params: Readonly<Record<string, unknown>>,
-			as: Schema.Codec<A, unknown>
-		): Effect.Effect<A, CdpFailed> =>
-			Effect.suspend(() => {
-				realm.asking += 1
-				return cdp.send(realm.session, method, params, as).pipe(
-					Effect.onExit((exit) =>
-						Effect.sync(() => {
-							realm.asking -= Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? 0 : 1
-						})
-					)
-				)
-			})
-		const take = Effect.suspend(() => {
-			const { blocks } = setting
-			return blocks === undefined
-				? Effect.void
-				: Effect.forEach(
-						Arr.filter(living(), (realm) => realm.asking === 0 && !realm.leaving),
-						(realm) =>
-							answered(realm, "Profiler.takePreciseCoverage", {}, Taken).pipe(
-								Effect.map(({ result }) => Arr.forEach(result, (script) => blocks.push(script))),
-								Effect.exit,
-								Effect.raceFirst(realm.left.past(realm.left.count()))
-							),
-						{ concurrency: "unbounded", discard: true }
-					)
-		})
 		const evaluate = <A>(realm: Realm, expression: string, as: Schema.Codec<A, unknown>) =>
 			Effect.gen(function* () {
 				const failed = (message: string) =>
@@ -866,8 +927,37 @@ export const browsing = (
 					.send(realm.session, method, params, nothing)
 					.pipe(Effect.exit, Effect.raceFirst(realm.left.past(realm.left.count())), Effect.asVoid)
 			})
-		const living = (): ReadonlyArray<Realm> =>
-			Arr.filter([...realms.values()], (realm) => realm.gone === undefined)
+		/** Chrome counts a cookie's end by the machine's clock, so each ends as much sooner as the case's went on. */
+		const older = (now: number) =>
+			Effect.gen(function* () {
+				const by = now - aged
+				aged = now
+				if (!aging || by <= 0) {
+					return
+				}
+				const { cookies } = yield* cdp.send(
+					undefined,
+					"Storage.getCookies",
+					{ browserContextId: context },
+					Cookies
+				)
+				yield* cdp.send(
+					undefined,
+					"Storage.setCookies",
+					{
+						browserContextId: context,
+						cookies: Arr.map(
+							Arr.filter(cookies, ({ expires }) => expires > 0),
+							({ domain, expires, ...cookie }) => ({
+								...cookie,
+								...(Str.startsWith(".")(domain) ? { domain } : { url: `http://${domain}` }),
+								expires: expires - by / 1_000
+							})
+						)
+					},
+					nothing
+				)
+			}).pipe(Effect.ignore)
 		/** The realm's next document begins at the case's instant, with chance of its own. */
 		const renewed = (realm: Realm): Effect.Effect<void, CdpFailed> =>
 			Effect.gen(function* () {
@@ -968,7 +1058,12 @@ export const browsing = (
 				if (realm.report.workers > realm.workers) {
 					return "a worker is starting"
 				}
-				if (Arr.some(realm.report.loading, (url) => (holding.get(url) ?? 0) === 0)) {
+				if (
+					Arr.some(
+						realm.report.loading,
+						(url) => (holding.get(url) ?? 0) === 0 && (url === "" || !proxy.crowded(url))
+					)
+				) {
 					return "a sound or a picture is loading"
 				}
 			}
@@ -1015,14 +1110,17 @@ export const browsing = (
 			evaluate,
 			take,
 			set: (now) =>
-				Effect.forEach(
-					living(),
-					(realm) =>
-						renewed(realm).pipe(
-							Effect.andThen(evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)),
-							Effect.exit
-						),
-					{ concurrency: "unbounded", discard: true }
+				Effect.andThen(
+					older(now),
+					Effect.forEach(
+						living(),
+						(realm) =>
+							renewed(realm).pipe(
+								Effect.andThen(evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)),
+								Effect.exit
+							),
+						{ concurrency: "unbounded", discard: true }
+					)
 				),
 			settle: (realm, frame) =>
 				Effect.gen(function* () {

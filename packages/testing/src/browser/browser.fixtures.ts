@@ -155,16 +155,153 @@ navigator.serviceWorker.register("/service.js").then(() => navigator.serviceWork
 const WORKER = `postMessage(Date.now()); setInterval(() => postMessage(Date.now()), 1000)`
 const SERVICE = `addEventListener("message", (event) => event.source.postMessage(Date.now()))`
 
-/** A page that asks to share the screen, and says in what words it was refused. */
-const SHARE = `<!doctype html><title>Share</title><button id="share">Share</button><p data-fact="state">ready</p>
+/**
+ * What a page does by itself, each on its own button: its name, its code, and what the page says it came to by the
+ * instant of the press, with no time of the case passed.
+ */
+const LABS: ReadonlyArray<readonly [name: string, code: string, shows: string]> = [
+	[
+		"a date is a Date",
+		`class Own extends Date {}
+		return [new Date() instanceof Date, new Date().constructor === Date, Object.getPrototypeOf(new Date()) === Date.prototype,
+			new Own() instanceof Own, new Own().getTime() - Date.now(), new Date(5).getTime(), Date.UTC(1970, 0, 2), Date.parse("1970-01-01T00:00:01Z"), typeof Date()].join(" ")`,
+		"true true true true 0 5 86400000 1000 string"
+	],
+	[
+		"every clock says the instant",
+		`const now = performance.now()
+		return [event.timeStamp - now, document.timeline.currentTime - now, new File([], "a").lastModified - Date.now(),
+			new Intl.DateTimeFormat("en-US", { year: "numeric" }).formatToParts()[0].value,
+			new Intl.DateTimeFormat("en-US", { year: "numeric" }).format(), Temporal.Now.instant().epochMilliseconds - Date.now()].join(" ")`,
+		"0 0 0 2027 2027 0"
+	],
+	[
+		"a request made before it is sent",
+		`return (await fetch(new Request("/save", { method: "POST", body: "early", keepalive: true }))).text()`,
+		"kept"
+	],
+	[
+		"more than may outlive a page",
+		`const body = "x".repeat(70_000)
+		const sent = navigator.sendBeacon("/save", body)
+		return [sent, await fetch("/save", { method: "POST", body, keepalive: true }).catch((error) => error.name)].join(" ")`,
+		"false TypeError"
+	],
+	[
+		"a module compiled",
+		`const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+		for (let at = 0; at < 20; at += 1) { await WebAssembly.compile(bytes); await WebAssembly.instantiate(bytes) }
+		return (await WebAssembly.instantiateStreaming(fetch("/empty.wasm"))).module instanceof WebAssembly.Module`,
+		"true"
+	],
+	[
+		"a key wrapped",
+		`const keys = await Promise.all([1, 2].map(() => crypto.subtle.generateKey({ name: "AES-KW", length: 256 }, true, ["wrapKey", "unwrapKey"])))
+		for (let at = 0; at < 20; at += 1) { await crypto.subtle.wrapKey("raw", keys[0], keys[1], "AES-KW") }
+		return "wrapped"`,
+		"wrapped"
+	],
+	[
+		"a cookie of the store",
+		`for (let at = 0; at < 10; at += 1) { await cookieStore.set("at", String(at)) }
+		const { value } = await cookieStore.get("at")
+		await cookieStore.delete("at")
+		return value`,
+		"9"
+	],
+	[
+		"a lock taken in turn",
+		`let count = 0
+		await Promise.all([1, 2, 3, 4].map(() => navigator.locks.request("one", async () => { count += 1 })))
+		return count`,
+		"4"
+	],
+	[
+		"a picture drawn",
+		`const one = new Image()
+		const loaded = new Promise((resolve) => { one.onload = resolve })
+		one.src = "/dot.svg"
+		await loaded
+		await one.decode()
+		document.body.insertAdjacentHTML("beforeend", "<img src='/dot.svg?again'>")
+		await new Promise((resolve) => { document.body.lastElementChild.onload = resolve })
+		return one.naturalWidth`,
+		"7"
+	],
+	[
+		"a page never idle",
+		`const again = () => requestIdleCallback(again)
+		again()
+		return new Promise((resolve) => requestIdleCallback(() => resolve("idle")))`,
+		"idle"
+	],
+	[
+		"a frame taken away at work",
+		`const frame = document.createElement("iframe")
+		frame.src = "/notes"
+		document.body.append(frame)
+		await new Promise((resolve) => { frame.onload = resolve })
+		void frame.contentWindow.crypto.subtle.generateKey({ name: "RSA-PSS", modulusLength: 4096, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign"])
+		frame.remove()
+		return "gone"`,
+		"gone"
+	],
+	[
+		"a sound that is none",
+		`const one = new Audio("/dot.svg")
+		const said = (promise) => promise.then(() => "plays", (error) => error.name + ": " + error.message)
+		const first = await said(one.play())
+		const from = document.createElement("audio")
+		from.innerHTML = "<source src='/dot.svg?source'>"
+		document.body.append(from)
+		void from.play()
+		return [first, await said(one.play()), one.paused, from.paused].join(", ")`,
+		"NotSupportedError: Failed to load because no supported source was found., NotSupportedError: The element has no supported sources., false, false"
+	],
+	[
+		"a sound whose length alone is asked",
+		`const one = new Audio()
+		one.preload = "metadata"
+		one.src = "/long.wav"
+		await new Promise((resolve) => { one.onloadedmetadata = resolve })
+		return one.duration`,
+		"3000"
+	],
+	[
+		"an error the page takes itself",
+		`addEventListener("error", (event) => event.preventDefault())
+		addEventListener("unhandledrejection", (event) => event.preventDefault())
+		void Promise.reject(new Error("mine"))
+		setTimeout(() => { throw new Error("mine") }, 0)
+		return new Promise((resolve) => setTimeout(() => resolve("taken"), 0))`,
+		"taken"
+	],
+	[
+		"an answer beside a poll given up",
+		`const leaving = new AbortController()
+		fetch("/poll", { signal: leaving.signal }).catch(() => undefined)
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		await fetch("/cookies")
+		leaving.abort()
+		return (await fetch("/work")).text()`,
+		"worked"
+	]
+]
+
+/** The page of them. */
+const LAB = `<!doctype html><title>Lab</title><p data-fact="said"></p><p data-fact="told"></p><textarea id="page"></textarea>
 <script>
-document.querySelector("#share").addEventListener("click", () => {
-	document.querySelector("[data-fact=state]").textContent = "asking"
-	navigator.mediaDevices.getDisplayMedia({ video: true }).then(
-		(stream) => { document.querySelector("[data-fact=state]").textContent = "shared " + stream.getVideoTracks().length },
-		(error) => { document.querySelector("[data-fact=state]").textContent = error.name + ": " + error.message }
-	)
-})
+const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
+const acts = {${Arr.join(
+	Arr.map(LABS, ([name, code]) => `"${name}": async (event) => {${code}}`),
+	",\n"
+)}}
+for (const [name, act] of Object.entries(acts)) {
+	const button = document.createElement("button")
+	button.textContent = name
+	button.onclick = (event) => act(event).then((said) => fact("said", said), (error) => fact("said", error.name + ": " + error.message))
+	document.body.append(button)
+}
 </script>`
 
 /** A script with a branch for each of its page's buttons, and the page. */
@@ -250,7 +387,7 @@ addEventListener("pagehide", () => navigator.sendBeacon("/save", "bye"))
 
 /** A page that says what it hears of its person's coming and going, and the instants of a beat every twenty seconds. */
 const STANDING = `<!doctype html><title>Standing</title>
-<button onclick="open('/notes')">Open</button><p data-fact="heard"></p><p data-fact="beats"></p>
+<button onclick="window.open('/notes')">Open</button><p data-fact="heard"></p><p data-fact="beats"></p>
 <script>
 const began = Date.now()
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
@@ -262,19 +399,22 @@ document.addEventListener("visibilitychange", () => hear(document.visibilityStat
 setInterval(() => { beats.push(Date.now() - began); fact("beats", beats.join(" ")) }, 20000)
 </script>`
 
-/** Two seconds of sound, eight thousand bytes each. */
-const TONE = Buffer.concat([
-	Buffer.from("RIFF"),
-	Buffer.from(Uint32Array.of(16_036).buffer),
-	Buffer.from("WAVEfmt "),
-	Buffer.from(Uint32Array.of(16).buffer),
-	Buffer.from(Uint16Array.of(1, 1).buffer),
-	Buffer.from(Uint32Array.of(8_000, 8_000).buffer),
-	Buffer.from(Uint16Array.of(1, 8).buffer),
-	Buffer.from("data"),
-	Buffer.from(Uint32Array.of(16_000).buffer),
-	Buffer.alloc(16_000, "a wave")
-])
+/** So many seconds of sound, eight thousand bytes each. */
+const toneOf = (seconds: number) =>
+	Buffer.concat([
+		Buffer.from("RIFF"),
+		Buffer.from(Uint32Array.of(36 + 8_000 * seconds).buffer),
+		Buffer.from("WAVEfmt "),
+		Buffer.from(Uint32Array.of(16).buffer),
+		Buffer.from(Uint16Array.of(1, 1).buffer),
+		Buffer.from(Uint32Array.of(8_000, 8_000).buffer),
+		Buffer.from(Uint16Array.of(1, 8).buffer),
+		Buffer.from("data"),
+		Buffer.from(Uint32Array.of(8_000 * seconds).buffer),
+		Buffer.alloc(8_000 * seconds, "a wave")
+	])
+const TONE = toneOf(2)
+const LONG = toneOf(3_000)
 
 /** A page that plays that sound, and tries to unasked. */
 const SOUND = `<!doctype html><title>Sound</title><audio id="tone" src="/tone.wav"></audio>
@@ -338,7 +478,11 @@ const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/notes", ["text/html", NOTES]],
 	["/faults", ["text/html", FAULTS]],
 	["/clocks", ["text/html", CLOCKS]],
-	["/share", ["text/html", SHARE]],
+	["/lab", ["text/html", LAB]],
+	[
+		"/dot.svg",
+		["image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"></svg>`]
+	],
 	["/reached", ["text/html", REACHED]],
 	["/standing", ["text/html", STANDING]],
 	["/sound", ["text/html", SOUND]],
@@ -414,8 +558,9 @@ export const notes: Server<string, Shelf> = {
 		Effect.succeed(() =>
 			Effect.gen(function* () {
 				const saved: Array<string> = []
+				let polls = 0
 				const server = http.createServer((request, response) => {
-					const path = request.url ?? "/"
+					const { pathname: path } = new URL(request.url ?? "/", ORIGIN)
 					if (path === "/save") {
 						const parts: Array<Buffer> = []
 						request.on("data", (part: Buffer) => parts.push(part))
@@ -438,9 +583,30 @@ export const notes: Server<string, Shelf> = {
 						response.write("data: said\n\n")
 						return
 					}
+					if (path === "/poll") {
+						polls += 1
+						return
+					}
+					if (path === "/work") {
+						crypto.pbkdf2("work", "", 1_000_000, 64, "sha512", () => response.end("worked"))
+						return
+					}
+					if (path === "/empty.wasm") {
+						response.writeHead(200, { "content-type": "application/wasm" })
+						response.end(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))
+						return
+					}
 					if (path === "/tone.wav") {
 						response.writeHead(200, { "content-type": "audio/wav" })
 						response.end(TONE)
+						return
+					}
+					if (path === "/long.wav") {
+						response.writeHead(200, {
+							"content-type": "audio/wav",
+							"content-length": String(LONG.length)
+						})
+						response.end(LONG)
 						return
 					}
 					const page = PAGES.get(path)
@@ -461,22 +627,13 @@ export const notes: Server<string, Shelf> = {
 				return {
 					port,
 					routes: new Map([["https://outside.example", beyond]]),
-					waiting: Effect.succeed(0),
+					waiting: Effect.sync(() => polls),
 					parties: [reading("notes", () => heard)],
 					handle: { saved: Effect.sync(() => [...saved]) }
 				}
 			})
 		)
 }
-
-/** What a page hears when the screen is refused it, as Chrome 156, Chrome 159 and Edge said it. */
-export const REFUSED = {
-	denied: "NotAllowedError: Permission denied by user",
-	blocked: "NotAllowedError: Permission denied by system"
-} as const
-
-/** One refusal, or one and then the other. */
-export const refusals = finite(array(element(["denied", "blocked"] as const), { min: 1, max: 2 }))
 
 /** A walk of the notes page: what decides its chance, and its steps. */
 export type Walk = Readonly<{
@@ -503,25 +660,8 @@ const pressing =
 			Effect.map(({ facts }) => facts[fact])
 		)
 
-/** Their names. */
-export const DEED_NAMES = [
-	"a pointer of the device's kind",
-	"the date of an answer",
-	"an event of a stream",
-	"a message of a socket",
-	"an outside service over https",
-	"a drag",
-	"a stroke",
-	"a cookie carried in",
-	"a tab the page opened",
-	"a beacon of a closed tab",
-	"a beacon of a tab with a service worker",
-	"what a browser keeps while closed",
-	"a swipe across"
-] as const
-
 /** Every way a page is reached beside a click, a key and a fetch. */
-export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
+const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 	[
 		"a pointer of the device's kind",
 		{ does: pressing("Touch", "hands"), shows: ({ hands }) => hands }
@@ -668,8 +808,26 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 				),
 			shows: () => [0, "something"]
 		}
-	]
-])
+	],
+	...Arr.map(LABS, ([name, , shows]): readonly [string, Deed] => [
+		name,
+		{
+			does: (person) =>
+				person.tab("/lab").pipe(
+					Effect.tap((page) => page.click(button(name))),
+					Effect.flatMap((page) => page.look),
+					Effect.map(({ facts }) => facts["said"])
+				),
+			shows: () => shows
+		}
+	])
+]
+
+/** Those by name. */
+export const DEEDS: ReadonlyMap<string, Deed> = new Map(WAYS)
+
+/** Their names. */
+export const DEED_NAMES = Arr.map(WAYS, ([name]) => name)
 
 /** What the notes page and its server came to `passed` milliseconds after one key, under one network. */
 export const sentUnder = (

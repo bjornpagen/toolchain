@@ -7,6 +7,8 @@
  * and what a `MediaRecorder` keeps of it is WebM and Opus of the length the case's clock says. A sound file loads and
  * decodes in Chrome; how far it has played, and every event of its playing, is the clock's.
  *
+ * And the clipboard is the person's own, text and markup: Chrome without a screen has one for everyone on it.
+ *
  * It does not hold: the picture of a film that plays, which stays at its first frame, and a recording of pictures,
  * which it refuses.
  */
@@ -223,6 +225,100 @@
 				})
 		)
 	)
+
+	const { Clipboard } = globalThis
+	const copy = (board) => {
+		clock.board = board
+		told("copied", JSON.stringify(board), "")
+	}
+	const COPIED = ["text/plain", "text/html"]
+	const clipboard = (name, may, act) => {
+		const no = (why) =>
+			refused("NotAllowedError", `Failed to execute '${name}' on 'Clipboard': ${why}`)
+		put(Clipboard?.prototype, name, (given) =>
+			asking(() => {
+				if (!document.hasFocus()) {
+					return no("Document is not focused.")
+				}
+				switch (may()) {
+					case "ask":
+						return undefined
+					case "granted":
+						return act(given)
+				}
+				return no("Read permission denied.")
+			})
+		)
+	}
+	const reads = () => answerTo("clipboard")
+	const writes = () => "granted"
+	clipboard("readText", reads, async () => clock.board["text/plain"] ?? "")
+	clipboard("read", reads, async () => {
+		const parts = Object.entries(clock.board)
+		return parts.length === 0
+			? []
+			: [
+					new ClipboardItem(
+						Object.fromEntries(parts.map(([type, text]) => [type, new Blob([text], { type })]))
+					)
+				]
+	})
+	clipboard("writeText", writes, async (text) => copy({ "text/plain": String(text) }))
+	clipboard("write", writes, async (items) => {
+		const board = {}
+		for (const item of items) {
+			for (const type of item.types) {
+				if (!COPIED.includes(type)) {
+					throw new DOMException(`Type ${type} not supported on write.`, "NotAllowedError")
+				}
+				board[type] = await (await item.getType(type)).text()
+			}
+		}
+		copy(board)
+	})
+	/** What the person cuts, copies and pastes by key: the page hears it with their own clipboard in it. */
+	for (const name of ["copy", "cut", "paste"]) {
+		globalThis.addEventListener(
+			name,
+			(event) => {
+				if (!event.isTrusted) {
+					return
+				}
+				event.stopImmediatePropagation()
+				const clipboardData = new DataTransfer()
+				for (const [type, text] of name === "paste" ? Object.entries(clock.board) : []) {
+					clipboardData.setData(type, text)
+				}
+				const { target } = event
+				const said = new ClipboardEvent(name, {
+					bubbles: true,
+					cancelable: true,
+					composed: true,
+					clipboardData
+				})
+				const left = target.dispatchEvent(said)
+				if (name === "paste" || !left) {
+					event.preventDefault()
+				}
+				if (name !== "paste") {
+					const chosen =
+						"selectionStart" in target
+							? target.value.slice(target.selectionStart, target.selectionEnd)
+							: String(getSelection())
+					const own = COPIED.map((type) => [type, clipboardData.getData(type)])
+					const board = left
+						? chosen === ""
+							? clock.board
+							: { "text/plain": chosen }
+						: Object.fromEntries(own.filter(([, text]) => text !== ""))
+					copy(board)
+				} else if (left) {
+					document.execCommand("insertText", false, clock.board["text/plain"] ?? "")
+				}
+			},
+			true
+		)
+	}
 
 	/** Every playing element that shows a repainted track shows the new picture before the page is at rest. */
 	const showing = new Set()
@@ -594,7 +690,10 @@
 		}
 		const asleep = one.preload === "none" && !heads.get(one).awake
 		const nothing = one.networkState === 3 && !one.hasAttribute("src")
-		return one.error === null && one.readyState < 4 && one.networkState !== 0 && !asleep && !nothing
+		const enough = one.preload === "metadata" && !heads.get(one).awake ? 1 : 4
+		return (
+			one.error === null && one.readyState < enough && one.networkState !== 0 && !asleep && !nothing
+		)
 	}
 	/** Chrome's own playing of an element begins only by its `autoplay` or its own buttons, and is taken over here. */
 	const taken = (event, one) => {
@@ -659,6 +758,11 @@
 		for (const name of [...PLAYING, "loadstart"]) {
 			native.add.call(one, name, (event) => taken(event, one), true)
 		}
+		native.add.call(one, "error", () => {
+			halt(one, head)
+			const none = "Failed to load because no supported source was found."
+			settled(head, ({ reject }) => reject(new DOMException(none, "NotSupportedError")))
+		})
 		for (const name of ["canplaythrough", "error", "suspend", "emptied"]) {
 			native.add.call(one, name, () => {
 				if (clock.loading.has(one) && !pending(one)) {
