@@ -44,7 +44,7 @@ import {
 } from "#browser/browser.fixtures.ts"
 import { browsed, button, chance, label } from "#browser/browser.ts"
 import { array, boolean, element, int } from "#gen.ts"
-import { property } from "#property.ts"
+import { property, ReplayToken } from "#property.ts"
 import { perceptionOf } from "#runner/perceive.ts"
 
 export const everyClockIsTheCases = property.explore(
@@ -440,9 +440,16 @@ export const everyWayInIsSeen = property.explore(
 				}),
 		oracle: {
 			kind: "specification",
-			name: "a touch, a drag, a stream, a socket, an outside service, a cookie, a second tab, a beacon and a browser opened again each reach the page or its server"
+			name: "a touch, a drag, a swipe, a stream, a socket, an outside service, a cookie, a second tab, a beacon and a browser opened again each reach the page or its server"
 		},
-		kept: [],
+		kept: [
+			{
+				token: ReplayToken("src/browser/browser.test.ts#everyWayInIsSeen:-:0.1.1.c"),
+				reason:
+					"a finger drawn across a page took the tab back to about:blank, Chrome's own gesture, decided by the real speed of the finger",
+				since: "2026-12-29"
+			}
+		],
 		budget: WALK_BUDGET,
 		kills: [
 			{

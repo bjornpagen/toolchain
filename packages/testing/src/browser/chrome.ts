@@ -59,7 +59,7 @@ const flagsOf = (profile: string, trusted: string): ReadonlyArray<string> => [
 	"--disable-extensions",
 	"--disable-smooth-scrolling",
 	"--disable-sync",
-	"--disable-features=OptimizationHints,MediaRouter,Translate,NetworkTimeServiceQuerying,HttpsUpgrades,AimEnabled,GlicActorUi,BackForwardCache",
+	"--disable-features=OptimizationHints,MediaRouter,Translate,NetworkTimeServiceQuerying,HttpsUpgrades,AimEnabled,GlicActorUi,BackForwardCache,OverscrollHistoryNavigation",
 	"about:blank"
 ]
 

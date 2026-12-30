@@ -516,7 +516,8 @@ export const DEED_NAMES = [
 	"a tab the page opened",
 	"a beacon of a closed tab",
 	"a beacon of a tab with a service worker",
-	"what a browser keeps while closed"
+	"what a browser keeps while closed",
+	"a swipe across"
 ] as const
 
 /** Every way a page is reached beside a click, a key and a fetch. */
@@ -555,7 +556,7 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 			does: (_, page) =>
 				page
 					.stroke(css("#pad"), [
-						{ x: 0.1, y: 0 },
+						{ x: 0.1, y: 0.125 },
 						{ x: 0.3, y: 0.25 },
 						{ x: 0.5, y: 0.5 },
 						{ x: 0.9, y: 0.75 }
@@ -569,6 +570,23 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map<string, Deed>([
 					Arr.map([40, 80, 120], (y) => `${hands} ${hands === "touch" ? "1" : "0.5"} ${String(y)}`),
 					", "
 				)
+		}
+	],
+	[
+		"a swipe across",
+		{
+			does: (_, page) =>
+				page
+					.stroke(css("#slot"), [
+						{ x: 0.1, y: 0.5 },
+						{ x: 0.5, y: 0.5 },
+						{ x: 0.9, y: 0.5 }
+					])
+					.pipe(
+						Effect.andThen(page.look),
+						Effect.map(({ path }) => path)
+					),
+			shows: () => "/reached"
 		}
 	],
 	[
