@@ -504,9 +504,15 @@ export const eachWayInIsSeen = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
-				original: "(one.ariaValueNow ?? null)",
-				replacement: "null",
+				original: "(one.ariaValueNow ?? listed(one))",
+				replacement: "listed(one)",
 				why: "A slider of the page's own does not say where it stands, so a walk takes any place for the one given; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: '(one.computedRole === "combobox" ? spaced(one.innerText) : null)',
+				replacement: "null",
+				why: "A drop-down of the page's own does not say what is chosen in it, so a walk takes any choice for the one given; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/page.ts",

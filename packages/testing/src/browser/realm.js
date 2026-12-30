@@ -1062,6 +1062,8 @@
 		"InlineTextBox",
 		"LineBreak"
 	])
+	/** What a drop-down of the page's own says is chosen: its own words. */
+	const listed = (one) => (one.computedRole === "combobox" ? spaced(one.innerText) : null)
 	/** Whether the keyboard is with one, in its document and every document that holds it. */
 	const focusedOn = (one) => {
 		const frame = frameOf(one)
@@ -1080,7 +1082,7 @@
 		return {
 			role: one.computedRole,
 			name: spaced(one.computedName),
-			value: holds ? one.value : (one.ariaValueNow ?? null),
+			value: holds ? one.value : (one.ariaValueNow ?? listed(one)),
 			checked: checks,
 			disabled: disabled(one),
 			focused: focusedOn(one),
