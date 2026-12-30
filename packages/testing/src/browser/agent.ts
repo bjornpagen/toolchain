@@ -10,7 +10,7 @@ import type { App } from "#browser/types.ts"
 type Brand = Readonly<{ brand: string; version: string }>
 
 /** What `Emulation.setUserAgentOverride` takes. */
-export type Agent = Readonly<{
+type Agent = Readonly<{
 	userAgent: string
 	platform: string
 	userAgentMetadata: Readonly<{
@@ -51,8 +51,13 @@ const brandsOf = (version: string, own: ReadonlyArray<string>): Agent["userAgent
 		brand: `Not${turned(SIGNS, major)}A${turned(SIGNS, major + 1)}Brand`,
 		version: `${turned(MADE_UP, major)}.0.0.0`
 	}
-	const names = [made, { brand: "Chromium", version }, ...Arr.map(own, (brand) => ({ brand, version }))]
-	const places: ReadonlyArray<number> = own.length === 0 ? [major % 2, (major + 1) % 2] : turned(ORDERS, major)
+	const names = [
+		made,
+		{ brand: "Chromium", version },
+		...Arr.map(own, (brand) => ({ brand, version }))
+	]
+	const places: ReadonlyArray<number> =
+		own.length === 0 ? [major % 2, (major + 1) % 2] : turned(ORDERS, major)
 	const full = Arr.map(
 		Arr.sort(
 			Arr.zip(names, places),

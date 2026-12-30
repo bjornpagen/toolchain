@@ -34,7 +34,11 @@
 			filled = null
 			return Promise.resolve()
 		}
-		for (const name of ["requestFullscreen", "webkitRequestFullscreen", "webkitRequestFullScreen"]) {
+		for (const name of [
+			"requestFullscreen",
+			"webkitRequestFullscreen",
+			"webkitRequestFullScreen"
+		]) {
 			put(Element.prototype, name, fill)
 		}
 		for (const name of ["exitFullscreen", "webkitExitFullscreen", "webkitCancelFullScreen"]) {

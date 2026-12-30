@@ -163,7 +163,12 @@ const readsOf = (path: string): ReadonlyArray<ReturnType<typeof contentReadOf>> 
 	})
 
 /** A worker's Chrome, and what every case on it needs of it once. */
-type Warm = Readonly<{ cdp: Cdp; doorman: Doorman; agents: ReturnType<typeof agentsOf>; planted: string }>
+type Warm = Readonly<{
+	cdp: Cdp
+	doorman: Doorman
+	agents: ReturnType<typeof agentsOf>
+	planted: string
+}>
 
 const warmed = (
 	value: Chromes,

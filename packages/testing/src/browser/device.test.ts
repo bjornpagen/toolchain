@@ -84,14 +84,14 @@ export const aPageIsToldItsDevice = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/person.ts",
-				original: '\t\t\t\t\t\t\tdevice.app === "chrome" ||\n',
-				replacement: '\t\t\t\t\t\t\tString(device.app) !== "" ||\n',
+				original: 'device.app === "chrome" || realm.closing ||',
+				replacement: 'String(device.app) !== "" || realm.closing ||',
 				why: "A page in the app that asks before it is left is left, where the app keeps it; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/person.ts",
-				original: "\t\t\t\t\t\t\trealm.closing ||\n",
-				replacement: "",
+				original: 'device.app === "chrome" || realm.closing || textOf',
+				replacement: 'device.app === "chrome" || textOf',
 				why: "A tab the app closes stays, because its page asked; the property fails."
 			},
 			{

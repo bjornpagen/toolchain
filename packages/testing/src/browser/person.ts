@@ -858,9 +858,7 @@ export const browsing = (
 				case "Page.javascriptDialogOpening":
 					cdp.tell(realm.session, "Page.handleJavaScriptDialog", {
 						accept:
-							device.app === "chrome" ||
-							realm.closing ||
-							textOf(params, "type") !== "beforeunload"
+							device.app === "chrome" || realm.closing || textOf(params, "type") !== "beforeunload"
 					})
 					break
 				case "Input.dragIntercepted":
