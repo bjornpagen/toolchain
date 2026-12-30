@@ -110,8 +110,8 @@ export const aPageIsToldItsDevice = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
-				original: '"isExtended", { get: () => false,',
-				replacement: '"isExtended", { get: () => true,',
+				original: '"isExtended", {\n\t\t\t\tget: () => false,',
+				replacement: '"isExtended", {\n\t\t\t\tget: () => true,',
 				why: "A page is told of a second screen, which the device has not; the property fails."
 			}
 		]
