@@ -37,8 +37,10 @@ import {
 	machineOf,
 	neverAnsweringSs,
 	opens,
+	opensItsSecond,
 	procOf,
 	programEnded,
+	reachedGen,
 	readingsGen,
 	readsOfScan,
 	registrationsGen,
@@ -49,6 +51,9 @@ import {
 	staleClientsGen,
 	staleMachineOf,
 	tablesOf,
+	tcpBackendsOf,
+	tcpMachineOf,
+	tcpTablesOf,
 	treesGen,
 	twoClientsMachine,
 	twoClientsTables,
@@ -297,7 +302,7 @@ export const aSocketNoReadingCouldTellIsToldByTheNext = property.exhaust(finite(
 			file: "packages/testing/src/runner/backends.ts",
 			original: "\t\t\tconst reading = yield* tables\n",
 			replacement:
-				"\t\t\tconst tabled = yield* tables\n\t\t\tconst reading = Option.orElseSome(tabled, () => ({ unix: unixTableOf([], false), tcp: [] }))\n",
+				'\t\t\tconst tabled = yield* tables\n\t\t\tconst reading = Option.orElseSome(tabled, () => tablesIn(""))\n',
 			why: "A reading the helper could not make is a table of no socket, as its ended helper's empty answer was: every socket it was asked for is foreign for its life, so a case's sessions met then are never its tree's; the property fails on no reading, no backend found."
 		},
 		{
@@ -422,6 +427,80 @@ export const aReadingReadsTheServersItsTreeReachesAlone = property.exhaust(finit
 				"\tconst joined = Arr.filter(\n\t\tArr.dedupe(named),\n\t\t(postmaster) => !ledger.postmasters.includes(postmaster)\n\t)\n",
 			replacement: "\tconst joined = postmastersAt(ledger.root)\n",
 			why: "The postmasters are the machine's, every process read to find them, as they were: a reading beside other servers or idle processes reads each of them, and every later reading of a served client every server's children; the property fails on any crowd."
+		}
+	]
+})
+
+/**
+ * A case's TCP sockets have the machine's processes read for no server of its tree's own, and once, never again, for
+ * another's: a case that reaches servers of its own (each connection to a new one), another process's one server, or a
+ * PostgreSQL server reads, as it opens its second connection, as many files beside zero to two other servers and zero to
+ * twenty idle processes as beside none, and at its first connection too where the server is its own; its backends are a
+ * PostgreSQL server's two and no other server's any. Each reading that met a new TCP socket read every process of the
+ * machine, so a pool of browser walks, each opening a server of its own, stood at 15 walks a second at 16 workers and at
+ * 32, its one main thread reading them (2026-12-28). Oracle: the specification, over the process's count of the guards'
+ * reads (backends.fixtures.ts readsOfScan).
+ */
+export const aListenersHolderIsLookedForOnce = property.exhaust(finite(reachedGen), {
+	box: "a case's first and second TCP connection, to servers of its own, one of another process's or one PostgreSQL server, beside zero to two other servers of three backends each and zero, ten or twenty processes of no server's",
+	needs: {},
+	situations: [],
+	check:
+		() =>
+		({ reached, crowd }) =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const tables = tcpTablesOf(reached)
+					const readsOn = (beside: typeof crowd) =>
+						Effect.map(procOf(tcpMachineOf(reached, beside)), (root) => {
+							const ledger = ledgerAt(root, root)
+							const first = readsOfScan(ledger, [CASE], tables)
+							opensItsSecond(root, reached)
+							const second = readsOfScan(ledger, [CASE], tables)
+							return {
+								first: reached === "servers of its own" ? first : "read for its listener",
+								second,
+								backends: backendPids(ledger, [CASE])
+							}
+						})
+					const alone = yield* readsOn({ servers: 0, idle: 0 })
+					const crowded = yield* readsOn(crowd)
+					assert.deepEqual(
+						crowded,
+						{ ...alone, backends: tcpBackendsOf(reached) },
+						`a case that reaches ${reached} reads as many files in a crowd as alone, and finds its backends`
+					)
+				})
+			),
+	oracle: {
+		kind: "specification",
+		name: "the machine's processes are read for a TCP listener once in its life, and never for one a process of the tree itself holds"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t\t\t\t\t(process) => process.command !== FORMAT.postgres\n",
+			replacement: '\t\t\t\t\t\t(process) => process.command === ""\n',
+			why: "A listener of the tree's own is looked for in the machine's processes, so a case with a server of its own reads every one of them; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t\t!ledger.listeners.has(inode) &&\n",
+			replacement: '\t\t\t!ledger.listeners.has("") &&\n',
+			why: "A listener's holder is looked for at each connection to it, as it was: a case's second connection to another process's server reads every process of the machine; the property fails."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\tArr.some(socketsAt(root, pid), (inode) => listeners.includes(inode))\n",
+			replacement: "\t\tArr.some([pid], (postmaster) => !listeners.includes(postmaster))\n",
+			why: "Every postmaster of the machine is kept for one listener's sake, as it was, its descriptors read at every scan after; the property fails beside other servers."
+		},
+		{
+			file: "packages/testing/src/runner/backends.ts",
+			original: "\t\t.between(own.remote, own.local)",
+			replacement: "\t\t.between(own.local, own.remote)",
+			why: "A client's own socket is read as its peer, which no backend holds, so a session over TCP is no backend's; the property fails, the PostgreSQL server's backends not found."
 		}
 	]
 })

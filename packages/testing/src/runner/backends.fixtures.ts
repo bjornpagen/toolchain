@@ -17,6 +17,7 @@ import {
 	guardReads,
 	type SocketTables,
 	scanned,
+	tcpLookupOf,
 	unixTableOf
 } from "#runner/backends.ts"
 import { HARDENED_FLAGS } from "#runner/config.ts"
@@ -205,7 +206,7 @@ export const tablesOf = (foreign: Readonly<{ socket: string; peer: string }>): S
 		],
 		false
 	),
-	tcp: []
+	tcp: tcpLookupOf("")
 })
 
 /**
@@ -244,7 +245,7 @@ export const firstTablesOf = (first: FirstReading): Option.Option<SocketTables> 
 					[[CLIENT.socket, { connected: true, address: "*", peer: "0" }]],
 					first === "its peer not accepted yet"
 				),
-				tcp: []
+				tcp: tcpLookupOf("")
 			})
 }
 
@@ -296,7 +297,7 @@ export const closedTablesOf = (closed: Readonly<{ socket: string }>): SocketTabl
 		],
 		false
 	),
-	tcp: []
+	tcp: tcpLookupOf("")
 })
 
 /** A socket the case opens later to no server, and its peer. */
@@ -387,6 +388,112 @@ export const crowdedMachineOf = (
 	...Array.from({ length: crowd.idle }, (_, n) => plain(String(1001 + n), "node", "1"))
 ]
 
+/** What the case's TCP sockets are connected to (tcpMachineOf). */
+type Reached = "servers of its own" | "another process's server" | "a PostgreSQL server"
+
+/** Each thing a case's TCP sockets reach (Reached), beside each crowd (crowdsGen). */
+export const reachedGen: Gen<
+	Readonly<{ reached: Reached; crowd: Readonly<{ servers: number; idle: number }> }>
+> = (source) => ({
+	reached: source.draw(
+		element(["servers of its own", "another process's server", "a PostgreSQL server"] as const)
+	),
+	crowd: source.draw(crowdsGen)
+})
+
+/** A TCP listener, and a connection to it: its client's end and its accepted end; each by inode, beside its ports. */
+type TcpServer = Readonly<{ listener: string; port: string; clients: ReadonlyArray<TcpClient> }>
+type TcpClient = Readonly<{ socket: string; peer: string; port: string }>
+
+/** The one listener two connections reach, and the two listeners of one connection each. */
+const ONE_SERVER: ReadonlyArray<TcpServer> = [
+	{
+		listener: "400",
+		port: "1538",
+		clients: [
+			{ socket: "401", peer: "402", port: "C001" },
+			{ socket: "403", peer: "404", port: "C002" }
+		]
+	}
+]
+const TWO_SERVERS: ReadonlyArray<TcpServer> = [
+	{ listener: "400", port: "1538", clients: [{ socket: "401", peer: "402", port: "C001" }] },
+	{ listener: "405", port: "1539", clients: [{ socket: "403", peer: "404", port: "C002" }] }
+]
+
+/**
+ * A row of /proc/net/tcp.
+ *
+ * @formatConstant proc(5): the row's number, its two ends, its state, its queues, its timers, its retransmits, its
+ * owner's uid, its timeout and its inode
+ */
+const tcpRow = (local: string, remote: string, state: string, inode: string): string =>
+	`   0: ${local} ${remote} ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 0 20 4 30 10 -1`
+
+/** The kernel's tables of a machine whose case reaches `reached` over TCP (tcpMachineOf). */
+export const tcpTablesOf = (reached: Reached): SocketTables => ({
+	unix: unixTableOf([], false),
+	tcp: tcpLookupOf(
+		Arr.join(
+			Arr.flatMap(reached === "servers of its own" ? TWO_SERVERS : ONE_SERVER, (server) => [
+				tcpRow(`0100007F:${server.port}`, "00000000:0000", "0A", server.listener),
+				...Arr.flatMap(server.clients, (client) => [
+					tcpRow(`0100007F:${client.port}`, `0100007F:${server.port}`, "01", client.socket),
+					tcpRow(`0100007F:${server.port}`, `0100007F:${client.port}`, "01", client.peer)
+				])
+			]),
+			"\n"
+		)
+	)
+})
+
+/** Another process's server on the synthetic machine: its pid. */
+const OUTSIDE = "950"
+
+/**
+ * The synthetic machine beside `crowd` (crowdedMachineOf) whose case reaches `reached` over TCP and holds its first
+ * connection; the second it opens later (secondOf). A PostgreSQL server's two connections are served by its two
+ * backends.
+ */
+export const tcpMachineOf = (
+	reached: Reached,
+	crowd: Readonly<{ servers: number; idle: number }>
+): ReadonlyArray<SyntheticProcess> => [
+	...Arr.map(crowdedMachineOf(crowd), (p) => {
+		if (p.pid === CASE) {
+			return { ...p, sockets: reached === "servers of its own" ? ["400", "401", "402"] : ["401"] }
+		}
+		if (reached !== "a PostgreSQL server") {
+			return p
+		}
+		switch (p.pid) {
+			case POSTMASTER:
+				return { ...p, sockets: ["400"] }
+			case LEADER:
+				return { ...p, sockets: ["402"] }
+			case OTHER_LEADER:
+				return { ...p, sockets: ["404"] }
+			default:
+				return p
+		}
+	}),
+	{
+		...plain(OUTSIDE, "node", "1"),
+		sockets: reached === "another process's server" ? ["400", "402", "404"] : []
+	}
+]
+
+/** The case's second connection opened in the synthetic /proc at `root`: with the server it reaches, where that is its own. */
+export const opensItsSecond = (root: string, reached: Reached): void => {
+	for (const inode of reached === "servers of its own" ? ["405", "403", "404"] : ["403"]) {
+		opens(root, CASE, inode)
+	}
+}
+
+/** The backends of a case that holds both its connections: a PostgreSQL server's two, none of any other's. */
+export const tcpBackendsOf = (reached: Reached): ReadonlyArray<string> =>
+	reached === "a PostgreSQL server" ? [LEADER, OTHER_LEADER] : []
+
 /** Another tree one ledger watches beside the case's: a sibling worker of a pool, holding a socket to no server. */
 export const SIBLING = "901"
 
@@ -420,7 +527,7 @@ export const twoClientsTables = (): SocketTables => ({
 		],
 		false
 	),
-	tcp: []
+	tcp: tcpLookupOf("")
 })
 
 /** The carrier the case's server names for a backend's wait: a pid of its own for each backend. */
