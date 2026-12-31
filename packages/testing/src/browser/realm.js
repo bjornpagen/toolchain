@@ -412,7 +412,7 @@
 		}
 		const add = EventTarget.prototype.addEventListener
 		const begun = () => {
-			going = globalThis.location.protocol === "http:" ? [] : undefined
+			going = globalThis.location.protocol.startsWith("http") ? [] : undefined
 		}
 		add.call(globalThis, "pagehide", begun, true)
 		add.call(globalThis, "pagehide", hidden)

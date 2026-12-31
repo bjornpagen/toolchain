@@ -550,6 +550,8 @@ on("record", async () => {
 on("stop", () => recorder.stop())
 </script>`
 
+/** Where the notes' server stands with a certificate, beside the case's own address. */
+const INSIDE = "https://inside.example"
 const PAGES: ReadonlyMap<string, readonly [string, string]> = new Map([
 	["/notes", ["text/html", NOTES]],
 	["/faults", ["text/html", FAULTS]],
@@ -625,6 +627,26 @@ export const ending = (server: import("node:http").Server) =>
 		})
 	)
 
+/** How long the notes' server is at work, by the case's clock, on a note it is asked to keep with care. */
+const CARE = 1_000
+/** Work a server does by the case's clock: what is put in it is done once its time is there. */
+const upcoming = (start: number) => {
+	const due: Array<Readonly<{ at: number; work: () => void }>> = []
+	let now = start
+	return {
+		put: (work: () => void) => due.push({ at: now + CARE, work }),
+		count: () => due.length,
+		next: Effect.sync(() => Option.map(Arr.head(due), ({ at }) => at)),
+		set: (instant: number) =>
+			Effect.sync(() => {
+				now = instant
+				const ready = Arr.takeWhile(due, ({ at }) => at <= now)
+				due.splice(0, ready.length)
+				Arr.forEach(ready, ({ work }) => work())
+			})
+	}
+}
+
 /** A server of the case's own, in the worker's process, that keeps the case's notes in memory. */
 export const notes: Server<string, Shelf> = {
 	key: "notes",
@@ -637,9 +659,10 @@ export const notes: Server<string, Shelf> = {
 	},
 	reads: () => [],
 	open: () =>
-		Effect.succeed(() =>
+		Effect.succeed(({ start }) =>
 			Effect.gen(function* () {
 				const saved: Array<string> = []
+				const cares = upcoming(start)
 				let polls = 0
 				const server = http.createServer((request, response) => {
 					const { pathname: path } = new URL(request.url ?? "/", ORIGIN)
@@ -650,6 +673,19 @@ export const notes: Server<string, Shelf> = {
 							saved.push(Buffer.concat(parts).toString("utf8"))
 							response.end("kept")
 						})
+						return
+					}
+					if (path === "/care") {
+						const parts: Array<Buffer> = []
+						request.on("data", (part: Buffer) => parts.push(part))
+						request.on("end", () =>
+							cares.put(() => {
+								if (!response.destroyed) {
+									saved.push(Buffer.concat(parts).toString("utf8"))
+									response.end("kept")
+								}
+							})
+						)
 						return
 					}
 					if (path === "/draft") {
@@ -724,9 +760,12 @@ export const notes: Server<string, Shelf> = {
 				const beyond = yield* ending(saying("text/plain", "a word"))
 				return {
 					port,
-					routes: new Map([["https://outside.example", beyond]]),
-					waiting: Effect.sync(() => polls),
-					parties: [reading("notes", () => heard)],
+					routes: new Map([
+						["https://outside.example", beyond],
+						[INSIDE, port]
+					]),
+					waiting: Effect.sync(() => polls + cares.count()),
+					parties: [{ ...reading("notes", () => heard), set: cares.set, next: cares.next }],
 					handle: { saved: Effect.sync(() => [...saved]) }
 				}
 			})
@@ -1889,19 +1928,23 @@ export const ownChrome = Need.overRun(chromes, {
 		)
 })
 
-/** Where a page's last notes go: to its server, or to an address that is nobody's. */
-export const ADDRESSED = ["/save", "http://elsewhere.test/note"] as const
+/** Where the page that is left stands: at the case's own address, or at its server's with a certificate. */
+export const LEFT_AT = [INSIDE, ORIGIN] as const
+/** Where a page's last notes go: to its server, which keeps them at once or takes its time and drops one whose sender gives up, or to an address that is nobody's. */
+export const ADDRESSED = ["/save", "/care", "http://elsewhere.test/note"] as const
 const noteTo = (address: string): string =>
 	`fetch("${address}", { method: "POST", body: "left", keepalive: true }).catch(() => undefined)`
 /** How many notes its server was left by a page that sent one, and one more as it was left, once its person has the network again. */
 export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
-	{ browser, server }: Case<Shelf>,
+	{ browser, clock, server }: Case<Shelf>,
 	{
+		site,
 		address,
 		served,
 		shut,
 		network
 	}: Readonly<{
+		site: (typeof LEFT_AT)[number]
 		address: (typeof ADDRESSED)[number]
 		served: boolean
 		shut: boolean
@@ -1909,7 +1952,7 @@ export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
 	}>
 ) {
 	const person = yield* browser.person(LAPTOP)
-	const page = yield* person.tab("/reached")
+	const page = yield* person.tab(`${site}/reached`)
 	if (served) {
 		yield* page.click(button("Serve"))
 		yield* page.reload
@@ -1920,10 +1963,11 @@ export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
 	)
 	yield* person.network(network)
 	yield* page.read(`${noteTo(address)} && ''`, Schema.String)
-	const away = shut ? page.close : Effect.exit(page.go("/notes"))
+	const away = shut ? page.close : Effect.exit(page.go(`${site}/notes`))
 	yield* away
+	yield* clock.advance(CARE)
 	yield* person.network({ kind: "back" })
-	yield* person.tab("/reached")
+	yield* person.tab(`${site}/reached`)
 	const saved = yield* server.saved
 	return Arr.filter(saved, (note) => note === "left").length
 })

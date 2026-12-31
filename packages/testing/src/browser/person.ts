@@ -855,7 +855,8 @@ export const browsing = (
 						realm.speaks =
 							realm.kind === "page" &&
 							memberOf(frame, "unreachableUrl") === undefined &&
-							Str.startsWith(ORIGIN)(textOf(frame, "url"))
+							URL.canParse(textOf(frame, "url")) &&
+							!outside(textOf(frame, "url"))
 						realm.parting.clear()
 						realm.asking = 0
 						realm.leaving = false

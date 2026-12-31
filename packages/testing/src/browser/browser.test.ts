@@ -13,6 +13,7 @@ import {
 	DEED_NAMES,
 	EMPTY,
 	LAPTOP,
+	LEFT_AT,
 	MORNING,
 	NO_TROUBLE,
 	PHONE,
@@ -415,6 +416,7 @@ export const theNetworkIsAsSet = property.explore(
 
 export const aPageIsLeftUnderEachNetwork = property.exhaust(
 	finite((source) => ({
+		site: source.draw(element(LEFT_AT)),
 		address: source.draw(element(ADDRESSED)),
 		served: source.draw(boolean),
 		shut: source.draw(boolean),
@@ -431,7 +433,10 @@ export const aPageIsLeftUnderEachNetwork = property.exhaust(
 					const begun = yield* stand
 					const it = yield* begun.begin({ chance: 0, start: MORNING })
 					const left = yield* leftBy(it, way)
-					assert.equal(left, way.network.kind === "off" || way.address !== "/save" ? 0 : 2)
+					assert.equal(
+						left,
+						way.network.kind === "off" || way.address === "http://elsewhere.test/note" ? 0 : 2
+					)
 				}),
 		oracle: {
 			kind: "specification",
@@ -456,6 +461,12 @@ export const aPageIsLeftUnderEachNetwork = property.exhaust(
 				original: '\t\t\t\tcase "answers":\n\t\t\t\t\tcounted(sent, text, -1)\n',
 				replacement: '\t\t\t\tcase "answers":\n',
 				why: "A request its service worker answered is waited for at the server too; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: 'globalThis.location.protocol.startsWith("http")',
+				replacement: 'globalThis.location.protocol === "http:"',
+				why: "A page with a certificate says nothing of what it sent as it ended; the property fails."
 			}
 		]
 	}
