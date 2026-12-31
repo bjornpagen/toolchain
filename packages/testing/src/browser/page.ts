@@ -109,7 +109,8 @@ const KEYS: ReadonlyMap<string, Readonly<{ code: number; text: string }>> = new 
 	["Home", { code: 36, text: "" }],
 	["End", { code: 35, text: "" }],
 	["PageUp", { code: 33, text: "" }],
-	["PageDown", { code: 34, text: "" }]
+	["PageDown", { code: 34, text: "" }],
+	["Shift", { code: 16, text: "" }]
 ])
 
 /** The keys of a US keyboard that type a sign, with the one each types under Shift, by name and Windows key code. */

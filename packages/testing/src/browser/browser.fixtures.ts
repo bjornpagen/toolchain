@@ -859,6 +859,7 @@ const HANDLED: ReadonlyArray<
 				.pipe(
 					Effect.andThen(page.key("ArrowLeft")),
 					Effect.andThen(page.key("Backspace")),
+					Effect.andThen(page.key("Shift")),
 					Effect.andThen(page.key("Control+a")),
 					Effect.andThen(page.key("Enter")),
 					Effect.andThen(page.key("Tab")),
