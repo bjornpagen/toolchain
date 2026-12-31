@@ -218,13 +218,19 @@ export type Standing = "active" | "aside" | "hidden" | "frozen"
 /**
  * A person's network. `back`: answers come at once, the order of those in flight together drawn from the seed. `off`:
  * `navigator.onLine` false, open sockets cut, new requests refused. `slow`: each answer to a document, a fetch or a
- * form is held until the case's clock has moved on by a latency drawn from `from`..`to`, in milliseconds. `deaf`:
+ * form is held until the case's clock has moved on by a latency drawn from `from`..`to`, in milliseconds, and the
+ * request itself by one from `up`, where that is given: so it reaches the server after it was sent. `deaf`:
  * requests reach the server and the answers are lost, the double-submit fault.
  */
 export type Network =
 	| Readonly<{ kind: "back" }>
 	| Readonly<{ kind: "off" }>
-	| Readonly<{ kind: "slow"; from: number; to: number }>
+	| Readonly<{
+			kind: "slow"
+			from: number
+			to: number
+			up?: Readonly<{ from: number; to: number }>
+	  }>
 	| Readonly<{ kind: "deaf" }>
 
 /**

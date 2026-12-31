@@ -1441,6 +1441,8 @@ export const DEEDS: ReadonlyMap<string, Deed> = new Map(WAYS)
 /** Their names. */
 export const DEED_NAMES = Arr.map(WAYS, ([name]) => name)
 
+const up = (state: Extract<Network, { kind: "slow" }>) => state.up?.from ?? 0
+
 /** What the notes page and its server came to `passed` milliseconds after one key, under one network. */
 export const sentUnder = (
 	state: Network,
@@ -1454,7 +1456,10 @@ export const sentUnder = (
 		case "back":
 			return { saved: 1, state: "saved" }
 		case "slow":
-			return { saved: 1, state: since >= state.from ? "saved" : "unsaved" }
+			return {
+				saved: since >= up(state) ? 1 : 0,
+				state: since >= up(state) + state.from ? "saved" : "unsaved"
+			}
 		case "deaf":
 			return { saved: 1 + Math.floor(since / 1_000), state: "unsaved" }
 	}
@@ -1463,12 +1468,14 @@ export const sentUnder = (
 /** A network whose every latency is one, so that what comes of it can be told. */
 export const plainNetworks: Gen<Network> = (source) => {
 	const latency = source.draw(int(1, 3_000))
+	const way = source.draw(int(1, 3_000))
 	return source.draw(
 		element([
 			{ kind: "back" },
 			{ kind: "off" },
 			{ kind: "deaf" },
-			{ kind: "slow", from: latency, to: latency }
+			{ kind: "slow", from: latency, to: latency },
+			{ kind: "slow", from: latency, to: latency, up: { from: way, to: way } }
 		] as const satisfies ReadonlyArray<Network>)
 	)
 }

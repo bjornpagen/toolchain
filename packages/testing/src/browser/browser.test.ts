@@ -138,8 +138,8 @@ export const theSameChanceIsTheSameRun = property.explore(walks, {
 	kills: [
 		{
 			file: "packages/testing/src/browser/proxy.ts",
-			original: "wiring.latency(exchange.order).below(state.to - state.from + 1)",
-			replacement: 'process.getBuiltinModule("node:crypto").randomInt(state.to - state.from + 1)',
+			original: "wiring.latency(order).below(to - from + 1)",
+			replacement: 'process.getBuiltinModule("node:crypto").randomInt(to - from + 1)',
 			why: "A slow answer's latency is the machine's chance and not the case's, so a walk run again saves at another instant; the property fails."
 		},
 		{
@@ -409,6 +409,12 @@ export const theNetworkIsAsSet = property.explore(
 				original: '\t\t\t\tif (state.kind === "deaf") {\n',
 				replacement: '\t\t\t\tif (state.kind === "off") {\n',
 				why: "A deaf network gives the page its answers, so no walk ever meets the double send; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/proxy.ts",
+				original: "dueOf(exchange, state.up)",
+				replacement: "0",
+				why: "What a page sends is at the server at the instant it was sent, so no walk ever meets a page that is gone before its save is there; the property fails."
 			}
 		]
 	}

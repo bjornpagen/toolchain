@@ -221,6 +221,9 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				],
 				", "
 			)
+		/** When a request, or its answer, comes to its end, by the order it stands in. */
+		const dueOf = ({ order }: Exchange, { from, to }: Readonly<{ from: number; to: number }>) =>
+			wiring.now() + from + wiring.latency(order).below(to - from + 1)
 		const answered = (
 			exchange: Exchange,
 			response: ServerResponse,
@@ -229,12 +232,7 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 		): void => {
 			const status = come(exchange, from)
 			exchange.order = `${exchange.order} answered`
-			exchange.due =
-				state.kind === "slow"
-					? wiring.now() +
-						state.from +
-						wiring.latency(exchange.order).below(state.to - state.from + 1)
-					: 0
+			exchange.due = state.kind === "slow" ? dueOf(exchange, state) : 0
 			exchange.release = () => {
 				moved(exchange, "going")
 				if (state.kind === "deaf") {
@@ -390,6 +388,8 @@ export const proxied = (wiring: Wiring): Effect.Effect<Proxy, NeedFailed, Scope.
 				const [, boundary] = Str.split(request.headers["content-type"] ?? "", "boundary=")
 				const text = body.toString("latin1")
 				exchange.order = `${exchange.order} ${boundary === undefined ? text : Str.replaceAll(boundary, "")(text)}`
+				exchange.due =
+					state.kind === "slow" && state.up !== undefined ? dueOf(exchange, state.up) : 0
 				exchange.release = () => handed(exchange, request, response, body)
 				moved(exchange, "asked")
 			})
