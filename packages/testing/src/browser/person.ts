@@ -170,7 +170,7 @@ export type Browsing = Readonly<{
 	equip: (gear: Gear) => Effect.Effect<void>
 	/** What a page sends as it hears that the network is back finds it there. */
 	network: (state: Network) => Effect.Effect<void>
-	/** Put the window of the realm's tab away, or show it. */
+	/** Put the window of the realm's tab away, or show one put away: a window that stands keeps its full screen. */
 	put: (realm: Realm, state: "minimized" | "normal") => Effect.Effect<void>
 	/** Take the blocks the realms ran since the last take, before a load drops their count. */
 	take: Effect.Effect<void>
@@ -1394,7 +1394,7 @@ export const browsing = (
 			put: (realm, state) =>
 				Effect.suspend(() => {
 					const { window } = realm
-					if (window === undefined) {
+					if (window === undefined || (state === "normal" && !away.has(window))) {
 						return Effect.void
 					}
 					if (state === "minimized") {

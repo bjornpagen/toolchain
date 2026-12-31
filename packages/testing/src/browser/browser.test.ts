@@ -503,6 +503,18 @@ export const eachWayInIsSeen = property.exhaust(
 		kills: [
 			{
 				file: "packages/testing/src/browser/realm.js",
+				original: "if (!isSame(Number(animation.currentTime), clock.now - began)) {",
+				replacement: "if (Number(animation.currentTime) !== clock.now - began) {",
+				why: "An animation Chrome gives back a last bit off is put in its place again with every frame, so a page that watches its layout never comes to rest (2026-12-30, a drag question's nudge); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: "scrolled ||= x !== 0 || y !== 0",
+				replacement: "scrolled = false",
+				why: "A press goes where the thing stood before the page answered the scroll that brought it on screen, and lands on its neighbour (2026-12-30, the answer under a hint that goes away); the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
 				original: "if (scrolls && !(inView(at, point) && hit(at, point))) {",
 				replacement: "if (scrolls && !inView(at, point)) {",
 				why: "A person does not scroll to what a bar at the foot of the window lies over, and is told it is covered; the property fails."
@@ -515,9 +527,15 @@ export const eachWayInIsSeen = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
-				original: "(one.ariaValueNow ?? null)",
-				replacement: "null",
+				original: "(one.ariaValueNow ?? listed(one))",
+				replacement: "listed(one)",
 				why: "A slider of the page's own does not say where it stands, so a walk takes any place for the one given; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: '(one.computedRole === "combobox" ? spaced(one.innerText) : null)',
+				replacement: "null",
+				why: "A drop-down of the page's own does not say what is chosen in it, so a walk takes any choice for the one given; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/page.ts",
@@ -566,6 +584,12 @@ export const eachWayInIsSeen = property.exhaust(
 				original: '(type === "Other" && textOf(request, "method") === "OPTIONS")',
 				replacement: "false",
 				why: "What Chrome asks before a service worker's request to another origin is taken for one more of the page's own; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: '(state === "normal" && !away.has(window))',
+				replacement: "false",
+				why: "Another app over a page that fills the screen takes its full screen from it, which no system does, so a page that watches its full screen asks to leave the test (2026-12-30); the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/page.ts",

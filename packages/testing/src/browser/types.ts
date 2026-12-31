@@ -292,7 +292,18 @@ export type Page = Readonly<{
 		expression: string,
 		as: Schema.Codec<A, Schema.Json>
 	) => Effect.Effect<A, PageGone | PartyFailed | ReadFailed>
+	/**
+	 * For a film only: what the tab shows now, settled, as Chrome draws it. Nothing is judged by it and it moves nothing.
+	 * A tab nobody sees is not drawn: `CannotAct`.
+	 */
+	picture: Effect.Effect<Picture, CannotAct | PageGone | PartyFailed>
 }>
+
+/** One picture of a tab, and where the person last pointed in it, which Chrome does not draw. Pixels of the page. */
+type Picture = Readonly<{ jpeg: Uint8Array; pointed: Option.Option<Point> }>
+
+/** A place in the tab's window, in its pixels from the upper left corner. */
+export type Point = Readonly<{ x: number; y: number }>
 
 /** A place in an element, as shares of its width and height from its upper left corner. */
 export type Spot = Readonly<{ x: number; y: number }>
@@ -302,7 +313,7 @@ export type Act = Effect.Effect<void, CannotAct | PageGone | PartyFailed>
 const Seen = Schema.Struct({
 	role: Schema.String,
 	name: Schema.String,
-	/** What a field holds, or the number a slider or a meter of the page's own says it stands at. */
+	/** What a field holds, the number a slider or a meter of the page's own says it stands at, or the words of a drop-down of its own. */
 	value: Schema.OptionFromNullOr(Schema.String),
 	/** Whether it stands chosen: a box or a radio checked, a button pressed, a tab or a cell selected; none where it says neither. */
 	checked: Schema.OptionFromNullOr(Schema.Boolean),

@@ -814,7 +814,7 @@ const UNREACHED = [
 const SIGNS = Buffer.from(Arr.range(32, 126)).toString("latin1")
 
 /** Every way a page says what stands chosen, as a literal of its own script. */
-const CHOSEN = `'<input type="checkbox" aria-label="Way box" checked><div role="radio" aria-checked="true">Way radio</div><button aria-pressed="true">Way pressed</button><button aria-pressed="false">Way not pressed</button><div role="tab" aria-selected="true">Way selected</div><button>Way neither</button><div role="slider" aria-label="Way slider" aria-valuenow="7" style="width: 9px; height: 9px"></div>'`
+const CHOSEN = `'<input type="checkbox" aria-label="Way box" checked><div role="radio" aria-checked="true">Way radio</div><button aria-pressed="true">Way pressed</button><button aria-pressed="false">Way not pressed</button><div role="tab" aria-selected="true">Way selected</div><button>Way neither</button><div role="slider" aria-label="Way slider" aria-valuenow="7" style="width: 9px; height: 9px"></div><button role="combobox" aria-label="Way list">set</button>'`
 
 /** A button at the foot of the window, under a bar that stays there, on a page that goes on below, as a literal of its own script. */
 const BARRED = `'<button style="position: absolute; top: calc(100vh - 30px); height: 20px" onclick="document.title = \\'low\\'">Low</button><div style="position: absolute; top: 300vh; height: 1px; width: 1px"></div><div style="position: fixed; inset: auto 0 0; height: 60px; background: white"></div>'`
@@ -852,7 +852,8 @@ const HANDLED: ReadonlyArray<
 			"Way not pressed false",
 			"Way selected true",
 			"Way neither",
-			"Way slider 7"
+			"Way slider 7",
+			"Way list set"
 		]
 	],
 	[
@@ -897,6 +898,7 @@ const HANDLED: ReadonlyArray<
 				.pipe(
 					Effect.andThen(page.key("ArrowLeft")),
 					Effect.andThen(page.key("Backspace")),
+					Effect.andThen(page.key("Shift")),
 					Effect.andThen(page.key("Control+a")),
 					Effect.andThen(page.key("Enter")),
 					Effect.andThen(page.key("Tab")),
@@ -1002,6 +1004,27 @@ const HANDLED: ReadonlyArray<
 		"200"
 	],
 	[
+		"a press on what the page moves as it comes into view",
+		(page) =>
+			page
+				.read(
+					`(() => {
+					const area = document.createElement("div")
+					area.style = "height: 200px; overflow: auto; overflow-anchor: none"
+					area.innerHTML = '<p style="height: 900px"></p><button style="display: block; height: 40px">First</button><button style="display: block; height: 40px">Second</button><p style="height: 900px"></p>'
+					area.addEventListener("scroll", () => { area.firstChild.style.height = "940px" })
+					document.body.prepend(area)
+					return ""
+				})()`,
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(page.click(button("Second"))),
+					Effect.andThen(page.read("document.activeElement.textContent", Schema.String))
+				),
+		"Second"
+	],
+	[
 		"what is cut off and what is covered",
 		(page) =>
 			Effect.map(page.look, ({ overflows, nodes }) => [
@@ -1067,6 +1090,18 @@ const HANDLED: ReadonlyArray<
 				return facts["said"]
 			}),
 		"full window hidden visible"
+	],
+	[
+		"a full screen under another app",
+		(page) =>
+			Effect.gen(function* () {
+				yield* page.click(css("#fill"))
+				yield* page.stand("aside")
+				yield* page.stand("active")
+				const { facts } = yield* page.look
+				return facts["said"]
+			}),
+		"full"
 	],
 	[
 		"more than a page may still send as it ends",
@@ -1150,6 +1185,24 @@ const HANDLED: ReadonlyArray<
 					)
 				),
 		"500 500 0"
+	],
+	[
+		"an animation with no end where the layout is watched",
+		(page, _, it) =>
+			page
+				.read(
+					`(() => {
+						new ResizeObserver(() => undefined).observe(document.body)
+						globalThis.beats = document.body.animate({ opacity: [0, 1] }, { duration: 2000, iterations: Infinity })
+						return ""
+					})()`,
+					Schema.String
+				)
+				.pipe(
+					Effect.andThen(it.clock.advance(1_001)),
+					Effect.andThen(page.read("String(Math.round(beats.currentTime))", Schema.String))
+				),
+		"1001"
 	],
 	[
 		"a camera nobody sees",

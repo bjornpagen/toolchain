@@ -12,6 +12,7 @@ import {
 	type Page,
 	PageGone,
 	type PartyFailed,
+	type Point,
 	ReadFailed,
 	type Standing,
 	type Target
@@ -37,7 +38,8 @@ const Place = Schema.Struct({
 		width: Schema.Finite,
 		height: Schema.Finite
 	}),
-	point: Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
+	point: Schema.Struct({ x: Schema.Finite, y: Schema.Finite }),
+	scrolled: Schema.Boolean
 })
 type Place = typeof Place.Type
 const Reached = Schema.fromJsonString(
@@ -107,7 +109,8 @@ const KEYS: ReadonlyMap<string, Readonly<{ code: number; text: string }>> = new 
 	["Home", { code: 36, text: "" }],
 	["End", { code: 35, text: "" }],
 	["PageUp", { code: 33, text: "" }],
-	["PageDown", { code: 34, text: "" }]
+	["PageDown", { code: 34, text: "" }],
+	["Shift", { code: 16, text: "" }]
 ])
 
 /** The keys of a US keyboard that type a sign, with the one each types under Shift, by name and Windows key code. */
@@ -165,6 +168,10 @@ const keyed = (name: string, held: number): Readonly<Record<string, unknown>> =>
 	}
 }
 
+/** @limitKind quality of a film's pictures: writing stays sharp in them, at a fifth of what a lossless one weighs. */
+const DRAWN = { format: "jpeg", quality: 92, optimizeForSpeed: true } as const
+const Drawn = Schema.Struct({ data: Schema.Uint8ArrayFromBase64 })
+
 /** The page a realm is, as its person's walk holds it. */
 export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	const { cdp, clock, person, signal } = sitting
@@ -191,18 +198,23 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			(one) => Effect.ignore(person.evaluate(one, `${PLANTED}.aside(${jsonOf(away)})`, nothing)),
 			{ concurrency: "unbounded", discard: true }
 		)
+	const watched = Effect.andThen(
+		shut,
+		Effect.suspend(() =>
+			realm.seen && !realm.frozen
+				? Effect.void
+				: CannotAct.make({
+						target: "the tab",
+						why: "hidden",
+						message: "nobody sees the tab: bring it to the front first"
+					})
+		)
+	)
 	/** Nobody touches what they do not see, and a touch brings the keyboard back to the tab. */
-	const reached = Effect.gen(function* () {
-		yield* shut
-		if (!realm.seen || realm.frozen) {
-			return yield* CannotAct.make({
-				target: "the tab",
-				why: "hidden",
-				message: "nobody sees the tab: bring it to the front first"
-			})
-		}
-		yield* aside(false)
-	})
+	const reached = Effect.andThen(
+		watched,
+		Effect.suspend(() => aside(false))
+	)
 	/** Send an input or a command whose effect the case shows: a page that ends under it is what the page did. */
 	const send = (method: string, params: Readonly<Record<string, unknown>>) =>
 		cdp.send(realm.session, method, params, nothing).pipe(
@@ -310,7 +322,12 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 				expression: string
 			): Effect.Effect<Place, CannotAct | PageGone> =>
 				Effect.flatMap(askedOf(at, expression, Reached), (place) =>
-					"why" in place ? cannot(target, place.why) : out(at, place)
+					"why" in place
+						? cannot(target, place.why)
+						: Effect.map(out(at, place), (whole) => ({
+								...whole,
+								scrolled: place.scrolled || whole.scrolled
+							}))
 				)
 			const found = yield* reaching(one.realm, `reach(${jsonOf(one.at)})`)
 			if (framesOf(realm).length > 0) {
@@ -326,7 +343,30 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		one.parent === undefined
 			? Effect.void
 			: Effect.andThen(askedOf(one.parent, "acted()", nothing), acting(one.parent))
-	const pointed = (target: Target) => Effect.map(placed(target), ({ point }) => point)
+	/**
+	 * The same of all of these at once. A page may answer a scroll by moving what is on it, and a person presses where a
+	 * thing stands when they press: so whatever was scrolled to is looked for again once the page is at rest, until it is
+	 * found without. What a page moves away each time nobody reaches.
+	 */
+	const aimed = (
+		targets: Arr.NonEmptyReadonlyArray<Target>,
+		before: ReadonlyArray<string>
+	): Effect.Effect<Arr.NonEmptyReadonlyArray<Place>, CannotAct | PageGone | PartyFailed> =>
+		Effect.gen(function* () {
+			const places = yield* Effect.forEach(targets, placed)
+			if (!Arr.some(places, ({ scrolled }) => scrolled)) {
+				return places
+			}
+			const stood = jsonOf(places)
+			if (Arr.contains(before, stood)) {
+				return yield* cannot(Arr.lastNonEmpty(targets), "outside")
+			}
+			signal.bump()
+			yield* clock.framed
+			return yield* aimed(targets, [...before, stood])
+		})
+	const pointed = (target: Target) =>
+		Effect.map(aimed([target], []), (places) => Arr.headNonEmpty(places).point)
 	/** The keyboard's realm, which a key goes to. */
 	const typing = (one: Realm): Effect.Effect<Realm, PageGone> =>
 		Effect.gen(function* () {
@@ -337,11 +377,17 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 			}
 			return one
 		})
-	const mouse = (
-		type: string,
-		at: Readonly<{ x: number; y: number }>,
-		more: Readonly<Record<string, unknown>>
-	) => send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...held, ...more })
+	/** Where the person last pointed, for a picture. */
+	const touched = { pointed: Option.none<Point>() }
+	const pointing = (at: Point) =>
+		Effect.sync(() => {
+			touched.pointed = Option.some(at)
+		})
+	const mouse = (type: string, at: Point, more: Readonly<Record<string, unknown>>) =>
+		Effect.andThen(
+			pointing(at),
+			send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...held, ...more })
+		)
 	const pen = person.device.hands === "pen"
 	const held = pen ? { pointerType: "pen" } : {}
 	/** What presses presses half as hard as it could, as a mouse does by its specification. */
@@ -357,7 +403,10 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 	const inOrder = (sends: ReadonlyArray<Effect.Effect<void>>) =>
 		Effect.all(sends, { discard: true })
 	const touch = (type: string, touchPoints: ReadonlyArray<Point>) =>
-		send("Input.dispatchTouchEvent", { type, touchPoints })
+		Effect.andThen(
+			Effect.forEach(touchPoints, pointing, { discard: true }),
+			send("Input.dispatchTouchEvent", { type, touchPoints })
+		)
 	/**
 	 * A finger put down at the first point, moved over the rest and lifted there. Each move waits for the last to be
 	 * taken: Chrome makes one move of those that come while the page is at work, as many as the machine's load says.
@@ -501,7 +550,8 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		drag: (from, to, steps) =>
 			act(
 				Effect.gen(function* () {
-					const [start, end] = [yield* pointed(from), yield* pointed(to)]
+					const places = yield* aimed([from, to], [])
+					const [start, end] = [Arr.headNonEmpty(places).point, Arr.lastNonEmpty(places).point]
 					const way = Array.from({ length: steps }, (_, step) => ({
 						x: start.x + ((end.x - start.x) * (step + 1)) / steps,
 						y: start.y + ((end.y - start.y) * (step + 1)) / steps
@@ -534,7 +584,8 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 		stroke: (on, path) =>
 			act(
 				Effect.gen(function* () {
-					const { box } = yield* placed(on)
+					const places = yield* aimed([on], [])
+					const { box } = Arr.headNonEmpty(places)
 					const points = Arr.map(path, (spot) => ({
 						x: box.x + spot.x * box.width,
 						y: box.y + spot.y * box.height
@@ -638,21 +689,28 @@ export const pageOf = (sitting: Sitting, realm: Realm): Page => {
 					startImmediately: true
 				})
 				signal.bump()
-				for (let seen = signal.count(); reading.pollUnsafe() === undefined; seen = signal.count()) {
+				for (let told = signal.count(); reading.pollUnsafe() === undefined; told = signal.count()) {
 					yield* clock.settle
-					yield* Effect.raceFirst(signal.past(seen), Fiber.await(reading))
+					yield* Effect.raceFirst(signal.past(told), Fiber.await(reading))
 				}
 				return yield* Fiber.join(reading).pipe(
 					Effect.catch((failure: CdpFailed) =>
 						Effect.andThen(shut, ReadFailed.make({ message: `${expression}: ${failure.message}` }))
 					)
 				)
-			})
+			}),
+		picture: Effect.gen(function* () {
+			yield* clock.settle
+			yield* watched
+			const { data } = yield* Effect.catch(
+				cdp.send(realm.session, "Page.captureScreenshot", DRAWN, Drawn),
+				(failure) => Effect.andThen(shut, Effect.die(failure))
+			)
+			return { jpeg: data, pointed: touched.pointed }
+		})
 	}
 	return page
 }
-
-type Point = Readonly<{ x: number; y: number }>
 
 /**
  * A tab opened on the case's origin, at `path`, in the window of the tabs its person has, or in a new one; one that is

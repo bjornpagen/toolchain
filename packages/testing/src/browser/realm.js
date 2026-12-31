@@ -808,6 +808,8 @@
 		}
 	}
 
+	/** Chrome keeps an animation's time in seconds, so the milliseconds it was put at come back a last bit off at some of them, and at those it would be put there for ever. */
+	const isSame = (one, other) => Math.abs(one - other) < 0.001
 	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). It ends between two instants of the clock, which counts whole milliseconds: at the later one. That one began or ended, the browser tells the page with its next frame. */
 	const animations = new Map()
 	const animated = () => {
@@ -834,7 +836,7 @@
 				clock.telling = true
 				animation.finish()
 			} else {
-				if (animation.currentTime !== clock.now - began) {
+				if (!isSame(Number(animation.currentTime), clock.now - began)) {
 					animation.currentTime = clock.now - began
 					clock.stirred = true
 				}
@@ -1029,12 +1031,14 @@
 	 */
 	const reached = (one, place, scrolls) => {
 		let [at, { box, point }] = [one, place]
+		let scrolled = false
 		for (;;) {
 			if (point === null) {
 				return { box: outer(frameOf(at), box), why: "hidden" }
 			}
 			if (scrolls && !(inView(at, point) && hit(at, point))) {
 				const { x, y } = centred(at, point)
+				scrolled ||= x !== 0 || y !== 0
 				point = { x: point.x + x, y: point.y + y }
 				box = { ...box, x: box.x + x, y: box.y + y }
 			}
@@ -1044,7 +1048,7 @@
 				return { box: outer(frame, box), why }
 			}
 			if (frame === null) {
-				return { box, point }
+				return { box, point, scrolled }
 			}
 			;({ box, point } = framed(frame, { box, point }))
 			at = frame
@@ -1062,6 +1066,8 @@
 		"InlineTextBox",
 		"LineBreak"
 	])
+	/** What a drop-down of the page's own says is chosen: its own words. */
+	const listed = (one) => (one.computedRole === "combobox" ? spaced(one.innerText) : null)
 	/** Whether the keyboard is with one, in its document and every document that holds it. */
 	const focusedOn = (one) => {
 		const frame = frameOf(one)
@@ -1080,7 +1086,7 @@
 		return {
 			role: one.computedRole,
 			name: spaced(one.computedName),
-			value: holds ? one.value : (one.ariaValueNow ?? null),
+			value: holds ? one.value : (one.ariaValueNow ?? listed(one)),
 			checked: checks,
 			disabled: disabled(one),
 			focused: focusedOn(one),
