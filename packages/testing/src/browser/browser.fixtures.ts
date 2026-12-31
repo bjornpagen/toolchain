@@ -2031,3 +2031,22 @@ export const leftBy = Effect.fn("testing.browser.leftBy")(function* (
 	const saved = yield* server.saved
 	return Arr.filter(saved, (note) => note === "left").length
 })
+/** What a page shows once it was loaded again over a slow network, while an answer it reads or leaves unread was on its way to it. */
+export const reloadedBefore = Effect.fn("testing.browser.reloadedBefore")(function* (
+	{ browser, clock }: Case<Shelf>,
+	reads: boolean
+) {
+	const person = yield* browser.person(LAPTOP)
+	const page = yield* person.tab("/notes")
+	yield* person.network({ kind: "slow", from: LATE, to: LATE })
+	yield* page.read(
+		`fetch("/noted").then((answer) => ${reads ? "answer.text()" : "answer.status"}) && ''`,
+		Schema.String
+	)
+	yield* clock.advance(LATE / 2)
+	yield* page.reload
+	yield* clock.advance(LATE * 4)
+	const { facts } = yield* page.look
+	return facts["state"]
+})
+const LATE = 2_000

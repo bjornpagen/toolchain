@@ -1209,7 +1209,13 @@ export const browsing = (
 				Arr.flatMap(all, (realm) => [...realm.open.values()]),
 				(one) => !still.has(one.url)
 			)
-			const unread = Arr.flatMap(all, (realm) => realm.report.unread)
+			const unread = Arr.flatMap(all, (realm) => (realm.leaving ? [] : realm.report.unread))
+			/** The answers that reached a page on its way to another document, which Chrome lets nobody ask any more what it reads. */
+			const parting = Arr.flatMap(all, (realm) =>
+				realm.leaving
+					? Arr.filter([...realm.open.values()], (one) => one.answered && one.type !== "Document")
+					: []
+			)
 			if (awaited > 0) {
 				return "the last word of a document that ended is on its way"
 			}
@@ -1217,8 +1223,9 @@ export const browsing = (
 			const kept = (url: string): number =>
 				Math.min(
 					Arr.filter(unread, (one) => one === url).length,
-					Arr.filter(open, (one) => one.url === url && one.answered).length
-				)
+					Arr.filter(open, (one) => one.url === url && one.answered && !Arr.contains(parting, one))
+						.length
+				) + Arr.filter(parting, (one) => one.url === url).length
 			const passing = proxy.passing()
 			if (
 				Arr.some(passing, (url) => Arr.filter(passing, (one) => one === url).length > kept(url))

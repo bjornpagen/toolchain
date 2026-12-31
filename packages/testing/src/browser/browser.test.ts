@@ -25,6 +25,7 @@ import {
 	faultsOf,
 	hung,
 	leftBy,
+	reloadedBefore,
 	lenses,
 	noteWalk,
 	notes,
@@ -473,6 +474,37 @@ export const aPageIsLeftUnderEachNetwork = property.exhaust(
 				original: 'globalThis.location.protocol.startsWith("http")',
 				replacement: 'globalThis.location.protocol === "http:"',
 				why: "A page with a certificate says nothing of what it sent as it ended; the property fails."
+			}
+		]
+	}
+)
+
+export const aPageLeftIsAskedNothing = property.exhaust(
+	finite((source) => source.draw(boolean)),
+	{
+		box: "an answer its page reads and one it leaves unread",
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(reads) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const state = yield* reloadedBefore(it, reads)
+					assert.equal(state, "saved")
+				}),
+		oracle: {
+			kind: "specification",
+			name: "an answer that reaches a page on its way to another document holds the case up in nothing"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: 'one.answered && one.type !== "Document"',
+				replacement: "false",
+				why: "An answer that reaches a page after it was loaded again, and is not read, is waited for, while the new document waits for the clock (2026-12-31, seven recorded visits that never ended); the property fails."
 			}
 		]
 	}
