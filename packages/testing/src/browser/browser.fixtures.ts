@@ -2072,4 +2072,30 @@ export const reloadedBefore = Effect.fn("testing.browser.reloadedBefore")(functi
 	const { facts } = yield* page.look
 	return facts["state"]
 })
+/** How many answers a page has of `asks` at once over a slow network and of one more, to where a page closed before it sent what outlived it. */
+export const answeredBeside = Effect.fn("testing.browser.answeredBeside")(function* (
+	{ browser, clock }: Case<Shelf>,
+	asks: number
+) {
+	const person = yield* browser.person(LAPTOP)
+	const left = yield* person.tab("/reached")
+	yield* person.network({ kind: "slow", from: LATE, to: LATE })
+	yield* left.read(`${noteTo("/save")} && ''`, Schema.String)
+	yield* left.close
+	yield* clock.advance(LATE * 2)
+	yield* person.network({ kind: "back" })
+	const page = yield* person.tab("/reached")
+	yield* person.network({ kind: "slow", from: LATE, to: LATE })
+	yield* page.read(
+		`{
+			globalThis.had = 0
+			const has = (answer) => answer.text().then(() => { globalThis.had += 1 })
+			for (let ask = 0; ask < ${asks}; ask += 1) { fetch("/noted?" + ask).then(has) }
+			fetch("/save", { method: "POST", body: "one more" }).then(has)
+		} ''`,
+		Schema.String
+	)
+	yield* clock.advance(LATE * 8)
+	return yield* page.read("globalThis.had", Schema.Finite)
+})
 const LATE = 2_000

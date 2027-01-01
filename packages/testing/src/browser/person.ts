@@ -1269,7 +1269,8 @@ export const browsing = (
 				if (
 					!outside(url) &&
 					(sent.get(url) ?? 0) > proxy.arrived(url) &&
-					!Arr.some(lines, (line) => line.url === url)
+					!Arr.some(lines, (line) => line.url === url) &&
+					!proxy.crowded(url)
 				) {
 					return `a request for ${url} outlives its page and is on its way`
 				}

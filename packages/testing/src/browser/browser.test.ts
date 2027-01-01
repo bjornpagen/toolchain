@@ -26,6 +26,7 @@ import {
 	hung,
 	leftBy,
 	reloadedBefore,
+	answeredBeside,
 	lenses,
 	noteWalk,
 	notes,
@@ -505,6 +506,37 @@ export const aPageLeftIsAskedNothing = property.exhaust(
 				original: 'one.answered && one.type !== "Document"',
 				replacement: "false",
 				why: "An answer that reaches a page after it was loaded again, and is not read, is waited for, while the new document waits for the clock (2026-12-31, seven recorded visits that never ended); the property fails."
+			}
+		]
+	}
+)
+
+export const aFullHostHoldsNothingUp = property.exhaust(
+	finite((source) => source.draw(element([1, 5, 6, 7]))),
+	{
+		box: "a request more beside fewer, as many and more than Chrome opens to one host",
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(asks) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const had = yield* answeredBeside(it, asks)
+					assert.equal(had, asks + 1)
+				}),
+		oracle: {
+			kind: "specification",
+			name: "what Chrome keeps back until one of a host's connections is free waits for the clock, as the answers in front of it do"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: " &&\n\t\t\t\t\t!proxy.crowded(url)\n",
+				replacement: "\n",
+				why: "A request behind six slow answers is waited for where one before it was sent to outlive its page, while the six wait for the clock (2027-01-01, a test opened again after its tab was closed); the property fails."
 			}
 		]
 	}
