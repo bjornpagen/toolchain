@@ -199,20 +199,27 @@ export type Person = Readonly<{
 export type Cookie = Readonly<{ name: string; value: string; httpOnly: boolean }>
 export type Permission = "camera" | "microphone" | "screen" | "clipboard" | "notifications"
 /**
- * `ask` = the question stands unanswered, as every one does until the case answers it. `blocked` = the operating
+ * What was granted and is taken back ends what a page has by it, and all it was given in the same answer, as Chrome
+ * 159 does; `blocked` leaves that be. `ask` = the question stands unanswered, as every one does until the case answers it. `blocked` = the operating
  * system says no, not the person. For `screen`, `denied` = the person closed the picker; no picker is ever shown: the
  * layer answers in the words Chrome 156, Chrome 159 and Edge gave.
  */
 export type Answer = "granted" | "denied" | "blocked" | "ask"
 
 /**
- * What stands at the person's desk, and how it does. `blank`: a covered lens, a silent microphone. `busy`: another app
+ * What stands at the person's desk, and how it does. `blank`: a covered lens, a silent microphone. `muted`: shut by the
+ * computer's own switch, so what a page has of it says it is muted, gives nothing, and lives on. `busy`: another app
  * holds it, so a page that asks is told it cannot start. `absent`: unplugged, which ends what a page has of it. For the
  * screen, which surface the person picks when they share; `stopped` = they end the share by the browser's own button.
+ * `screens`: how many stand there, which is one until the case plugs another in.
  */
 export type Gear =
-	| Readonly<{ kind: "camera" | "microphone"; state: "works" | "blank" | "busy" | "absent" }>
+	| Readonly<{
+			kind: "camera" | "microphone"
+			state: "works" | "blank" | "muted" | "busy" | "absent"
+	  }>
 	| Readonly<{ kind: "screen"; state: "monitor" | "window" | "browser" | "stopped" }>
+	| Readonly<{ kind: "screens"; state: "one" | "two" }>
 
 /**
  * Where a tab stands for its person. `active`: seen, with the keyboard. `aside`: seen, while another app has the

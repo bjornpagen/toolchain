@@ -60,9 +60,12 @@
 			recorder.check()
 		}
 	}
-	/** A real track that says it is the device's, and ends with it. */
-	const dressed = (track, what, label, settings, paint) => {
-		const one = { track, what, paint }
+	/**
+	 * A real track that says it is the device's, and ends with it. `asked` is all that was asked for together with it:
+	 * Chrome ends the whole of an answer when its person takes back their word for any of it.
+	 */
+	const dressed = (track, what, label, settings, asked, paint) => {
+		const one = { track, what, asked, paint }
 		const id = crypto.randomUUID()
 		given(track, "id", () => id)
 		given(track, "label", () => label)
@@ -73,7 +76,8 @@
 			live.delete(one)
 			heard()
 		}
-		track.clone = () => dressed(clone.call(track), what, label, settings, paint)
+		track.clone = () => dressed(clone.call(track), what, label, settings, asked, paint)
+		given(track, "muted", () => clock.gear[what] === "muted")
 		live.add(one)
 		if (what === "camera") {
 			beats(one)
@@ -88,19 +92,27 @@
 			undefined,
 			() => {
 				if (live.has(one)) {
-					shown()
-					repainted(one)
+					repainted([one])
 					beats(one)
 				}
 			},
 			"machine"
 		)
 	}
-	/** Chrome drops a picture taken within a millisecond of the one before it, so two of the machine's go first. */
-	const repainted = ({ track, paint }) => {
-		for (const from = machine(); machine() - from < 2;) {}
-		paint()
-		track.requestFrame()
+	/**
+	 * Another picture of each of these cameras, which a muted one gives none of. Chrome drops a picture taken within a
+	 * millisecond of the one before it, so two of the machine's go first.
+	 */
+	const repainted = (cameras) => {
+		if (cameras.length === 0 || clock.gear.camera === "muted") {
+			return
+		}
+		shown()
+		for (const { track, paint } of cameras) {
+			for (const from = machine(); machine() - from < 2;) {}
+			paint()
+			track.requestFrame()
+		}
 	}
 	/**
 	 * Who sits before the camera, in the middle of its picture: a drawn face with what a finder of faces looks for, its
@@ -143,7 +155,7 @@
 		oval(0, 98, 44, 8, "#8b3a38")
 		pen.restore()
 	}
-	const pictured = (what, label, settings) => {
+	const pictured = (what, label, settings, asked = []) => {
 		const canvas = document.createElement("canvas")
 		canvas.width = settings.width
 		canvas.height = settings.height
@@ -160,7 +172,7 @@
 			pen.fillRect(width - 1, height - 1, 1, 1)
 		}
 		paint()
-		return dressed(canvas.captureStream(0).getVideoTracks()[0], what, label, settings, paint)
+		return dressed(canvas.captureStream(0).getVideoTracks()[0], what, label, settings, asked, paint)
 	}
 	const streamOf = (tracks) => {
 		const stream = new MediaStream(tracks)
@@ -170,23 +182,34 @@
 	}
 	const sized = (wanted, fallback) =>
 		typeof wanted === "number" ? wanted : (wanted?.exact ?? wanted?.ideal ?? fallback)
-	const trackOf = (what, wanted) => {
+	const trackOf = (what, wanted, asked) => {
 		const { label, id } = DEVICES[what]
 		const settings = { deviceId: id, groupId: GROUP }
 		if (what === "microphone") {
 			const track = new MediaStreamTrackGenerator({ kind: "audio" })
-			return dressed(track, what, label, { ...settings, channelCount: 1, sampleRate: 48_000 })
+			return dressed(
+				track,
+				what,
+				label,
+				{ ...settings, channelCount: 1, sampleRate: 48_000 },
+				asked
+			)
 		}
 		const width = sized(wanted.width, 640)
 		const height = sized(wanted.height, 480)
-		return pictured(what, label, {
-			...settings,
-			width,
-			height,
-			aspectRatio: width / height,
-			frameRate: sized(wanted.frameRate, 30),
-			resizeMode: "none"
-		})
+		return pictured(
+			what,
+			label,
+			{
+				...settings,
+				width,
+				height,
+				aspectRatio: width / height,
+				frameRate: sized(wanted.frameRate, 30),
+				resizeMode: "none"
+			},
+			asked
+		)
 	}
 
 	/** Ask until there is an answer: a question the case has not answered stands (realm.js again). */
@@ -261,7 +284,9 @@
 			const busy = whats.find((what) => clock.gear[what] === "busy")
 			return busy === undefined
 				? Promise.resolve(
-						streamOf(whats.map((what) => trackOf(what, Object(constraints[DEVICES[what].wants]))))
+						streamOf(
+							whats.map((what) => trackOf(what, Object(constraints[DEVICES[what].wants]), whats))
+						)
 					)
 				: refused("NotReadableError", `Could not start ${DEVICES[busy].busy} source`)
 		})
@@ -438,17 +463,28 @@
 	let before = clock.gear
 	clock.equipped.add((ended) => {
 		const gone = [...live].filter(
-			({ what }) => clock.gear[what] === "absent" || (ended === "screen" && what === "screen")
+			({ what, asked }) =>
+				clock.gear[what] === "absent" ||
+				(ended === "screen" && what === "screen") ||
+				asked.some((each) => ["denied", "ask"].includes(answerTo(each)))
 		)
 		const other = Object.keys(DEVICES).some(
 			(what) => (before[what] === "absent") !== (clock.gear[what] === "absent")
 		)
 		if (before.camera !== clock.gear.camera && clock.gear.camera !== "absent") {
-			const cameras = [...live].filter(({ what }) => what === "camera")
-			if (cameras.length > 0) {
-				shown()
-			}
-			cameras.forEach(repainted)
+			repainted([...live].filter(({ what }) => what === "camera"))
+		}
+		const turned = [...live].filter(
+			({ what }) =>
+				clock.gear[what] !== "absent" &&
+				(before[what] === "muted") !== (clock.gear[what] === "muted")
+		)
+		for (const { track, what } of turned) {
+			const said = clock.gear[what] === "muted" ? "mute" : "unmute"
+			soon(() => track.dispatchEvent(new Event(said)))
+		}
+		if (before.screens !== clock.gear.screens && globalThis.screen instanceof EventTarget) {
+			soon(() => globalThis.screen.dispatchEvent(new Event("change")))
 		}
 		before = clock.gear
 		for (const recorder of recorders) {

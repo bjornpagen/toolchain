@@ -454,7 +454,7 @@ addEventListener("pagehide", () => navigator.sendBeacon("/save", "bye"))
 
 /** A page that says what it hears of its person's coming and going, and the instants of a beat every twenty seconds. */
 const STANDING = `<!doctype html><title>Standing</title>
-<button onclick="window.open('/notes')">Open</button><p data-fact="heard"></p><p data-fact="beats"></p>
+<button onclick="window.open('/notes')">Open</button><p data-fact="heard"></p><p data-fact="beats"></p><p data-fact="worked"></p>
 <script>
 const began = Date.now()
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
@@ -464,6 +464,8 @@ for (const name of ["blur", "focus"]) { addEventListener(name, () => hear(name))
 for (const name of ["freeze", "resume"]) { document.addEventListener(name, () => hear(name)) }
 document.addEventListener("visibilitychange", () => hear(document.visibilityState))
 setInterval(() => { beats.push(Date.now() - began); fact("beats", beats.join(" ")) }, 20000)
+const worked = []
+new Worker(URL.createObjectURL(new Blob(["const began = " + began + "; setInterval(() => postMessage(Date.now() - began), 20000)"]))).onmessage = ({ data }) => { worked.push(data); fact("worked", worked.join(" ")) }
 </script>`
 
 /** So many seconds of sound, eight thousand bytes each. */
@@ -503,7 +505,7 @@ tone.onended = () => fact("ended", Date.now())
 const DESK = `<!doctype html><title>Desk</title><video id="seen" muted></video>
 <button id="camera">Camera</button><button id="microphone">Microphone</button><button id="screen">Screen</button>
 <button id="record">Record</button><button id="stop">Stop</button>
-<p data-fact="state">ready</p><p data-fact="ended">no</p><p data-fact="heard"></p>
+<p data-fact="state">ready</p><p data-fact="ended">no</p><p data-fact="muted">no</p><p data-fact="heard"></p>
 <script>
 const seen = document.querySelector("#seen")
 const fact = (name, text) => { document.querySelector("[data-fact=" + name + "]").textContent = text }
@@ -514,6 +516,8 @@ const asks = (ask) => async () => {
 		const stream = await ask()
 		const [track] = stream.getTracks()
 		track.onended = () => fact("ended", "yes")
+		track.onmute = () => fact("muted", track.muted ? "yes" : "said so and is not")
+		track.onunmute = () => fact("muted", track.muted ? "said not and is" : "no")
 		if (track.kind === "video") {
 			seen.srcObject = new MediaStream([track.clone()])
 			await seen.play()
@@ -1382,6 +1386,27 @@ const WAYS: Arr.NonEmptyReadonlyArray<readonly [string, Deed]> = [
 		}
 	],
 	[
+		"a worker made with no network",
+		{
+			does: (person, page) =>
+				person.network({ kind: "off" }).pipe(
+					Effect.andThen(
+						page.read(
+							`{
+								globalThis.says = ""
+								new Worker(URL.createObjectURL(new Blob(["postMessage(String(navigator.onLine))"]))).onmessage = ({ data }) => { says = data }
+							} ""`,
+							Schema.String
+						)
+					),
+					Effect.andThen(page.look),
+					Effect.andThen(page.read("[says, String(navigator.onLine)].join(' ')", Schema.String)),
+					Effect.tap(() => person.network({ kind: "back" }))
+				),
+			shows: () => "false false"
+		}
+	],
+	[
 		"a page covered by a tab it opened",
 		{
 			does: (person) =>
@@ -1570,11 +1595,11 @@ const heardBetween = (from: Standing, to: Standing): ReadonlyArray<string> => {
 /**
  * What the standing page shows after these stays, by Chrome's rules for a page nobody sees: a beat that comes due more
  * than five minutes after the page was hidden waits for the next whole minute, one of a frozen page for its return,
- * and a late one is one beat, on the old measure.
+ * and a late one is one beat, on the old measure. Its worker's beats wait for nothing but a frozen page's return.
  */
 export const stayed = (
 	steps: ReadonlyArray<Stay>
-): Readonly<Record<"heard" | "beats" | "focus", string>> => {
+): Readonly<Record<"heard" | "beats" | "worked" | "focus", string>> => {
 	let [now, due, count, hid]: [number, number, number, number] = [
 		0,
 		EVERY,
@@ -1584,6 +1609,8 @@ export const stayed = (
 	let where: Standing = "active"
 	const heard: Array<string> = []
 	const beats: Array<number> = []
+	const worked: Array<number> = []
+	let works = EVERY
 	const comes = () => {
 		if (where === "frozen") {
 			return Number.POSITIVE_INFINITY
@@ -1591,11 +1618,18 @@ export const stayed = (
 		return due - hid >= 300_000 && count >= 4 ? Math.ceil(due / 60_000) * 60_000 : due
 	}
 	const until = (to: number) => {
+		const began = now
 		for (let at = comes(); at <= to; at = comes()) {
 			now = Math.max(now, at)
 			beats.push(now)
 			count += 1
 			due = (Math.floor(now / EVERY) + 1) * EVERY
+		}
+		now = began
+		while (where !== "frozen" && works <= to) {
+			now = Math.max(now, works)
+			worked.push(now)
+			works = (Math.floor(now / EVERY) + 1) * EVERY
 		}
 		now = to
 	}
@@ -1614,6 +1648,7 @@ export const stayed = (
 	return {
 		heard: Arr.join(heard, " "),
 		beats: Arr.join(Arr.map(beats, String), " "),
+		worked: Arr.join(Arr.map(worked, String), " "),
 		focus: String(where === "active")
 	}
 }
@@ -1673,7 +1708,7 @@ export const desks = finite((source) => {
 				answer,
 				gear: {
 					kind: kind === "Camera" ? "camera" : "microphone",
-					state: source.draw(element(["works", "blank", "busy", "absent"] as const))
+					state: source.draw(element(["works", "blank", "muted", "busy", "absent"] as const))
 				} as const
 			}
 })
@@ -1710,6 +1745,9 @@ export const toldOf = (
 					return SURFACES[state]
 				case "works":
 				case "blank":
+				case "muted":
+				case "one":
+				case "two":
 				case "stopped":
 					return kind
 			}
@@ -1717,19 +1755,27 @@ export const toldOf = (
 }
 
 /** How a camera does, one after another, while a page shows what it takes. */
-export const lenses = array(element(["works", "blank", "absent"] as const), { min: 1, max: 4 })
+export const lenses = array(element(["works", "blank", "muted", "absent"] as const), {
+	min: 1,
+	max: 4
+})
 
-/** What that page has seconds later: a camera that still gives pictures, and black as Chrome paints a stream that ended once it was unplugged. */
+/**
+ * What that page has seconds later: a camera that still gives pictures; the last one it gave where its computer has shut
+ * it; and black as Chrome paints a stream that ended, once it was unplugged.
+ */
 export const takenBy = (
-	ways: ReadonlyArray<"works" | "blank" | "absent">
-): Readonly<{ ended: string; moving: string; picture: string }> => {
+	ways: ReadonlyArray<"works" | "blank" | "muted" | "absent">
+): Readonly<{ ended: string; moving: string; muted: string; picture: string }> => {
 	const until = Arr.takeWhile(ways, (state) => state !== "absent")
 	const ended = until.length < ways.length
-	const last = Option.getOrElse(Arr.last(until), () => "works")
+	const isMuted = Option.contains(Arr.last(until), "muted")
+	const seen = Arr.findLast(until, (state) => state !== "muted")
 	return {
 		ended: ended ? "yes" : "no",
-		moving: ended ? "no" : "yes",
-		picture: !ended && last === "works" ? "light" : "dark"
+		moving: ended || isMuted ? "no" : "yes",
+		muted: isMuted ? "yes" : "no",
+		picture: !ended && Option.getOrElse(seen, () => "works") === "works" ? "light" : "dark"
 	}
 }
 
@@ -2097,5 +2143,58 @@ export const answeredBeside = Effect.fn("testing.browser.answeredBeside")(functi
 	)
 	yield* clock.advance(LATE * 8)
 	return yield* page.read("globalThis.had", Schema.Finite)
+})
+/** What a page was given in one answer, its person's other word for one of them, and how each stands then and was told of it. */
+export const words = finite((source) => ({
+	asked: source.draw(element([["camera"], ["microphone"], ["camera", "microphone"]] as const)),
+	over: source.draw(element(["camera", "microphone"] as const)),
+	answer: source.draw(element(["granted", "denied", "blocked", "ask"] as const))
+}))
+export const tracksAfter = Effect.fn("testing.browser.tracksAfter")(function* (
+	{ browser }: Case<Shelf>,
+	{
+		asked,
+		over,
+		answer
+	}: Readonly<{
+		asked: ReadonlyArray<"camera" | "microphone">
+		over: "camera" | "microphone"
+		answer: Parameters<Person["permission"]>[1]
+	}>
+) {
+	const person = yield* browser.person(LAPTOP)
+	yield* Effect.forEach(asked, (what) => person.permission(what, "granted"), { discard: true })
+	const page = yield* person.tab("/desk")
+	yield* page.read(
+		`{
+			globalThis.had = []
+			const keeps = (track) => had.push({ track, told: 0 }) && track.addEventListener("ended", () => { had.find((one) => one.track === track).told += 1 })
+			navigator.mediaDevices.getUserMedia({ video: ${Arr.contains<string>(asked, "camera")}, audio: ${Arr.contains<string>(asked, "microphone")} }).then((stream) => stream.getTracks().forEach(keeps))
+		} ""`,
+		Schema.String
+	)
+	yield* page.look
+	yield* person.permission(over, answer)
+	yield* page.look
+	return yield* page.read(
+		'had.map(({ track, told }) => [track.readyState, told].join(" "))',
+		Schema.Array(Schema.String)
+	)
+})
+/** What a page knows of its person's screens, before another is plugged in or out and after. */
+export const screensTold = Effect.fn("testing.browser.screensTold")(function* (
+	{ browser }: Case<Shelf>,
+	ways: ReadonlyArray<"one" | "two">
+) {
+	const person = yield* browser.person(LAPTOP)
+	const page = yield* person.tab("/desk")
+	yield* page.read(
+		`(globalThis.told = [], screen.addEventListener("change", () => told.push(screen.isExtended)), "")`,
+		Schema.String
+	)
+	yield* Effect.forEach(ways, (state) => person.equip({ kind: "screens", state }), {
+		discard: true
+	})
+	return yield* page.read("[screen.isExtended, ...told]", Schema.Array(Schema.Boolean))
 })
 const LATE = 2_000

@@ -76,9 +76,15 @@ export const aCallsFarSideIsTheCases = property.exhaust(
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",
-				original: 'deleted = deleted || ending === "delete"',
-				replacement: 'deleted = deleted && ending === "delete"',
+				original: "\t\t\t\t\t\t\tdeleted.add(room)\n",
+				replacement: "",
 				why: "A deleted room can be joined again; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/call.ts",
+				original: "deleted.has(room)",
+				replacement: "deleted.size > 0",
+				why: "One room deleted is every room deleted, so an app that makes a new one for its person never gets them back in; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/call.ts",

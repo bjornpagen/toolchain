@@ -103,6 +103,8 @@ export type Realm = {
 	readonly target: string
 	/** The realm whose page a frame stands in, and whether that one knows by now which of its frames this is. */
 	readonly parent: Realm | undefined
+	/** The realm that made a worker, which stands still with it. */
+	readonly maker: Realm | undefined
 	named: boolean
 	/** Its own process has taken it over from its page's, where every frame begins empty and what is sent it is lost. */
 	placed: boolean
@@ -342,6 +344,9 @@ const KINDS: ReadonlyMap<string, Realm["kind"]> = new Map([
 	["service_worker", "service_worker"]
 ])
 
+/** The system stopped it, or the page it works for: a worker so stopped answers nothing before its page goes on. */
+const isStopped = (realm: Realm): boolean =>
+	realm.frozen || (realm.maker !== undefined && isStopped(realm.maker))
 /** The tab a realm is in. */
 const tabOf = (realm: Realm): Realm => (realm.parent === undefined ? realm : tabOf(realm.parent))
 
@@ -396,7 +401,8 @@ export const browsing = (
 		let gear: Readonly<Record<Gear["kind"], string>> = {
 			camera: "works",
 			microphone: "works",
-			screen: "monitor"
+			screen: "monitor",
+			screens: "one"
 		}
 		/** What they last copied, by type: Chrome without a screen has one clipboard for everyone on it. */
 		let board: Readonly<Record<string, string>> = {}
@@ -451,10 +457,11 @@ export const browsing = (
 				tell("Profiler.enable", {})
 				tell("Profiler.startPreciseCoverage", { callCount: true, detailed: true })
 			}
-			if (!online) {
-				tell("Network.overrideNetworkState", conditionsOf(false))
-			}
 			if (realm.kind === "page" || realm.kind === "iframe") {
+				/** A worker has the word of its page's process, and no setting of its own. */
+				if (!online) {
+					tell("Network.overrideNetworkState", conditionsOf(false))
+				}
 				tell("Page.enable", {})
 				tell("Inspector.enable", {})
 				tell("Log.enable", {})
@@ -570,6 +577,7 @@ export const browsing = (
 				session,
 				target,
 				parent: kind === "iframe" ? parent : undefined,
+				maker: kind === "worker" ? parent : undefined,
 				named: false,
 				placed: kind !== "iframe",
 				name: `${named} ${String(made.get(named) ?? 0)}`,
@@ -963,7 +971,7 @@ export const browsing = (
 			return blocks === undefined
 				? Effect.void
 				: everywhere((realm) =>
-						realm.asking > 0 || realm.leaving
+						realm.asking > 0 || realm.leaving || (realm.kind === "worker" && isStopped(realm))
 							? Effect.void
 							: unlessLeft(
 									realm,
@@ -1092,7 +1100,7 @@ export const browsing = (
 		/** A setting for the realm, seen taken: at once, or by the document it is on its way to, before that one runs. */
 		const posted = (realm: Realm, method: string, params: Readonly<Record<string, unknown>>) =>
 			Effect.suspend(() => {
-				if (realm.leaving) {
+				if (realm.leaving || (realm.kind === "worker" && isStopped(realm))) {
 					cdp.tell(realm.session, method, params)
 					return Effect.void
 				}
@@ -1153,6 +1161,16 @@ export const browsing = (
 				cdp.tell(realm.session, "Page.removeScriptToEvaluateOnNewDocument", { identifier: old })
 			})
 
+		/** Tell a realm what it has nothing to say to; a stopped worker hears it all, in order, as its page goes on. */
+		const hears = (realm: Realm, expression: string): Effect.Effect<void, CdpFailed> =>
+			Effect.suspend(() => {
+				if (realm.kind !== "worker" || !isStopped(realm)) {
+					return Effect.asVoid(evaluate(realm, expression, nothing))
+				}
+				cdp.tell(realm.session, "Runtime.evaluate", { expression })
+				return Effect.void
+			})
+
 		/** Chrome's word on which of its page's frames a realm is, for that page to know it by. */
 		const named = (realm: Realm, parent: Realm): Effect.Effect<void, CdpFailed> =>
 			Effect.gen(function* () {
@@ -1201,7 +1219,7 @@ export const browsing = (
 			const all = living()
 			const still = new Set(
 				Arr.flatMap(all, (realm) =>
-					realm.frozen ? Arr.map([...realm.open.values()], (one) => one.url) : []
+					isStopped(realm) ? Arr.map([...realm.open.values()], (one) => one.url) : []
 				)
 			)
 			const lines = Arr.filter(proxy.lines(), (line) => !still.has(line.url))
@@ -1342,10 +1360,7 @@ export const browsing = (
 				Effect.andThen(
 					older(now),
 					everywhere((realm) =>
-						Effect.andThen(
-							renewed(realm),
-							evaluate(realm, `${PLANTED}?.set(${jsonOf(now)})`, nothing)
-						)
+						Effect.andThen(renewed(realm), hears(realm, `${PLANTED}?.set(${jsonOf(now)})`))
 					)
 				),
 			settle: (realm, frame) =>
@@ -1353,7 +1368,7 @@ export const browsing = (
 					if (refusal !== undefined) {
 						return yield* Effect.die(new Error(refusal))
 					}
-					if (realm.frozen) {
+					if (isStopped(realm)) {
 						realm.report = { ...realm.report, next: Option.none(), loading: [] }
 						return
 					}
@@ -1386,9 +1401,7 @@ export const browsing = (
 			answer: (what, answer) =>
 				Effect.gen(function* () {
 					yield* allowed(what, answer)
-					yield* everywhere((realm) =>
-						evaluate(realm, `${PLANTED}?.answer(${jsonOf(answers)})`, nothing)
-					)
+					yield* everywhere((realm) => hears(realm, `${PLANTED}?.answer(${jsonOf(answers)})`))
 					signal.bump()
 				}),
 			equip: (one) =>
@@ -1396,7 +1409,7 @@ export const browsing = (
 					gear = one.state === "stopped" ? gear : { ...gear, [one.kind]: one.state }
 					const ended = one.state === "stopped" ? one.kind : ""
 					return everywhere((realm) =>
-						evaluate(realm, `${PLANTED}?.equip(${jsonOf(gear)}, ${jsonOf(ended)})`, nothing)
+						hears(realm, `${PLANTED}?.equip(${jsonOf(gear)}, ${jsonOf(ended)})`)
 					).pipe(Effect.andThen(Effect.sync(() => signal.bump())))
 				}),
 			put: (realm, state) =>

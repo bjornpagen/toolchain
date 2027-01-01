@@ -52,11 +52,18 @@ export type CallRoom = Readonly<{
 	/** All Daily saw, in order. */
 	seen: Effect.Effect<ReadonlyArray<CallSeen>>
 	answer: (how: CallAnswer) => Effect.Effect<void>
-	/** End it for everyone in it: put them out, or delete the room, after which it is none. */
+	/** End it for everyone in it: put them out, or delete every room a page asked for so far, which is none after. */
 	end: (how: "eject" | "delete") => Effect.Effect<void>
 }>
 
-const HOSTS = ["https://c.daily.co", "https://gs.daily.co", "https://room.wss.daily.co"] as const
+/** Where Daily's client finds it, with the two places it asks for its code when the first does not answer. */
+const HOSTS = [
+	"https://c.daily.co",
+	"https://c.dailywebrtc.com",
+	"https://c.dailywebrtc.net",
+	"https://gs.daily.co",
+	"https://room.wss.daily.co"
+] as const
 
 const LOOKUP = "/rooms/check/"
 
@@ -97,7 +104,8 @@ export const callRoom = (
 	Effect.gen(function* () {
 		let now = own.start
 		let how: CallAnswer = { kind: "open" }
-		let deleted = false
+		const rooms = new Set<string>()
+		const deleted = new Set<string>()
 		/** What was heard, sent and cut: what `Party.settle` counts. */
 		let worked = 0
 		const seen: Array<CallSeen> = []
@@ -159,7 +167,7 @@ export const callRoom = (
 			}
 		}
 		const answered = (response: ServerResponse, room: string): void => {
-			const why = deleted ? "no-room" : how.kind === "refuse" ? how.why : undefined
+			const why = deleted.has(room) ? "no-room" : how.kind === "refuse" ? how.why : undefined
 			response.writeHead(why === "no-room" ? 404 : 200, {
 				"content-type": "application/json",
 				"access-control-allow-origin": "*"
@@ -185,6 +193,7 @@ export const callRoom = (
 		}
 		const asked = (response: ServerResponse, room: string, form: string): void => {
 			worked += 1
+			rooms.add(room)
 			seen.push({
 				at: now,
 				kind: "asked",
@@ -311,7 +320,11 @@ export const callRoom = (
 				}),
 			end: (ending) =>
 				Effect.sync(() => {
-					deleted = deleted || ending === "delete"
+					if (ending === "delete") {
+						for (const room of rooms) {
+							deleted.add(room)
+						}
+					}
 					for (const line of lines) {
 						say(line, { msgStr: ENDS[ending] })
 					}

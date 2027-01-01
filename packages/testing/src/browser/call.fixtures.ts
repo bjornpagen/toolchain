@@ -21,11 +21,11 @@ const CLIENT = `(() => {
 	let presence = {}
 	const send = (msgStr, msgData) => line.send(JSON.stringify({ mtgStr: "case/room", from: "someone", msgStr, msgData }))
 	const shows = (more) => { presence = { ...presence, ...more }; send("sig-presence", presence) }
-	const join = async () => {
+	const join = async (name) => {
 		let room
 		try {
 			const form = new URLSearchParams({ joinToken: "a token" })
-			room = await (await fetch("https://gs.daily.co/rooms/check/case/room", { method: "POST", body: form })).json()
+			room = await (await fetch("https://gs.daily.co/rooms/check/case/" + name, { method: "POST", body: form })).json()
 		} catch { say("unreached"); return }
 		if (room.error) { say(room.error); return }
 		const socket = new WebSocket(room.worker.wssUri)
@@ -46,7 +46,8 @@ const CLIENT = `(() => {
 		socket.onclose = ({ code }) => { clearInterval(beat); say(["closed", code].join(" ")) }
 	}
 	const acts = {
-		Join: join,
+		Join: () => join("room"),
+		Other: () => join("other"),
 		Camera: () => shows({ camInfo: {}, videoState: "", audioState: "u" }),
 		Share: () => shows({ screenInfo: {}, screenVideoState: "" }),
 		Again: () => shows({}),
@@ -108,7 +109,12 @@ type Turn = Readonly<{
 	seen: ReadonlyArray<CallSeen>
 }>
 
-const asked = (at: number): CallSeen => ({ at, kind: "asked", room: "case/room", token: "a token" })
+const asked = (at: number, room = "case/room"): CallSeen => ({
+	at,
+	kind: "asked",
+	room,
+	token: "a token"
+})
 const met = (at: number, kind: "joined" | "left" | "lost"): CallSeen => ({
 	at,
 	kind,
@@ -210,16 +216,16 @@ const TURNS: Arr.NonEmptyReadonlyArray<Turn> = [
 		seen: [asked(0), met(0, "joined"), met(0, "left"), asked(0), met(0, "joined")]
 	},
 	{
-		name: "a room deleted, which is none after",
+		name: "a room deleted, which is none after, and another that is one",
 		does: (page, _, it) =>
 			Effect.gen(function* () {
 				yield* pressed(page, "Join")
 				yield* it.server.end("delete")
 				yield* page.until("no room", ({ facts }) => facts["story"] !== "0 in peer", 0)
-				yield* pressed(page, "Join")
+				yield* pressed(page, "Join", "Other")
 			}),
-		story: "0 in peer, 0 room-deleted, 0 Room does not exist",
-		seen: [asked(0), met(0, "joined"), asked(0)]
+		story: "0 in peer, 0 room-deleted, 0 Room does not exist, 0 in peer",
+		seen: [asked(0), met(0, "joined"), asked(0), asked(0, "case/other"), met(0, "joined")]
 	},
 	{
 		name: "what the page sends, said once for each change",

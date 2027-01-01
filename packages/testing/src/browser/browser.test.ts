@@ -3,7 +3,7 @@
  * every clock of a case is the case's own, its network and its chance come from its seed, what a page does wrong is a
  * fact a law reads, and nothing one case does to its tab, its server or its network reaches another's.
  */
-import { Array as Arr, Deferred, Effect, Schema } from "effect"
+import { Array as Arr, Deferred, Effect, Option, Schema } from "effect"
 import { assert } from "#assert.ts"
 import {
 	ADDRESSED,
@@ -26,6 +26,9 @@ import {
 	hung,
 	leftBy,
 	reloadedBefore,
+	screensTold,
+	tracksAfter,
+	words,
 	answeredBeside,
 	lenses,
 	noteWalk,
@@ -177,7 +180,10 @@ export const aTabStandsAsItIsPut = property.explore(
 					}
 					const focus = yield* page.read("String(document.hasFocus())", Schema.String)
 					const { facts } = yield* page.look
-					assert.deepEqual({ heard: facts["heard"], beats: facts["beats"], focus }, stayed(steps))
+					assert.deepEqual(
+						{ heard: facts["heard"], beats: facts["beats"], worked: facts["worked"], focus },
+						stayed(steps)
+					)
 				}),
 		oracle: {
 			kind: "specification",
@@ -191,6 +197,12 @@ export const aTabStandsAsItIsPut = property.explore(
 				original: "due: timer.due + (missed + 1) * timer.every",
 				replacement: "due: timer.due + timer.every",
 				why: "A timer that comes late makes up for every beat it missed, so a page back from a closed lid does an hour's work at once, as none does in Chrome; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/person.ts",
+				original: 'realm.kind !== "worker" || !isStopped(realm)',
+				replacement: 'realm.kind !== "service_worker"',
+				why: "A worker of a page its system stopped is waited for though it answers nothing before the page goes on, so the walk never comes to its end; the property fails."
 			}
 		]
 	}
@@ -265,8 +277,8 @@ export const aDeviceIsAsTheCaseHasIt = property.exhaust(desks, {
 	kills: [
 		{
 			file: "packages/testing/src/browser/realm.js",
-			original: "\t\tclock.answers = answers\n\t\tagain()\n",
-			replacement: "\t\tclock.answers = answers\n",
+			original: "\t\t\tchange()\n\t\t}\n\t\tagain()\n",
+			replacement: "\t\t\tchange()\n\t\t}\n",
 			why: "A page that asked before its person answered never hears the answer; the property fails."
 		},
 		{
@@ -277,6 +289,76 @@ export const aDeviceIsAsTheCaseHasIt = property.exhaust(desks, {
 		}
 	]
 })
+
+export const aWordTakenBackEndsWhatItGave = property.exhaust(words, {
+	box: "a camera, a microphone or both given in one answer, and each other word for either of them",
+	needs: { stand: browsed(notes) },
+	situations: [],
+	check:
+		({ stand }) =>
+		(said) =>
+			Effect.gen(function* () {
+				const begun = yield* stand
+				const it = yield* begun.begin({ chance: 0, start: MORNING })
+				const ends =
+					Arr.contains<string>(said.asked, said.over) &&
+					Arr.contains<string>(["denied", "ask"], said.answer)
+				const after = yield* tracksAfter(it, said)
+				assert.deepEqual(
+					after,
+					Arr.map(said.asked, () => (ends ? "ended 1" : "live 0"))
+				)
+			}),
+	oracle: {
+		kind: "specification",
+		name: "Chrome 159 ends all a page was given in one answer when its person takes back their word for any of it, and nothing it was given in another"
+	},
+	kept: [],
+	kills: [
+		{
+			file: "packages/testing/src/browser/media.js",
+			original: '["denied", "ask"].includes(answerTo(each))',
+			replacement: "false",
+			why: "A camera taken back in the middle of a test goes on filming, so no walk finds an app that misses it; the property fails."
+		}
+	]
+})
+
+export const aSecondScreenIsToldOf = property.exhaust(
+	finite((source) => source.draw(array(element(["one", "two"] as const), { min: 0, max: 3 }))),
+	{
+		box: "up to three times one screen or two, one after another",
+		needs: { stand: browsed(notes) },
+		situations: [],
+		check:
+			({ stand }) =>
+			(ways) =>
+				Effect.gen(function* () {
+					const begun = yield* stand
+					const it = yield* begun.begin({ chance: 0, start: MORNING })
+					const changes = Arr.filter(
+						ways,
+						(state, at) => state !== Option.getOrElse(Arr.get(ways, at - 1), () => "one")
+					)
+					const last = Option.contains(Arr.last(ways), "two")
+					const told = yield* screensTold(it, ways)
+					assert.deepEqual(told, [last, ...Arr.map(changes, (state) => state === "two")])
+				}),
+		oracle: {
+			kind: "specification",
+			name: "a page knows whether its person has another screen, and hears each time that changes"
+		},
+		kept: [],
+		kills: [
+			{
+				file: "packages/testing/src/browser/realm.js",
+				original: 'get: () => clock.gear.screens === "two"',
+				replacement: "get: () => false",
+				why: "A second screen stands beside a test and the page says there is one; the property fails."
+			}
+		]
+	}
+)
 
 export const aCameraShowsWhatItIsTold = property.explore(
 	(source) => ({ chance: source.draw(chance), states: source.draw(lenses) }),
@@ -300,18 +382,21 @@ export const aCameraShowsWhatItIsTold = property.explore(
 					const picture = yield* page.read("picture()", Schema.String)
 					const moving = yield* page.read("moving()", Schema.String)
 					const { facts } = yield* page.look
-					assert.deepEqual({ ended: facts["ended"], moving, picture }, takenBy(states))
+					assert.deepEqual(
+						{ ended: facts["ended"], moving, muted: facts["muted"], picture },
+						takenBy(states)
+					)
 				}),
 		oracle: {
 			kind: "specification",
-			name: "a page that shows a camera shows it light or covered as it is, and hears that it was unplugged"
+			name: "a page that shows a camera shows it light or covered as it is, and hears that it was shut, opened again or unplugged"
 		},
 		kept: [],
 		budget: WALK_BUDGET,
 		kills: [
 			{
 				file: "packages/testing/src/browser/media.js",
-				original: "\t\ttrack.requestFrame()\n",
+				original: "\t\t\ttrack.requestFrame()\n",
 				replacement: "",
 				why: "A covered lens goes on showing its last picture, so no walk finds an app that misses a dark camera; the property fails."
 			},
@@ -320,6 +405,12 @@ export const aCameraShowsWhatItIsTold = property.explore(
 				original: "\t\t\t\t\tbeats(one)\n",
 				replacement: "",
 				why: "A camera gives one picture and then no more, so a page that watches it for life calls it broken; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/media.js",
+				original: "\t\t\tsoon(() => track.dispatchEvent(new Event(said)))\n",
+				replacement: "",
+				why: "A camera its computer has shut says nothing of it, so no walk finds an app that goes on without it; the property fails."
 			}
 		]
 	}

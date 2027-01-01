@@ -80,7 +80,7 @@
 		unread: new Map(),
 		asking: new Set(),
 		equipped: new Set(),
-		gear: { camera: "works", microphone: "works", screen: "monitor" },
+		gear: { camera: "works", microphone: "works", screen: "monitor", screens: "one" },
 		/** What its person last copied, by type. */
 		board: {},
 		/** The page's document and its frames'; which of its frames are realms of their own, by those realms' names. */
@@ -643,10 +643,10 @@
 				true
 			)
 		}
-		/** One device has one screen, though the Chrome it is a window of has another for each. */
+		/** One device has the screens its person has, though the Chrome it is a window of has another for each. */
 		if ("isExtended" in Screen.prototype) {
 			Object.defineProperty(Screen.prototype, "isExtended", {
-				get: () => false,
+				get: () => clock.gear.screens === "two",
 				configurable: true
 			})
 		}
@@ -1455,8 +1455,12 @@
 			ask()
 		}
 	}
+	/** Who takes their word back takes back what a page has by it. */
 	const answer = (answers) => {
 		clock.answers = answers
+		for (const change of [...clock.equipped]) {
+			change()
+		}
 		again()
 	}
 	const copied = (board) => {
