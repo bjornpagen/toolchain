@@ -199,10 +199,10 @@ export type Person = Readonly<{
 export type Cookie = Readonly<{ name: string; value: string; httpOnly: boolean }>
 export type Permission = "camera" | "microphone" | "screen" | "clipboard" | "notifications"
 /**
- * What was granted and is taken back ends what a page has by it, and all it was given in the same answer, as Chrome
- * 159 does; `blocked` leaves that be. `ask` = the question stands unanswered, as every one does until the case answers it. `blocked` = the operating
- * system says no, not the person. For `screen`, `denied` = the person closed the picker; no picker is ever shown: the
- * layer answers in the words Chrome 156, Chrome 159 and Edge gave.
+ * What was granted and is taken back ends what a page has by it, and all it was given in the same answer, as Chrome 159
+ * does; `blocked` leaves that be. `ask` = the question stands unanswered, as every one does until the case answers it.
+ * `blocked` = the operating system says no, not the person. For `screen`, `denied` = the person closed the picker; no
+ * picker is ever shown: the layer answers in the words Chrome 156, Chrome 159 and Edge gave.
  */
 export type Answer = "granted" | "denied" | "blocked" | "ask"
 
