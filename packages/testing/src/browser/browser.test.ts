@@ -99,10 +99,10 @@ export const everyClockIsTheCases = property.explore(
 				why: "A CSS animation the case's clock has come to the end of is not told to end, so its page never hears that it did; the property fails."
 			},
 			{
-				file: "packages/testing/src/browser/realm.js",
-				original: "Math.min(next ?? Infinity, Math.ceil(began + end))",
-				replacement: "Math.min(next ?? Infinity, began + end)",
-				why: "The end of an animation puts the case's clock between two milliseconds, where no clock of a browser stands and no whole number is; the property fails."
+				file: "packages/testing/src/browser/clock.ts",
+				original: "Math.ceil(to)",
+				replacement: "to",
+				why: "The end of an animation, or a long wait, leaves the clock between two milliseconds, where a page that asks the time reads a fraction no device gives and its calls go wrong; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/realm.js",
@@ -610,6 +610,18 @@ export const eachWayInIsSeen = property.exhaust(
 				original: "Arr.filter(passing, (one) => one === url).length > kept(url)",
 				replacement: "Arr.filter(passing, (one) => one === url).length > 0",
 				why: "A long answer its page leaves unread is waited for, though it comes no further before the page reads on; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/clock.ts",
+				original: "yield* advance(end - at.now)",
+				replacement: "yield* moved(end)",
+				why: "A long wait ends in one stride, so what a page does in its last seconds is late when a person acts next; the property fails."
+			},
+			{
+				file: "packages/testing/src/browser/clock.ts",
+				original: "from + lateIn(by)",
+				replacement: "near",
+				why: "A long wait is one leap, so a page that beats every second beats once in an hour; the property fails."
 			},
 			{
 				file: "packages/testing/src/browser/clock.ts",

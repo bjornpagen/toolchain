@@ -1135,6 +1135,29 @@ const HANDLED: ReadonlyArray<
 		[[], [true, true, true]]
 	],
 	[
+		"a long wait at which nobody looks: what falls due runs up to a second late, in the last half second to the moment, and the clock reads whole milliseconds",
+		(page, _, it) =>
+			Effect.gen(function* () {
+				yield* page.read(
+					"globalThis.from = Date.now(); globalThis.beats = []; globalThis.once = []; setInterval(() => beats.push(Date.now() - from), 250); for (const at of [3_300, 9_600]) setTimeout(() => once.push(Date.now() - from), at); 0",
+					Schema.Finite
+				)
+				yield* it.clock.passes(10_000)
+				const beats = yield* page.read("beats.splice(0)", Schema.Array(Schema.Finite))
+				yield* it.clock.passes(100_007)
+				return [
+					beats,
+					yield* page.read("once", Schema.Array(Schema.Finite)),
+					yield* page.read("beats.every(Number.isInteger)", Schema.Boolean)
+				]
+			}),
+		[
+			[...Arr.makeBy(9, (second) => (second + 1) * 1_000), 9_500, 9_750, 10_000],
+			[4_000, 9_600],
+			true
+		]
+	],
+	[
 		"cookies that end by the clock",
 		(page, _, it) =>
 			Effect.gen(function* () {

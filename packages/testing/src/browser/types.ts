@@ -37,6 +37,13 @@ export type Clock = Readonly<{
 	advance: (by: number) => Effect.Effect<void, PartyFailed>
 	/** A closed lid: jump, and only then fire what fell due meanwhile, once, late. */
 	leap: (by: number) => Effect.Effect<void, PartyFailed>
+	/**
+	 * Lets `by` go by while nobody does anything at a page. What the network holds and what a party waits for comes at its
+	 * moment; a page's own timers run late, as on a busy device, by a sixtieth of `by` and never by more than five seconds,
+	 * and together; in the last half second they run to the moment. For the long waits of a visit, whose every tick would be
+	 * a round over the whole case.
+	 */
+	passes: (by: number) => Effect.Effect<void, PartyFailed>
 	/** Let all that is due now finish. Every action of a `Page` ends with this by itself. */
 	settle: Effect.Effect<void, PartyFailed>
 }>

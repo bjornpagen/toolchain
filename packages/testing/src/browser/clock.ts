@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option, Order, Schedule } from "effect"
+import { Array as Arr, Effect, Number as Num, Option, Order, Schedule } from "effect"
 import type { Browsing } from "#browser/person.ts"
 import type { Signal } from "#browser/signal.ts"
 import type { Clock, Party, PartyFailed, Stream } from "#browser/types.ts"
@@ -32,6 +32,11 @@ type Case = Readonly<{
 
 /** Between two askings of a server that still works at a request: how often it is asked, never what comes of it. */
 const BETWEEN_ASKING = "5 millis"
+
+/** How late a page's own timers may run while a case only lets time pass: a sixtieth of that time, as on a busy device. */
+const lateIn = (by: number): number => Num.clamp(by / 60, { minimum: 1_000, maximum: 5_000 })
+/** What is left of that time when all runs to the moment again, so nothing is late for what a person does next. */
+const TO_THE_MOMENT = 500
 
 const all = { concurrency: "unbounded" } as const
 
@@ -130,24 +135,45 @@ export const clockOf = (one: Case): Moving => {
 			}
 		})
 	const settle = rest(false)
-	const next = Effect.gen(function* () {
+	/** When what is no page's own is due next: a party's timer, and what the network holds. */
+	const outside = Effect.gen(function* () {
 		yield* settle
 		const parties = yield* Effect.forEach(one.parties, (party) => party.next, all)
 		return earliest([
 			...parties,
-			...Arr.map(realms(), (realm) => realm.report.next),
 			...Arr.flatMap(one.people(), (person) =>
 				Arr.map(person.proxy.held(), (held) => Option.some(held.due))
 			)
 		])
 	})
+	const next = Effect.map(outside, (first) =>
+		earliest([first, ...Arr.map(realms(), (realm) => realm.report.next)])
+	)
 	const moved = (to: number): Effect.Effect<void, PartyFailed> =>
 		Effect.gen(function* () {
-			at.now = Math.max(at.now, to)
+			/** Whole milliseconds, as every clock a page or a server reads counts them. */
+			at.now = Math.max(at.now, Math.ceil(to))
 			yield* Effect.forEach(one.parties, (party) => party.set(at.now), { ...all, discard: true })
 			yield* Effect.forEach(one.people(), (person) => person.set(at.now), { ...all, discard: true })
 			signal.bump()
 			yield* settle
+		})
+	const advance: Clock["advance"] = (by) =>
+		Effect.gen(function* () {
+			yield* settle
+			const end = at.now + by
+			for (;;) {
+				const due = yield* next
+				yield* moved(
+					Math.min(
+						Option.getOrElse(due, () => end),
+						end
+					)
+				)
+				if (at.now >= end) {
+					return
+				}
+			}
 		})
 	return {
 		now: Effect.sync(() => at.now),
@@ -159,22 +185,28 @@ export const clockOf = (one: Case): Moving => {
 				settle,
 				Effect.suspend(() => moved(at.now + by))
 			),
-		advance: (by) =>
+		advance,
+		passes: (by) =>
 			Effect.gen(function* () {
 				yield* settle
 				const end = at.now + by
-				for (;;) {
-					const due = yield* next
+				const near = end - TO_THE_MOMENT
+				while (at.now < near) {
+					const from = at.now
+					const [others, due] = [yield* outside, yield* next]
+					const late = Math.max(
+						Option.getOrElse(due, () => near),
+						from + lateIn(by)
+					)
 					yield* moved(
 						Math.min(
-							Option.getOrElse(due, () => end),
-							end
+							late,
+							Option.getOrElse(others, () => near),
+							near
 						)
 					)
-					if (at.now >= end) {
-						return
-					}
 				}
+				yield* advance(end - at.now)
 			})
 	}
 }

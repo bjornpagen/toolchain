@@ -810,7 +810,7 @@
 
 	/** Chrome keeps an animation's time in seconds, so the milliseconds it was put at come back a last bit off at some of them, and at those it would be put there for ever. */
 	const isSame = (one, other) => Math.abs(one - other) < 0.001
-	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). It ends between two instants of the clock, which counts whole milliseconds: at the later one. That one began or ended, the browser tells the page with its next frame. */
+	/** Each animation the page and its frames run, by when it began on the case's clock; its own timeline stands (person.ts ready). Where it ends between two milliseconds, the clock stops at the later one (clock.ts). That one began or ended, the browser tells the page with its next frame. */
 	const animations = new Map()
 	const animated = () => {
 		for (const each of clock.documents) {
@@ -840,7 +840,7 @@
 					animation.currentTime = clock.now - began
 					clock.stirred = true
 				}
-				next = Math.min(next ?? Infinity, Math.ceil(began + end))
+				next = Math.min(next ?? Infinity, began + end)
 			}
 		}
 		return Number.isFinite(next) ? next : undefined
